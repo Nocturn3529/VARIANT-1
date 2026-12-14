@@ -391,3 +391,104 @@ fn credentials_cannot_target_unsafe_or_ambiguous_base_urls() {
         assert!(bound_url(value).is_ok());
     }
 }
+
+#[tokio::test]
+async fn shared_speech_respects_model_account_policy_without_sending_a_request() -> Result<()> {
+    let f = Fixture::new()?;
+    let base = "https://api.x.ai/v1";
+    let mut settings = json!({
+        "voice":{"tts_provider":"xai","stt_provider":"xai"},
+        "cloud":{"keys":{"xai":f.seal(OTHER)?},"provider_options":{"xai":{"base_url":base}},
+            "oauth":{"xai":{"account":"synthetic"}}}
+    });
+    f.save(&settings)?;
+    let speech = f.available()?;
+    for (policy, enabled, expected) in [
+        ("subscription_only", true, false),
+        ("subscription_first", true, false),
+        ("try_both", true, false),
+        ("unrecognized", true, false),
+        ("api_key_only", false, false),
+        ("api_key_only", true, true),
+    ] {
+        settings["cloud"]["xai_credential_policy"] = policy.into();
+        settings["cloud"]["provider_options"]["xai"]["enabled"] = enabled.into();
+        f.save(&settings)?;
+        speech.refresh_credentials()?;
+        let state = speech.state().await?;
+        for capability in ["tts", "stt"] {
+            let row = state[capability]["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "xai")
+                .unwrap();
+            assert_eq!(row["configured"], expected);
+            assert_eq!(row["available"], expected);
+            check(
+                &speech,
+                capability,
+                "xai",
+                &format!("{base}/{capability}"),
+                "authorization",
+                expected.then_some("Bearer shared-synthetic-only"),
+            )?;
+        }
+    }
+    settings["cloud"]["xai_credential_policy"] = "subscription_only".into();
+    f.save(&settings)?;
+    check(
+        &speech,
+        "tts",
+        "xai",
+        &format!("{base}/tts"),
+        "authorization",
+        None,
+    )?;
+    speech.refresh_credentials()?;
+    speech.runtime.set_credential("tts", "xai", Some(SECRET))?;
+    check(
+        &speech,
+        "tts",
+        "xai",
+        &format!("{base}/tts"),
+        "authorization",
+        Some("Bearer speech-synthetic-only"),
+    )?;
+    check(
+        &speech,
+        "stt",
+        "xai",
+        &format!("{base}/stt"),
+        "authorization",
+        None,
+    )?;
+    speech.shutdown().await
+}
+
+#[tokio::test]
+async fn disabled_and_oauth_model_keys_stay_out_of_speech() -> Result<()> {
+    let fixture = Fixture::new()?;
+    for cloud in [
+        json!({"oauth":{"openai":{"account":"synthetic"}}}),
+        json!({"provider_options":{"openai":{"enabled":false}}}),
+        json!({"provider_options":{"openai":{"enabled":"false"}}}),
+        json!({"provider_options":{"openai":{"synthetic_auth":true}}}),
+    ] {
+        let mut settings = json!({"voice":{"tts_provider":"openai","tts":{"openai":{"base_url":BASE}}},"cloud":cloud});
+        settings["cloud"]["keys"]["openai"] = fixture.seal(OTHER)?.into();
+        settings["cloud"]["provider_options"]["openai"]["base_url"] = BASE.into();
+        fixture.save(&settings)?;
+        let speech = fixture.available()?;
+        check(
+            &speech,
+            "tts",
+            "openai",
+            &format!("{BASE}/audio/speech"),
+            "authorization",
+            None,
+        )?;
+        speech.shutdown().await?;
+    }
+    Ok(())
+}

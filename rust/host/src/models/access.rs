@@ -115,6 +115,19 @@ impl Grant {
 }
 
 impl ModelAccess {
+    pub fn permits_shared_key(cloud: &Value, provider: &str) -> bool {
+        let options = &cloud["provider_options"][provider];
+        !provider.starts_with("service-")
+            && !provider.is_empty()
+            && (cloud["provider_options"].is_null() || cloud["provider_options"].is_object())
+            && (options.is_null() || options.is_object())
+            && options.get("enabled").is_none_or(|flag| flag == true)
+            && options
+                .get("synthetic_auth")
+                .is_none_or(|flag| flag == false)
+            && supported_account(cloud, provider)
+    }
+
     pub fn open(settings: &Value, key: &Path) -> Result<Self, CredentialError> {
         if !key.is_absolute()
             || key.components().any(|part| part == Component::ParentDir)

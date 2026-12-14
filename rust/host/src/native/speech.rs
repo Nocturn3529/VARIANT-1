@@ -20,6 +20,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 use variant1_host::credentials::{service_key, CredentialPools, CredentialStore};
+use variant1_host::models::ModelAccess;
 use variant1_runtime::speech::{Speech, SpeechHost, SpeechSession, SpeechTarget};
 
 type Digest32 = [u8; 32];
@@ -83,6 +84,7 @@ struct Bindings {
     signature: Digest32,
     bases: HashSet<String>,
     encrypted: bool,
+    shared_allowed: bool,
 }
 
 impl Bindings {
@@ -126,6 +128,7 @@ impl Bindings {
         }
         Ok(Self {
             signature: provider_stamp(cloud, name)?,
+            shared_allowed: ModelAccess::permits_shared_key(cloud, name),
             bases,
             encrypted,
         })
@@ -133,6 +136,7 @@ impl Bindings {
 
     fn permits(&self, target: &SpeechTarget, shared: bool) -> bool {
         self.encrypted
+            && (!shared || self.shared_allowed)
             && !self.bases.is_empty()
             && self.bases.iter().all(|base| {
                 base == &target.requested_base
@@ -196,9 +200,10 @@ impl Access {
         let dedicated = service_key(target.capability, target.provider)?;
         if shared {
             ensure!(
-                cloud["credential_pools"][&dedicated]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
+                ModelAccess::permits_shared_key(cloud, &name)
+                    && cloud["credential_pools"][&dedicated]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
                     && field(&cloud["keys"], &dedicated).is_empty(),
                 LOCKED
             );

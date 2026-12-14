@@ -5,6 +5,7 @@ use eframe::egui::{self, *};
 pub enum Icon {
     Sidebar,
     Folder,
+    Terminal,
     Plus,
     Clock,
     Search,
@@ -39,6 +40,11 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
             p.circle_stroke(center, 6.5, stroke);
             line(0., -3.5, 0., 0.);
             line(0., 0., 3., 1.5);
+        }
+        Icon::Terminal => {
+            line(-6., -4., -2., 0.);
+            line(-2., 0., -6., 4.);
+            line(0., 4., 6., 4.);
         }
         Icon::Folder => {
             line(-6., -5., -1., -5.);

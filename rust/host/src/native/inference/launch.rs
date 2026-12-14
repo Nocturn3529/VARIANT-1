@@ -177,6 +177,7 @@ impl Native {
             );
             let manifest = json!({
                 "schema": SCHEMA, "source": "user", "recipe": {"id": id},
+                "file_identity":local.file_identity(field(&row,"model_path"))?,
                 "digest": hash, "restart": restart, "expected_instance": instance
             });
             host.work.enqueue_recipe(&request, &manifest)

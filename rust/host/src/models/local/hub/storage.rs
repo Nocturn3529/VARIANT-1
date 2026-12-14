@@ -1,3 +1,6 @@
+pub(super) mod incomplete;
+mod withdraw;
+
 use super::super::library::{self, Stamp};
 use super::catalog;
 use anyhow::{ensure, Context, Result};
@@ -61,6 +64,15 @@ fn verify(dir: &Path, id: &str, source: &Value) -> Result<BTreeMap<PathBuf, Stam
         .read_to_end(&mut raw)?;
     ensure!(raw.len() <= 1 << 20, "invalid model manifest");
     let mut parsed = variant1_kernel_supervisor::bridge::parse_payload(&raw)?;
+    if let Some(recorded) = parsed
+        .as_object_mut()
+        .and_then(|m| m.remove("native_file_set"))
+    {
+        ensure!(
+            recorded == library::file_set_id(dir, source)?,
+            "downloaded model was replaced"
+        );
+    }
     if parsed.is_object() && parsed.get("projector").is_none() {
         parsed["projector"] = "".into();
     }
@@ -160,14 +172,22 @@ impl Store {
             .tempdir_in(area.path)?)
     }
 
+    #[cfg(test)]
     pub(super) fn publish(&self, stage: tempfile::TempDir, id: &str, source: &Value) -> Result<()> {
-        let parent = self.targets(true)?;
-        let dir = Directory::open(stage.path(), false)?;
-        write(&dir, MANIFEST, &serde_json::to_vec(source)?, false)?;
-        drop(dir);
-        verify(stage.path(), id, source)?;
-        rename(stage.path(), &parent.path.join(id))?;
+        self.publish_directory(stage.path(), id, source)?;
         let _ = stage.keep();
+        Ok(())
+    }
+
+    fn publish_directory(&self, stage: &Path, id: &str, source: &Value) -> Result<()> {
+        let parent = self.targets(true)?;
+        let dir = Directory::open(stage, false)?;
+        let mut document = source.clone();
+        document["native_file_set"] = library::file_set_id(stage, source)?.into();
+        write(&dir, MANIFEST, &serde_json::to_vec(&document)?, false)?;
+        drop(dir);
+        verify(stage, id, source)?;
+        rename(stage, &parent.path.join(id))?;
         Ok(())
     }
 
@@ -177,42 +197,6 @@ impl Store {
         source: &Value,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let target = self.targets(false)?.child(id, false)?.path;
-        let stamps = verify(&target, id, source)?;
-        let area = Directory::open(&self.0, false)?.child(".downloads", true)?;
-        let hold = tempfile::Builder::new()
-            .prefix("withdraw-")
-            .tempdir_in(area.path)?
-            .keep();
-        let pending = hold.join(id);
-        if let Err(err) = rename(&target, &pending) {
-            let _ = fs::remove_dir(hold);
-            return Err(err.into());
-        }
-        let settle = || -> Result<()> {
-            ensure!(
-                verify(&pending, id, source)? == stamps,
-                "download changed during removal"
-            );
-            commit()
-        };
-        if let Err(error) = settle() {
-            rename(&pending, &target).context("model could not be restored from withdrawal")?;
-            let _ = fs::remove_dir(hold);
-            return Err(error);
-        }
-        let mut folders = BTreeSet::new();
-        for (relative, stamp) in stamps {
-            let path = pending.join(&relative);
-            folders.extend(relative.ancestors().skip(1).map(|p| pending.join(p)));
-            Directory::open(path.parent().unwrap(), false)?;
-            ensure!(Stamp::file(&path)? == stamp, "withdrawn file changed");
-            fs::remove_file(path)?;
-        }
-        for folder in folders.into_iter().rev() {
-            fs::remove_dir(folder)?;
-        }
-        fs::remove_dir(hold)?;
-        Ok(())
+        withdraw::run(self, id, source, commit)
     }
 }

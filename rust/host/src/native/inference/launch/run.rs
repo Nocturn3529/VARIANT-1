@@ -67,6 +67,13 @@ impl Native {
             self.catalog.local.status()["managed"] == true,
             "local model is not owned"
         );
+        ensure!(
+            self.catalog
+                .local
+                .file_identity(field(&row, "model_path"))?
+                == job["input_manifest"]["file_identity"],
+            "local model files changed"
+        );
         Ok(row)
     }
 
@@ -128,6 +135,7 @@ impl Native {
         let host = self.clone();
         let gate = cancel.clone();
         let executor = tokio::runtime::Handle::current();
+        let files = field(&ctx.job()["input_manifest"], "file_identity").to_owned();
         let instance = self
             .catalog
             .local
@@ -137,6 +145,7 @@ impl Native {
                 ctx.job()["input_manifest"]["expected_instance"]
                     .as_str()
                     .map(str::to_owned),
+                Some(&files),
                 cancel,
                 move |path, projector| {
                     let _guard = host.inference.writer.guard()?;

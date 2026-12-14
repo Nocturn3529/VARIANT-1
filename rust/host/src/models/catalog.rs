@@ -1,16 +1,17 @@
 mod controls;
 
 use super::builtin::{Builtin, PROVIDERS};
+use super::discovery::{context_length, detail};
 use super::{ChatProfile, ModelAccess};
 use anyhow::{ensure, Context, Result};
 use controls::{Controls, Selection};
 use glob::Pattern;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-const MAX_MODELS: usize = 500;
+pub(super) const MAX_MODELS: usize = 500;
 
 pub struct ModelCatalog {
     pub providers: Value,
@@ -125,7 +126,13 @@ fn positive(value: &Value) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
-fn context_limit(cloud: &Value, provider: &str, model: &str, source: &Value) -> Option<u64> {
+fn context_limit(
+    cloud: &Value,
+    provider: &str,
+    model: &str,
+    source: &Value,
+    live: Option<&Value>,
+) -> Option<u64> {
     let options = &cloud["provider_options"][provider];
     let path = format!("{provider}/{model}");
     for map in [&options["context_windows"], &cloud["context_windows"]] {
@@ -140,14 +147,18 @@ fn context_limit(cloud: &Value, provider: &str, model: &str, source: &Value) -> 
             return Some(value);
         }
     }
-    for key in ["context_length", "context_window", "inputTokenLimit"] {
-        if let Some(value) = source[key]
-            .as_u64()
-            .filter(|v| (1..=2_147_483_647).contains(v))
-        {
-            return Some(value);
-        }
+    if let Some(value) = context_length(source) {
+        return Some(value);
     }
+    let reported = live.and_then(context_length);
+    let known = family_limit(provider, model);
+    match (known, reported) {
+        (Some(limit), Some(value)) if !source.is_null() => Some(limit.min(value)),
+        _ => reported.or(known),
+    }
+}
+
+fn family_limit(provider: &str, model: &str) -> Option<u64> {
     if provider.starts_with("custom-") {
         return None;
     }
@@ -178,17 +189,56 @@ fn context_limit(cloud: &Value, provider: &str, model: &str, source: &Value) -> 
     None
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= 1200
         && name.trim() == name
         && name.chars().count() <= 300
         && !name.chars().any(char::is_control)
 }
 
 #[derive(Default)]
+struct Checked<'a> {
+    names: Vec<&'a str>,
+    rows: HashMap<&'a str, Value>,
+}
+
+impl<'a> Checked<'a> {
+    fn new(
+        cloud: &Value,
+        id: &str,
+        endpoint: Option<&Value>,
+        discovered: &'a BTreeMap<String, Vec<Value>>,
+    ) -> Self {
+        let mut checked = Self::default();
+        let options = &cloud["provider_options"][id];
+        if options.get("discover_models").is_some_and(|v| v != true)
+            || endpoint.is_some_and(|row| row["discover_models"] != true)
+            || (options["synthetic_auth"] == true
+                && ["keys", "credential_pools", "oauth"]
+                    .iter()
+                    .any(|key| cloud[key].get(id).is_some()))
+        {
+            return checked;
+        }
+        for row in discovered.get(id).into_iter().flatten().take(MAX_MODELS) {
+            let Some(name) = row["id"].as_str().filter(|name| valid_name(name)) else {
+                continue;
+            };
+            checked.rows.entry(name).or_insert_with(|| {
+                checked.names.push(name);
+                detail(id, name, row)
+            });
+        }
+        checked
+    }
+}
+
+#[derive(Default)]
 struct Group {
     rows: Vec<Value>,
     entries: HashMap<String, CatalogModel>,
+    live: bool,
 }
 
 impl Group {
@@ -199,6 +249,7 @@ impl Group {
         id: &str,
         profile: ChatProfile,
         source: &Value,
+        observed: Option<&Value>,
     ) {
         let name = profile.model();
         let native_key = profile.needs_credential()
@@ -213,8 +264,16 @@ impl Group {
         {
             return;
         }
-        let controls = Controls::new(&profile, source);
-        let limit = context_limit(cloud, id, name, source);
+        self.live |= observed.is_some();
+        let controls = Controls::new(
+            &profile,
+            observed
+                .filter(|row| {
+                    source.is_null() || (source.is_string() && row.get("reasoning").is_some())
+                })
+                .unwrap_or(source),
+        );
+        let limit = context_limit(cloud, id, name, source, observed);
         let mut row = json!({"id":name, "label":name, "selectable":true, "context_length":limit});
         controls.write(&mut row);
         self.rows.push(row);
@@ -233,6 +292,7 @@ impl Group {
         rules: &[Rule],
         provider: &Builtin,
         access: Option<&ModelAccess>,
+        discovered: &BTreeMap<String, Vec<Value>>,
     ) -> Self {
         let mut group = Self::default();
         let cloud = &settings["cloud"];
@@ -275,14 +335,24 @@ impl Group {
             None => fallback.as_slice(),
             _ => return group,
         };
-        for item in models.iter().take(MAX_MODELS) {
-            let Some(name) = item
+        let checked = Checked::new(cloud, id, None, discovered);
+        let seeds = models.iter().take(MAX_MODELS).filter_map(|item| {
+            let name = item
                 .as_str()
                 .or_else(|| item["id"].as_str())
-                .filter(|v| valid_name(v))
-            else {
-                continue;
-            };
+                .filter(|v| valid_name(v))?;
+            Some((name, item))
+        });
+        let extra = checked
+            .names
+            .iter()
+            .copied()
+            .filter(|_| options.get("models").is_none())
+            .map(|name| (name, &Value::Null));
+        for (name, item) in seeds.chain(extra) {
+            if group.entries.len() == MAX_MODELS {
+                break;
+            }
             let profile = if fixed {
                 ChatProfile::builtin(id, name)
             } else {
@@ -299,7 +369,7 @@ impl Group {
                 };
                 profile = fixture;
             }
-            group.add(cloud, rules, id, profile, item);
+            group.add(cloud, rules, id, profile, item, checked.rows.get(name));
         }
         if let Some(name) = selected {
             first(&mut group.rows, name);
@@ -313,6 +383,7 @@ impl Group {
         id: &str,
         options: &Value,
         access: Option<&ModelAccess>,
+        discovered: &BTreeMap<String, Vec<Value>>,
     ) -> Self {
         let mut group = Self::default();
         let cloud = &settings["cloud"];
@@ -346,6 +417,7 @@ impl Group {
         } else {
             None
         };
+        let checked = Checked::new(cloud, id, Some(options), discovered);
         let names = std::iter::once(&options["model"]).chain(
             options["models"]
                 .as_array()
@@ -356,7 +428,7 @@ impl Group {
         for name in names.filter_map(Value::as_str).filter(|v| valid_name(v)) {
             if let Ok(mut profile) = ChatProfile::custom_endpoint(options, name) {
                 profile.grant = grant.clone();
-                group.add(cloud, rules, id, profile, options);
+                group.add(cloud, rules, id, profile, options, checked.rows.get(name));
             }
         }
         group
@@ -389,6 +461,14 @@ impl ModelCatalog {
     }
 
     pub(super) fn build(settings: &Value, access: Option<&ModelAccess>) -> Result<Self> {
+        Self::with_discovered(settings, access, &BTreeMap::new())
+    }
+
+    pub fn with_discovered(
+        settings: &Value,
+        access: Option<&ModelAccess>,
+        discovered: &BTreeMap<String, Vec<Value>>,
+    ) -> Result<Self> {
         let rules = rules(settings)?;
         let cloud = &settings["cloud"];
         let mut providers = Vec::new();
@@ -415,23 +495,27 @@ impl ModelCatalog {
                 continue;
             }
             ensure!(seen.insert(id), "duplicate provider identity");
-            let group = Group::custom(settings, &rules, id, item, access);
+            let group = Group::custom(settings, &rules, id, item, access, discovered);
             if !group.entries.is_empty() {
                 let name = item["name"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .unwrap_or(id);
-                providers.push(json!({"id":id,"name":name,"mode":"cloud","configured":true,"models":group.rows}));
+                let mut row = json!({"id":id,"name":name,"mode":"cloud","configured":true,"models":group.rows});
+                if group.live {
+                    row["discovery"] = json!("live");
+                }
+                providers.push(row);
                 entries.insert(id.to_owned(), group.entries);
             }
         }
         for provider in PROVIDERS {
-            let group = Group::builtin(settings, &rules, provider, access);
+            let group = Group::builtin(settings, &rules, provider, access, discovered);
             if !group.entries.is_empty() {
                 providers.push(json!({
                     "id":provider.id,"name":provider.name,"mode":"cloud","configured":true,
                     "models":group.rows,"supports_reasoning":provider.reasoning,"supports_vision":provider.vision,
-                    "discovery":"seed","warning":""
+                    "discovery":if group.live {"live"} else {"seed"},"warning":""
                 }));
                 entries.insert(provider.id.to_owned(), group.entries);
             }

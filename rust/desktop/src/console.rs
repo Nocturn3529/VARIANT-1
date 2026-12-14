@@ -1,0 +1,454 @@
+mod output;
+mod records;
+
+use crate::deck::Deck;
+use output::{FRAMES, Output, PAGE};
+pub use records::{Entry, Key, Kind, Mode};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
+
+const UNKNOWN: &str = "The terminal action wasn’t confirmed. Refresh to check before trying again.";
+const INVALID: &str = "Couldn’t verify these sessions. Refresh to check again.";
+const IDLE: Duration = Duration::from_secs(3);
+const INTERVAL: Duration = Duration::from_millis(180);
+
+#[derive(Clone)]
+enum Call {
+    Scan,
+    Read(Key),
+    Open,
+    Send(Key),
+    Interrupt(Key),
+    Stop(Key),
+}
+
+impl Call {
+    fn owner(&self) -> Option<&Key> {
+        match self {
+            Self::Read(k) | Self::Send(k) | Self::Interrupt(k) | Self::Stop(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    fn method(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Scan => ("execution", "get"),
+            Self::Read(k) => (k.kind.name(), k.kind.read()),
+            Self::Open => ("terminal", "open"),
+            Self::Send(_) => ("terminal", "write"),
+            Self::Interrupt(k) => (k.kind.name(), "signal"),
+            Self::Stop(k) => (
+                k.kind.name(),
+                if k.kind == Kind::Terminal {
+                    "close"
+                } else {
+                    "stop"
+                },
+            ),
+        }
+    }
+
+    fn effect(&self) -> bool {
+        !matches!(self, Self::Read(_) | Self::Scan)
+    }
+}
+
+struct Request {
+    id: String,
+    call: Call,
+    until: Instant,
+}
+
+struct Review {
+    target: Key,
+    revision: u64,
+    pid: Option<u64>,
+    until: Instant,
+}
+
+#[derive(Default)]
+pub struct Console {
+    pub open: bool,
+    owner: String,
+    epoch: u64,
+    pub rows: Vec<Entry>,
+    pub output: Output,
+    pub line: Zeroizing<String>,
+    selection: Option<Key>,
+    request: Option<Request>,
+    ready: bool,
+    guarded: bool,
+    halted: bool,
+    scan: Option<Instant>,
+    poll: Option<Instant>,
+    review: Option<Review>,
+    pub note: &'static str,
+}
+
+impl Console {
+    pub fn selected(&self) -> Option<&Entry> {
+        self.selection
+            .as_ref()
+            .and_then(|key| self.rows.iter().find(|r| r.key == *key))
+    }
+
+    pub fn active(&self, deck: &Deck) -> bool {
+        self.open
+            && !self.owner.is_empty()
+            && self.owner == deck.active
+            && self.epoch == deck.epoch
+            && deck.ready()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready && !self.halted
+    }
+    pub fn controls(&self) -> bool {
+        self.ready() && self.guarded
+    }
+    pub fn writing(&self) -> bool {
+        self.request.as_ref().is_some_and(|req| req.call.effect())
+    }
+    pub fn confirming(&self) -> bool {
+        self.review.is_some()
+    }
+    pub fn cancel(&mut self) {
+        self.review = None;
+    }
+
+    fn switch(&mut self, key: Option<Key>) {
+        if self.selection == key {
+            return;
+        }
+        self.review = None;
+        self.line.zeroize();
+        self.selection = key;
+        self.output = Output::tail(self.selected().map_or(0, |entry| entry.end));
+        self.poll = None;
+    }
+
+    pub fn select(&mut self, key: &Key) {
+        if !self.ready() || self.writing() || !self.rows.iter().any(|r| r.key == *key) {
+            return;
+        }
+        self.request = None;
+        self.switch(Some(key.clone()));
+        self.note = "";
+    }
+
+    fn clear(&mut self, deck: &mut Deck) {
+        if self.writing()
+            && let Some(chat) = deck.chats.get_mut(&self.owner)
+        {
+            chat.notice = UNKNOWN.into();
+        }
+        *self = Self {
+            open: self.open,
+            ..Self::default()
+        };
+    }
+
+    fn uncertain(&mut self, effect: bool) {
+        self.halted = true;
+        self.review = None;
+        self.request = None;
+        self.note = if effect { UNKNOWN } else { INVALID };
+    }
+
+    pub fn refresh(&mut self) {
+        if !self.writing() {
+            self.request = None;
+            self.halted = false;
+            self.ready = false;
+            self.review = None;
+            self.scan = None;
+            self.note = "";
+        }
+    }
+
+    fn command(&mut self, call: Call, now: Instant) -> Option<Value> {
+        if call.effect() && !self.controls() {
+            return None;
+        }
+        let id = Uuid::new_v4().to_string();
+        let (family, operation) = call.method();
+        let mut msg =
+            json!({"type":format!("{family}:{operation}"),"chat_id":self.owner,"request_id":id});
+        if let Some(key) = call.owner() {
+            msg[key.kind.id_field()] = key.id.clone().into();
+            if call.effect() {
+                let row = self.selected().filter(|r| r.key == *key && r.running())?;
+                msg["expected_pid"] = row.pid?.into();
+                msg["expected_revision"] = row.revision.into();
+            }
+        }
+        match &call {
+            Call::Scan => msg["limit"] = json!(1),
+            Call::Read(_) => {
+                msg["after_cursor"] = self.output.cursor.into();
+                msg["max_bytes"] = PAGE.into();
+                msg["max_frames"] = FRAMES.into();
+            }
+            Call::Open => {
+                msg["cols"] = 100.into();
+                msg["rows"] = 28.into();
+            }
+            Call::Send(_) => {
+                let end = if self.selected().is_some_and(|e| e.mode == Mode::Pty) {
+                    '\r'
+                } else {
+                    '\n'
+                };
+                let mut line = std::mem::take(&mut *self.line);
+                line.push(end);
+                msg["data"] = line.into();
+            }
+            Call::Interrupt(_) => msg["name"] = "interrupt".into(),
+            Call::Stop(_) => msg["force"] = true.into(),
+        }
+        self.request = Some(Request {
+            id,
+            call,
+            until: now + Duration::from_secs(12),
+        });
+        Some(msg)
+    }
+
+    pub fn update(&mut self, deck: &mut Deck, visible: bool, now: Instant) -> Option<Value> {
+        if !visible || !self.active(deck) {
+            if !self.owner.is_empty() {
+                self.clear(deck);
+            }
+            if !visible || !self.open || !deck.ready() || deck.active.is_empty() {
+                return None;
+            }
+            self.owner = deck.active.clone();
+            self.epoch = deck.epoch;
+        }
+        if self.review.as_ref().is_some_and(|r| now >= r.until) {
+            self.review = None;
+        }
+        if self.request.as_ref().is_some_and(|r| now >= r.until) {
+            self.uncertain(self.writing());
+        }
+        if self.halted || self.request.is_some() {
+            return None;
+        }
+        if self.scan.is_none_or(|next| now >= next) {
+            return self.command(Call::Scan, now);
+        }
+        let row = self.selected()?;
+        if self.output.cursor < row.end || (row.live() && self.poll.is_none_or(|next| now >= next))
+        {
+            return self.command(Call::Read(row.key.clone()), now);
+        }
+        None
+    }
+
+    pub fn start(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        if !self.active(deck) || !self.ready() || self.writing() || self.confirming() {
+            return None;
+        }
+        self.note = "";
+        self.command(Call::Open, now)
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.controls()
+            && !self.writing()
+            && !self.confirming()
+            && self
+                .selected()
+                .is_some_and(|r| r.running() && r.key.kind == Kind::Terminal)
+            && !self.line.is_empty()
+            && self.line.len() <= 16384
+            && !self.line.chars().any(|c| {
+                c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+    }
+
+    pub fn submit(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        if !self.active(deck) || !self.can_send() {
+            return None;
+        }
+        self.note = "";
+        self.command(Call::Send(self.selection.clone()?), now)
+    }
+
+    pub fn interrupt(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        if !self.active(deck)
+            || !self.ready()
+            || self.writing()
+            || self.confirming()
+            || !self.selected()?.running()
+        {
+            return None;
+        }
+        self.note = "";
+        self.command(Call::Interrupt(self.selection.clone()?), now)
+    }
+
+    pub fn review_stop(&mut self, now: Instant) {
+        if !self.controls() || self.writing() {
+            return;
+        }
+        if let Some(row) = self.selected().filter(|e| e.running()) {
+            self.review = Some(Review {
+                target: row.key.clone(),
+                pid: row.pid,
+                revision: row.revision,
+                until: now + Duration::from_secs(30),
+            });
+        }
+    }
+
+    fn matches_review(&self, review: &Review, now: Instant) -> bool {
+        now < review.until
+            && self.selected().is_some_and(|row| {
+                row.key == review.target
+                    && row.running()
+                    && row.pid == review.pid
+                    && row.revision == review.revision
+            })
+    }
+
+    pub fn stop(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        let review = self.review.take()?;
+        if !self.active(deck)
+            || !self.ready()
+            || self.writing()
+            || !self.matches_review(&review, now)
+        {
+            return None;
+        }
+        self.note = "";
+        self.command(Call::Stop(review.target), now)
+    }
+
+    pub fn failed(&mut self, msg: &Value) -> bool {
+        if !self
+            .request
+            .as_ref()
+            .is_some_and(|r| msg["request_id"] == r.id)
+        {
+            return false;
+        }
+        self.uncertain(self.writing());
+        true
+    }
+
+    fn accept(&mut self, call: &Call, msg: &Value, now: Instant) -> Option<()> {
+        if msg["chat_id"] != self.owner {
+            return None;
+        }
+        let (family, op) = call.method();
+        if matches!(call, Call::Scan) {
+            let rows = records::inventory(&self.owner, msg)?;
+            if let Some(prev) = self.selected()
+                && let Some(current) = rows.iter().find(|e| e.key == prev.key)
+            {
+                if current.revision < prev.revision || current.end < prev.end {
+                    return None;
+                }
+                if current.pid != prev.pid || current.mode != prev.mode {
+                    self.line.zeroize();
+                }
+            }
+            self.guarded = msg["guarded_controls"] == true;
+            if !self.guarded {
+                self.line.zeroize();
+                self.review = None;
+            }
+            self.rows = rows;
+            if self.selected().is_none() {
+                self.switch(self.rows.first().map(|r| r.key.clone()));
+            }
+            if self.selected().is_some_and(|r| r.end < self.output.cursor) {
+                return None;
+            }
+            self.scan = Some(now + IDLE);
+            self.ready = true;
+        } else {
+            if msg["schema"] != "variant1.execution-command.v1" || msg["operation"] != op {
+                return None;
+            }
+            if msg["type"] == format!("{family}:rejected") {
+                self.note = "The host declined this action. Refresh to check the session.";
+                self.halted = true;
+                self.review = None;
+                return Some(());
+            }
+            let result = &msg["result"];
+            if msg["type"] != format!("{family}:accepted") || result["chat_id"] != self.owner {
+                return None;
+            }
+            if let Call::Read(k) = call {
+                if self.selection.as_ref() != Some(k) {
+                    return None;
+                }
+                let row = self.rows.iter_mut().find(|r| r.key == *k)?;
+                if result["end_cursor"].as_u64()? < row.end {
+                    return None;
+                }
+                let end = self.output.append(result, k.kind.name(), &k.id)?;
+                row.end = end;
+                self.poll = Some(now + INTERVAL);
+            } else {
+                let kind = call.owner().map_or(Kind::Terminal, |key| key.kind);
+                let row = Entry::parse(&self.owner, kind, result)?;
+                if call.owner().is_some_and(|k| *k != row.key) {
+                    return None;
+                }
+                let key = row.key.clone();
+                if let Some(previous) = self.rows.iter_mut().find(|e| e.key == key) {
+                    if matches!(call, Call::Open)
+                        || row.revision <= previous.revision
+                        || (matches!(call, Call::Send(_) | Call::Interrupt(_))
+                            && row.pid != previous.pid)
+                        || row.end < previous.end
+                    {
+                        return None;
+                    }
+                    *previous = row;
+                } else if matches!(call, Call::Open) {
+                    self.rows.insert(0, row);
+                } else {
+                    return None;
+                }
+                self.switch(Some(key));
+                self.poll = None;
+                self.scan = Some(now + IDLE);
+            }
+        }
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|r| !self.matches_review(r, now))
+        {
+            self.review = None;
+        }
+        Some(())
+    }
+
+    pub fn receive(&mut self, deck: &Deck, msg: &Value, now: Instant) -> bool {
+        if !self.active(deck)
+            || !self
+                .request
+                .as_ref()
+                .is_some_and(|r| msg["request_id"] == r.id)
+        {
+            return false;
+        }
+        let req = self.request.take().unwrap();
+        if now >= req.until || self.accept(&req.call, msg, now).is_none() {
+            self.uncertain(req.call.effect());
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "console/tests.rs"]
+mod tests;

@@ -145,6 +145,7 @@ impl<'a> Request<'a> {
         let store = service.store();
         let mut reply = self.header("snapshot");
         reply["scope"] = normalize_scope(&json!({"chat_id":self.chat}))?;
+        reply["guarded_controls"] = true.into();
         for (kind, plural) in [("terminal", "terminals"), ("process", "processes")] {
             ensure!(!cancelled(), "execution snapshot cancelled");
             let records = store.list_for_chat(kind, self.chat, 200)?;
@@ -193,6 +194,7 @@ impl<'a> Request<'a> {
         pinned: &Path,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
+        ensure!(!self.guarded(), "unsupported guarded execution action");
         let owner = json!({"kind":"chat","id":self.chat,"scope":{"chat_id":self.chat}});
         let mut environment = json!({});
         if !self.message["environment"].is_null() {
@@ -245,6 +247,69 @@ impl<'a> Request<'a> {
         Ok(self.accepted(record))
     }
 
+    fn guarded(&self) -> bool {
+        !matches!(self.operation, "get" | "read" | "logs")
+            && (self.message.get("expected_pid").is_some()
+                || self.message.get("expected_revision").is_some())
+    }
+
+    fn control(
+        &self,
+        service: &ExecutionService,
+        record: &Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let message = self.message;
+        ensure!(
+            message.get("terminal_id").is_none() || message.get("process_id").is_none(),
+            "ambiguous execution identity"
+        );
+        let pid = message["expected_pid"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .context("expected_pid must be a positive integer PID")?;
+        let revision = message["expected_revision"]
+            .as_i64()
+            .filter(|&v| v > 0)
+            .context("expected_revision must be a positive integer")?;
+        ensure!(
+            record["pid"] == pid && record["revision"] == revision,
+            "stale execution handle"
+        );
+        let data = match (self.family, self.operation) {
+            ("terminal", "write") => {
+                let data = message["data"].as_str().context("write requires data")?;
+                let line = data
+                    .strip_suffix(['\r', '\n'])
+                    .context("terminal input must end in CR or LF")?;
+                ensure!(
+                    message.get("data_base64").is_none()
+                        && !line
+                            .chars()
+                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+                    "terminal input requires one line of text"
+                );
+                data
+            }
+            ("terminal", "close") | ("process", "stop") => {
+                ensure!(message["force"] == true, "guarded stop requires force");
+                ""
+            }
+            (_, "signal") => {
+                ensure!(
+                    message["name"] == "interrupt",
+                    "guarded signal requires interrupt"
+                );
+                ""
+            }
+            _ => bail!("unsupported guarded execution action"),
+        };
+        let record =
+            service.guarded_control(self.family, record, self.operation, data, cancelled)?;
+        Ok(self.accepted(record))
+    }
+
     fn action(&self, service: &ExecutionService, cancelled: &dyn Fn() -> bool) -> Result<Value> {
         let id = self.string(&format!("{}_id", self.family), "")?.trim();
         let kind = self.family;
@@ -252,6 +317,9 @@ impl<'a> Request<'a> {
         let store = service.store();
         let mut record = store.get_for_chat(kind, id, self.chat)?;
         ensure!(!cancelled(), "execution action cancelled");
+        if self.guarded() {
+            return self.control(service, &record, cancelled);
+        }
         let mut signal = None;
         if op != "get" {
             let mut args = match op {

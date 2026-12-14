@@ -1,11 +1,12 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -22,6 +23,23 @@ fn ws_fixture() {
     let Ok(mode) = env::var(MODE) else { return };
     match mode.as_str() {
         "hold" => thread::sleep(Duration::from_secs(30)),
+        "restart" => {
+            let first = Path::new("first-attempt");
+            if first.exists() {
+                thread::sleep(Duration::from_secs(30));
+            } else {
+                fs::write(first, b"started").unwrap();
+            }
+        }
+        "copy" => {
+            let mut bytes = [0; 4096];
+            let mut input = io::stdin().lock();
+            let mut output = io::stdout().lock();
+            while let Ok(n @ 1..) = input.read(&mut bytes) {
+                output.write_all(&bytes[..n]).unwrap();
+                output.flush().unwrap();
+            }
+        }
         "echo" => {
             let mut line = String::new();
             io::stdin().read_line(&mut line).unwrap();
@@ -119,6 +137,293 @@ impl Host {
 fn owner(chat: &str, generation: u64) -> Value {
     json!({"kind":"chat","id":chat,"scope":{"chat_id":chat,"kernel_generation":generation,
            "catalog_release_id":format!("release-{generation}")}})
+}
+
+fn guarded(record: &Value, ty: &str) -> Value {
+    let (kind, operation) = ty.split_once(':').unwrap();
+    let mut message = json!({
+        "type":ty,"chat_id":"A","request_id":"guard",
+        (format!("{kind}_id")):record["id"],
+        "expected_revision":record["revision"],"expected_pid":record["pid"],
+    });
+    match operation {
+        "write" => message["data"] = "line 東京\n".into(),
+        "signal" => message["name"] = "interrupt".into(),
+        "stop" | "close" => message["force"] = true.into(),
+        _ => {}
+    }
+    message
+}
+
+#[test]
+fn guarded_controls_reject_malformed_nonmatching_or_mixed_input_before_effects() -> Result<()> {
+    let host = Host::open()?;
+    let terminal = host.request("terminal:open", launch("hold", true))?;
+    let process = host.request("process:start", launch("hold", false))?;
+    let check = |message: &Value, reason: &str| -> Result<()> {
+        let reply = host.send(message)?;
+        assert_eq!(reply["reason_code"], reason, "{reply}");
+        assert_eq!(reply["request_id"], "guard");
+        assert!(reply["result"].is_null());
+        Ok(())
+    };
+    for (record, ty) in [
+        (&terminal, "terminal:write"),
+        (&terminal, "terminal:signal"),
+        (&terminal, "terminal:close"),
+        (&process, "process:stop"),
+        (&process, "process:signal"),
+    ] {
+        for field in ["expected_pid", "expected_revision"] {
+            let mut message = guarded(record, ty);
+            message.as_object_mut().unwrap().remove(field);
+            check(&message, "ExecutionValidationError")?;
+            for invalid in [
+                Value::Null,
+                json!(false),
+                json!(0),
+                json!(-1),
+                json!(2.0),
+                json!("2"),
+                json!(u64::MAX),
+            ] {
+                message[field] = invalid;
+                check(&message, "ExecutionValidationError")?;
+            }
+            let value = &guarded(record, ty)[field];
+            message[field] = json!(value.as_u64().unwrap() + 1);
+            check(&message, "ExecutionConflict")?;
+        }
+        let mut message = guarded(record, ty);
+        if ty.ends_with("signal") {
+            message["name"] = "kill".into();
+        } else if ty.ends_with("write") {
+            message["data_base64"] = "AQ==".into();
+        } else {
+            message["force"] = false.into();
+        }
+        check(&message, "ExecutionValidationError")?;
+        let mut foreign = guarded(record, ty);
+        foreign["chat_id"] = "B".into();
+        let denied = dispatch(&host.service, &foreign, "B", &host.project, &|| false)?;
+        assert_eq!(denied["reason_code"], "ExecutionScopeMismatch");
+    }
+    for invalid in [
+        "no ending",
+        "x\nmore\n",
+        "x\r\n",
+        "a\0b\n",
+        "a\u{1b}b\n",
+        "a\u{2028}b\n",
+    ] {
+        let mut message = guarded(&terminal, "terminal:write");
+        message["data"] = invalid.into();
+        check(&message, "ExecutionValidationError")?;
+    }
+    let mut launch = launch("hold", false);
+    launch["request_id"] = "guard".into();
+    launch["expected_pid"] = process["pid"].clone();
+    check(&launch, "ExecutionValidationError")?;
+    let mut ambiguous = guarded(&terminal, "terminal:close");
+    ambiguous["process_id"] = process["id"].clone();
+    check(&ambiguous, "ExecutionValidationError")?;
+    let snapshot = host.request("execution:get", json!({"expected_pid":null}))?;
+    for (record, rows) in [(&terminal, "terminals"), (&process, "processes")] {
+        assert_eq!(snapshot[rows].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot[rows][0]["revision"], record["revision"]);
+        assert_eq!(snapshot[rows][0]["state"], "running");
+    }
+    assert!(host
+        .service
+        .store()
+        .input_receipts("terminal", terminal["id"].as_str().unwrap())?
+        .is_empty());
+    host.request(
+        "terminal:read",
+        json!({"terminal_id":terminal["id"],"expected_pid":null}),
+    )?;
+    host.request(
+        "process:logs",
+        json!({"process_id":process["id"],"expected_revision":0}),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn guarded_terminal_input_is_consumed_once_and_receipts_chain() -> Result<()> {
+    let host = Host::open()?;
+    host.request("terminal:open", launch("copy", true))?;
+    let snapshot = host.request("execution:get", json!({}))?;
+    assert_eq!(snapshot["guarded_controls"], true);
+    let opened = &snapshot["terminals"][0];
+    let message = guarded(opened, "terminal:write");
+    let barrier = Barrier::new(2);
+    let submit = || {
+        barrier.wait();
+        host.send(&message)
+    };
+    let replies = thread::scope(|scope| {
+        let other = scope.spawn(submit);
+        [submit().unwrap(), other.join().unwrap().unwrap()]
+    });
+    let accepted = replies
+        .iter()
+        .find(|v| v["type"] == "terminal:accepted")
+        .context("no accepted input")?;
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|v| v["reason_code"] == "ExecutionConflict")
+            .count(),
+        1
+    );
+    let first = &accepted["result"];
+    assert_eq!(first["pid"], opened["pid"]);
+    assert_eq!(first["revision"], opened["revision"].as_i64().unwrap() + 1);
+    assert_eq!(first["input_writes"].as_array().unwrap().len(), 1);
+    let mut next = guarded(first, "terminal:write");
+    next["data"] = "second\r".into();
+    let result = host.send(&next)?;
+    let second = &result["result"];
+    assert_eq!(second["input_writes"].as_array().unwrap().len(), 2);
+    assert_eq!(host.send(&next)?["reason_code"], "ExecutionConflict");
+    assert_eq!(
+        host.send(&guarded(first, "terminal:close"))?["reason_code"],
+        "ExecutionConflict"
+    );
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let page = host.request("terminal:read", json!({"terminal_id":opened["id"]}))?;
+        let text = page["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["text"].as_str())
+            .collect::<String>();
+        if text.contains("second\r") {
+            assert_eq!(text.matches("line 東京\n").count(), 1);
+            assert_eq!(text.matches("second\r").count(), 1);
+            break;
+        }
+        ensure!(
+            Instant::now() < end,
+            "owned fixture did not receive both writes"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let close = guarded(second, "terminal:close");
+    assert_eq!(host.send(&close)?["result"]["state"], "terminated");
+    assert_eq!(host.send(&close)?["reason_code"], "ExecutionConflict");
+    Ok(())
+}
+
+#[test]
+fn guarded_commit_rechecks_the_locked_revision_and_rolls_back_late_cancellation() -> Result<()> {
+    let host = Host::open()?;
+    let opened = host.request("terminal:open", launch("hold", true))?;
+    let id = opened["id"].as_str().unwrap();
+    let fields = json!({"terminal_id":id});
+    let calls = Cell::new(0);
+    let stale = dispatch(
+        &host.service,
+        &guarded(&opened, "terminal:close"),
+        "A",
+        &host.project,
+        &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                host.request("terminal:attach", fields.clone()).unwrap();
+            }
+            false
+        },
+    )?;
+    assert_eq!(stale["reason_code"], "ExecutionConflict");
+    let current = host.request("terminal:get", fields.clone())?;
+    assert_eq!(current["state"], "running");
+    for action in ["terminal:write", "terminal:signal", "terminal:close"] {
+        calls.set(0);
+        let rejected = dispatch(
+            &host.service,
+            &guarded(&current, action),
+            "A",
+            &host.project,
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 4
+            },
+        )?;
+        assert_eq!(rejected["reason_code"], "cancelled", "{action} {rejected}");
+        let unchanged = host.request("terminal:get", fields.clone())?;
+        assert_eq!(unchanged["revision"], current["revision"]);
+        assert_eq!(unchanged["input_writes"], json!([]));
+        assert_eq!(unchanged["state"], "running");
+    }
+    assert_eq!(
+        host.send(&guarded(&current, "terminal:close"))?["result"]["state"],
+        "terminated"
+    );
+    Ok(())
+}
+
+#[test]
+fn guarded_stop_and_interrupt_cannot_cross_an_owned_restart() -> Result<()> {
+    let host = Host::open()?;
+    let mut recipe = launch("restart", false);
+    recipe["restart"] = "always".into();
+    recipe["max_attempts"] = 2.into();
+    recipe["restart_delay_s"] = 0.03.into();
+    let first = host.request("process:start", recipe)?;
+    let fields = json!({"process_id":first["id"]});
+    let end = Instant::now() + Duration::from_secs(6);
+    let current = loop {
+        let row = host.request("process:get", fields.clone())?;
+        if row["attempt"] == 2 && row["state"] == "running" {
+            break row;
+        }
+        ensure!(Instant::now() < end, "fixture did not restart");
+        thread::sleep(Duration::from_millis(10));
+    };
+    for ty in ["process:stop", "process:signal"] {
+        assert_eq!(
+            host.send(&guarded(&first, ty))?["reason_code"],
+            "ExecutionConflict"
+        );
+        let mut old_revision = guarded(&current, ty);
+        old_revision["expected_revision"] = first["revision"].clone();
+        assert_eq!(
+            host.send(&old_revision)?["reason_code"],
+            "ExecutionConflict"
+        );
+    }
+    let stop = guarded(&current, "process:stop");
+    let stopped = host.send(&stop)?;
+    assert_eq!(stopped["result"]["state"], "terminated");
+    assert_eq!(host.send(&stop)?["reason_code"], "ExecutionConflict");
+    Ok(())
+}
+
+#[test]
+fn guarded_interrupt_receipts_identify_the_exact_owned_child_and_are_not_replayed() -> Result<()> {
+    let host = Host::open()?;
+    for terminal in [false, true] {
+        let family = if terminal { "terminal" } else { "process" };
+        let opened = host.send(&launch("hold", terminal))?;
+        let record = &opened["result"];
+        let signal = guarded(record, &format!("{family}:signal"));
+        let ack = host.send(&signal)?;
+        assert_eq!(ack["type"], format!("{family}:accepted"));
+        let result = &ack["result"];
+        assert_eq!(result["pid"], record["pid"]);
+        assert_eq!(result["revision"], record["revision"].as_i64().unwrap() + 1);
+        assert_eq!(result["signal_receipt"]["signal"], "interrupt");
+        assert_eq!(
+            result["signal_receipt"][format!("{family}_id")],
+            record["id"]
+        );
+        assert_eq!(result["signal_receipt"]["accepted"], cfg!(unix));
+        assert_eq!(host.send(&signal)?["reason_code"], "ExecutionConflict");
+    }
+    Ok(())
 }
 
 #[test]
@@ -553,8 +858,14 @@ print(json.dumps(replies))
     );
     let replies: Vec<Value> = serde_json::from_slice(&output.stdout)?;
     assert_eq!(replies.len(), expected.len());
-    for (actual, expected) in replies.iter().zip(expected.iter()) {
-        assert_eq!(actual, expected);
+    for (actual, mut expected) in replies.iter().zip(expected) {
+        if expected["type"] == "execution:snapshot" {
+            assert_eq!(
+                expected.as_object_mut().unwrap().remove("guarded_controls"),
+                Some(Value::Bool(true))
+            );
+        }
+        assert_eq!(actual, &expected);
     }
     Ok(())
 }

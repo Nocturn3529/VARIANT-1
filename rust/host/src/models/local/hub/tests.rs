@@ -259,6 +259,48 @@ async fn unreadable_history_blocks_transfer_and_preserves_the_original() -> Resu
 }
 
 #[tokio::test]
+async fn an_incomplete_or_substituted_managed_set_cannot_be_selected_or_withdrawn() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store(tmp.path().canonicalize()?.join("models"));
+    let files = [
+        "A-00001-of-00002.gguf",
+        "A-00002-of-00002.gguf",
+        "mmproj.gguf",
+    ]
+    .map(str::to_string);
+    let id = library::download_id(REPO, REV, &files);
+    let source = json!({"repo":REPO,"revision":REV,"paths":files,"projector":"mmproj.gguf"});
+    let stage = store.begin(&id, 24)?;
+    for file in &files {
+        std::fs::write(stage.path().join(file), b"GGUFdata")?;
+    }
+    store.publish(stage, &id, &source)?;
+    let model_dir = store.0.join("user/huggingface").join(&id);
+    let engine = LocalEngine::unavailable(tmp.path())?;
+    assert_eq!(engine.installed()?.len(), 1);
+    let saved = tmp.path().join("original");
+    for file in &files {
+        let part = model_dir.join(file);
+        std::fs::rename(&part, &saved)?;
+        assert!(engine.installed()?.is_empty());
+        std::fs::write(&part, b"GGUFedit")?;
+        assert!(LocalEngine::unavailable(tmp.path())?
+            .installed()?
+            .is_empty());
+        assert!(store
+            .remove(&id, &source, || panic!("changed download"))
+            .is_err());
+        assert_eq!(std::fs::read(&part)?, b"GGUFedit");
+        std::fs::remove_file(&part)?;
+        std::fs::rename(&saved, &part)?;
+        assert!(store.committed(&id, &source));
+    }
+    store.remove(&id, &source, || Ok(()))?;
+    assert!(!model_dir.exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_conflicting_installer_cannot_be_overwritten() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store(root.path().canonicalize()?.join("models"));
@@ -271,6 +313,109 @@ async fn a_conflicting_installer_cannot_be_overwritten() -> Result<()> {
     let source = json!({"paths":paths,"repo":REPO,"revision":REV,"projector":""});
     assert!(store.publish(stage, &id, &source).is_err());
     assert_eq!(target.read_dir()?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn interrupted_stage_recovery_handles_only_exact_owned_parts() -> Result<()> {
+    use std::io::Write;
+    for mode in ["partial", "replaced", "extra", "published", "symlink"] {
+        let tmp = tempfile::tempdir()?;
+        let store = Store(tmp.path().canonicalize()?.join("models"));
+        let paths = vec!["sub/one.gguf".to_owned()];
+        let id = library::download_id(REPO, REV, &paths);
+        let stage = store.begin(&id, 8)?;
+        let base = stage.path().to_owned();
+        let part = catalog::Part {
+            path: paths[0].clone(),
+            bytes: 8,
+            sha256: String::new(),
+            projector: false,
+        };
+        let info = storage::incomplete::prepare(&base, &[part])?;
+        let job = json!({"id":"download_fixture","request_id":"offline",
+            "status":"running","target":id,"repo":REPO,"revision":REV,"paths":paths,
+            "total_bytes":8,"native_stage":info});
+        store.save(&json!({"jobs":[job],"revision":1}))?;
+        let sibling = base.parent().unwrap().join("transfer-sibling");
+        let old = base.parent().unwrap().join("download_fixture");
+        std::fs::create_dir(&sibling)?;
+        std::fs::create_dir(&old)?;
+        std::fs::write(sibling.join("private"), b"keep")?;
+        std::fs::write(old.join("preserve"), b"old")?;
+        let file = base.join(&paths[0]);
+        let mut fd = storage::incomplete::writer(
+            &base,
+            &paths[0],
+            info["files"][&paths[0]]["id"].as_str().unwrap(),
+        )?;
+        fd.write_all(if mode == "published" {
+            b"GGUFtest"
+        } else {
+            b"GGU"
+        })?;
+        fd.sync_all()?;
+        drop(fd);
+        let _ = stage.keep();
+        match mode {
+            "replaced" => {
+                std::fs::rename(&file, tmp.path().join("saved"))?;
+                std::fs::write(&file, b"GGU")?;
+            }
+            "extra" => {
+                std::fs::write(base.join("notes"), b"user")?;
+            }
+            "symlink" => {
+                #[cfg(unix)]
+                {
+                    std::fs::remove_file(&file)?;
+                    std::os::unix::fs::symlink(sibling.join("private"), &file)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    continue;
+                }
+            }
+            "published" => store.finish_stage(
+                &job,
+                std::collections::BTreeMap::from([(
+                    paths[0].clone(),
+                    library::Stamp::file(&file)?,
+                )]),
+            )?,
+            _ => (),
+        }
+        let state = History::load(&store).snapshot();
+        let public = &state["jobs"][0];
+        assert_eq!(
+            public["status"],
+            if mode == "published" {
+                "done"
+            } else {
+                "interrupted"
+            }
+        );
+        assert!(public.get("native_stage").is_none());
+        assert_eq!(std::fs::read(sibling.join("private"))?, b"keep");
+        assert_eq!(std::fs::read(old.join("preserve"))?, b"old");
+        if matches!(mode, "published" | "partial") {
+            assert!(!base.exists());
+            assert!(store.load()?.unwrap()["jobs"][0]
+                .get("native_stage")
+                .is_none());
+            assert_eq!(state["warning"], "");
+        } else {
+            assert!(file.exists());
+            assert!(state["warning"].as_str().unwrap().contains("needs review"));
+            assert_eq!(
+                History::load(&store).snapshot()["warning"],
+                state["warning"]
+            );
+        }
+        if mode == "published" {
+            assert!(store.committed(&id, &history::manifest(&job)));
+        }
+    }
     Ok(())
 }
 

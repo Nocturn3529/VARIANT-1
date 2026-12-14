@@ -2,6 +2,7 @@ mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
 mod computer;
+mod console;
 mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
@@ -96,6 +97,7 @@ pub struct Desktop {
     pub(super) tasks: crate::automations::Automations,
     pub(super) reviews: crate::review::Reviews,
     pub(super) computer: crate::review::ComputerReviews,
+    pub(super) console: crate::console::Console,
     pub(super) continuity: crate::continuity::Continuity,
     pub(super) tools: crate::tool_catalog::Tools,
     #[cfg(target_os = "macos")]
@@ -152,6 +154,7 @@ impl Desktop {
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
             computer: Default::default(),
+            console: Default::default(),
             continuity: Default::default(),
             tools: Default::default(),
             #[cfg(target_os = "macos")]
@@ -172,13 +175,28 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
-        if value["type"] == "mcp-v2:server" || value["type"] == "kernel:continuity:set" {
+        #[cfg(feature = "smoke")]
+        let value = if value["type"] == "terminal:open"
+            && std::env::var("VARIANT1_NATIVE_TERMINAL").as_deref() == Ok("1")
+        {
+            self.smoke
+                .as_ref()
+                .expect("Isolated terminal test required")
+                .terminal_command(value)
+        } else {
+            value
+        };
+        if matches!(
+            value["type"].as_str(),
+            Some("mcp-v2:server" | "kernel:continuity:set" | "terminal:write")
+        ) {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
             if !self
                 .link
                 .as_ref()
                 .is_some_and(|link| link.send(self.deck.epoch, value))
                 && !self.continuity.failed(&receipt)
+                && !self.console.failed(&receipt)
             {
                 self.settings.failed(&receipt);
             }
@@ -197,7 +215,8 @@ impl Desktop {
         if self.speech.failed(&value) || self.browser.preferences.failed(&value) {
             return;
         }
-        if !self.continuity.failed(&value)
+        if !self.console.failed(&value)
+            && !self.continuity.failed(&value)
             && !self.tools.failed(&value)
             && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
@@ -246,7 +265,7 @@ impl Desktop {
     fn toggle_list(&mut self, width: f32, search: bool) {
         if Columns::compact(
             width,
-            self.web_open() || self.files_open() || self.inspector,
+            self.web_open() || self.files_open() || self.console.open || self.inspector,
         ) {
             self.list_only = search || !self.list_only;
         } else {
@@ -287,6 +306,12 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if self
+                        .console
+                        .receive(&self.deck, &value, std::time::Instant::now())
+                    {
+                        continue;
+                    }
                     if value["type"] == "kernel:accepted"
                         || value["type"] == "kernel:rejected"
                         || value["type"] == "chat:runtime"
@@ -471,6 +496,7 @@ impl Desktop {
         }
         self.tick_tools(ctx);
         self.tick_continuity(ctx);
+        self.tick_console(ctx);
         if self.computer.waiting() {
             let cmd = self
                 .computer
@@ -549,6 +575,8 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.menu {
                 self.menu = self.models.back()
+            } else if self.console.confirming() {
+                self.console.cancel();
             } else if self.continuity.reviewing().is_some() {
                 self.continuity.cancel();
             } else if self.tools.confirming() {
@@ -557,6 +585,8 @@ impl Desktop {
                 self.deck.library.query.clear()
             } else if self.list_only {
                 self.list_only = false
+            } else if self.console.open {
+                self.console.open = false;
             } else if self.files_open() {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
@@ -597,7 +627,7 @@ impl Desktop {
             Icon::Sidebar,
             if Columns::compact(
                 r.width(),
-                self.web_open() || self.files_open() || self.inspector,
+                self.web_open() || self.files_open() || self.console.open || self.inspector,
             ) {
                 self.list_only
             } else {
@@ -634,6 +664,33 @@ impl Desktop {
         if tool(ui, "New chat", right(1.), Icon::Plus, false).clicked() {
             self.change(None)
         }
+        if self.config.runtime == Runtime::Native {
+            let position = if cfg!(target_os = "macos") { 4. } else { 2. };
+            let terminal = tool(
+                ui,
+                "Terminal",
+                right(position),
+                Icon::Terminal,
+                self.console.open,
+            );
+            self.manager.watch("Terminal", &terminal);
+            if terminal.clicked() {
+                self.console.open = !self.console.open;
+                self.list_only = false;
+                self.menu = false;
+                if self.console.open {
+                    self.inspector = false;
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    {
+                        self.files.open = false;
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.browser.open = false;
+                    }
+                }
+            }
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let files = tool(
@@ -649,6 +706,7 @@ impl Desktop {
                 self.list_only = false;
                 self.menu = false;
                 if self.files.open {
+                    self.console.open = false;
                     self.inspector = false;
                     #[cfg(target_os = "macos")]
                     {
@@ -663,6 +721,7 @@ impl Desktop {
             self.list_only = false;
             self.menu = false;
             if self.browser.open {
+                self.console.open = false;
                 self.files.open = false;
                 self.inspector = false;
             }
@@ -805,6 +864,7 @@ impl Desktop {
         self.list_only = false;
         self.menu = false;
         if self.inspector {
+            self.console.open = false;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 self.files.open = false;
@@ -1383,6 +1443,7 @@ impl eframe::App for Desktop {
         let r = ui.max_rect();
         #[cfg(target_os = "macos")]
         if self.browser.prepare(&ctx, _frame, &self.deck) {
+            self.console.open = false;
             self.files.open = false;
             self.inspector = false;
             self.list_only = false;
@@ -1399,14 +1460,15 @@ impl eframe::App for Desktop {
         }
         let web = self.web_open();
         let files = self.files_open();
-        if !Columns::compact(r.width(), web || files || self.inspector) {
+        let console = self.console.open;
+        if !Columns::compact(r.width(), web || files || console || self.inspector) {
             self.list_only = false;
         }
         let columns = Columns::fit(
             r.width(),
             self.sidebar,
             self.list_only,
-            web || files,
+            web || files || console,
             self.inspector,
         );
         let columns = if columns.chat == 0. && !self.list_only && self.browser_waiting() {
@@ -1437,6 +1499,8 @@ impl eframe::App for Desktop {
             if files {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 self.files_panel(ui, rect);
+            } else if console {
+                self.console_panel(ui, rect);
             } else if !web {
                 self.details(ui, rect);
             }

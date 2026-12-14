@@ -58,6 +58,13 @@ pub(super) struct History {
 impl History {
     pub fn load(store: &Store) -> Self {
         let mut history = Self::default();
+        if store.recover_withdrawal().is_err() {
+            return Self {
+                read_only: true,
+                warning: "A pending model removal needs review. The remaining files were retained.",
+                ..Self::default()
+            };
+        }
         if history.recover(store).is_err() {
             return Self {
                 read_only: true,
@@ -96,6 +103,14 @@ impl History {
                     job["phase"] = "interrupted".into();
                     job["error"] = "Download interrupted by application restart.".into();
                     changed = true;
+                }
+            }
+            if job.get("native_stage").is_some() {
+                if store.discard_stage(&job).is_ok() {
+                    job.as_object_mut().unwrap().remove("native_stage");
+                    changed = true;
+                } else {
+                    self.warning = "An interrupted transfer needs review. Its files were retained.";
                 }
             }
             self.jobs.push(job);
@@ -201,7 +216,7 @@ impl History {
             let i = self
                 .jobs
                 .iter()
-                .position(terminal)
+                .position(|job| terminal(job) && job.get("native_stage").is_none())
                 .context("download limit")?;
             self.jobs.remove(i);
         }
@@ -211,7 +226,12 @@ impl History {
         Ok(())
     }
 
-    pub fn settle(&mut self, store: &Store, id: &str, result: Result<tempfile::TempDir>) {
+    pub fn settle(
+        &mut self,
+        store: &Store,
+        id: &str,
+        result: Result<BTreeMap<String, super::library::Stamp>>,
+    ) {
         let Some(state) = self.active.remove(id) else {
             return;
         };
@@ -220,7 +240,7 @@ impl History {
             drop(result);
             ("cancelled", "Download cancelled.")
         } else if result
-            .and_then(|stage| store.publish(stage, job["target"].as_str().unwrap(), &manifest(job)))
+            .and_then(|files| store.finish_stage(job, files))
             .is_ok()
         {
             ("done", "")
@@ -230,6 +250,11 @@ impl History {
                 "The transfer failed or its files could not be verified.",
             )
         };
+        if status == "done" || store.discard_stage(job).is_ok() {
+            job.as_object_mut().unwrap().remove("native_stage");
+        } else {
+            self.warning = "An interrupted transfer needs review. Its files were retained.";
+        }
         job["done_bytes"] = state.done.load(Ordering::Relaxed).into();
         job["finished_at"] = now().into();
         job["status"] = status.into();

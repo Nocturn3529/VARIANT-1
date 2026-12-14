@@ -1,3 +1,4 @@
+use super::library::split;
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -88,21 +89,6 @@ pub(super) fn search(data: &Value, limit: usize) -> Result<Value> {
             "likes":row["likes"].as_u64().unwrap_or(0),"updated":row["lastModified"].as_str().unwrap_or_default()}))
     }).take(limit).collect();
     Ok(json!({"items":items}))
-}
-
-fn split(name: &str) -> Option<(&str, usize, usize)> {
-    let base = name.get(..name.len().checked_sub(5)?)?;
-    let (prefix, total) = base
-        .rsplit_once("-of-")
-        .or_else(|| base.rsplit_once("-OF-"))
-        .or_else(|| base.rsplit_once("-Of-"))
-        .or_else(|| base.rsplit_once("-oF-"))?;
-    let (stem, index) = prefix.rsplit_once('-')?;
-    let digits = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(index) || !digits(total) {
-        return None;
-    }
-    Some((stem, index.parse().ok()?, total.parse().ok()?))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -217,7 +203,12 @@ impl Catalog {
                     .context("model size overflow")?;
                 complete &= projector == file.projector
                     && match split(&file.path) {
-                        Some((_, index, total)) => index == i + 1 && total == indices.len(),
+                        Some((stem, index, total)) => {
+                            index == i + 1
+                                && total == indices.len()
+                                && file.path.get(stem.len() + 6..)
+                                    == files[indices[0]].path.get(stem.len() + 6..)
+                        }
                         None => indices.len() == 1,
                     };
                 paths.push(file.path.clone());

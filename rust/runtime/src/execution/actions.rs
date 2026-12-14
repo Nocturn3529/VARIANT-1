@@ -59,6 +59,68 @@ impl ExecutionService {
         self.act(&Key::new(kind, id)?, record, action, args, &cancelled)
     }
 
+    pub(crate) fn guarded_control(
+        &self,
+        kind: &str,
+        pinned: &Value,
+        action: &str,
+        data: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let id = pinned["id"]
+            .as_str()
+            .context("missing execution identity")?;
+        let job = self.job(&Key::new(kind, id)?)?;
+        let mut state = lock(&job.state);
+        ensure!(
+            pinned["owner"] == job.owner && pinned["backend_instance_id"] == self.backend,
+            "execution reservation owner changed"
+        );
+        ensure!(state.stop.is_none() && !state.done, "execution is stopping");
+        let child = state
+            .child
+            .clone()
+            .context("execution has no active runtime")?;
+        ensure!(pinned["pid"] == child.pid(), "stale execution handle");
+        ensure!(!cancelled(), "execution action cancelled");
+        let admit = |name: &str, payload: &Value| {
+            self.store
+                .admit_control(kind, pinned, name, payload, cancelled)
+        };
+        let mut record = match (kind, action) {
+            ("terminal", "write") => {
+                ensure!(
+                    data.len() <= MAX_INPUT,
+                    "one input write cannot exceed 1 MiB"
+                );
+                let record = state.input.enqueue_with(
+                    data.as_bytes().to_vec(),
+                    new_execution_id("input")?,
+                    |receipt| admit("input_queued", receipt),
+                )?;
+                job.wake.notify_all();
+                record
+            }
+            (_, "signal") => {
+                let mut record = admit("signal_requested", &json!({"signal":"interrupt"}))?;
+                record["signal_receipt"] =
+                    self.signal(&job, &child, &mut state, &json!({"name":"interrupt"}))?;
+                record
+            }
+            ("terminal", "close") | ("process", "stop") => {
+                admit("termination_requested", &json!({"force":true}))?;
+                state.stop = Some(true);
+                job.wake.notify_all();
+                drop(state);
+                job.wait_stopped()?;
+                job.record()?
+            }
+            _ => bail!("unsupported guarded execution action"),
+        };
+        record["input_writes"] = self.store.input_receipts(kind, id)?.into();
+        Ok(record)
+    }
+
     fn act(
         &self,
         key: &Key,

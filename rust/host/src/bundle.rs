@@ -1,3 +1,5 @@
+mod manifest;
+
 use anyhow::{ensure, Context, Result};
 use std::env;
 use std::fs;
@@ -80,5 +82,6 @@ pub fn worker(root: &Path, profile: &Path, record: &Path, version: &str) -> Resu
         env::current_exe()?.canonicalize()? == host,
         "unexpected installed host"
     );
+    manifest::verify(&bin, &worker, version)?;
     Ok(worker)
 }

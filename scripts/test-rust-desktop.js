@@ -33,6 +33,7 @@ const {values} = parseArgs({
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
     files: {type: 'boolean'},
+    terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
@@ -782,7 +783,7 @@ db.close()
   return JSON.parse(stdout);
 }
 
-async function checkHost(record, env, workers) {
+async function checkHost(record, env, workers, terminalPid) {
   assert.equal(record.host_runtime === 'rust', !!env.VARIANT1_RUST_HOST);
   const {stdout} = await promisify(execFile)(
     interpreter,
@@ -803,7 +804,11 @@ services=[p for p in host.children() if (args:=p.cmdline())[-1:]==["--host-adapt
 assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE")!="native")
 descendants={p.pid:p for p in host.children(recursive=True)}
 frozen=sys.argv[4]
-for pid in sys.argv[5:]:
+if sys.argv[5]:
+    terminal=descendants[int(sys.argv[5])]
+    assert os.path.samefile(terminal.exe(),'/bin/cat')
+    assert os.path.samefile(terminal.cwd(),os.path.join(os.environ['VARIANT1_NATIVE_DATA_DIR'],'native-smoke','Console 東京'))
+for pid in sys.argv[6:]:
     worker=descendants[int(pid)]
     if frozen:
         assert os.path.samefile(worker.exe(),frozen)
@@ -815,6 +820,7 @@ print(json.dumps([[p.pid,p.create_time()] for p in services]))
       String(record.ui_pid),
       String(record.process_started_at),
       bundleBin ? path.join(bundleBin, 'variant1-worker' + suffix) : '',
+      String(terminalPid ?? ''),
       ...workers.map(String),
     ],
     {env, cwd: root, timeout: 5000, windowsHide: true}
@@ -888,10 +894,10 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  const scenario = ['continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
-    if (values.files) assert.ok(['darwin', 'linux'].includes(process.platform), 'Files requires macOS or Linux');
+    if (values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
     else if (!values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
@@ -1002,6 +1008,10 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    if (values.terminal) {
+      env.VARIANT1_NATIVE_TERMINAL = '1';
+      await fs.mkdir(path.join(out, 'Console 東京'));
+    }
     if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
     if (values.files) {
       const project = path.join(out, 'Field notes');
@@ -1146,7 +1156,9 @@ async function main() {
           )
         : [];
       const workers = restore ? [] : initial;
-      const adapters = await checkHost(record, env, workers);
+      const terminalPid = values.terminal && !restore ? Number(await fs.readFile(path.join(out, 'terminal-pid'), 'utf8')) : null;
+      if (terminalPid !== null) assert.ok(Number.isSafeInteger(terminalPid) && terminalPid > 1);
+      const adapters = await checkHost(record, env, workers, terminalPid);
       const response = await fetch('http://127.0.0.1:' + record.port + '/health', {
         redirect: 'error',
         signal: AbortSignal.timeout(3000),
@@ -1205,6 +1217,7 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
+          ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
           ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
@@ -1242,6 +1255,7 @@ async function main() {
       assert.ok(!(await exists(recordFile)), 'Desktop host port record survived');
       assert.throws(() => process.kill(record.pid, 0), {code: 'ESRCH'});
       for (const [pid] of adapters) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
+      if (terminalPid !== null) assert.throws(() => process.kill(terminalPid, 0), {code: 'ESRCH'});
       for (const pid of workers) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
       if (browserSelection) await browserSelectionFixture(out, env, false);
       if (connector) await connector.verify(profile.dataDir);
@@ -1283,12 +1297,13 @@ async function main() {
         spokenReplies,
         mcpGrant,
         files: !!values.files,
+        terminal: !!values.terminal,
         continuity: !!values.continuity,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.files || values.continuity ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

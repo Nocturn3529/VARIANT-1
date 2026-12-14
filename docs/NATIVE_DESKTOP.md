@@ -18,6 +18,14 @@ Use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Rel
 
 This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs. The browser and file editor use the same side panel.
 
+## Use the terminal
+
+With the native Rust service, open **Terminal** on the top bar to see the current chat’s terminal sessions and process logs. Opening the panel only reads status and output. Older hosts that can’t verify the process ID and revision allow read-only access. **+ New terminal** starts a shell in the chat’s project folder or workspace. Hover over the folder name for its full path. The chat name stays above the tabs even when several chats use the same project.
+
+The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses pipes. Type one line and press Enter or select **Send**. Commands run with your account permissions. Avoid entering secrets because commands and output may be saved. The panel shows plain text, loading the last 64 KiB when you select a session and keeping up to 192 KiB of recent text. Full-screen programs and cursor positioning need a full terminal emulator.
+
+**Interrupt** signals the selected session immediately. **Close…** for a terminal and **Stop…** for a process require confirmation. **Hide** leaves running sessions alone. Switching sessions clears unsent text. If you lose the connection, check **Refresh** and the session’s output before trying again. Reconnecting never resends input. After quitting and relaunching you can review retained output from stopped sessions.
+
 ## Choose what Python saves
 
 Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
@@ -102,6 +110,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
+| `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
@@ -221,7 +230,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 
 ## Stage a private native build
 
-The `bundled` feature loads the installed Rust host and frozen CPython worker. A normal development build keeps the host selection above. The local staging script creates a new directory and refuses to replace an existing one. It includes the public configuration defaults, the version, notices and the worker's adjacent `_internal` directory. Keep the output private. Signing, installers and updates still use the existing release process.
+The `bundled` feature loads the installed Rust host and frozen CPython worker. A normal development build keeps the host selection above. The local staging script creates a new directory and refuses to replace an existing one. It includes the public configuration defaults, the version, notices and the worker’s adjacent `_internal` directory and `variant1-worker.json`. Keep these three worker components together. Staging checks the worker digest, platform and app version. At startup the host verifies the worker build and the contents of `_internal` before running it. Keep the output private. Signing, installers and updates still use the existing release process.
 
 The default staging command leaves the desktop driver out. To include a driver already installed by the project setup, add `--driver "$PWD/bin/cua-driver"` to `stage-native-desktop.js`. This copies only the pinned version stamp and platform binary or app. It checks the macOS signature and publisher before and after copying. Staging performs no driver downloads or launches. The smoke harness keeps desktop control disabled even when the package includes the driver.
 
@@ -251,7 +260,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, per-chat text editing on macOS and Linux, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, per-chat text editing on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

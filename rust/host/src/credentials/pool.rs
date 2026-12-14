@@ -37,15 +37,15 @@ struct Entry {
     identity: Arc<()>,
 }
 
-fn timestamp(row: &Value, key: &str) -> Result<u64> {
+fn timestamp(row: &Value, key: &str) -> Result<f64> {
     let Some(value) = row.get(key) else {
-        return Ok(0);
+        return Ok(0.0);
     };
     let value = value
         .as_f64()
         .filter(|n| n.is_finite() && *n >= 0.0)
         .ok_or(INVALID)?;
-    Ok(value.ceil() as u64)
+    Ok(value)
 }
 
 fn destination(row: &Value) -> Result<Option<Destination>> {
@@ -76,7 +76,7 @@ impl Entry {
             None if legacy => -1000,
             None => 0,
         };
-        let expires = timestamp(row, "expires_at")?;
+        let (expires_at, cooldown_until) = CredentialPools::validity(row)?;
         Ok(Self {
             id: id.to_owned(),
             token: Zeroizing::new(token.to_owned()),
@@ -88,8 +88,8 @@ impl Entry {
             },
             enabled,
             priority,
-            cooldown_until: timestamp(row, "cooldown_until")?,
-            expires_at: (expires != 0).then_some(expires),
+            cooldown_until,
+            expires_at,
             identity: Arc::new(()),
         })
     }
@@ -210,6 +210,15 @@ pub struct CredentialPools {
 }
 
 impl CredentialPools {
+    pub fn validity(row: &Value) -> Result<(Option<u64>, u64)> {
+        let end = timestamp(row, "expires_at")?;
+        let start = timestamp(row, "cooldown_until")?;
+        Ok((
+            (end > 0.0).then_some(end.floor() as u64),
+            start.ceil() as u64,
+        ))
+    }
+
     pub fn from_settings(settings: &Value, store: CredentialStore) -> Result<Self> {
         let cloud = &settings["cloud"];
         if !settings.is_object() || !(cloud.is_object() || cloud.is_null()) {

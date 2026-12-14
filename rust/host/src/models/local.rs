@@ -62,6 +62,9 @@ impl LocalInstance {
             .filter(|server| server.alive())
             .map(|server| {
                 let mut status = server.status.clone();
+                if state.selected.stamps().is_err() {
+                    status["ready"] = false.into();
+                }
                 status["base_url"] = server.base.clone().into();
                 status["instance_id"] = server.instance_id().into();
                 status["started_at"] = server.started_at.into();
@@ -93,15 +96,16 @@ impl LocalEngine {
 
     fn build(settings: &Value, data_dir: &Path, options: Option<Options>) -> Result<Self> {
         let library = Library::new(settings, data_dir)?;
+        let downloads = Arc::new(hub::Downloads::new(
+            library.root.parent().unwrap().to_owned(),
+        ));
         let local = &settings["local"];
         let model = local["model"].as_str().unwrap_or_default().trim();
         let projector = local["mmproj"].as_str().unwrap_or_default().trim();
         let selected = library.configured(model, projector).unwrap_or_default();
         Ok(Self(Arc::new(Inner {
             options,
-            downloads: Arc::new(hub::Downloads::new(
-                library.root.parent().unwrap().to_owned(),
-            )),
+            downloads,
             library,
             state: Mutex::new(State {
                 selected,
@@ -204,7 +208,8 @@ impl LocalEngine {
             .map(|entry| entry.row())
             .collect();
         let state = self.state();
-        let current = state.switching.as_ref().unwrap_or(&state.selected.path);
+        let selected = state.selected.visible();
+        let current = state.switching.as_ref().unwrap_or(&selected.path);
         let path = rows
             .iter()
             .find(|row| row["path"] == *current)
@@ -248,6 +253,10 @@ impl LocalEngine {
             ""
         };
         Some(row.installed(active))
+    }
+
+    pub fn file_identity(&self, path: &str) -> Result<String> {
+        self.0.library.find(path)?.selection.fingerprint()
     }
 
     pub fn provider(&self, current: &str) -> Option<Value> {
@@ -324,6 +333,14 @@ impl LocalEngine {
     pub async fn acquire(&self, model: &str) -> Result<LocalLease> {
         let permit = self.0.slot.clone().acquire_owned().await?;
         let _transition = self.0.lifecycle.lock().await;
+        let changed = {
+            let state = self.state();
+            state.live.is_some() && state.selected.stamps().is_err()
+        };
+        if changed {
+            self.stop().await?;
+            anyhow::bail!("loaded model files changed");
+        }
         let selected = self
             .checked(model)
             .context("requested local model is not selected")?;
@@ -358,7 +375,7 @@ impl LocalEngine {
         mmproj: &str,
         commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        self.select_cancellable(path, mmproj, None, Cancellation::default(), commit)
+        self.select_cancellable(path, mmproj, None, None, Cancellation::default(), commit)
             .await
             .map(drop)
     }
@@ -368,11 +385,18 @@ impl LocalEngine {
         path: &str,
         mmproj: &str,
         expected_instance: Option<String>,
+        expected_files: Option<&str>,
         cancel: Cancellation,
         commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
     ) -> Result<LocalInstance> {
         ensure!(!cancel.is_cancelled(), "model launch cancelled");
         let requested = self.0.library.find(path)?.selection;
+        if let Some(files) = expected_files {
+            ensure!(
+                requested.fingerprint()? == files,
+                "model changed before launch"
+            );
+        }
         ensure!(
             mmproj.is_empty() || key(&requested.projector) == key(mmproj),
             "invalid projector"
@@ -432,9 +456,11 @@ impl LocalEngine {
                     result=engine.start(&requested)=>result?,
                 };
                 engine.options()?;
+                requested.stamps()?;
                 let selected = requested.clone();
                 tokio::task::spawn_blocking(move || {
                     ensure!(!cancel.is_cancelled(), "model launch cancelled");
+                    selected.stamps()?;
                     commit(&selected.path, &selected.projector)
                 })
                 .await??;

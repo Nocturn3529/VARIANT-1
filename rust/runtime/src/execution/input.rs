@@ -24,6 +24,18 @@ impl Input {
     }
 
     pub(super) fn enqueue(&mut self, job: &Job, data: Vec<u8>, write_id: String) -> Result<Value> {
+        self.enqueue_with(data, write_id, |receipt| {
+            job.event("input_queued", receipt)?;
+            Ok(receipt.clone())
+        })
+    }
+
+    pub(super) fn enqueue_with(
+        &mut self,
+        data: Vec<u8>,
+        write_id: String,
+        persist: impl FnOnce(&Value) -> Result<Value>,
+    ) -> Result<Value> {
         ensure!(!self.closed, "stdin is closed for this process generation");
         ensure!(
             data.len() <= MAX_INPUT,
@@ -35,14 +47,14 @@ impl Input {
         );
         let receipt = json!({"write_id":write_id,"state":"queued","accepted_bytes":data.len(),
             "written_bytes":0,"cancel_requested":false});
-        job.event("input_queued", &receipt)?;
+        let result = persist(&receipt)?;
         self.bytes += data.len();
         self.queue.push_back(Write {
             data,
             offset: 0,
-            receipt: receipt.clone(),
+            receipt,
         });
-        Ok(receipt)
+        Ok(result)
     }
 
     pub(super) fn pump(&mut self, job: &Job, child: &Process) -> Result<bool> {

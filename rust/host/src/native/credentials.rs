@@ -165,6 +165,14 @@ impl Request {
     }
 }
 
+pub(super) fn account(settings: &Value, name: &str) -> Result<(String, Value)> {
+    let details = pool::snapshot(settings, name, "")?;
+    Ok((
+        provider::target(settings, name).unwrap_or_default(),
+        details,
+    ))
+}
+
 pub(super) fn endpoint_status(settings: &Value, provider: &str) -> Result<(String, usize)> {
     let destination = provider::target(settings, provider)?;
     let entries = pool::snapshot(settings, provider, "")?;

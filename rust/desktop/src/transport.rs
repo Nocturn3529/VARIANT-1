@@ -24,6 +24,11 @@ struct Outbound(Value);
 impl Drop for Outbound {
     fn drop(&mut self) {
         use zeroize::Zeroize;
+        if self.0["type"] == "terminal:write"
+            && let Some(Value::String(input)) = self.0.get_mut("data")
+        {
+            input.zeroize();
+        }
         if let Some(Value::String(token)) = self.0.get_mut("recovery_proof") {
             token.zeroize();
         }

@@ -146,3 +146,37 @@ fn replacement_round_robin_and_revocation_use_one_provider_revision() -> Result<
     assert_eq!(view["revision"], 5);
     Ok(())
 }
+
+#[test]
+fn displayed_validity_agrees_with_the_model_pool_at_whole_second_boundaries() -> Result<()> {
+    use variant1_host::credentials::CredentialPools;
+    let mut h = Harness::new()?;
+    let token = h.store.seal(SECRET)?;
+    let config = &mut h.document["cloud"];
+    config["credential_pools"]["openai"] = json!([
+        {"id":"past","secret":token.encoded(),"expires_at":1.5,"status":"ready"},
+        {"id":"future","secret":token.encoded(),"expires_at":5000000000u64},
+        {"id":"cool","secret":token.encoded(),"cooldown_until":5000000000.1},
+        {"id":"disabled","secret":token.encoded(),"enabled":false,"status":"ready"},
+        {"id":"elapsed","secret":token.encoded(),"cooldown_until":1,"status":"cooldown"}
+    ]);
+    let view = pool::snapshot(&h.document, "openai", "test")?;
+    let rows = view["items"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().map(|v| field(v, "status")).collect::<Vec<_>>(),
+        ["expired", "ready", "cooldown", "ready", "ready"]
+    );
+    assert_eq!(rows[2]["cooldown_until"], 5000000001u64);
+    assert_eq!(rows[3]["enabled"], false);
+    let pools = CredentialPools::from_settings(&h.document, h.store)?;
+    assert_eq!(pools.summary("openai", 1)?.eligible, 2);
+    assert_eq!(pools.summary("openai", 5000000000)?.eligible, 1);
+    assert_eq!(pools.summary("openai", 5000000001)?.eligible, 2);
+    let mut invalid = h.document.clone();
+    invalid["cloud"]["credential_pools"]["openai"][0]["expires_at"] = "invalid".into();
+    assert_eq!(
+        pool::snapshot(&invalid, "openai", "test")?["items"][0]["status"],
+        "invalid"
+    );
+    Ok(())
+}

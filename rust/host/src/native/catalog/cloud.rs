@@ -5,6 +5,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -90,6 +91,9 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
 pub(super) struct Generation {
     pub(super) access: Option<Arc<ModelAccess>>,
     pub(super) models: Arc<ModelCatalog>,
+    pub(super) authority: Arc<ModelCatalog>,
+    reported: Arc<BTreeMap<String, Vec<Value>>>,
+    connections: Arc<BTreeMap<String, Value>>,
     pub(super) client: ChatClient,
     pub(super) configured: Value,
     pub(super) fallback: Option<Value>,
@@ -121,14 +125,62 @@ impl Generation {
             binding: binding(settings)?,
             selection: selection(settings)?,
             access,
+            authority: models.clone(),
+            reported: Arc::default(),
+            connections: Arc::default(),
             models,
             client,
         })
     }
 
-    pub(super) fn select(&self, settings: &Value, route: Value) -> Result<Self> {
+    pub(super) fn effective(&self, settings: &Value) -> Result<ModelCatalog> {
+        if !self.reported.is_empty() {
+            ensure!(binding(settings)? == self.binding, "model settings changed");
+        }
+        ModelCatalog::with_discovered(settings, self.access.as_deref(), &self.reported)
+    }
+
+    pub(super) fn select(
+        &self,
+        settings: &Value,
+        route: Value,
+        key: Option<&Path>,
+    ) -> Result<Self> {
+        if route["mode"] == "cloud" {
+            let id = field(&route, "provider");
+            if self.reported.contains_key(id)
+                && ChatProfile::builtin_base(id).is_some()
+                && settings["cloud"]["provider_options"][id]
+                    .get("models")
+                    .is_none()
+                && self.authority.resolve(&route).is_none()
+            {
+                ensure!(binding(settings)? == self.binding, "model settings changed");
+                let mut next = Self::load(settings, key)?;
+                next.reported = self.reported.clone();
+                next.connections = self.connections.clone();
+                next.models = Arc::new(next.effective(settings)?);
+                next.fallback = fallback(settings, &next.models);
+                next.configured = next.models.default.clone();
+                ensure!(
+                    next.configured["provider"] == id && next.configured["model"] == route["model"],
+                    "invalid default model"
+                );
+                return Ok(next);
+            }
+        }
+        let configured = if route["mode"] == "cloud" {
+            let default = self.effective(settings)?.default;
+            ensure!(
+                default["provider"] == route["provider"] && default["model"] == route["model"],
+                "invalid default model"
+            );
+            default
+        } else {
+            route
+        };
         Ok(Self {
-            configured: route,
+            configured,
             fallback: fallback(settings, &self.models),
             selection: selection(settings)?,
             ..self.clone()
@@ -138,7 +190,7 @@ impl Generation {
 
 impl Catalog {
     pub(in crate::native) fn model_generation(&self) -> std::sync::Weak<ModelCatalog> {
-        Arc::downgrade(&self.snapshot().state.models)
+        Arc::downgrade(&self.snapshot().state.authority)
     }
 
     pub(in crate::native) fn credential_path(&self) -> Option<&Path> {
@@ -191,5 +243,75 @@ impl Catalog {
         }
         *live = next;
         Ok(value)
+    }
+}
+
+pub(in crate::native) struct Probe {
+    provider: String,
+    attempt: Arc<()>,
+    authority: std::sync::Weak<ModelCatalog>,
+}
+
+impl Catalog {
+    pub(in crate::native) fn begin_probe(&self, provider: &str) -> Result<Probe> {
+        let attempt = Arc::new(());
+        let mut active = self
+            .checks
+            .lock()
+            .ok()
+            .context("provider checks unavailable")?;
+        active.retain(|_, value| value.strong_count() != 0);
+        active.insert(provider.to_owned(), Arc::downgrade(&attempt));
+        Ok(Probe {
+            provider: provider.to_owned(),
+            attempt,
+            authority: self.model_generation(),
+        })
+    }
+
+    pub(in crate::native) fn current_probe(&self, probe: &Probe) -> bool {
+        probe.authority.ptr_eq(&self.model_generation())
+            && self.checks.lock().is_ok_and(|latest| {
+                latest
+                    .get(&probe.provider)
+                    .is_some_and(|id| id.ptr_eq(&Arc::downgrade(&probe.attempt)))
+            })
+    }
+
+    pub(in crate::native) fn finish_probe(
+        &self,
+        probe: Probe,
+        details: Vec<Value>,
+        status: &Value,
+        connected: impl Fn() -> bool,
+    ) -> Result<()> {
+        let _writer = self.writer.lock().ok().context("settings busy")?;
+        ensure!(
+            connected() && self.current_probe(&probe),
+            "provider check expired"
+        );
+        let next = document::inspect(&self.dir, |settings| {
+            self.verify_cloud(settings)?;
+            let mut next = self.snapshot().state.as_ref().clone();
+            Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), status.clone());
+            if !details.is_empty() && status["state"] == "ready" {
+                Arc::make_mut(&mut next.reported).insert(probe.provider.clone(), details);
+                next.models = Arc::new(next.effective(settings)?);
+                next.fallback = fallback(settings, &next.models);
+            }
+            Ok(next)
+        })?;
+        ensure!(
+            connected() && self.current_probe(&probe),
+            "provider check expired"
+        );
+        *self.live.write().unwrap() = Arc::new(next);
+        Ok(())
+    }
+}
+
+impl super::Snapshot<'_> {
+    pub(in crate::native) fn connection(&self, provider: &str) -> Option<&Value> {
+        self.state.connections.get(provider)
     }
 }

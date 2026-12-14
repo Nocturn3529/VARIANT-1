@@ -147,6 +147,10 @@ The native executable can run the following operations without opening the liste
 
 ### Local inference
 
+For a split GGUF, select the first part. The host checks all numbered parts and the declared projector at selection, before launch and on reuse. An incomplete set, a linked component or an unexpected file replacement invalidates the selection. Re-select a manually managed model after replacing a part. New managed downloads include a file identity record. A copy that changes file identities may need to be imported again.
+
+The native host records the files allocated to each unfinished download. Recovery removes matching temporary parts and preserves unrelated files. An interrupted removal restores the model if the host has no committed removal record. Otherwise the host finishes removing only matching files. Unexpected files or a conflicting receipt result in a warning under `local-models:get`. Keep the affected directory and its record together while investigating the warning.
+
 The main window can use `local-models:search`, `files`, `download`, `cancel` and `delete` with a request ID. Discovery contacts Hugging Face only on request. A configured Models credential is sent to the catalog origin only. The host resolves a branch to a commit, checks all GGUF parts and the optional projector, then stages the files under the profile. It verifies size, header and any supplied SHA-256 before publishing a complete directory without overwriting an existing one.
 
 Use `local-models:get` to recover a transfer after reconnecting. Reusing the same request ID and selection returns the retained job. Changed selections require a new ID. After restart a verified complete publication counts as done and unfinished work stays interrupted. Eject a running model before deletion. Only an owned download with a matching manifest and no unexpected files can be removed through this interface.

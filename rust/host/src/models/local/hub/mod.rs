@@ -25,12 +25,18 @@ pub(super) struct Downloads {
 
 impl Downloads {
     pub fn new(root: PathBuf) -> Self {
-        Self {
+        let downloads = Self {
             store: Store(root),
             state: OnceLock::new(),
             admission: Default::default(),
             shutdown: Default::default(),
+        };
+        if downloads.store.pending_withdrawal() {
+            downloads
+                .state
+                .get_or_init(|| Mutex::new(History::load(&downloads.store)));
         }
+        downloads
     }
 
     fn history(&self) -> Result<MutexGuard<'_, History>> {
@@ -85,20 +91,22 @@ impl Downloads {
         let owner = self.clone();
         tokio::task::spawn_blocking(move || {
             let stage = owner.store.begin(&target, plan.bytes)?;
+            let mut copy = job.clone();
+            copy["native_stage"] = storage::incomplete::prepare(stage.path(), &plan.parts)?;
             let mut state = owner.history()?;
             ensure!(!owner.shutdown.is_cancelled(), "shutting down");
-            let running = state.reserve(&owner.store, &job)?;
+            let running = state.reserve(&owner.store, &copy)?;
             let done = running.done.clone();
             let cancel = running.cancel.clone();
             state.active.insert(job_id.clone(), running);
             drop(state);
-            let copy = job.clone();
+            let stage = stage.keep();
             tokio::spawn(async move {
                 let result =
                     transfer::transfer(api, &copy, plan.parts, &stage, done, &cancel).await;
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Ok(mut state) = owner.history() {
-                        state.settle(&owner.store, &job_id, result.map(|_| stage));
+                        state.settle(&owner.store, &job_id, result);
                     }
                 })
                 .await;

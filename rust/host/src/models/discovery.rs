@@ -1,23 +1,94 @@
+use super::catalog::{valid_name, MAX_MODELS};
 use super::{ChatProfile, Endpoint, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::Client;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
+use variant1_kernel_supervisor::bridge::parse_payload;
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+mod tests;
+
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
+const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub struct Discovery {
     target: String,
     headers: HeaderMap,
     endpoint: Endpoint,
-    builtin: bool,
+    builtin: Option<&'static str>,
 }
 
 pub struct DiscoveredModels {
     pub models: Option<Vec<String>>,
+    pub details: Vec<Value>,
     pub status: u16,
+}
+
+pub(super) fn context_length(row: &Value) -> Option<u64> {
+    ["context_length", "context_window", "inputTokenLimit"]
+        .into_iter()
+        .find_map(|key| {
+            row[key]
+                .as_u64()
+                .filter(|n| (1..=2_147_483_647).contains(n))
+        })
+}
+
+fn reasoning(row: &Value) -> Option<Value> {
+    let raw = &row["reasoning"];
+    if !raw.is_object() {
+        return row["supported_parameters"]
+            .as_array()?
+            .iter()
+            .take(128)
+            .any(|v| v == "reasoning")
+            .then(|| json!({}));
+    }
+    let mut options = json!({});
+    for key in ["mandatory", "default_enabled"] {
+        if let Some(value) = raw.get(key) {
+            options[key] = json!(value.as_bool()?);
+        }
+    }
+    if let Some(level) = raw["default_effort"]
+        .as_str()
+        .filter(|level| LEVELS.contains(level))
+    {
+        options["default_effort"] = json!(level);
+    }
+    match raw.get("supported_efforts") {
+        None => (),
+        Some(Value::Null) => options["supported_efforts"] = Value::Null,
+        Some(Value::Array(levels)) if levels.len() <= 64 => {
+            let supported: Vec<_> = LEVELS
+                .iter()
+                .copied()
+                .filter(|level| levels.iter().any(|value| value == *level))
+                .collect();
+            if !levels.is_empty() && supported.is_empty() {
+                return None;
+            }
+            options["supported_efforts"] = json!(supported);
+        }
+        _ => return None,
+    }
+    Some(options)
+}
+
+pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
+    let mut detail = json!({"id":name});
+    if let Some(limit) = context_length(row) {
+        detail["context_length"] = json!(limit);
+    }
+    if provider == "openrouter" {
+        if let Some(options) = reasoning(row) {
+            detail["reasoning"] = options;
+        }
+    }
+    detail
 }
 
 impl Discovery {
@@ -27,12 +98,18 @@ impl Discovery {
             if profile.endpoint() == Endpoint::Gemini {
                 return format!("{base}/models?pageSize=100");
             }
-            if !base.ends_with("/v1") && profile.url().starts_with(&format!("{base}/v1/")) {
-                return format!("{base}/v1/models");
-            }
-            if profile.builtin == Some("nebius") && !profile.is_loopback() {
-                return format!("{base}/models?verbose=true");
-            }
+            let version =
+                if !base.ends_with("/v1") && profile.url().starts_with(&format!("{base}/v1/")) {
+                    "/v1"
+                } else {
+                    ""
+                };
+            let query = if profile.builtin == Some("nebius-token-factory") {
+                "?verbose=true"
+            } else {
+                ""
+            };
+            return format!("{base}{version}/models{query}");
         }
         format!("{base}/models")
     }
@@ -61,13 +138,62 @@ impl Discovery {
             target,
             headers,
             endpoint,
-            builtin: profile.builtin.is_some(),
+            builtin: profile.builtin,
         })
     }
 
-    fn names(&self, data: &[u8]) -> Option<Vec<String>> {
-        let payload: Value = serde_json::from_slice(data).ok()?;
-        let rows = if self.builtin {
+    fn row_id<'a>(&self, row: &'a Value) -> Option<&'a str> {
+        let gemini = self.endpoint == Endpoint::Gemini;
+        let native_gemini =
+            gemini && (self.builtin.is_some() || row.get("supportedGenerationMethods").is_some());
+        let raw = if native_gemini {
+            if !row["supportedGenerationMethods"]
+                .as_array()?
+                .iter()
+                .any(|method| method == "generateContent" || method == "streamGenerateContent")
+            {
+                return None;
+            }
+            row["name"].as_str()?
+        } else if self.builtin.is_some() {
+            row["id"].as_str()?
+        } else {
+            row.as_str()
+                .or_else(|| row["id"].as_str().filter(|id| !id.trim().is_empty()))
+                .or_else(|| row["name"].as_str())?
+        };
+        let name = raw.trim();
+        let name = if gemini {
+            name.strip_prefix("models/").unwrap_or(name)
+        } else {
+            name
+        };
+        if !valid_name(name)
+            || raw.chars().any(char::is_control)
+            || (native_gemini
+                && !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+            || self
+                .headers
+                .values()
+                .filter(|value| value.is_sensitive())
+                .any(|value| {
+                    std::str::from_utf8(value.as_bytes())
+                        .ok()
+                        .is_none_or(|secret| {
+                            name.contains(secret.strip_prefix("Bearer ").unwrap_or(secret).trim())
+                        })
+                })
+        {
+            return None;
+        }
+        Some(name)
+    }
+
+    fn details(&self, data: &[u8]) -> Option<Vec<Value>> {
+        let payload = parse_payload(data).ok()?;
+        let rows = if self.builtin.is_some() {
             payload[if self.endpoint == Endpoint::Gemini {
                 "models"
             } else {
@@ -80,65 +206,23 @@ impl Discovery {
                 .or_else(|| payload["data"].as_array())
                 .or_else(|| payload["models"].as_array())?
         };
-        let secret = self
-            .headers
-            .values()
-            .find(|v| v.is_sensitive())
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.strip_prefix("Bearer ").unwrap_or(s));
-        let mut names = Vec::new();
         let mut seen = HashSet::new();
+        let mut details = Vec::new();
         for row in rows {
-            if self.builtin
-                && self.endpoint == Endpoint::Gemini
-                && !row["supportedGenerationMethods"]
-                    .as_array()
-                    .is_some_and(|methods| {
-                        methods.iter().any(|name| {
-                            name == "generateContent" || name == "streamGenerateContent"
-                        })
-                    })
-            {
-                continue;
-            }
-            if self.builtin
-                && self.endpoint != Endpoint::Gemini
-                && !row["id"].as_str().is_some_and(|v| !v.trim().is_empty())
-            {
-                continue;
-            }
-            let Some(name) = row
-                .as_str()
-                .or_else(|| row["id"].as_str().filter(|v| !v.trim().is_empty()))
-                .or_else(|| row["name"].as_str())
-            else {
-                continue;
-            };
-            let name = name.trim();
-            let name = if self.endpoint == Endpoint::Gemini {
-                name.strip_prefix("models/").unwrap_or(name)
-            } else {
-                name
-            };
-            if name.is_empty()
-                || name.chars().count() > 300
-                || name.chars().any(char::is_control)
-                || secret.is_some_and(|s| name.contains(s))
-                || !seen.insert(name)
-            {
-                continue;
-            }
-            names.push(name.to_owned());
-            if names.len() == 500 {
-                break;
+            if let Some(id) = self.row_id(row).filter(|id| seen.insert(*id)) {
+                details.push(detail(self.builtin.unwrap_or_default(), id, row));
+                if details.len() == MAX_MODELS {
+                    break;
+                }
             }
         }
-        (rows.is_empty() || !names.is_empty()).then_some(names)
+        (rows.is_empty() || !details.is_empty()).then_some(details)
     }
 
     pub async fn fetch(self) -> DiscoveredModels {
         let mut result = DiscoveredModels {
             models: None,
+            details: Vec::new(),
             status: 0,
         };
         let Ok(client) = Client::builder()
@@ -174,7 +258,15 @@ impl Discovery {
                     body.extend_from_slice(&chunk)
                 }
                 Ok(None) => {
-                    result.models = self.names(&body);
+                    if let Some(details) = self.details(&body) {
+                        result.models = Some(
+                            details
+                                .iter()
+                                .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                                .collect(),
+                        );
+                        result.details = details;
+                    }
                     return result;
                 }
                 _ => return result,

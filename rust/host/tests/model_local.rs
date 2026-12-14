@@ -160,6 +160,77 @@ fn only_current_scanned_files_are_selectable_and_explicit_denial_wins() {
 }
 
 #[test]
+fn selection_requires_a_complete_single_copy_of_each_shard() {
+    let fixture = Fixture::new();
+    let first = fixture.model("nested/Primary-00001-of-00003.gguf");
+    let end = fixture.model("nested/Primary-00003-of-00003.gguf");
+    assert!(fixture.engine(&first).current().is_empty());
+    assert!(fixture.engine(&end).current().is_empty());
+    let second = fixture.model("nested/Primary-00002-of-00003.gguf");
+    let engine = fixture.engine(&first);
+    assert_eq!(engine.current(), first);
+    let old = engine.file_identity(&first).unwrap();
+    let saved = fixture.root.join("saved");
+    fs::rename(&second, &saved).unwrap();
+    assert!(engine.models().unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    fs::hard_link(&saved, &second).unwrap();
+    assert!(engine.file_identity(&first).is_err());
+    fs::remove_file(&second).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&saved, &second).unwrap();
+        assert!(engine.file_identity(&first).is_err());
+        fs::remove_file(&second).unwrap();
+    }
+    fs::write(
+        &second,
+        vec![b'Z'; fs::metadata(&saved).unwrap().len() as usize],
+    )
+    .unwrap();
+    assert_ne!(engine.file_identity(&first).unwrap(), old);
+    assert_eq!(engine.current(), "");
+    assert_eq!(engine.models().unwrap()["current"], "");
+    assert_eq!(fixture.engine(&first).current(), first);
+    let malformed = fixture.model("nested/Zero-00001-of-00000.gguf");
+    assert!(fixture.engine(&malformed).current().is_empty());
+}
+
+#[tokio::test]
+async fn changing_a_live_secondary_shard_retires_the_process_and_blocks_stale_launch() {
+    let fixture = Fixture::new();
+    build::simulator(&fixture.bin);
+    let first = fixture.model("part-00001-of-00002.gguf");
+    let second = fixture.model("part-00002-of-00002.gguf");
+    let engine = fixture.engine(&first);
+    let old = engine.file_identity(&first).unwrap();
+    drop(engine.acquire(&first).await.unwrap());
+    let original = pid(&engine);
+    fs::rename(&second, fixture.root.join("old-part")).unwrap();
+    fixture.model("part-00002-of-00002.gguf");
+    assert!(engine.acquire(&first).await.is_err());
+    fixture.gone(original).await;
+    assert_eq!(engine.status()["ready"], false);
+    assert!(engine
+        .select_cancellable(
+            &first,
+            "",
+            None,
+            Some(&old),
+            Default::default(),
+            |_, _| panic!("stale selection")
+        )
+        .await
+        .is_err());
+    assert_eq!(fixture.starts().len(), 1);
+    engine.select(&first, "", |_, _| Ok(())).await.unwrap();
+    assert_eq!(engine.current(), first);
+    engine.shutdown().await.unwrap();
+}
+
+#[test]
 fn rejects_untrusted_endpoints_and_launch_overrides_before_spawn() {
     let fixture = Fixture::new();
     let model = fixture.model("model.gguf");

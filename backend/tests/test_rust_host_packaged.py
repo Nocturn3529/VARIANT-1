@@ -40,7 +40,18 @@ def bundle(tmp_path_factory, monkeypatch):
     return root, host, root / "bin" / ("variant1-worker" + SUFFIX)
 
 
-def test_unsafe_install_fails_before_dispatch(tmp_path, bundle):
+def copy_package(worker):
+    if not WORKER:
+        pytest.skip("requires a frozen CPython worker with its bundle manifest")
+    source = Path(WORKER)
+    assert source.is_absolute()
+    shutil.copy2(source, worker)
+    shutil.copy2(source.with_name("variant1-worker.json"), worker.parent)
+    shutil.copytree(source.parent / "_internal", worker.parent / "_internal", symlinks=True)
+
+
+@pytest.fixture
+def refused(tmp_path, bundle):
     app, host, worker = bundle
     config = tmp_path / "config"
     config.mkdir()
@@ -58,6 +69,11 @@ def test_unsafe_install_fails_before_dispatch(tmp_path, bundle):
         assert result.returncode and reason in result.stderr, result
         assert not port.exists() and not (tmp_path / "data").exists()
 
+    return refused
+
+
+def test_unsafe_install_fails_before_dispatch(tmp_path, bundle, refused):
+    app, host, worker = bundle
     refused(b"requires explicit native", VARIANT1_RUST_HOST_MODE="adapter")
     refused(b"invalid packaged host selector", VARIANT1_RUST_PACKAGED="maybe")
     refused(b"requires a desktop owner", VARIANT1_UI_PID="")
@@ -73,8 +89,10 @@ def test_unsafe_install_fails_before_dispatch(tmp_path, bundle):
     worker.write_bytes(b"never launched")
     worker.chmod(0o700)
     refused(b"unexpected installed host", exe=BINARY)
-    settings.write_text(json.dumps({"action_surface": {"kernel": {"worker_executable": BINARY}}}))
-    refused(b"requires the installed worker")
+    refused(b"invalid installed worker manifest")
+    for content in (b"{}", b"[]" + b" " * 16384, b'{"schema":"unknown"}'):
+        worker.with_name("variant1-worker.json").write_bytes(content)
+        refused(b"invalid installed worker manifest")
     (app / "package.json").write_text('{"version":"0.not-current"}')
     refused(b"versions differ")
 
@@ -82,10 +100,7 @@ def test_unsafe_install_fails_before_dispatch(tmp_path, bundle):
 @pytest.mark.skipif(not WORKER, reason="requires the frozen CPython worker and _internal")
 def test_installed_host_restores_real_worker_without_checkout(tmp_path, provider, bundle):
     app, _, worker = bundle
-    source = Path(WORKER)
-    assert source.is_absolute()
-    shutil.copy2(source, worker)
-    shutil.copytree(source.parent / "_internal", worker.parent / "_internal", symlinks=True)
+    copy_package(worker)
     assert not (app / "backend").exists()
     state = []
     for attempt in range(2):
@@ -106,3 +121,58 @@ def test_installed_host_restores_real_worker_without_checkout(tmp_path, provider
             assert not child.is_running() and not host.record.exists()
     assert state[0][0] == state[1][0]
     assert state[1][1] > state[0][1] > 0
+
+
+def test_worker_contract_and_payload_are_checked_before_publication(tmp_path, bundle, refused):
+    _, _, worker = bundle
+    copy_package(worker)
+    manifest = worker.with_name("variant1-worker.json")
+    original = manifest.read_bytes()
+    identity = json.loads(original)
+    for key, bad in {
+        "schema": "variant1.worker-bundle.v2",
+        "contract_sha256": "0" * 64,
+        "protocol": "variant1.repl-protocol.v0",
+        "platform": "unlisted",
+        "arch": "wrong",
+        "python": "3.13.0",
+        "version": "0.stale",
+        "roles": ["repl"],
+        "profiles": ["core.v1"],
+        "extra": False,
+    }.items():
+        manifest.write_text(json.dumps({**identity, key: bad}))
+        refused(b"invalid installed worker manifest")
+    manifest.write_bytes(b'{"schema":"ignored",' + original[1:])
+    refused(b"invalid installed worker manifest")
+    manifest.write_bytes(original)
+    with worker.open("r+b") as binary:
+        first = binary.read(1)
+        binary.seek(0)
+        binary.write(bytes([first[0] ^ 1]))
+    refused(b"installed worker executable mismatch")
+    with worker.open("r+b") as binary:
+        binary.write(first)
+
+    runtime = worker.with_name("_internal")
+    extra = runtime / "untracked"
+    extra.write_bytes(b"")
+    refused(b"invalid installed worker runtime")
+    extra.unlink()
+    entry = next(p for p in runtime.iterdir() if not p.is_symlink() and p.is_file() and p.stat().st_size)
+    backup = worker.with_name("withdrawn")
+    entry.rename(backup)
+    refused(b"installed worker runtime mismatch")
+    if os.name != "nt":
+        entry.symlink_to(Path("..") / backup.name)
+        refused(b"invalid installed worker runtime")
+        entry.unlink()
+    altered = bytearray(backup.read_bytes())
+    altered[-1] ^= 1
+    entry.write_bytes(altered)
+    refused(b"installed worker runtime mismatch")
+    entry.unlink()
+    backup.rename(entry)
+    settings = tmp_path / "config" / "llm_config.json"
+    settings.write_text(json.dumps({"action_surface": {"kernel": {"worker_executable": BINARY}}}))
+    refused(b"requires the installed worker")

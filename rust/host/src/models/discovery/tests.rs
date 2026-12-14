@@ -1,0 +1,118 @@
+use super::*;
+
+fn builtin(provider: &str, base: &str) -> Discovery {
+    let profile = ChatProfile::builtin_loopback(provider, "models", base).unwrap();
+    Discovery::new(profile, Some("synthetic-token-01")).unwrap()
+}
+
+#[test]
+fn nebius_targets_the_verbose_listing_for_the_exact_provider() {
+    for base in ["http://127.0.0.1:1711", "http://127.0.0.1:1711/v1"] {
+        let listing = builtin("nebius-token-factory", base);
+        assert_eq!(
+            listing.target,
+            "http://127.0.0.1:1711/v1/models?verbose=true"
+        );
+        assert_eq!(
+            builtin("openai", base).target,
+            "http://127.0.0.1:1711/v1/models"
+        );
+    }
+}
+
+fn details(request: &Discovery, payload: Value) -> Option<Vec<Value>> {
+    request.details(&serde_json::to_vec(&payload).unwrap())
+}
+
+#[test]
+fn gemini_uses_generating_names_and_input_limit_only() {
+    let discovery = builtin("gemini", "http://127.0.0.1:1711/gemini/v1beta");
+    assert_eq!(
+        discovery.target,
+        "http://127.0.0.1:1711/gemini/v1beta/models?pageSize=100"
+    );
+    let payload = json!({"models":[
+        {"id":"forged", "name":"models/gemini-1", "inputTokenLimit":24000,"outputTokenLimit":2,
+            "supportedGenerationMethods":["generateContent"],"description":"synthetic-token-01"},
+        {"name":"models/gemini-1","inputTokenLimit":42,"supportedGenerationMethods":["generateContent"]},
+        {"name":"models/gemini-2","supportedGenerationMethods":["embedContent","streamGenerateContent"]},
+        {"name":"models/gemini-3","supportedGenerationMethods":["embedContent"]},
+        {"name":"models/no-method"},
+        {"id":"id-only","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/invalid/path","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/secret-synthetic-token-01","supportedGenerationMethods":["generateContent"]},
+        {"name":"models/bad","supportedGenerationMethods":"generateContent"}
+    ], "nextPageToken":"synthetic-token-01"});
+    assert_eq!(
+        details(&discovery, payload).unwrap(),
+        vec![
+            json!({"id":"gemini-1","context_length":24000}),
+            json!({"id":"gemini-2"})
+        ]
+    );
+    assert!(details(&discovery, json!({"data":[{"id":"x"}]})).is_none());
+    assert!(details(&discovery,json!({"models":[{"name":"models/embedding","supportedGenerationMethods":["embedContent"]}]})).is_none());
+    assert_eq!(details(&discovery, json!({"models":[]})), Some(vec![]));
+}
+
+#[test]
+fn custom_listings_keep_their_shapes_bound_names_and_reject_reflected_credentials() {
+    let profile = ChatProfile::gemini("http://127.0.0.1:1711/v1", "model").unwrap();
+    let probe = Discovery::loopback(profile, Some("synthetic-token-01")).unwrap();
+    assert_eq!(probe.target, "http://127.0.0.1:1711/v1/models");
+    let rows = json!([
+        {"id":"first","context_window":16000,"name":"secret","headers":{"Authorization":"secret"}},
+        "β", "first", {"name":"models/second","context_length":false,"inputTokenLimit":1},
+        null,5,"", " ", "trailing\n", "over\nline", "a".repeat(301),
+        "Bearer synthetic-token-01", "model-synthetic-token-01", "synthetic-token-01"
+    ]);
+    let expected = vec![
+        json!({"id":"first","context_length":16000}),
+        json!({"id":"β"}),
+        json!({"id":"second","context_length":1}),
+    ];
+    for payload in [rows.clone(), json!({"data":rows}), json!({"models":rows})] {
+        assert_eq!(details(&probe, payload).unwrap(), expected);
+    }
+    let many = json!((0..550).map(|n| n.to_string()).collect::<Vec<_>>());
+    let bounded = details(&probe, many).unwrap();
+    assert_eq!(bounded.len(), 500);
+    assert_eq!(bounded.last().unwrap()["id"], "499");
+}
+
+#[test]
+fn provider_details_keep_only_exact_integer_windows_and_qualified_openrouter_options() {
+    let openrouter = builtin("openrouter", "http://127.0.0.1:1711/v1");
+    let payload = json!({"data":[
+        {"id":"model","context_length": 2147483647,"reasoning":{
+            "supported_efforts":["high","unknown","high","low"],"mandatory":true,
+            "default_effort":"high","default_enabled":true,"key":"synthetic-token-01"
+        }, "url":"synthetic-token-01","api_key":"synthetic-token-01"},
+        {"id":"levels","context_length":2147483648u64,"reasoning":{"supported_efforts":null}},
+        {"id":"flag","context_length":1.0, "supported_parameters":["reasoning","secret"]},
+        {"id":"invalid","context_length":"50000","reasoning":{"mandatory":"true"}},
+        {"id":"missing","context_length":0,"reasoning":{"supported_efforts":["SECRET"]}},
+        {"id":"plain","context_length":-1,"supported_parameters":["none"]},
+        {"name":"skip-bare-name"},"bare","echo synthetic-token-01",{"id":"echo synthetic-token-01"}
+    ]});
+    assert_eq!(
+        details(&openrouter, payload.clone()).unwrap(),
+        vec![
+            json!({"id":"model","context_length":2147483647,"reasoning":{
+                "supported_efforts":["low","high"],"mandatory":true,"default_effort":"high","default_enabled":true
+            }}),
+            json!({"id":"levels","reasoning":{"supported_efforts":null}}),
+            json!({"id":"flag","reasoning":{}}),
+            json!({"id":"invalid"}),
+            json!({"id":"missing"}),
+            json!({"id":"plain"})
+        ]
+    );
+    let other = builtin("openai", "http://127.0.0.1:1711/v1");
+    let result = details(&other, payload).unwrap();
+    assert_eq!(result.len(), 6);
+    assert!(result.iter().all(|row| row.get("reasoning").is_none()));
+    assert!(other
+        .details(br#"{"data":[{"id":"x","context_length":{"$serde_json::private::Number":"9"}}]}"#)
+        .is_none());
+}

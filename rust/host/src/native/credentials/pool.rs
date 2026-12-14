@@ -2,7 +2,10 @@ use super::{field, provider, Change, Request, INVALID};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
-use variant1_host::{credentials::CredentialStore, models::ChatProfile};
+use variant1_host::{
+    credentials::{CredentialPools, CredentialStore},
+    models::ChatProfile,
+};
 
 const LEGACY: &str = "legacy-primary";
 
@@ -28,20 +31,27 @@ fn metadata(row: &Value, target: Option<&str>, now: u64) -> Result<Value> {
     } else {
         label
     };
+    let enabled = row.get("enabled").is_none_or(|value| value == true);
+    let validity = CredentialPools::validity(row);
+    let (expires, cooldown) = validity.as_ref().copied().unwrap_or_default();
     let status = match field(row, "status") {
-        "disabled" | "expired" | "invalid" | "failed" | "cooldown" => field(row, "status"),
+        _ if validity.is_err() || row.get("enabled").is_some_and(|flag| !flag.is_boolean()) => {
+            "invalid"
+        }
+        _ if expires.is_some_and(|deadline| now >= deadline) => "expired",
+        _ if cooldown > now => "cooldown",
+        "disabled" | "expired" | "invalid" | "failed" => field(row, "status"),
         _ => "ready",
     };
-    let cooldown = row["cooldown_until"].as_f64().unwrap_or_default() as u64;
     let base = target
         .filter(|base| *base == field(row, "base_url").trim_end_matches('/'))
         .unwrap_or_default();
     Ok(
         json!({"id":id,"label":label.chars().take(80).collect::<String>(),
         "base_url":base,"priority":row["priority"].as_i64().unwrap_or_default(),
-        "enabled":row["enabled"]!=false,"source":if row["source"]=="legacy" {"legacy"} else {"pool"},
-        "status":if cooldown>now {"cooldown"} else {status},
-        "cooldown_until":if cooldown>now {cooldown} else {0},"failures":row["failures"].as_u64().unwrap_or_default(),"last_error":""}),
+        "enabled":enabled,"source":if row["source"]=="legacy" {"legacy"} else {"pool"},
+        "status":status,
+        "cooldown_until":if status=="cooldown" {cooldown} else {0},"failures":row["failures"].as_u64().unwrap_or_default(),"last_error":""}),
     )
 }
 

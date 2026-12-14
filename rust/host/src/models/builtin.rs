@@ -328,6 +328,13 @@ fn wire(provider: &str, model: &str) -> Result<Endpoint, ResponseError> {
 }
 
 impl ChatProfile {
+    pub fn builtin_capabilities(id: &str) -> Option<(bool, bool)> {
+        PROVIDERS
+            .iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| (profile.reasoning, profile.vision))
+    }
+
     pub fn builtin_providers() -> impl Iterator<Item = &'static str> {
         PROVIDERS.iter().map(|row| row.id)
     }

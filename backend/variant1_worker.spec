@@ -3,6 +3,9 @@ from runpy import run_path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
+backend = Path(SPECPATH).resolve()
+publication = run_path(str(backend / "worker_bundle.py"))
+source = publication["source_identity"](backend)
 packages = ("psutil", "duckdb", "matplotlib", "numpy", "pandas", "plotly", "pyarrow", "safetensors", "pip")
 metadata = [row for package in (*packages, "edge-tts") for row in copy_metadata(package)]
 analysis = Analysis(
@@ -57,3 +60,5 @@ bundle = COLLECT(
     worker, runtime(analysis.binaries), runtime(analysis.datas),
     name="bin", strip=False, upx=False,
 )
+if bundle is not None:
+    publication["publish"](Path(bundle.name), backend, source)

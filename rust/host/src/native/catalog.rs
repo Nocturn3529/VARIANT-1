@@ -25,6 +25,7 @@ pub(super) struct Catalog {
     pub(super) local: LocalEngine,
     local_settings: Arc<Mutex<[u8; 32]>>,
     live: RwLock<Arc<Generation>>,
+    checks: Mutex<std::collections::HashMap<String, std::sync::Weak<()>>>,
     key: Option<PathBuf>,
     action_surface: Value,
     dir: PathBuf,
@@ -52,6 +53,7 @@ impl Catalog {
             .or_else(|_| LocalEngine::unavailable(profile))?;
         Ok(Self {
             local,
+            checks: Mutex::default(),
             local_settings: Arc::new(Mutex::new(local::digest(&settings)?)),
             live,
             key: key.map(PathBuf::from),
@@ -210,9 +212,16 @@ impl Catalog {
         let previous = self.snapshot();
         let next = document::update(&self.dir, |settings| {
             let selected = self.select(settings, &route, &previous.state)?;
-            previous.state.select(settings, selected)
+            previous
+                .state
+                .select(settings, selected, self.credential_path())
         })
         .map_err(|_| SAVE_FAILED)?;
+        if !Arc::ptr_eq(&next.authority, &previous.state.authority) {
+            if let Some(access) = &previous.state.access {
+                access.retire();
+            }
+        }
         *self.live.write().unwrap() = Arc::new(next);
         Ok(route)
     }
@@ -230,7 +239,7 @@ impl Catalog {
         }
         ensure!(settings["cloud"].is_object(), "invalid cloud settings");
         let provider = field(route, "provider");
-        let effective = build(settings, state.access.as_deref())?;
+        let effective = state.effective(settings)?;
         let before = self.profile_for(route).context("unavailable route")?;
         let active = effective.profile_for(route).context("route changed")?;
         ensure!(
@@ -254,12 +263,7 @@ impl Catalog {
         }
         cloud["provider"] = route["provider"].clone();
         cloud[format!("{provider}_model")] = route["model"].clone();
-        let next = build(settings, state.access.as_deref())?.default;
-        ensure!(
-            next["provider"] == provider && next["model"] == route["model"],
-            "invalid default model"
-        );
-        Ok(next)
+        Ok(route.clone())
     }
 }
 
@@ -297,7 +301,10 @@ impl Snapshot<'_> {
             "local request requires an engine lease"
         );
         ensure!(
-            Arc::ptr_eq(&self.catalog.snapshot().state.models, &self.state.models),
+            Arc::ptr_eq(
+                &self.catalog.snapshot().state.authority,
+                &self.state.authority
+            ),
             "model settings changed"
         );
         let profile = self

@@ -260,3 +260,36 @@ def test_native_editor_never_arms_a_python_launch_on_downgrade(tmp_path, simulat
         assert after == {**saved, "autostart": False}
         edit(ws, "recipe:save", "recipe", recipe={"id": "legacy", "model": "changed"})
         assert not (directory / "starts").exists()
+
+
+def test_queued_launch_requires_the_same_second_shard_after_reopening(tmp_path, simulator):
+    directory, models, _ = configure(tmp_path, simulator)
+    folder = tmp_path / "models/user"
+    first = folder / "model-00001-of-00002.gguf"
+    second = folder / "model-00002-of-00002.gguf"
+    first.write_bytes(b"GGUFpart")
+    second.write_bytes(b"GGUFsame")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        key = recipe(ws, str(first.resolve()))["id"]
+        job = control(ws, "recipe:launch", "original", id=key)["job_id"]
+        row = settle(tmp_path, job, "succeeded")
+    assert_gone(directory)
+    manifest = json.loads(row["input_manifest_json"])
+    assert len(manifest["file_identity"]) == 64 and manifest["restart"] is False
+    work = WorkService.open(str(tmp_path / "data/work/work.sqlite3"))
+    queued = work.jobs.create(
+        row["kind"], owner_kind="inference_recipe", owner_id=key, idempotency_key="reserved",
+        scope=WorkScope(), input_manifest=manifest, max_attempts=1,
+    )
+    second.rename(tmp_path / "earlier.gguf")
+    second.write_bytes(b"GGUFedit")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        settle(tmp_path, queued.job_id, "failed")
+        assert not ask(ws, "inference:recipes")["active_recipe_id"]
+        control(ws, "recipe:launch", "original", "error", id=key)
+        assert len((directory / "starts").read_text().splitlines()) == 1
+        fresh = control(ws, "recipe:launch", "explicit", id=key)
+        settle(tmp_path, fresh["job_id"], "succeeded")
+    assert_gone(directory)

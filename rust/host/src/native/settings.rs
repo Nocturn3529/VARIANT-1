@@ -1,11 +1,14 @@
+mod providers;
+
 use super::{catalog::SAVE_FAILED, field, send, Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn config(route: &Value, prewarm: bool) -> Value {
-    json!({"type":"config","mode":route["mode"],"provider":route["provider"],
-        "local_engine_wanted":route["mode"]=="local" || prewarm,"local_prewarm":prewarm,"cloud_model":route["model"],"model_ready":!route.is_null()})
+    json!({"type":"config","mode":route["mode"].as_str().unwrap_or("local"),"provider":field(route,"provider"),
+        "providers":[],"has_key":false,
+        "local_engine_wanted":route["mode"]=="local" || prewarm,"local_prewarm":prewarm,"cloud_model":field(route,"model"),"model_ready":!route.is_null()})
 }
 
 impl Native {
@@ -44,18 +47,24 @@ impl Native {
         self.session(peer, &next.session_id, Some(request)).await
     }
 
-    pub(super) async fn model_configuration(&self) -> Result<Value> {
-        let mut status = config(&self.catalog.default_route(), self.catalog.local.prewarm());
+    pub(super) async fn model_configuration(self: &Arc<Self>) -> Result<Value> {
+        self.configuration(true).await
+    }
+
+    async fn configuration(self: &Arc<Self>, main: bool) -> Result<Value> {
+        let host = self.clone();
+        let mut status =
+            tokio::task::spawn_blocking(move || providers::snapshot(&host.catalog, main)).await?;
         status["local"] = self.catalog.local.status();
         status["voice"] = self.speech.state().await?;
         Ok(status)
     }
 
-    pub(super) async fn read_settings(&self, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn read_settings(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
         let kind = field(msg, "type");
         let request = field(msg, "request_id");
         if kind == "config:get" {
-            let mut status = self.model_configuration().await?;
+            let mut status = self.configuration(peer.pinned.is_none()).await?;
             if !request.is_empty() {
                 status["request_id"] = request.into();
             }
@@ -120,7 +129,7 @@ impl Native {
                 if !request.is_empty() {
                     send(out, json!({"type":"mode:ack","request_id":request,"status":"applied","route":route})).await?;
                 }
-                send(out, config(&route, self.catalog.local.prewarm())).await
+                send(out, self.model_configuration().await?).await
             }
             Err((code, error)) => {
                 let reply = if request.is_empty() {

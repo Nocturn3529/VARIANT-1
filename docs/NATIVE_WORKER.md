@@ -21,15 +21,28 @@ export WORKER="$stage/root/bin/variant1-worker"
 "$WORKER" --python-version
 ```
 
-On Windows use the virtual environment's `Scripts\python.exe` and the packaged `variant1-worker.exe`. Keep the executable beside its entire `_internal` directory. Copy both together and preserve executable permissions and internal relative symlinks. The packaged host expects both under the app root's `bin` directory. The desktop staging procedure is in [Native desktop](NATIVE_DESKTOP.md#stage-a-private-native-build).
+On Windows use the virtual environment's `Scripts\python.exe` and the packaged `variant1-worker.exe`. Keep the executable, the entire `_internal` directory and `variant1-worker.json` together under the app root's `bin` directory. Preserve executable permissions and internal relative symlinks. Follow the [desktop staging procedure](NATIVE_DESKTOP.md#stage-a-private-native-build) to move the app.
+
+## Pair the host and worker
+
+Build both from the same checkout. The Rust build and the worker build compute the same SHA-256 from the ordered [worker inputs](../backend/worker_sources.txt), with CRLF normalized to LF. Include any new bundled Python modules or build inputs in that list. Rebuild both components after a change to those inputs or the application version.
+
+The worker build launches one temporary, parent-authorized process. It checks the Python patch level, REPL protocol, both profiles, pinned dependencies and all five entry points without starting an extension, a speech request or an agent session. It writes the manifest after the checks succeed and the source and packaged contents still match their initial measurements.
+
+Before binding its port, the installed host checks the worker manifest, executable digest and the names, sizes and contents of the runtime tree. It rejects missing or extra entries, changed files, absolute links and links that escape the tree. Replace a damaged installation with a complete matching build. Editing the manifest by hand can conceal damage.
+
+This check detects incomplete and mixed builds. Publisher authentication still requires platform signing. If signing changes a nested executable or library, regenerate and verify the manifest after signing the nested files and before signing the outer app. The current development staging command produces a local test build.
 
 ## Check a relocated build
 
-Point `WORKER` at the copy to test. From the checkout root run
+Point `WORKER` at the copy to test. Build the host with `cargo build --locked --release -p variant1-host` and adjust its suffix on Windows. From the checkout root run
 
 ```sh
 VARIANT1_RUST_TEST_WORKER="$WORKER" PIP_NO_INDEX=1 \
     cargo test --locked -p variant1-runtime --test packaged_worker -- --ignored --nocapture
+VARIANT1_RUST_TEST_WORKER="$WORKER" VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+    node scripts/test-python.js tests/test_rust_host_packaged.py \
+    tests/test_rust_host_onboarding.py::test_relocated_package_boots_without_checkout_or_writable_install -q
 ```
 
 The tests start real processes with temporary profiles. They check the parent gate, persistent Python state, data imports, a nested tool call, checkpoint restoration, offline wheel installation, duplicate extension requests and offline Edge discovery. The speech test imports the client without requesting audio. Running a worker role directly without its parent gate should fail. The version query runs without a gate.

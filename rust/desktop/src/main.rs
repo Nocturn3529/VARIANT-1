@@ -3,6 +3,7 @@ mod art;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser;
+mod console;
 mod context;
 mod continuity;
 mod deck;

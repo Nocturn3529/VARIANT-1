@@ -634,6 +634,31 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if matches!(
+            kind,
+            "cloud:oauth:start" | "cloud:oauth:cancel" | "cloud:oauth:disconnect"
+        ) {
+            let mut reply = match kind {
+                _ if pinned.is_some() => json!({"type":"error","error":"main_deck_required"}),
+                "cloud:oauth:cancel" => json!({"type":"cloud:oauth:cancelled","cancelled":false}),
+                "cloud:oauth:disconnect" => json!({"type":"cloud:oauth:disconnect:error",
+                    "error":"This host cannot remove the account. Use the app that connected it."}),
+                _ => {
+                    json!({"type":"cloud:oauth:error","error":"Interactive sign-in is unavailable on this host."})
+                }
+            };
+            reply["request_id"] = request.trim().chars().take(128).collect::<String>().into();
+            let provider = field(msg, "provider").trim();
+            if pinned.is_none()
+                && provider.len() <= 128
+                && provider
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            {
+                reply["provider"] = provider.to_ascii_lowercase().into();
+            }
+            return send(out, reply).await;
+        }
         if kind.starts_with("inference:")
             || matches!(
                 kind,

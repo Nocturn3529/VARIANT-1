@@ -113,33 +113,41 @@ impl Native {
         Ok(Discovery::loopback(profile, None)?)
     }
 
-    async fn account_check(self: &Arc<Self>, provider: String) -> Result<Value> {
+    async fn account_check(
+        self: &Arc<Self>,
+        provider: String,
+        out: tokio::sync::mpsc::Sender<Value>,
+    ) -> Result<Value> {
         let host = self.clone();
-        let (probe, generation) = tokio::task::spawn_blocking(move || {
+        let (request, check) = tokio::task::spawn_blocking(move || {
             host.catalog.inspect_cloud(|settings| {
                 let request = host.prepare_account_check(settings, &provider)?;
-                Ok((request, host.catalog.model_generation()))
+                Ok((request, host.catalog.begin_probe(&provider)?))
             })
         })
         .await??;
-        if !generation.ptr_eq(&self.catalog.model_generation()) {
+        if out.is_closed() || !self.catalog.current_probe(&check) {
             return Ok(unchecked());
         }
-        let response = probe.fetch().await;
-        let host = self.clone();
-        let current = tokio::task::spawn_blocking(move || {
-            host.catalog
-                .inspect_cloud(|_| Ok(generation.ptr_eq(&host.catalog.model_generation())))
-        })
-        .await?;
-        if !matches!(current, Ok(true)) {
-            return Ok(unchecked());
-        }
-        if response.models.is_some_and(|names| !names.is_empty()) {
-            Ok(connection("ready","Service and model listing checked. Individual model inference has not been tested."))
+        let response = request.fetch().await;
+        let status = if response.models.is_some_and(|names| !names.is_empty()) {
+            connection("ready","Service and model listing checked. Individual model inference has not been tested.")
         } else {
-            Ok(unavailable())
-        }
+            unavailable()
+        };
+        let host = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if host
+                .catalog
+                .finish_probe(check, response.details, &status, || !out.is_closed())
+                .is_err()
+            {
+                return unchecked();
+            }
+            status
+        })
+        .await
+        .map_err(Into::into)
     }
 
     pub(super) async fn provider_check(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
@@ -170,7 +178,7 @@ impl Native {
                 biased;
                 _=stop.wait_for(|v|*v)=>return,
                 _=out.closed()=>return,
-                result=host.account_check(provider)=>result,
+                result=host.account_check(provider,out.clone())=>result,
             };
             reply["connection"] = result.unwrap_or_else(|_| unavailable());
             let _ = send(&out, reply).await;

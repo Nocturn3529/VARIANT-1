@@ -304,6 +304,62 @@ fn retired(db: &Connection, chat: &str) -> Result<bool> {
 }
 
 impl ExecutionStore {
+    pub(crate) fn admit_control(
+        &self,
+        kind: &str,
+        pinned: &Value,
+        name: &str,
+        payload: &Value,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let kind = Kind::parse(kind)?;
+        let id = pinned["id"]
+            .as_str()
+            .context("missing execution identity")?;
+        let chat = pinned["owner"]["scope"]["chat_id"]
+            .as_str()
+            .filter(|chat| !chat.is_empty())
+            .context("missing execution chat")?;
+        self.write(|db| {
+            let current = kind.get(db, id)?;
+            ensure!(
+                [
+                    "owner",
+                    "backend_instance_id",
+                    "pid",
+                    "pid_started_at",
+                    "revision",
+                    "state"
+                ]
+                .iter()
+                .all(|&key| current[key] == pinned[key]),
+                "stale execution handle"
+            );
+            ensure!(!retired(db, chat)?, "execution chat is retired");
+            let state = match current["state"].as_str() {
+                Some("running" | "healthy") if name == "termination_requested" => "terminating",
+                Some(state @ ("running" | "healthy")) => state,
+                _ => anyhow::bail!("execution is not running"),
+            };
+            let result = Self::transition_locked(
+                db,
+                kind,
+                id,
+                &current,
+                state,
+                Transition {
+                    event_type: format!("{}.{name}", kind.name()),
+                    expected_revision: pinned["revision"].as_i64(),
+                    exit_code: current["exit_code"].as_i64(),
+                    payload: payload.clone(),
+                    ..Transition::default()
+                },
+            )?;
+            ensure!(!cancelled(), "execution action cancelled");
+            Ok(result)
+        })
+    }
+
     pub(crate) fn retire_chat(&self, chat: &str) -> Result<()> {
         ensure!(
             !chat.is_empty() && chat == chat.trim() && !chat.chars().any(char::is_control),

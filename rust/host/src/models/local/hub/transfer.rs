@@ -1,31 +1,26 @@
-use super::{catalog::Part, client::Hub};
+use super::{catalog::Part, client::Hub, library::Stamp, storage::incomplete};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use variant1_runtime::artifacts::files::{Directory, Stage};
 use variant1_runtime::bridge::Cancellation;
 
 struct Writer {
     base: PathBuf,
+    expected: String,
     part: Part,
     done: Arc<AtomicU64>,
     cancel: Cancellation,
 }
 
 impl Writer {
-    fn stream(self, mut input: mpsc::Receiver<Vec<u8>>) -> Result<()> {
-        let mut directory = Directory::open(&self.base, false)?;
-        let mut path = self.part.path.split('/');
-        let file = path.next_back().context("invalid filename")?;
-        for name in path {
-            directory = directory.child(name, true)?;
-        }
-        let mut stage = Stage::new(&directory)?;
+    fn stream(self, mut input: mpsc::Receiver<Vec<u8>>) -> Result<Stamp> {
+        let mut file = incomplete::writer(&self.base, &self.part.path, &self.expected)?;
         let mut sha = Sha256::new();
         let mut size = 0u64;
         let mut magic = Vec::new();
@@ -40,7 +35,7 @@ impl Writer {
                 ensure!(b"GGUF".starts_with(&magic), "invalid GGUF header");
             }
             sha.update(&bytes);
-            stage.writer().write_all(&bytes)?;
+            file.write_all(&bytes)?;
             self.done.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         }
         ensure!(
@@ -51,8 +46,8 @@ impl Writer {
             self.part.sha256.is_empty() || format!("{:x}", sha.finalize()) == self.part.sha256,
             "download checksum mismatch"
         );
-        stage.publish(&directory, file.as_ref(), false)?;
-        Ok(())
+        file.sync_all()?;
+        Stamp::file(&self.base.join(self.part.path))
     }
 }
 
@@ -60,10 +55,11 @@ pub(super) async fn transfer(
     api: Hub,
     job: &Value,
     parts: Vec<Part>,
-    stage: &tempfile::TempDir,
+    stage: &std::path::Path,
     done: Arc<AtomicU64>,
     cancel: &Cancellation,
-) -> Result<()> {
+) -> Result<BTreeMap<String, Stamp>> {
+    let mut stamps = BTreeMap::new();
     let repo = job["repo"].as_str().context("missing repository")?;
     let revision = job["revision"].as_str().context("missing revision")?;
     for part in parts {
@@ -76,8 +72,13 @@ pub(super) async fn transfer(
             response.content_length().is_none_or(|n| n == part.bytes),
             "incorrect response size"
         );
+        let name = part.path.clone();
         let writer = Writer {
-            base: stage.path().to_path_buf(),
+            expected: job["native_stage"]["files"][&name]["id"]
+                .as_str()
+                .context("missing part identity")?
+                .to_owned(),
+            base: stage.to_path_buf(),
             part,
             done: done.clone(),
             cancel: cancel.clone(),
@@ -99,8 +100,8 @@ pub(super) async fn transfer(
             _ = cancel.cancelled()=>Err(anyhow::anyhow!("cancelled")),
             result = pipe=>result,
         };
-        handle.await??;
+        stamps.insert(name, handle.await??);
         result?;
     }
-    Ok(())
+    Ok(stamps)
 }

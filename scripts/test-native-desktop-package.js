@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,7 +9,7 @@ const {test} = require('node:test');
 const {stage} = require('./stage-native-desktop');
 const {VERSION, driverEntry} = require('./install-cua-driver');
 
-function fixture(t, name = 'VARIANT-1 Native 東京.app') {
+function fixture(t, name = 'VARIANT-1 Native 東京.app', platform = process.platform) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-stage-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const runtime = path.join(dir, '_internal');
@@ -21,11 +22,18 @@ function fixture(t, name = 'VARIANT-1 Native 東京.app') {
     return file;
   };
   const args = {desktop: binary('desktop'), host: binary('host'), worker: binary('worker'), out: path.join(dir, name)};
-  return {dir, runtime, args};
+  const manifest = path.join(dir, 'variant1-worker.json');
+  fs.writeFileSync(manifest, JSON.stringify({
+    schema: 'variant1.worker-bundle.v1',
+    version: require('../package.json').version,
+    platform,
+    executable_sha256: createHash('sha256').update('worker').digest('hex'),
+  }) + '\n');
+  return {dir, runtime, args, manifest};
 }
 
 function driverFixture(t, platform) {
-  const {dir, args} = fixture(t);
+  const {dir, args} = fixture(t, undefined, platform);
   args.driver = path.join(dir, 'optional driver');
   const executable = path.join(args.driver, driverEntry(platform));
   fs.mkdirSync(path.dirname(executable), {recursive: true});
@@ -91,7 +99,7 @@ test('refuses driver redirects before copying or verifying the app', {skip: proc
 for (const platform of ['darwin', 'linux', 'win32']) {
   test('stages a relocatable native layout with only public defaults for ' + platform, (t) => {
     const mac = platform === 'darwin';
-    const {dir, args} = fixture(t, mac ? 'Native 東京.app' : 'Native 東京');
+    const {dir, args, manifest} = fixture(t, mac ? 'Native 東京.app' : 'Native 東京', platform);
     const suffix = platform === 'win32' ? '.exe' : '';
     const built = stage(args, platform);
     const moved = path.join(dir, 'Moved');
@@ -110,13 +118,42 @@ for (const platform of ['darwin', 'linux', 'win32']) {
       'tools.default.json',
     ]);
     const bin = path.join(root, 'bin');
-    assert.deepEqual(fs.readdirSync(bin).sort(), ['_internal', 'variant1-host' + suffix, 'variant1-worker' + suffix]);
+    assert.deepEqual(fs.readdirSync(bin).sort(), ['_internal', 'variant1-host' + suffix, 'variant1-worker' + suffix, 'variant1-worker.json']);
+    assert.deepEqual(fs.readFileSync(path.join(bin, 'variant1-worker.json')), fs.readFileSync(manifest));
     assert.equal(fs.readFileSync(path.join(bin, 'variant1-host' + suffix), 'utf8'), 'host');
     assert.equal(fs.readFileSync(path.join(bin, 'variant1-worker' + suffix), 'utf8'), 'worker');
     assert.equal(fs.readFileSync(path.join(bin, '_internal/lib/sample'), 'utf8'), 'framework');
     assert.equal(fs.existsSync(path.join(root, 'backend')), false);
   });
 }
+
+test('requires the adjacent manifest and a matching worker executable', (t) => {
+  const {args, manifest} = fixture(t);
+  const valid = JSON.parse(fs.readFileSync(manifest));
+  fs.unlinkSync(manifest);
+  assert.throws(() => stage(args), {code: 'ENOENT'});
+  assert.equal(fs.existsSync(args.out), false);
+  for (const invalid of ['', 'x'.repeat(16385), '{', 'null',
+    ...[{platform: 'other'}, {version: 'other'}, {schema: 'unknown'}, {executable_sha256: '0'.repeat(64)}]
+      .map((change) => JSON.stringify({...valid, ...change})),
+  ]) {
+    fs.writeFileSync(manifest, invalid);
+    assert.throws(() => stage(args));
+    assert.equal(fs.existsSync(args.out), false);
+  }
+  fs.writeFileSync(manifest, JSON.stringify(valid));
+  fs.writeFileSync(args.worker, 'different binary');
+  assert.throws(() => stage(args), /does not match its manifest/);
+  assert.equal(fs.existsSync(args.out), false);
+});
+
+test('rejects a redirected worker manifest', {skip: process.platform === 'win32'}, (t) => {
+  const {args, manifest} = fixture(t);
+  fs.renameSync(manifest, manifest + '.other');
+  fs.symlinkSync(manifest + '.other', manifest);
+  assert.throws(() => stage(args), /Invalid worker manifest/);
+  assert.equal(fs.existsSync(args.out), false);
+});
 
 test('does not overwrite a destination or leave a partial bundle after an error', (t) => {
   const {args} = fixture(t);

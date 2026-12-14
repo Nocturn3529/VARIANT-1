@@ -150,9 +150,9 @@ def test_provisioning_without_explicit_path_is_rejected(tmp_path, fresh, selecto
 
 def test_relocated_package_boots_without_checkout_or_writable_install(tmp_path, fresh, bundle):
     app, _, worker = bundle
-    (worker.parent / "_internal").mkdir()
-    worker.write_bytes(b"never executed during first-run setup")
-    worker.chmod(0o700)
+    from tests.test_rust_host_packaged import copy_package
+
+    copy_package(worker)
     assert not (app / "backend").exists()
     fresh.update({SERVICE: str(tmp_path / "private/secretstore.key"), PROVISION: "1"})
     original = sorted(app.rglob("*"))

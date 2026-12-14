@@ -1,5 +1,8 @@
+mod parts;
+
 use super::super::catalog::{qualified, rules, Rule};
 use anyhow::{ensure, Context, Result};
+pub(super) use parts::{file_set_id, split, staging_id};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -12,14 +15,16 @@ use std::time::SystemTime;
 pub(super) struct Selection {
     pub path: String,
     pub projector: String,
+    files: Vec<(PathBuf, Stamp)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
     modified: SystemTime,
     length: u64,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     identity: (u64, u64),
+    links: u64,
 }
 
 impl Stamp {
@@ -28,11 +33,21 @@ impl Stamp {
         ensure!(file.is_file() && canonical(path), "local file changed");
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        let (identity, links) = parts::windows_id(path)?;
         Ok(Self {
             modified: file.modified()?,
             length: file.len(),
             #[cfg(unix)]
             identity: (file.dev(), file.ino()),
+            #[cfg(unix)]
+            links: file.nlink(),
+            #[cfg(windows)]
+            identity,
+            #[cfg(windows)]
+            links,
+            #[cfg(not(any(unix, windows)))]
+            links: 1,
         })
     }
 }
@@ -47,11 +62,15 @@ impl Selection {
     }
 
     pub fn stamps(&self) -> Result<Vec<Stamp>> {
-        let mut files = vec![Stamp::file(Path::new(&self.path))?];
-        if !self.projector.is_empty() {
-            files.push(Stamp::file(Path::new(&self.projector))?);
-        }
-        Ok(files)
+        ensure!(!self.files.is_empty(), "local model unavailable");
+        self.files
+            .iter()
+            .map(|(path, expected)| {
+                let current = Stamp::file(path)?;
+                ensure!(current == *expected, "local model file changed");
+                Ok(current)
+            })
+            .collect()
     }
 
     pub fn name(&self) -> &str {
@@ -117,17 +136,6 @@ fn related<'a>(model: &str, projectors: &'a [String]) -> Option<&'a String> {
     best
 }
 
-fn first_shard(stem: &str) -> bool {
-    let Some((left, total)) = stem.rsplit_once("-of-") else {
-        return true;
-    };
-    let Some((_, index)) = left.rsplit_once('-') else {
-        return true;
-    };
-    let digits = |s: &str| s.len() == 5 && s.bytes().all(|c| c.is_ascii_digit());
-    !digits(total) || !digits(index) || index == "00001"
-}
-
 fn quoted(text: &str) -> String {
     let mut escaped = String::new();
     for unit in serde_json::to_string(text).unwrap().encode_utf16() {
@@ -183,7 +191,10 @@ pub(super) fn download(directory: &Path, identity: &str) -> Option<Value> {
         Some(value) => value.as_str()?,
         None => "",
     };
-    if paths.is_empty() || (!projector.is_empty() && !paths.iter().any(|p| p == projector)) {
+    if paths.is_empty()
+        || paths.len() > 256
+        || (!projector.is_empty() && !paths.iter().any(|p| p == projector))
+    {
         return None;
     }
     let mut names = Vec::new();
@@ -199,6 +210,11 @@ pub(super) fn download(directory: &Path, identity: &str) -> Option<Value> {
     }
     if identity != download_id(repo, revision, &names) {
         return None;
+    }
+    if let Some(stamp) = data.get("native_file_set") {
+        if stamp.as_str()? != file_set_id(directory, &data).ok()? {
+            return None;
+        }
     }
     Some(json!({"repo":repo,"revision":revision,"paths":paths,"projector":projector}))
 }
@@ -287,12 +303,12 @@ impl Library {
                     continue;
                 }
                 let lower = name.to_ascii_lowercase();
-                let Some(stem) = lower.strip_suffix(".gguf") else {
+                if !lower.ends_with(".gguf") || split(&name).is_some_and(|(_, i, _)| i != 1) {
                     continue;
-                };
+                }
                 if lower.contains("mproj") {
                     projectors.push(name);
-                } else if first_shard(stem) {
+                } else {
                     models.push(name);
                 }
             }
@@ -311,21 +327,35 @@ impl Library {
                     .context("invalid model path")?
                     .replace(std::path::MAIN_SEPARATOR, "/");
                 let path = file.to_str().context("invalid model path")?.to_owned();
-                let manifest = relative
+                let managed = relative
                     .strip_prefix("huggingface/")
-                    .and_then(|s| s.split_once('/'))
-                    .and_then(|(id, sub)| {
-                        let dir = self.root.join("huggingface").join(id);
-                        let source = cache
-                            .entry(id.to_owned())
-                            .or_insert_with(|| download(&dir, id))
-                            .as_ref()?;
-                        source["paths"]
-                            .as_array()?
-                            .iter()
-                            .any(|p| p == sub)
-                            .then_some((dir, source))
-                    });
+                    .and_then(|s| s.split_once('/'));
+                let manifest = managed.and_then(|(id, sub)| {
+                    let dir = self.root.join("huggingface").join(id);
+                    let source = cache
+                        .entry(id.to_owned())
+                        .or_insert_with(|| download(&dir, id))
+                        .as_ref()?;
+                    source["paths"]
+                        .as_array()?
+                        .iter()
+                        .any(|p| p == sub)
+                        .then_some((dir, source))
+                });
+                if manifest.is_none()
+                    && managed.is_some_and(|(id, _)| {
+                        (id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                            || self
+                                .root
+                                .join("huggingface")
+                                .join(id)
+                                .join("variant1-download.json")
+                                .symlink_metadata()
+                                .is_ok()
+                    })
+                {
+                    continue;
+                }
                 let candidate = match &manifest {
                     Some((dir, src)) => src["projector"]
                         .as_str()
@@ -336,11 +366,16 @@ impl Library {
                     }
                 };
                 let projector = candidate
-                    .filter(|p| Stamp::file(p).is_ok())
-                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let Ok(selection) = Selection::pin(path, projector, manifest.as_ref()) else {
+                    continue;
+                };
+                if selection.files[0].1 != stamp {
+                    continue;
+                }
                 entries.push(Entry {
-                    selection: Selection { path, projector },
+                    selection,
                     size: stamp.length,
                     name: relative,
                     source: manifest.map(|(_, src)| src.clone()),
@@ -392,7 +427,8 @@ impl Library {
 
     pub fn configured(&self, path: &str, projector: &str) -> Option<Selection> {
         let exact = self.resolve(path)?;
-        let mut selection = self.find(&exact).ok()?.selection;
+        let entry = self.find(&exact).ok()?;
+        let mut selection = entry.selection;
         if !projector.is_empty() {
             let pinned = self.resolve(projector)?;
             let name = Path::new(&pinned)
@@ -406,7 +442,12 @@ impl Library {
             {
                 return None;
             }
-            selection.projector = pinned;
+            if key(&selection.projector) != key(&pinned) {
+                if entry.source.is_some() {
+                    return None;
+                }
+                selection = Selection::pin(selection.path, pinned, None).ok()?;
+            }
         }
         Some(selection)
     }

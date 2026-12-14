@@ -1,5 +1,6 @@
 'use strict';
 
+const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {parseArgs} = require('node:util');
@@ -48,6 +49,32 @@ function copyTree(input, output, label) {
       throw new Error('Unsafe ' + label + ' entry ' + file);
     },
   });
+}
+
+function copyWorker(worker, bin, platform, version) {
+  const from = path.dirname(worker);
+  const name = 'variant1-worker.json';
+  const manifest = path.join(from, name);
+  const info = fs.lstatSync(manifest);
+  if (!info.isFile() || !info.size || info.size > 16384) throw new Error('Invalid worker manifest');
+  const data = fs.readFileSync(manifest);
+  const metadata = JSON.parse(data);
+  if (metadata?.schema !== 'variant1.worker-bundle.v1' || metadata.platform !== platform || metadata.version !== version)
+    throw new Error('Incompatible worker manifest');
+  const installed = path.join(bin, platform === 'win32' ? 'variant1-worker.exe' : 'variant1-worker');
+  copyFile(worker, installed, true);
+  const hash = createHash('sha256');
+  const chunk = Buffer.alloc(1024 * 1024);
+  const fd = fs.openSync(installed, 'r');
+  try {
+    let bytes;
+    while ((bytes = fs.readSync(fd, chunk))) hash.update(chunk.subarray(0, bytes));
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (metadata.executable_sha256 !== hash.digest('hex')) throw new Error('Worker does not match its manifest');
+  copyTree(path.join(from, '_internal'), path.join(bin, '_internal'), 'worker runtime');
+  fs.writeFileSync(path.join(bin, name), data, {flag: 'wx', mode: 0o600});
 }
 
 function copyDriver(input, output, platform) {
@@ -109,8 +136,7 @@ function stage({desktop, host, worker, out, driver}, platform = process.platform
   try {
     copyFile(desktop, ui, true);
     copyFile(host, path.join(bin, 'variant1-host' + suffix), true);
-    copyFile(worker, path.join(bin, 'variant1-worker' + suffix), true);
-    copyTree(path.join(path.dirname(worker), '_internal'), path.join(bin, '_internal'), 'worker runtime');
+    copyWorker(worker, bin, platform, version);
     if (driver !== undefined) copyDriver(driver, path.join(bin, 'cua-driver'), platform);
     for (const name of defaults) copyFile(path.join(source, name), path.join(root, name));
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({version}) + '\n', {flag: 'wx'});

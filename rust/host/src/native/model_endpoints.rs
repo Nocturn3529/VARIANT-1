@@ -143,6 +143,10 @@ impl Request {
     }
 }
 
+pub(super) fn endpoints(settings: &Value) -> Result<Value> {
+    edit::list(settings)
+}
+
 impl Native {
     fn apply_endpoint(&self, action: Action) -> Result<(&'static str, Value)> {
         let catalog = &self.catalog;
