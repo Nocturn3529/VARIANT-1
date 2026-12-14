@@ -248,16 +248,19 @@ pub(in crate::native) struct Policy {
 
 impl Policy {
     pub(in crate::native) fn reserves_foundry(settings: &Value) -> Result<bool> {
+        Ok(Self::reserved_providers(settings)?
+            .iter()
+            .any(|id| variant1_host::models::foundry::named(id)))
+    }
+
+    pub(in crate::native) fn reserved_providers(settings: &Value) -> Result<Vec<String>> {
         let policy = Self::stored(settings)?;
         let aux = policy.config["auxiliary_routes"].as_object().unwrap();
-        let mut chains = std::iter::once(&policy.config["fallback_routes"]).chain(aux.values());
-        Ok(chains.any(|chain| {
-            chain
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|route| variant1_host::models::foundry::named(field(route, "provider")))
-        }))
+        let chains = std::iter::once(&policy.config["fallback_routes"]).chain(aux.values());
+        Ok(chains
+            .flat_map(|chain| chain.as_array().unwrap())
+            .map(|route| field(route, "provider").to_owned())
+            .collect())
     }
 
     pub(super) fn stored(settings: &Value) -> Result<Self> {

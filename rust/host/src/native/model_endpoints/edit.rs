@@ -1,3 +1,5 @@
+pub(super) mod review;
+
 use super::{
     credentials, field, form, Catalog, Draft, Problem, BAD_FORM, NEW_ENDPOINT, NO_CREDENTIALS,
     UNKNOWN,
@@ -293,49 +295,51 @@ pub(super) fn remove(catalog: &Catalog, id: &str) -> Result<Value> {
     if !present {
         return Ok(json!({"id":id, "removed":false, "fallback_mode":""}));
     }
-    catalog.update_cloud(|settings| {
-        let index = records(settings)?
-            .iter()
-            .position(|row| row["id"] == id)
-            .context(Problem(UNKNOWN))?;
-        let selected = settings["cloud"]["provider"] == id;
-        let active = settings["mode"] == "cloud" && selected;
-        let cloud = &mut settings["cloud"];
-        cloud["custom_endpoints"]
+    catalog.update_cloud(|settings| retire(settings, id))
+}
+
+fn retire(settings: &mut Value, id: &str) -> Result<Value> {
+    let index = records(settings)?
+        .iter()
+        .position(|row| row["id"] == id)
+        .context(Problem(UNKNOWN))?;
+    let selected = settings["cloud"]["provider"] == id;
+    let active = settings["mode"] == "cloud" && selected;
+    let cloud = &mut settings["cloud"];
+    cloud["custom_endpoints"]
+        .as_array_mut()
+        .context("invalid endpoints")?
+        .remove(index);
+    cloud
+        .as_object_mut()
+        .context("invalid cloud settings")?
+        .remove(&format!("{id}_model"));
+    clear_context(cloud, id)?;
+    for section in SECTIONS {
+        if let Some(entries) = cloud.get_mut(section) {
+            entries
+                .as_object_mut()
+                .context("invalid provider registry")?
+                .remove(id);
+        }
+    }
+    if let Some(chain) = cloud.get_mut("fallback_chain") {
+        chain
             .as_array_mut()
-            .context("invalid endpoints")?
-            .remove(index);
-        cloud
-            .as_object_mut()
-            .context("invalid cloud settings")?
-            .remove(&format!("{id}_model"));
-        clear_context(cloud, id)?;
-        for section in SECTIONS {
-            if let Some(entries) = cloud.get_mut(section) {
-                entries
-                    .as_object_mut()
-                    .context("invalid provider registry")?
-                    .remove(id);
-            }
-        }
-        if let Some(chain) = cloud.get_mut("fallback_chain") {
-            chain
-                .as_array_mut()
-                .context("invalid fallback chain")?
-                .retain(|v| v != id);
-        }
-        if cloud.get(RETIRED).is_none() {
-            cloud[RETIRED] = json!({});
-        }
-        cloud[RETIRED]
-            .as_object_mut()
-            .context("invalid retirement registry")?
-            .insert(ModelCatalog::endpoint_fingerprint(id), true.into());
-        if selected {
-            cloud["provider"] = "anthropic".into();
-            cloud["model"] = field(cloud, "anthropic_model").into();
-            settings["mode"] = "local".into();
-        }
-        Ok(json!({"id":id,"removed":true,"fallback_mode":if active{"local"}else{""}}))
-    })
+            .context("invalid fallback chain")?
+            .retain(|v| v != id);
+    }
+    if cloud.get(RETIRED).is_none() {
+        cloud[RETIRED] = json!({});
+    }
+    cloud[RETIRED]
+        .as_object_mut()
+        .context("invalid retirement registry")?
+        .insert(ModelCatalog::endpoint_fingerprint(id), true.into());
+    if selected {
+        cloud["provider"] = "anthropic".into();
+        cloud["model"] = field(cloud, "anthropic_model").into();
+        settings["mode"] = "local".into();
+    }
+    Ok(json!({"id":id,"removed":true,"fallback_mode":if active{"local"}else{""}}))
 }

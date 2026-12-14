@@ -128,6 +128,12 @@ impl Snapshot<'_> {
             return None;
         }
         let stamp = self.state.stamps.get(provider)?;
+        if provider == subscription::WORKSPACE {
+            let projection = self.projection_route(route)?;
+            return Some(
+                json!({"provider_stamp":stamp,"detail":{"id":route["model"],"wire_identity":projection["wire_identity"]}}),
+            );
+        }
         let row = self
             .state
             .reported
@@ -149,6 +155,7 @@ impl Snapshot<'_> {
         let options = &settings["cloud"]["provider_options"][provider];
         ensure!(
             route["mode"] == "cloud"
+                && provider != subscription::WORKSPACE
                 && !provider.starts_with("custom-")
                 && (options.get("models").is_none() || DesktopProvider::named(provider).is_some())
                 && self
@@ -183,7 +190,13 @@ impl Catalog {
         route: &Value,
     ) -> Result<Snapshot<'_>> {
         let mut view = self.snapshot();
-        if route["mode"] == "cloud" && view.resolve(route).is_none() {
+        if route["mode"] == "cloud" && route["provider"] == subscription::WORKSPACE {
+            let evidence = view.evidence(route).context(STALE)?;
+            ensure!(
+                s.model_receipt(id, route)?.as_ref() == Some(&evidence),
+                STALE
+            );
+        } else if route["mode"] == "cloud" && view.resolve(route).is_none() {
             if let Some(receipt) = s.model_receipt(id, route)? {
                 self.inspect_cloud(|settings| {
                     ensure!(Arc::ptr_eq(&view.listing, &self.snapshot().listing), STALE);
@@ -201,14 +214,21 @@ impl Catalog {
     ) -> Result<RoutePin> {
         let view = match session {
             Some((s, id)) => self.for_session(s, id, route)?,
-            None => self.snapshot(),
+            None => {
+                ensure!(route["provider"] != subscription::WORKSPACE, STALE);
+                self.snapshot()
+            }
         };
+        Self::pin_view(view, session.map(|(_, id)| id), route)
+    }
+
+    fn pin_view(view: Snapshot<'_>, chat: Option<&str>, route: &Value) -> Result<RoutePin> {
         let projection = view.projection_route(route).context(STALE)?;
         let controls = view.checked_controls(route)?;
         let stamp = view.state.stamps.get(field(route, "provider")).cloned();
         let receipt = view.evidence(route);
         Ok(RoutePin {
-            chat: session.map(|(_, id)| id.to_owned()),
+            chat: chat.map(str::to_owned),
             route: route.clone(),
             projection,
             stamp,
@@ -248,7 +268,8 @@ impl Catalog {
         ensure!(
             view.projection_route(route).as_ref() == Some(&pin.projection)
                 && view.checked_controls(route)? == pin.controls
-                && (DesktopProvider::named(provider).is_none()
+                && ((DesktopProvider::named(provider).is_none()
+                    && provider != subscription::WORKSPACE)
                     || view.evidence(route) == pin.receipt),
             STALE
         );
@@ -286,6 +307,7 @@ impl Catalog {
             let provider = field(&route, "provider");
             let evidence = view.evidence(&route).filter(|_| {
                 DesktopProvider::named(provider).is_some()
+                    || provider == subscription::WORKSPACE
                     || settings["cloud"]["provider_options"][provider]
                         .get("models")
                         .is_none()

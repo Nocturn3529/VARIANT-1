@@ -55,6 +55,9 @@ impl Original {
             };
             let original = Self::read(catalog, cloud, &request.provider, personal)?;
             let stored = subscription::owned(&original.provider, &original.previous);
+            if request.provider == subscription::WORKSPACE {
+                ensure!(request.expected.is_some() && stored == disconnect, FAILED);
+            }
             ensure!(
                 request.expected == Some(original.revision)
                     || (!disconnect
@@ -108,6 +111,15 @@ impl Original {
 
     pub(super) async fn refresh(&self, account: Account) -> Result<Change> {
         account.refresh(self.previous.clone()).await
+    }
+
+    pub(super) fn revocation(&self, catalog: &Catalog) -> Result<Option<subscription::Revocation>> {
+        let account = self.open(catalog)?;
+        if self.provider == subscription::WORKSPACE {
+            ensure!(self.permitted(catalog), FAILED);
+            return Ok(Some(account.revocation(&self.previous)?));
+        }
+        Ok(None)
     }
 
     pub(super) fn unexpired(&self) -> bool {

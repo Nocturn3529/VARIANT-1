@@ -303,3 +303,55 @@ pub(super) fn lookup(provider: &str, model: &str) -> Efforts<'static> {
         known: true,
     }
 }
+
+pub(super) struct Workspace {
+    levels: Vec<&'static str>,
+    default: Option<&'static str>,
+    toggle: bool,
+    default_enabled: Option<bool>,
+    known: bool,
+}
+
+impl Workspace {
+    pub(super) fn from_row(row: &serde_json::Value) -> Option<Self> {
+        let value = row.get("reasoning")?;
+        let known = value["supported"] == true;
+        let levels: Vec<_> = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .filter(|&name| {
+                known
+                    && value["effort"]
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(|v| v == name))
+            })
+            .collect();
+        let toggle = known && value["toggle"] == true;
+        let choice = &value["default"];
+        let default = levels
+            .iter()
+            .copied()
+            .find(|&name| choice["type"] == "effort" && choice["value"] == name);
+        let default_enabled = if toggle && choice["type"] == "toggle" {
+            choice["value"].as_bool()
+        } else {
+            None
+        };
+        Some(Self {
+            levels,
+            default,
+            toggle,
+            default_enabled,
+            known,
+        })
+    }
+
+    pub(super) fn policy(&self) -> Efforts<'_> {
+        Efforts {
+            levels: &self.levels,
+            default: self.default,
+            toggle: self.toggle,
+            default_enabled: self.default_enabled,
+            known: self.known,
+        }
+    }
+}

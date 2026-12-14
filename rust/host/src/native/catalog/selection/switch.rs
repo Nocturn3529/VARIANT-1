@@ -3,6 +3,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use variant1_host::{
+    credentials::subscription::WORKSPACE,
     models::{RequestKind, RequestPolicy},
     sessions::{ModelSwitch, SessionStore},
 };
@@ -75,9 +76,12 @@ impl Catalog {
         }
         ensure!(request["mode"] == "cloud", STALE);
         self.inspect_cloud(|_| Ok(()))?;
+        let workspace = request["provider"] == WORKSPACE;
+        ensure!(!workspace || main, STALE);
         let view = match switch.previous() {
             Some(old)
-                if old["mode"] == "cloud"
+                if !workspace
+                    && old["mode"] == "cloud"
                     && request["provider"] == old["provider"]
                     && request["model"] == old["model"] =>
             {
@@ -86,7 +90,11 @@ impl Catalog {
             _ => self.snapshot(),
         };
         let route = view.state.models.normalized_route(request).context(STALE)?;
-        let pin = self.pin(Some((store, id)), &route)?;
+        let pin = if workspace {
+            Self::pin_view(view, Some(id), &route)?
+        } else {
+            self.pin(Some((store, id)), &route)?
+        };
         let checked = self.pinned(&pin, &route, id)?;
         ensure!(
             checked.state.models.normalized_route(request).as_ref() == Some(&route),
@@ -133,9 +141,10 @@ impl Catalog {
                     );
                     let provider = field(route, "provider");
                     let evidence = view.evidence(route).filter(|_| {
-                        settings["cloud"]["provider_options"][provider]
-                            .get("models")
-                            .is_none()
+                        provider == WORKSPACE
+                            || settings["cloud"]["provider_options"][provider]
+                                .get("models")
+                                .is_none()
                     });
                     Ok((evidence, target.limit.unwrap_or(32_768)))
                 } else {

@@ -102,6 +102,10 @@ impl ModelAccess {
         let model = if provider == XAI {
             crate::models::catalog::configured_model(&settings["cloud"], provider)
                 .unwrap_or("grok-4.6")
+        } else if provider == subscription::WORKSPACE {
+            settings["cloud"]["oauth"][provider]["workspace_models"][0]["id"]
+                .as_str()
+                .ok_or(INVALID)?
         } else {
             ChatProfile::subscription_default(provider).ok_or(INVALID)?
         };
@@ -109,6 +113,8 @@ impl ModelAccess {
         let valid = if provider == XAI {
             profile.is_xai_subscription()
                 && Discovery::target(&profile) == "https://api.x.ai/v1/models"
+        } else if provider == subscription::WORKSPACE {
+            Discovery::target(&profile) == subscription::WORKSPACE_LIST
         } else if provider == CODEX {
             profile.endpoint() == Endpoint::Responses && Discovery::target(&profile) == CODEX_MODELS
         } else {

@@ -1,4 +1,5 @@
 use super::{ChatOptions, ChatProfile, Endpoint, ResponseError};
+use crate::credentials::subscription::{WORKSPACE, WORKSPACE_BASE};
 use reqwest::header::HeaderValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -57,6 +58,13 @@ const fn provider(
 }
 
 pub(super) const SUBSCRIPTIONS: &[Builtin] = &[
+    provider(
+        WORKSPACE,
+        WORKSPACE_BASE,
+        "OpenCode Go Workspace",
+        true,
+        true,
+    ),
     provider(
         CODEX,
         "https://chatgpt.com/backend-api/codex",
@@ -400,6 +408,9 @@ impl ChatProfile {
     }
 
     pub fn subscription_default(provider: &str) -> Option<&'static str> {
+        if provider == WORKSPACE {
+            return None;
+        }
         Self::subscription_base(provider).map(|_| {
             if provider == CODEX {
                 "gpt-5.3-codex-spark"
@@ -437,7 +448,21 @@ impl ChatProfile {
         if !super::catalog::valid_name(model) {
             return Err(ResponseError::Configuration);
         }
-        let mut profile = if provider == CODEX {
+        let mut profile = if provider == WORKSPACE {
+            let endpoint = wire("opencode-go", model)?;
+            let suffix = match endpoint {
+                Endpoint::Cloud | Endpoint::Responses => "openai/v1",
+                Endpoint::Anthropic => "anthropic/v1",
+                Endpoint::Gemini => "google/v1beta",
+                Endpoint::Local => return Err(ResponseError::Configuration),
+            };
+            let mut profile =
+                Self::new(endpoint, &format!("{WORKSPACE_BASE}/{suffix}"), model, None)?;
+            profile
+                .headers
+                .insert("user-agent", HeaderValue::from_static("VARIANT-1"));
+            profile
+        } else if provider == CODEX {
             if !codex_model(model) {
                 return Err(ResponseError::Configuration);
             }
@@ -542,7 +567,7 @@ impl ChatProfile {
         let name = match self.builtin {
             Some(CODEX) => "session_id",
             Some(XAI) => "x-grok-conv-id",
-            Some("opencode-go" | "opencode-zen") => "x-opencode-session",
+            Some("opencode-go" | "opencode-zen" | WORKSPACE) => "x-opencode-session",
             _ => return Ok(self),
         };
         let chat_id = chat_id.trim();
@@ -561,6 +586,9 @@ impl ChatProfile {
     }
 
     pub(super) fn policy(&self) -> &'static str {
+        if self.builtin == Some(WORKSPACE) {
+            return "opencode-go";
+        }
         self.builtin.unwrap_or(match self.endpoint() {
             Endpoint::Anthropic => "anthropic",
             Endpoint::Gemini => "gemini",
@@ -569,6 +597,9 @@ impl ChatProfile {
     }
 
     pub(super) fn effort_policy(&self) -> super::efforts::Efforts<'_> {
+        if let Some(workspace) = &self.workspace_reasoning {
+            return workspace.policy();
+        }
         if let Some(contract) = &self.contract {
             return contract.policy();
         }

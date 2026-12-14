@@ -1,4 +1,5 @@
 mod access;
+mod endpoints;
 mod foundry;
 mod keys;
 use super::*;
@@ -90,12 +91,13 @@ fn rows(
     manager: &mut sidebar::Manager,
     now: Instant,
 ) -> Option<Value> {
-    let (access, keys, refresh) = ui
+    let (access, keys, custom, refresh) = ui
         .horizontal_wrapped(|ui| {
             ui.weak("Shared by chats in this profile.");
             (
                 button(ui, manager, "Credential access…", true),
                 button(ui, manager, "Provider API keys…", !panel.keys.is_empty()),
+                button(ui, manager, "Custom endpoints…", true),
                 button(ui, manager, "Refresh accounts", true),
             )
         })
@@ -107,6 +109,9 @@ fn rows(
         panel.notice = None;
         panel.stage = Stage::Keys(String::new());
         return None;
+    }
+    if custom {
+        return panel.open_endpoints(now);
     }
     if refresh {
         return panel.reload(now);
@@ -124,6 +129,9 @@ fn rows(
     let mut disabled = false;
     for provider in Provider::ALL {
         let status = panel.status(provider);
+        if provider == Provider::Workspace && status.is_none() {
+            continue;
+        }
         #[cfg(not(feature = "bundled"))]
         if provider == Provider::Xai && status.is_none() {
             continue;
@@ -200,6 +208,19 @@ fn review_text(ui: &mut Ui, review: &crate::accounts::Review) -> &'static str {
         }
         return "Get my personal sign-in link";
     }
+    if review.provider == Provider::Workspace {
+        ui.add(Label::new(RichText::new(crate::accounts::workspace::BASE).monospace()).wrap());
+        ui.label("This sign-in is separate from your CLI account and OpenCode API keys.");
+        if disconnect {
+            ui.label("Remove this workspace from this profile and ask OpenCode to revoke its token. Chats using the workspace will need a new sign-in.");
+            return "Disconnect workspace";
+        }
+        ui.label("Request a device code from OpenCode Console. Verify the workspace in your browser. Only supported models appear for individual chats.");
+        if review.status.stored {
+            ui.label("Signing in again replaces the saved workspace sign-in.");
+        }
+        return "Request code";
+    }
     if disconnect {
         ui.label("This removes the saved sign-in from this profile. All chats using this account will need to sign in again.");
         return "Disconnect account";
@@ -235,6 +256,7 @@ fn actions(
             ui.weak("Checking available models…");
         }
         Stage::Ready => return rows(ui, panel, manager, now),
+        Stage::Endpoints(_) => return endpoints::actions(ui, panel, manager, now),
         Stage::ReadingAccess { .. }
         | Stage::EditAccess(_)
         | Stage::ReviewAccess { .. }

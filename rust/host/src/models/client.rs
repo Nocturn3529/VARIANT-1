@@ -39,6 +39,7 @@ struct Destination {
 #[derive(Clone)]
 pub struct ChatProfile {
     pub(super) contract: Option<Arc<super::desktop::Contract>>,
+    pub(super) workspace_reasoning: Option<Arc<super::efforts::Workspace>>,
     endpoint: Endpoint,
     pub(super) base_url: String,
     pub(super) builtin: Option<&'static str>,
@@ -358,6 +359,7 @@ impl ChatProfile {
             effort: None,
             grant: None,
             egress: None,
+            workspace_reasoning: None,
             contract: None,
         })
     }
@@ -366,7 +368,10 @@ impl ChatProfile {
         if self.grant.is_some() {
             return Err(ResponseError::Configuration);
         }
-        if matches!(self.builtin, Some("opencode-go" | "opencode-zen")) {
+        if matches!(
+            self.builtin,
+            Some("opencode-go" | "opencode-zen" | crate::credentials::subscription::WORKSPACE)
+        ) {
             return self.with_bearer(credential);
         }
         let header = match self.endpoint {
@@ -388,7 +393,14 @@ impl ChatProfile {
         if self.builtin.and_then(DesktopProvider::named).is_some()
             || self.grant.is_some()
             || (self.builtin.is_some()
-                && !matches!(self.builtin, Some("opencode-go" | "opencode-zen"))
+                && !matches!(
+                    self.builtin,
+                    Some(
+                        "opencode-go"
+                            | "opencode-zen"
+                            | crate::credentials::subscription::WORKSPACE
+                    )
+                )
                 && matches!(self.endpoint, Endpoint::Gemini | Endpoint::Anthropic))
             || credential.trim().is_empty()
             || self.headers.contains_key("x-api-key")
@@ -473,6 +485,7 @@ impl ChatProfile {
         let bound = helper.is_some()
             || self.builtin == Some(super::foundry::ID)
             || self.builtin == Some(super::builtin::CODEX)
+            || self.builtin == Some(crate::credentials::subscription::WORKSPACE)
             || self.is_xai_subscription()
             || continuation.is_some()
             || self.egress.is_some();

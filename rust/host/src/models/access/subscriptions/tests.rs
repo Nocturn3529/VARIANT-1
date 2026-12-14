@@ -1,3 +1,4 @@
+mod workspace;
 mod xai;
 
 use super::*;

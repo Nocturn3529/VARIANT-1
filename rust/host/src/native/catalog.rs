@@ -291,6 +291,10 @@ impl Catalog {
         }
         ensure!(settings["cloud"].is_object(), "invalid cloud settings");
         let provider = field(route, "provider");
+        ensure!(
+            provider != variant1_host::credentials::subscription::WORKSPACE,
+            "Choose this workspace model for an individual chat."
+        );
         let effective = state.effective(settings)?;
         let before = self.profile_for(route).context("unavailable route")?;
         let active = effective.profile_for(route).context("route changed")?;

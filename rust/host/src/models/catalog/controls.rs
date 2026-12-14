@@ -53,7 +53,10 @@ impl Controls {
                 .contract
                 .as_ref()
                 .and_then(|contract| contract.mandatory),
-            supported: (profile.contract.is_some() || advertised).then_some(advertised),
+            supported: (profile.contract.is_some()
+                || profile.workspace_reasoning.is_some()
+                || advertised)
+                .then_some(advertised),
             restore_only: policy == "openrouter",
         }
     }

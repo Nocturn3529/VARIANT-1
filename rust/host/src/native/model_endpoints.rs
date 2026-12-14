@@ -44,6 +44,8 @@ impl Request {
     fn new(msg: &Value) -> Self {
         let operation = match field(msg, "type") {
             "cloud:custom-endpoints:list" => "list",
+            "cloud:custom-endpoint:review" => "review",
+            "cloud:custom-endpoint:apply" => "apply",
             "cloud:custom-endpoint:save" => "save",
             "cloud:custom-endpoint:validate" => "validate",
             "cloud:custom-endpoint:activate" => "activate",
@@ -54,8 +56,10 @@ impl Request {
         if request.chars().count() > 512
             || request.chars().any(char::is_control)
             || [msg, &msg["endpoint"]].iter().any(|entry| {
-                let secret = field(entry, "api_key");
-                !secret.is_empty() && request.contains(secret)
+                ["api_key", "key"].iter().any(|name| {
+                    let secret = field(entry, name);
+                    !secret.is_empty() && request.contains(secret)
+                })
             })
         {
             request = "";
@@ -189,6 +193,9 @@ impl Native {
 
     pub(super) async fn model_endpoints(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
         let request = Request::new(msg);
+        if matches!(request.operation, "apply" | "review") {
+            return edit::review::handle(self, peer, msg, request).await;
+        }
         if peer.pinned.is_some() {
             let denied = Problem("Manage custom endpoints in the main window.");
             return send(&peer.out, request.reject(&denied.into())).await;

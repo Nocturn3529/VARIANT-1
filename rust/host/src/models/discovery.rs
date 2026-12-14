@@ -2,6 +2,7 @@ use super::access::Grant;
 use super::builtin::{codex_model, CODEX, CODEX_MODELS};
 use super::catalog::{valid_name, MAX_MODELS};
 use super::{ChatProfile, DesktopProvider, Endpoint, ResponseError};
+use crate::credentials::subscription::{workspace_listing, WORKSPACE, WORKSPACE_LIST};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -128,6 +129,9 @@ impl Discovery {
 
     pub(super) fn target(profile: &ChatProfile) -> String {
         let base = profile.base_url();
+        if profile.builtin == Some(WORKSPACE) {
+            return WORKSPACE_LIST.to_owned();
+        }
         if profile.builtin == Some(CODEX) {
             return CODEX_MODELS.to_owned();
         }
@@ -169,6 +173,9 @@ impl Discovery {
         let target = Self::target(&profile);
         let endpoint = profile.endpoint();
         let mut headers = profile.headers;
+        if profile.builtin == Some(WORKSPACE) {
+            headers.remove("anthropic-version");
+        }
         if profile.builtin != Some(CODEX) {
             headers.remove(CONTENT_TYPE);
         }
@@ -245,6 +252,20 @@ impl Discovery {
     }
 
     fn details(&self, data: &[u8]) -> Option<Vec<Value>> {
+        if self.builtin == Some(WORKSPACE) {
+            let bearer = self
+                .headers
+                .get(reqwest::header::AUTHORIZATION)?
+                .to_str()
+                .ok()?
+                .strip_prefix("Bearer ")?;
+            let rows = workspace_listing(data)?;
+            return (!bearer.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r["id"].as_str().is_some_and(|name| !name.contains(bearer))))
+            .then_some(rows);
+        }
         let payload = parse_payload(data).ok()?;
         let rows = if self.builtin == Some(CODEX) {
             payload["models"]

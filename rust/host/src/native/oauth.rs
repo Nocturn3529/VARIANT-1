@@ -20,6 +20,7 @@ pub(super) struct OAuth {
     global: Mutex<()>,
     china: Mutex<()>,
     codex: Mutex<()>,
+    workspace: Mutex<()>,
     xai: Mutex<()>,
 }
 
@@ -114,6 +115,14 @@ impl Request {
                 && (msg["type"] == "cloud:oauth:start" && msg["open_browser"] == false
                     || msg["type"] == "cloud:oauth:disconnect" && self.fallback.is_some());
         }
+        if self.provider == subscription::WORKSPACE
+            && (msg["provider"] != subscription::WORKSPACE
+                || msg["request_id"] != self.id
+                || (msg["type"] != "cloud:oauth:cancel" && self.expected.is_none())
+                || (msg["type"] == "cloud:oauth:start" && msg["open_browser"] != false))
+        {
+            return false;
+        }
         subscription::supported(&self.provider)
             && !self.id.is_empty()
             && (self.provider != "openai-codex"
@@ -201,8 +210,9 @@ impl Native {
             Original::request(&host.catalog, &copy, disconnect)
         })
         .await??;
+        let mut revocation = None;
         let outcome = if disconnect {
-            original.open(&self.catalog)?;
+            revocation = original.revocation(&self.catalog)?;
             None
         } else {
             let mut revoked = ticket.cancellation();
@@ -230,6 +240,9 @@ impl Native {
             "complete"
         });
         reply["status"] = status;
+        if let Some(revocation) = revocation {
+            reply["revoked"] = revocation.revoke().await.is_ok().into();
+        }
         let _ = send(&out, reply).await;
         self.notify_accounts().await;
         Ok(())
@@ -303,6 +316,7 @@ impl Native {
             "minimax-oauth" => &self.oauth.global,
             "minimax-oauth-cn" => &self.oauth.china,
             "openai-codex" => &self.oauth.codex,
+            subscription::WORKSPACE => &self.oauth.workspace,
             "xai" => &self.oauth.xai,
             _ => return Ok(()),
         };
@@ -333,7 +347,7 @@ impl Native {
                 original.publish(&self.catalog, Some(change), true)?;
                 Ok(())
             }
-            Err(_) if original.unexpired() => Ok(()),
+            Err(_) if provider != subscription::WORKSPACE && original.unexpired() => Ok(()),
             Err(_) => anyhow::bail!(FAILED),
         }
     }

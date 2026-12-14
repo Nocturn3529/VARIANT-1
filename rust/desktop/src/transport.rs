@@ -27,7 +27,7 @@ impl Drop for Outbound {
         use zeroize::Zeroize;
         if matches!(
             self.0["type"].as_str(),
-            Some("cloud:credential:set" | "cloud:credential:apply")
+            Some("cloud:credential:set" | "cloud:credential:apply" | "cloud:custom-endpoint:apply")
         ) && let Some(Value::String(key)) = self.0.get_mut("key")
         {
             key.zeroize();

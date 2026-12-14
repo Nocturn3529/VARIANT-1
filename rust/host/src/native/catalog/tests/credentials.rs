@@ -20,6 +20,8 @@ mod azure;
 mod lmstudio;
 #[path = "refresh.rs"]
 mod refresh;
+#[path = "workspace.rs"]
+mod workspace;
 
 const FIRST: &str = "fixture-first-only";
 const SECOND: &str = "fixture-second-only";

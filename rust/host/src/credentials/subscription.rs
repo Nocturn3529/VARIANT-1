@@ -1,4 +1,8 @@
 mod codex;
+mod console;
+mod opencode;
+mod workspace;
+pub use opencode::Revocation;
 mod minimax;
 mod xai;
 
@@ -13,13 +17,23 @@ const INVALID: &str = "Subscription credentials are unavailable.";
 const SOURCE: &str = "user_code_pkce";
 const DEVICE: &str = "device_code";
 const CODEX: &str = "openai-codex";
+pub const WORKSPACE: &str = "opencode-go-workspace";
+pub const WORKSPACE_BASE: &str = "https://opencode.ai/inference/go";
+pub(crate) const WORKSPACE_LIST: &str = "https://opencode.ai/console/api/v1/models";
+
+pub(crate) fn workspace_listing(data: &[u8]) -> Option<Vec<Value>> {
+    workspace::parse(data).ok()
+}
 
 fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
 pub fn supported(provider: &str) -> bool {
-    matches!(provider, "minimax-oauth" | "minimax-oauth-cn" | CODEX)
+    matches!(
+        provider,
+        "minimax-oauth" | "minimax-oauth-cn" | CODEX | WORKSPACE
+    )
 }
 
 pub fn manages(provider: &str) -> bool {
@@ -166,6 +180,7 @@ pub(crate) fn account_id<'a>(
 
 pub fn owned(provider: &str, record: &Value) -> bool {
     let accepted = match provider {
+        WORKSPACE => opencode::owned(record),
         "xai" => xai::owned(record),
         CODEX => {
             record["client_id"] == codex::CLIENT_ID
@@ -231,6 +246,7 @@ fn login_id(provider: &str, record: &Value) -> Option<String> {
 pub fn principal(provider: &str, record: &Value) -> Option<String> {
     let login = login_id(provider, record)?;
     let (domain, id) = match provider {
+        WORKSPACE => return opencode::principal(&login, record),
         "xai" => ("variant1.xai.session.v1\0", record["account_id"].as_str()),
         CODEX => (
             "variant1.codex.session.v1\0",
@@ -255,10 +271,13 @@ pub fn status(provider: &str, record: &Value, at: u64) -> Value {
     let managed = owned(provider, record);
     let (flow, scope, transport, adapter) = match provider {
         CODEX => (DEVICE, "", "responses", "openai_codex.responses"),
+        WORKSPACE => (DEVICE, "", "multi", "opencode.console"),
         "xai" => ("pkce", "", "responses", "xai.responses"),
         _ => (SOURCE, minimax::SCOPE, "anthropic", "anthropic.messages"),
     };
-    let account = if provider == "xai" {
+    let account = if provider == WORKSPACE {
+        managed
+    } else if provider == "xai" {
         record["account_id"].as_str().is_some_and(|s| !s.is_empty())
     } else {
         account_id(provider, record).is_ok_and(|v| v.is_some())
@@ -329,6 +348,7 @@ pub struct Pending {
 enum Grant {
     UserCode(minimax::Grant),
     Device(codex::Grant),
+    Workspace(Box<console::Grant>),
     Personal(Box<xai::pkce::Pending>),
 }
 
@@ -364,7 +384,9 @@ impl Account {
     pub async fn start(self) -> Result<Pending> {
         ensure!(supported(&self.provider), INVALID);
         self.verify()?;
-        let grant = if self.provider == CODEX {
+        let grant = if self.provider == WORKSPACE {
+            Grant::Workspace(Box::new(console::request().await?))
+        } else if self.provider == CODEX {
             Grant::Device(codex::request(&self.provider).await?)
         } else {
             Grant::UserCode(minimax::request(&self.provider).await?)
@@ -472,7 +494,10 @@ impl Account {
             .store
             .unseal(row["refresh_token"].as_str().context(INVALID)?)?;
         let previous = std::str::from_utf8(&token).ok().context(INVALID)?;
-        if self.provider == "xai" {
+        if self.provider == WORKSPACE {
+            let tokens = console::refresh(previous, row["org_id"].as_str()).await?;
+            self.workspace_change(tokens, row, None)
+        } else if self.provider == "xai" {
             xai::refresh(self, row, previous).await
         } else if self.provider == CODEX {
             let response = codex::refresh(&self.provider, previous).await?;
@@ -487,6 +512,11 @@ impl Account {
 impl Pending {
     pub fn verification(&self) -> (&str, &str, u64) {
         match &self.grant {
+            Grant::Workspace(grant) => (
+                &grant.verification_uri,
+                &grant.user_code,
+                grant.expires_in(),
+            ),
             Grant::Personal(grant) => (grant.url(), "", grant.expires()),
             Grant::Device(grant) => (grant.verification_uri, &grant.user_code, grant.expires_in()),
             Grant::UserCode(grant) => (
@@ -506,6 +536,13 @@ impl Pending {
         ensure!(current(), INVALID);
         let mut row = json!({"token_type":"Bearer","managed_external":false,"provider":self.account.provider});
         match self.grant {
+            Grant::Workspace(grant) => {
+                let tokens = console::poll(*grant).await?;
+                ensure!(current(), INVALID);
+                let models = workspace::models(&tokens.access_token).await?;
+                ensure!(current(), INVALID);
+                self.account.workspace_change(tokens, row, Some(models))
+            }
             Grant::Personal(grant) => xai::authorize(*grant, self.account, current).await,
             Grant::Device(grant) => {
                 row["client_id"] = codex::CLIENT_ID.into();

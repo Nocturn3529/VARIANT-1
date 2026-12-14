@@ -204,16 +204,27 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(u64::MAX, |t| t.as_secs());
     let ready = storage && subscription::editable(cloud, id);
-    let status = subscription::status(id, &cloud["oauth"][id], now);
+    let mut status = subscription::status(id, &cloud["oauth"][id], now);
+    if id == subscription::WORKSPACE {
+        status["console_workspace"] = ready.into();
+    }
     let current = catalog.snapshot();
     let configured = ready && status["connected"] == true && current.provider_profile(id).is_some();
     let chosen = selected_name(cloud, id);
-    let default = ChatProfile::subscription_default(id).unwrap_or("");
+    let default = if id == subscription::WORKSPACE && configured {
+        cloud["oauth"][id]["workspace_models"][0]["id"]
+            .as_str()
+            .unwrap_or_default()
+    } else {
+        ChatProfile::subscription_default(id).unwrap_or("")
+    };
     let model = if chosen.is_empty() { default } else { chosen };
     let detail = if !ready {
         "Subscription sign-in is unavailable for this configuration."
     } else if configured {
         "Check this account to verify current access."
+    } else if id == subscription::WORKSPACE && status["stored"] == true {
+        "Check this workspace for available coding models."
     } else {
         "Sign in to connect this subscription."
     };
@@ -224,7 +235,7 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
         "base_url":ChatProfile::subscription_base(id),"base_url_editable":false,"model":model,
         "default_model":default,
         "connection":{"state":if configured{"saved"}else{"unchecked"},"detail":detail,"checked_at":0}});
-    if id == "openai-codex" {
+    if matches!(id, "openai-codex" | subscription::WORKSPACE) {
         row["supports_reasoning"] = true.into();
         row["supports_vision"] = true.into();
     }

@@ -184,6 +184,22 @@ With a personal xAI subscription already saved in the selected VARIANT-1 credent
 
 Before sending a cloud request, the host checks the outgoing payload, including earlier messages and Python results. It replaces known credentials in text with placeholders. A suspected secret in a user message blocks the request while that message remains in context. Start a new chat without it or select a local model. For a completed Python call, the host can withhold the affected historical fields without running the cell again. These checks leave local chat history intact. Keep credentials out of chat and notebook output.
 
+### Review a custom endpoint
+
+From the main window request `cloud:custom-endpoint:review` with a fresh `request_id`. A `cloud:custom-endpoint:reviewed` reply identifies each destination, its model, whether a chat or policy depends on it, and the operations available there. The revision belongs to that window. This read never contacts an endpoint.
+
+Submit one `cloud:custom-endpoint:apply` per confirmation with a fresh `request_id`, the reviewed `expected_revision`, an `action` and `approved: true`.
+
+| Action | Other fields | Effect |
+| --- | --- | --- |
+| `create` | `endpoint` with `name`, `base_url`, `model`, `context_length` | Saves an OpenAI Chat Completions destination with discovery off and no key. |
+| `edit` | The same object with the existing `id` and unchanged URL | Changes its name, primary model or context window. Retains the other models and discovery preference. |
+| `set_key` | `id`, `base_url`, `key` | Saves or replaces a single key in the selected encrypted store. |
+| `clear_key` | `id`, `base_url` | Clears that endpoint's single key. |
+| `remove` | `id`, `base_url` | Retires an unused, keyless endpoint. |
+
+Use canonical HTTPS destinations or HTTP on a literal loopback address, with no trailing slash, query, user information or fragment. The host checks saved chat assignments, defaults, recovery routes and credentials again before applying a change. Switching the default is a separate action. After `cloud:custom-endpoint:applied`, rejection or a lost response, read the current list again before making another decision.
+
 ### Short-lived helpers
 
 The native executable can run the following operations without opening the listener or starting the agent. A successful operation exits with code 0. An operation failure returns 1 and invalid arguments return 2.

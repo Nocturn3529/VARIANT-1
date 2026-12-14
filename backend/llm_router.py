@@ -80,6 +80,7 @@ from model_runtime.provider_recovery import (
 _BOUND_MODEL_ROUTE: ContextVar[dict | None] = ContextVar(
     "variant1_bound_model_route", default=None)
 
+_NATIVE_WORKSPACE = "opencode-go-workspace"
 _NATIVE_OAUTH_PROVIDERS = frozenset({
     "openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn",
     "google-antigravity",
@@ -547,6 +548,8 @@ class LLMRouter:
 
         from llm_recovery import initial_effective_route
         primary = normalize_model_route(self, route)
+        if primary.get("provider") == _NATIVE_WORKSPACE:
+            raise LocalEngineError("This workspace needs the native host. Choose a different model to continue here.")
         if primary.get("provider") in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             raise LocalEngineError("This Google sign-in was removed. Choose a model in the picker.")
         policy = _cfg_provider_recovery(self.cfg)
@@ -754,12 +757,16 @@ class LLMRouter:
         return self.save_config(strict=strict)
 
     def _kn(self, provider: str) -> str:
+        if str(provider or "").strip().lower().replace("_", "-") == _NATIVE_WORKSPACE:
+            return _NATIVE_WORKSPACE
         name = self.provider_registry.canonical_name(provider)
         return "google-antigravity" if name in {"google-ai", "antigravity"} else name
 
     def provider_profile(self, provider: str = None):
         """Resolved profile, including safe per-install declarative overrides."""
         name = self._kn(provider or self.cloud_provider)
+        if name == _NATIVE_WORKSPACE:
+            return None
         profile = self.provider_registry.get(name)
         if profile is None:
             return None
@@ -1086,12 +1093,18 @@ class LLMRouter:
     def list_cloud_credentials(self, provider: str) -> list[dict]:
         return self.credential_pools.public_records(provider)
 
+    def _require_writable_provider(self, provider: str) -> None:
+        if self._kn(provider) == _NATIVE_WORKSPACE:
+            raise ValueError("Manage this workspace in the native host.")
+
     def add_cloud_credential(self, provider: str, secret: str, **fields) -> dict:
+        self._require_writable_provider(provider)
         result = self.credential_pools.add(provider, secret, **fields)
         self.clear_provider_recovery_cooldown(provider)
         return result
 
     def replace_cloud_credential(self, provider: str, secret: str) -> dict:
+        self._require_writable_provider(provider)
         profile = self.provider_profile(provider)
         label = f"{profile.display_name} API key" if profile else "API key"
         result = self.credential_pools.replace(provider, secret, label=label)
@@ -1099,6 +1112,7 @@ class LLMRouter:
         return result
 
     def clear_cloud_credentials(self, provider: str) -> bool:
+        self._require_writable_provider(provider)
         result = self.credential_pools.clear(provider)
         self.clear_provider_recovery_cooldown(provider)
         return result
@@ -1161,7 +1175,7 @@ class LLMRouter:
 
     def has_cloud_key(self, provider: str) -> bool:
         name = self._kn(provider)
-        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if name == _NATIVE_WORKSPACE or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             return False
         if name in {"anthropic", "gemini"}:
             profile = self.provider_profile(name)
@@ -1185,7 +1199,7 @@ class LLMRouter:
 
     def _oauth_rec(self, provider: str) -> dict:
         name = self._kn(provider)
-        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS or name in {"anthropic", "gemini"}:
+        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS or name in {"anthropic", "gemini", _NATIVE_WORKSPACE}:
             return {}
         return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(name) or {}
 
@@ -1252,6 +1266,7 @@ class LLMRouter:
         changed (mirrors credential-pool persistence), so a refresh that returns
         just a new access token keeps the existing refresh token."""
         from security.secretstore import encrypt
+        self._require_writable_provider(provider)
         oauth = self.cfg.setdefault("cloud", {}).setdefault("oauth", {})
         name = self._kn(provider)
         import copy
@@ -1362,6 +1377,7 @@ class LLMRouter:
         self.credential_pools.clear_runtime_status(name, "oauth")
 
     def clear_oauth(self, provider: str):
+        self._require_writable_provider(provider)
         name = self._kn(provider)
         previous_revision = self._oauth_revisions.get(name, 0)
         oauth = (self.cfg.get("cloud", {}) or {}).get("oauth", {})
@@ -1385,7 +1401,7 @@ class LLMRouter:
         expires? Never returns token material."""
         import time
         name = self._kn(provider)
-        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if name == _NATIVE_WORKSPACE or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             stored = bool((self.cfg.get("cloud", {}).get("oauth") or {}).get(name))
             return {"provider": name, "stored": stored, "connected": False}
         if self._kn(provider) == "hermes":
@@ -1653,7 +1669,7 @@ class LLMRouter:
         access under this provider identity.
         """
         name = self._kn(provider)
-        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if name == _NATIVE_WORKSPACE or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             return []
         policy = "try_both"
         if name == "xai":

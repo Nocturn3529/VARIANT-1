@@ -51,6 +51,24 @@ impl Fixture {
             return None;
         }
         let kind = cmd["type"].as_str().unwrap();
+        if super::workspace::enabled() || cmd["provider"] == crate::accounts::workspace::ID {
+            assert!(super::workspace::enabled());
+            Smoke::load()
+                .expect("Isolated Console fixture")
+                .fixture_root();
+            let step = self.step;
+            self.step += 1;
+            return super::workspace::reply(cmd, step, &mut self.pending);
+        }
+        if super::endpoints::enabled() || kind.starts_with("cloud:custom-endpoint:") {
+            assert!(super::endpoints::enabled());
+            Smoke::load()
+                .expect("Isolated custom endpoint fixture")
+                .fixture_root();
+            let step = self.step;
+            self.step += 1;
+            return super::endpoints::reply(cmd, step);
+        }
         if super::keys::enabled() {
             Smoke::load()
                 .expect("Isolated API key fixture")
@@ -222,6 +240,7 @@ impl Smoke {
             (_, 1) | (13, 12) => "Account settings",
             (_, 2) if ready => {
                 for provider in Provider::ALL {
+                    if provider==Provider::Workspace {continue;}
                     let status = panel
                         .unwrap()
                         .status(provider)

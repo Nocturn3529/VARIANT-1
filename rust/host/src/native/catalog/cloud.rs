@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use variant1_host::models::DesktopProvider;
+use variant1_host::{credentials::subscription, models::DesktopProvider};
 
 fn binding(settings: &Value) -> Result<[u8; 32]> {
     let cloud = &settings["cloud"];
@@ -77,6 +77,7 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
                 .filter_map(Value::as_str),
         )
         .chain(registered)
+        .filter(|name| !name.trim().eq_ignore_ascii_case(subscription::WORKSPACE))
         .find_map(|name| {
             let id = ChatProfile::builtin_providers()
                 .chain(ChatProfile::subscription_providers())
@@ -237,6 +238,15 @@ impl Catalog {
         edit: impl FnOnce(&mut Value) -> Result<T>,
         check: impl FnOnce(&T, &ModelCatalog) -> Result<()>,
     ) -> Result<T> {
+        self.publish_cloud(edit, |_| Ok(()), check)
+    }
+
+    fn publish_cloud<T>(
+        &self,
+        edit: impl FnOnce(&mut Value) -> Result<T>,
+        prepare: impl FnOnce(&mut Generation) -> Result<()>,
+        check: impl FnOnce(&T, &ModelCatalog) -> Result<()>,
+    ) -> Result<T> {
         let _writer = self.writer.lock().ok().context("settings busy")?;
         let (value, next) = document::update(&self.dir, |settings| {
             self.verify_cloud(settings)?;
@@ -251,6 +261,7 @@ impl Catalog {
                     }
                 }
             }
+            prepare(&mut next)?;
             if !next.reported.is_empty() {
                 next.models = Arc::new(next.effective(settings)?);
                 next.fallback = fallback(settings, &next.models);
@@ -304,6 +315,50 @@ impl Catalog {
             })
     }
 
+    fn finish_workspace(
+        &self,
+        probe: &Probe,
+        details: &[Value],
+        status: &Value,
+        connected: impl Fn() -> bool,
+        sessions: &variant1_host::sessions::SessionStore,
+    ) -> Result<()> {
+        let current = || connected() && self.current_probe(probe);
+        let ready = status["state"] == "ready";
+        ensure!(ready != details.is_empty(), "invalid workspace check");
+        let id = subscription::WORKSPACE;
+        self.publish_cloud(
+            |settings| {
+                let cloud = &mut settings["cloud"];
+                ensure!(
+                    current() && subscription::editable(cloud, id),
+                    "workspace check expired"
+                );
+                let row = &mut cloud["oauth"][id];
+                ensure!(subscription::owned(id, row), "unverified workspace");
+                if ready {
+                    row["workspace_models"] = Value::Array(details.to_vec());
+                    row.as_object_mut().unwrap().remove("listing_unavailable");
+                    ensure!(subscription::owned(id, row), "invalid workspace listing");
+                } else {
+                    row["listing_unavailable"] = true.into();
+                }
+                Ok(())
+            },
+            |next| {
+                Arc::make_mut(&mut next.connections).insert(id.into(), status.clone());
+                Arc::make_mut(&mut next.reported).insert(id.into(), details.to_vec());
+                Ok(())
+            },
+            |_, _| {
+                ensure!(current(), "workspace check expired");
+                sessions.retain_checked_models(id, details)?;
+                ensure!(current(), "workspace check expired");
+                Ok(())
+            },
+        )
+    }
+
     pub(in crate::native) fn finish_probe(
         &self,
         probe: Probe,
@@ -312,6 +367,11 @@ impl Catalog {
         connected: impl Fn() -> bool,
         sessions: Option<&variant1_host::sessions::SessionStore>,
     ) -> Result<()> {
+        if probe.provider == subscription::WORKSPACE {
+            if let Some(store) = sessions {
+                return self.finish_workspace(&probe, &details, status, connected, store);
+            }
+        }
         let _writer = self.writer.lock().ok().context("settings busy")?;
         ensure!(
             connected() && self.current_probe(&probe),
@@ -330,7 +390,7 @@ impl Catalog {
             };
             if !details.is_empty() && ready {
                 records.insert(probe.provider.clone(), details);
-            } else {
+            } else if probe.provider != subscription::WORKSPACE {
                 records.remove(&probe.provider);
             }
             next.models = Arc::new(next.effective(settings)?);

@@ -1,4 +1,5 @@
 mod controls;
+mod workspace;
 
 use super::builtin::{Builtin, PROVIDERS, SUBSCRIPTIONS};
 use super::discovery::{context_length, detail};
@@ -270,9 +271,14 @@ impl Group {
                 (_, "anthropic.messages") => ChatProfile::subscription_base(id).is_some(),
                 _ => false,
             };
+        let supported = if id == crate::credentials::subscription::WORKSPACE {
+            workspace::supported(rules, name, profile.adapter())
+        } else {
+            qualification(rules, id, name, profile.adapter()).unwrap_or(native_key)
+        };
         if self.entries.contains_key(name)
             || (!profile.is_loopback() && !profile.needs_credential())
-            || !qualification(rules, id, name, profile.adapter()).unwrap_or(native_key)
+            || !supported
         {
             return;
         }
@@ -309,6 +315,9 @@ impl Group {
         let mut group = Self::default();
         let cloud = &settings["cloud"];
         let id = provider.id;
+        if id == crate::credentials::subscription::WORKSPACE {
+            return workspace::group(settings, rules, access, discovered);
+        }
         let options = &cloud["provider_options"][id];
         let base = match options.get("base_url") {
             Some(Value::String(raw)) if !raw.is_empty() && raw.trim() == raw => {
@@ -628,7 +637,9 @@ impl ModelCatalog {
             default: Value::Null,
             entries,
         };
-        if settings["mode"] == "cloud" {
+        if settings["mode"] == "cloud"
+            && cloud["provider"] != crate::credentials::subscription::WORKSPACE
+        {
             let provider = field(cloud, "provider");
             if let Some(model) = configured_model(cloud, provider) {
                 let route = json!({"mode":"cloud","provider":provider,"model":model});

@@ -1,6 +1,7 @@
 pub(crate) mod access;
 #[cfg(test)]
 mod access_tests;
+pub(crate) mod endpoints;
 pub(crate) mod foundry;
 #[cfg(test)]
 mod foundry_tests;
@@ -19,6 +20,7 @@ pub(crate) mod personal_fixture;
 #[cfg(all(test, not(feature = "bundled")))]
 mod personal_tests;
 mod wire;
+pub(crate) mod workspace;
 pub(crate) use wire::{Reply, intercept, parse};
 
 use serde_json::{Value, json};
@@ -38,26 +40,34 @@ pub(crate) enum Provider {
     MiniMaxGlobal,
     MiniMaxChina,
     Codex,
+    Workspace,
     #[cfg(not(feature = "bundled"))]
     Xai,
 }
 
 impl Provider {
     #[cfg(not(feature = "bundled"))]
+    pub const ALL: [Self; 5] = [
+        Self::MiniMaxGlobal,
+        Self::MiniMaxChina,
+        Self::Codex,
+        Self::Workspace,
+        Self::Xai,
+    ];
+    #[cfg(feature = "bundled")]
     pub const ALL: [Self; 4] = [
         Self::MiniMaxGlobal,
         Self::MiniMaxChina,
         Self::Codex,
-        Self::Xai,
+        Self::Workspace,
     ];
-    #[cfg(feature = "bundled")]
-    pub const ALL: [Self; 3] = [Self::MiniMaxGlobal, Self::MiniMaxChina, Self::Codex];
 
     fn id(self) -> &'static str {
         match self {
             Self::MiniMaxGlobal => "minimax-oauth",
             Self::MiniMaxChina => "minimax-oauth-cn",
             Self::Codex => "openai-codex",
+            Self::Workspace => workspace::ID,
             #[cfg(not(feature = "bundled"))]
             Self::Xai => "xai",
         }
@@ -68,6 +78,7 @@ impl Provider {
             Self::MiniMaxGlobal => "MiniMax Global",
             Self::MiniMaxChina => "MiniMax China",
             Self::Codex => "OpenAI Codex",
+            Self::Workspace => "OpenCode Go Workspace",
             #[cfg(not(feature = "bundled"))]
             Self::Xai => "xAI",
         }
@@ -78,6 +89,7 @@ impl Provider {
             Self::MiniMaxGlobal => "api.minimax.io",
             Self::MiniMaxChina => "api.minimaxi.com",
             Self::Codex => "auth.openai.com",
+            Self::Workspace => "opencode.ai",
             #[cfg(not(feature = "bundled"))]
             Self::Xai => "auth.x.ai · accounts.x.ai",
         }
@@ -143,6 +155,7 @@ pub(crate) enum Stage {
         next: access::Scopes,
     },
     AccessUnavailable,
+    Endpoints(Box<endpoints::Panel>),
     Keys(String),
     ManageKeys(&'static str),
     ReviewKey(Box<keys::Review>),
@@ -344,6 +357,7 @@ impl Accounts {
 
     fn request_id(&self) -> Option<&str> {
         match &self.stage {
+            Stage::Endpoints(panel) => panel.request_id(),
             Stage::Checking { id, .. }
             | Stage::ReadingAccess { id, .. }
             | Stage::SavingAccess { id, .. }
@@ -357,6 +371,9 @@ impl Accounts {
     }
 
     pub fn tick(&mut self, now: Instant) -> Option<Value> {
+        if let Stage::Endpoints(panel) = &mut self.stage {
+            return panel.tick(now);
+        }
         match &self.stage {
             Stage::ReviewAccess { expires, .. } if now >= *expires => {
                 return Some(self.read_access(
@@ -409,6 +426,9 @@ impl Accounts {
         }
         if let Some(command) = self.tick(now) {
             return Some(command);
+        }
+        if let Stage::Endpoints(panel) = &mut self.stage {
+            return panel.receive(reply.body, now, &mut self.refresh_models);
         }
         if matches!(reply.body, Body::Error) && reply.provider.is_none() {
             self.uncertain();
@@ -504,6 +524,11 @@ impl Accounts {
                     }
                     (Action::Connect, Body::Complete) => {
                         "Sign-in finished. Check the account status below."
+                    }
+                    (Action::Disconnect, Body::RevocationUnconfirmed)
+                        if review.provider == Provider::Workspace =>
+                    {
+                        "Workspace removed from this profile. Token revocation is unconfirmed. Check OpenCode Console."
                     }
                     (Action::Disconnect, Body::Disconnected) => {
                         "Account removed from this profile."

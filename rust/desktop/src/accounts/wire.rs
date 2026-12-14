@@ -14,12 +14,14 @@ pub(super) enum Body {
     Config(Box<Snapshot>),
     Access(super::access::Access),
     AccessSaved(bool),
+    Endpoints(super::endpoints::Receipt),
     Key(super::keys::Receipt),
     Foundry(super::foundry::Receipt),
     HelperChecked(Helper, Connection),
     Challenge(Verification),
     Complete,
     Disconnected,
+    RevocationUnconfirmed,
     Canceled(bool),
     Busy,
     Error,
@@ -37,6 +39,7 @@ pub(crate) fn intercept(frame: &Value) -> bool {
         kind.starts_with("cloud:oauth:")
             || kind.starts_with("credentials:access")
             || kind == "cloud:provider:checked"
+            || kind.starts_with("cloud:custom-endpoint:")
             || kind.starts_with("cloud:foundry:")
             || kind.starts_with("cloud:credential:")
     }) || frame["request_id"]
@@ -63,6 +66,9 @@ fn status(frame: &Value, provider: Provider) -> Option<Status> {
         return None;
     }
     if view.get("managed_external").is_some_and(|v| v != false) {
+        return None;
+    }
+    if provider == Provider::Workspace && !super::workspace::supported(row, view) {
         return None;
     }
     if provider == Provider::Codex
@@ -139,7 +145,11 @@ fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Veri
     {
         return None;
     }
-    if provider == Provider::Codex {
+    if provider == Provider::Workspace {
+        if !super::workspace::valid_challenge(&address, &code, seconds) {
+            return None;
+        }
+    } else if provider == Provider::Codex {
         if address.as_str() != "https://auth.openai.com/codex/device" {
             return None;
         }
@@ -179,6 +189,9 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         .into_iter()
         .find(|r| frame["provider"] == r.id());
     let body = match kind {
+        _ if kind.starts_with("cloud:custom-endpoint:") => {
+            super::endpoints::Receipt::parse(&frame).map_or(Body::Invalid, Body::Endpoints)
+        }
         "credentials:access" if frame.as_object()?.len() == 3 => Body::Access(
             super::access::Access::parse(frame.get_mut("access")?.take())?,
         ),
@@ -226,6 +239,11 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
             challenge(&mut frame, provider?, now).map_or(Body::Invalid, Body::Challenge)
         }
         "cloud:oauth:complete" => Body::Complete,
+        "cloud:oauth:disconnected"
+            if provider == Some(Provider::Workspace) && frame["revoked"] != true =>
+        {
+            Body::RevocationUnconfirmed
+        }
         "cloud:oauth:disconnected" => Body::Disconnected,
         "cloud:oauth:cancelled" => Body::Canceled(frame["cancelled"].as_bool()?),
         "cloud:oauth:busy" => Body::Busy,

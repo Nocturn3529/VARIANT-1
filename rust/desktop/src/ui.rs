@@ -183,6 +183,7 @@ impl Desktop {
                     | "terminal:write"
                     | "cloud:credential:set"
                     | "cloud:credential:apply"
+                    | "cloud:custom-endpoint:apply"
             )
         ) {
             let receipt = serde_json::json!({"request_id":value["request_id"]});

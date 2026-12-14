@@ -18,7 +18,7 @@ pub(super) fn operation(msg: &Value) -> &'static str {
     }
 }
 
-fn count(cloud: &Value, name: &str, base: &str) -> Result<usize> {
+pub(in crate::native) fn count(cloud: &Value, name: &str, base: &str) -> Result<usize> {
     let rows = &cloud["credential_pools"][name];
     ensure!(rows.is_null() || rows.is_array(), INVALID);
     let mut ids = HashSet::new();

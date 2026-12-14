@@ -43,6 +43,8 @@ const {values} = parseArgs({
     lmstudio: {type: 'boolean'},
     foundry: {type: 'boolean'},
     'provider-keys': {type: 'boolean'},
+    'custom-endpoints': {type: 'boolean'},
+    'workspace-account': {type: 'boolean'},
     'credential-access': {type: 'boolean'},
     'direct-commands': {type: 'boolean'},
     'reply-recovery': {type: 'boolean'},
@@ -956,11 +958,11 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1079,9 +1081,11 @@ async function main() {
     if (values.foundry) env.VARIANT1_NATIVE_FOUNDRY = '1';
     if (values['credential-access']) env.VARIANT1_NATIVE_ACCESS = '1';
     if (values['direct-commands']) env.VARIANT1_NATIVE_COMMANDS = '1';
+    if (values['workspace-account']) env.VARIANT1_NATIVE_WORKSPACE_ACCOUNT = '1';
+    if (values['custom-endpoints']) env.VARIANT1_NATIVE_CUSTOM_ENDPOINTS = '1';
     if (values['provider-keys']) env.VARIANT1_NATIVE_KEYS = '1';
     if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
-    if (values.accounts || values['provider-keys']) {
+    if (values.accounts || values['provider-keys'] || values['workspace-account']) {
       if (!bundleBin) {
         env.VARIANT1_RUST_MODEL_CREDENTIALS = path.join(profile.dataDir, 'private', 'secretstore.key');
         env.VARIANT1_RUST_PROVISION_CREDENTIALS = '1';
@@ -1193,7 +1197,7 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
     const settingsFile = path.join(profile.dataDir, 'config', 'llm_config.json');
-    const helperSettings = helper || values.foundry || values['provider-keys'] || values['credential-access'] ? await fs.readFile(settingsFile) : null;
+    const helperSettings = helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['credential-access'] ? await fs.readFile(settingsFile) : null;
     const checkInference = values['local-models'] || values.recipes
       ? await require('./test-native-inference-fixture')(profile.dataDir, !!values.recipes) : null;
     if (values.runtime) {
@@ -1350,6 +1354,8 @@ async function main() {
           ...(values.accounts && !bundleBin ? ['personal-review.png', 'personal-disconnect.png'] : []),
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
+          ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-device.png'] : []),
+          ...(values['custom-endpoints'] ? ['endpoint-review.png', 'endpoint-key.png'] : []),
           ...(values['provider-keys'] ? ['key-review.png', 'provider-keys.png'] : []),
           ...(values.foundry ? ['foundry-destination.png', 'foundry-key.png'] : []),
           ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
@@ -1455,6 +1461,8 @@ async function main() {
         lmstudio: !!values.lmstudio,
         foundry: !!values.foundry,
         providerKeys: !!values['provider-keys'],
+        customEndpoints: !!values['custom-endpoints'],
+        workspaceAccount: !!values['workspace-account'],
         credentialAccess: !!values['credential-access'],
         directCommands: !!values['direct-commands'],
         replyRecovery: !!values['reply-recovery'],
@@ -1466,7 +1474,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

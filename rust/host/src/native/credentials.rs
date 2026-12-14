@@ -184,6 +184,21 @@ pub(super) fn endpoint_status(settings: &Value, provider: &str) -> Result<(Strin
     ))
 }
 
+pub(super) fn clear_endpoint_key(
+    settings: &mut Value,
+    provider: &str,
+    store: &CredentialStore,
+) -> Result<()> {
+    let request = Request {
+        provider: provider.to_owned(),
+        operation: "clear",
+        request: String::new(),
+        expected: None,
+    };
+    pool::edit(settings, &request, &Change::Clear, store)?;
+    Ok(())
+}
+
 pub(super) fn replace_endpoint_key(
     settings: &mut Value,
     provider: &str,

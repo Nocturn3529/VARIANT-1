@@ -115,11 +115,25 @@ Select **Add API key…** and check the full destination. Chats using that provi
 
 With one saved key, **Replace key…** changes that key and **Add another key…** keeps both. With multiple keys, use the displayed key ID to choose which one to remove. Removal applies to this profile. To revoke a key at the provider, use the provider’s own controls. If the confirmation is missing, refresh Accounts and check the current IDs before making any further change.
 
+## Add a custom model endpoint
+
+Open **Settings → Accounts → Custom endpoints** and choose **New endpoint**. Enter a name, the base URL of an OpenAI Chat Completions server and the exact primary model ID. Leave the context window blank to use the default. Use HTTPS or an HTTP loopback IP such as `http://127.0.0.1:8080/v1`. Omit a trailing slash, credentials, query and fragment.
+
+Choose **Review endpoint…** and check the address before saving. This saves the destination without a key, leaves discovery off and keeps the current default. If the server requires a key, enable model credential access for this profile, then choose **Add key…** for that exact address. Only trust a local address if you control the service listening there. Requests using the saved key may incur charges.
+
+An edit keeps the address, saved key, other model IDs and discovery setting. Add a separate endpoint to change the address. Endpoints in use by a chat, default or fallback cannot be edited or removed. Clear the key before removing an endpoint. Other protocols and multi-key configurations are read-only here. If a save is unconfirmed, check the refreshed list before trying again.
+
 ## Connect a subscription
 
 Open **Settings → Accounts** in the native app. MiniMax Global, MiniMax China and OpenAI Codex have separate sign-ins. Each applies to chats using that provider in the current profile. The Codex device flow leaves your existing Codex CLI account alone. The host enables the controls when credential storage is available for the provider.
 
 Choose **Connect…** and review the provider before selecting **Request code**. Open the displayed address yourself, check the one-time code and keep the panel open until sign-in finishes. Canceling, leaving Accounts or closing Settings dismisses the code and asks the host to cancel. After a lost connection, refresh the account status before trying again. **Disconnect…** requires separate confirmation and removes the saved sign-in for that provider from this profile.
+
+### OpenCode Go Workspace
+
+When the host supports workspace sign-in and model credential access is enabled, choose **OpenCode Go Workspace → Connect…**. Review the destination and choose **Request code**. Open the displayed OpenCode Console address yourself, verify the code and select the workspace you want to use. Signing in again replaces the workspace sign-in saved in this profile. CLI accounts and API keys stay separate.
+
+You can select supported workspace models for an individual chat. A saved sign-in may have no eligible models. **Disconnect workspace** removes the local sign-in and asks OpenCode to revoke the token. If revocation is unconfirmed, check the workspace in OpenCode Console.
 
 ### Personal xAI sign-in
 
@@ -224,6 +238,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--ollama` | Read the desktop provider settings, intercept both explicit checks, and verify the model picker refresh and passive relaunch. No Ollama process or account is used. |
 | `--reply-recovery` | Interrupt the transcript write in one chat and final settlement in another. Relaunch, defer both offers and confirm each fresh review. Verify one copy of each answer and one usage record per original turn with no extra provider request. |
 | `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
+| `--workspace-account` | Check the workspace sign-in review, device code, cancellation, disconnect and unconfirmed revocation. Source builds read passive metadata from a disposable host. Account actions are intercepted and the test never opens a sign-in address. |
+| `--custom-endpoints` | Read the local host’s reserved test endpoint, then intercept creation, editing, key changes and removal. Verify that provider settings stay unchanged across relaunch. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |

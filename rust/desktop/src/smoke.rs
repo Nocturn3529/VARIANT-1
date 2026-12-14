@@ -9,6 +9,7 @@ mod console;
 mod continuity;
 #[cfg(target_os = "macos")]
 mod dock;
+mod endpoints;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod foundry;
@@ -23,6 +24,7 @@ mod review;
 mod speech;
 mod summaries;
 mod tool_catalog;
+mod workspace;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
 use std::{
@@ -730,6 +732,12 @@ impl Smoke {
             return;
         }
         if access::enabled() && self.access(app, ctx) {
+            return;
+        }
+        if workspace::enabled() && self.workspace_account(app, ctx) {
+            return;
+        }
+        if endpoints::enabled() && self.custom_endpoints(app, ctx) {
             return;
         }
         if keys::enabled() && self.provider_keys(app, ctx) {

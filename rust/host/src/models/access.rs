@@ -491,7 +491,17 @@ impl ModelAccess {
             || chat.len() > 4096
             || chat.chars().any(char::is_control)
             || self
-                .validate(settings, provider, profile.base_url(), grant.fixed, at)
+                .validate(
+                    settings,
+                    provider,
+                    if provider == subscription::WORKSPACE {
+                        subscription::WORKSPACE_BASE
+                    } else {
+                        profile.base_url()
+                    },
+                    grant.fixed,
+                    at,
+                )
                 .is_none_or(|selected| selected.principal() != grant.principal)
         {
             return Err(CredentialError::StaleLease);
@@ -499,6 +509,13 @@ impl ModelAccess {
         let mut profile = if grant.principal.is_some() {
             let valid = if provider == XAI {
                 profile.is_xai_subscription()
+            } else if provider == subscription::WORKSPACE {
+                ChatProfile::subscription(provider, profile.model()).is_ok_and(|expected| {
+                    expected.url() == profile.url()
+                        && expected.base_url() == profile.base_url()
+                        && expected.endpoint() == profile.endpoint()
+                        && expected.headers == profile.headers
+                })
             } else if provider == super::builtin::CODEX {
                 profile.endpoint() == super::Endpoint::Responses
                     && profile.url() == super::builtin::CODEX_RESPONSES
