@@ -39,7 +39,15 @@ fn recover_job(db: &Connection, id: &str, sync: bool, at: f64) -> Result<bool> {
     let leased = job["status"] == "leased";
     let remaining = job["attempt"].as_i64().context("invalid attempt")?
         < job["max_attempts"].as_i64().context("invalid attempts")?;
-    let target = if !leased && job["kind"] == super::automations::KIND {
+    let target = if !leased
+        && matches!(
+            job["kind"].as_str(),
+            Some(
+                super::automations::KIND
+                    | super::WorkService::RUNTIME_INSTALL
+                    | super::WorkService::PYTHON_INSTALL
+            )
+        ) {
         "unknown_effect"
     } else if job["cancel_requested"] == true {
         "cancelled"
@@ -90,10 +98,11 @@ fn recover_job(db: &Connection, id: &str, sync: bool, at: f64) -> Result<bool> {
 }
 
 pub(super) fn reconcile(db: &Connection, at: f64) -> Result<Value> {
-    let mut expired = db.prepare(
+    let mut expired = db.prepare(&format!(
         "SELECT job_id,sync_handler FROM work_job WHERE status IN ('leased','running')
-        AND lease_expires_at<=? ORDER BY lease_expires_at,job_id LIMIT 128",
-    )?;
+        AND lease_expires_at<=? AND {} ORDER BY lease_expires_at,job_id LIMIT 128",
+        super::jobs::compatible(db)?
+    ))?;
     let mut jobs = 0;
     let mut unknown = 0;
     loop {

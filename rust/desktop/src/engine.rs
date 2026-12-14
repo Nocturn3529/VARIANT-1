@@ -37,6 +37,7 @@ pub struct Plan {
 pub struct Job {
     pub id: String,
     pub status: String,
+    pub outcome_unconfirmed: bool,
     pub progress: u64,
     pub step: String,
     pub bytes: Option<(u64, u64)>,
@@ -64,6 +65,7 @@ impl Job {
         Some(Self {
             id: id.into(),
             status: status.into(),
+            outcome_unconfirmed: status == "error" && row["outcome_unconfirmed"] == true,
             step: step.into(),
             progress: row["progress"].as_u64().unwrap_or_default().min(100),
             bytes: row["done_bytes"]

@@ -86,11 +86,16 @@ fn location(profile: &Path, path: &Path, create: bool) -> Result<PathBuf> {
         }
         dir = dir.child(name, create)?;
     }
-    let exists = regular(&dir.path.join(file))?;
-    for suffix in SIDECARS {
-        ensure!(!regular(&sidecar(&absolute, suffix))? || exists, BAD);
-    }
+    check_sqlite_files(&dir.path.join(file))?;
     Ok(absolute)
+}
+
+pub fn check_sqlite_files(path: &Path) -> Result<bool> {
+    let exists = regular(path)?;
+    for suffix in SIDECARS {
+        ensure!(!regular(&sidecar(path, suffix))? || exists, BAD);
+    }
+    Ok(exists)
 }
 
 pub(crate) fn writer_path(profile: &Path, path: &Path) -> Result<PathBuf> {

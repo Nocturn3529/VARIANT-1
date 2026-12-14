@@ -133,6 +133,8 @@ The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses p
 
 Open **Context → Agents** in the current native chat, or select **Agents** in a detached chat. The list shows up to 100 child agents, including nested agents and blocked outcomes. Select **Inspect** to read an agent’s task, reported outcome and up to 50 recent operations. The report comes from the agent. Verify important results independently.
 
+**Native tool receipts** shows up to 50 tool requests from the selected agent’s current run, newest first, when the host can verify them. Each row shows the tool and its status. **Pending** means no final outcome was recorded yet. **Effect unknown** means the host could not confirm what happened. Missing receipts do not establish that a tool was unused. Inputs and results stay out of this view.
+
 Use **Refresh list** after an update. Details are unavailable during cleanup. These views cannot send instructions or change a run. Select **Chat** in a detached window to return to the conversation.
 
 ## Choose what Python saves
@@ -163,6 +165,16 @@ With the native Rust service, open **Context → Tools**. Expand a category to s
 - **Close Python** appears first if the operation requires a stopped process. Closing Python can lose in-memory work and has its own confirmation. Review the refreshed catalog separately before changing it.
 
 Each confirmation lasts 30 seconds. Escape or **Cancel** dismisses it. Switching chats, a changed revision or a disconnect invalidates it. Refresh after an uncertain result. The desktop never retries a change automatically.
+
+## Choose a browser on Windows or Linux
+
+In the main window, open **Settings → Tools → Browser** to check the current chat’s access. This page appears when the native host confirms managed browser support. **Refresh** checks the installation and the chat’s saved choice without starting a browser. If the managed browser is missing, the page reports it as unavailable.
+
+In an idle chat, choose **Use managed browser…** and review **Allow for this chat**. This saves a choice for the current chat only. The agent can visit sites in a separate browser without a visible window. The browser starts on the next browser request with video recording off. You’ll need to approve access again after a disconnect or restart. **Back** leaves the saved choice unchanged.
+
+To end access earlier, finish the current request and choose **Revoke access…** when available. **Close tabs and revoke** closes this chat’s managed tabs and may discard unsaved page data. The saved choice and other chats stay unchanged. Refresh to check access after an uncertain result.
+
+With the managed browser installed, `--managed-browser` opens the review and chooses **Back** on Windows and Linux. It verifies that approval is still absent after relaunch. The check uses one disposable chat and starts no browser or Python worker.
 
 ## Choose a browser on macOS
 

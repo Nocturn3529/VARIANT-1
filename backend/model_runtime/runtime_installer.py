@@ -32,7 +32,7 @@ from process_tree import (
     settle_process,
 )
 from model_runtime.runtime_catalog import platform_id
-from work_fabric.jobs import JobExecutionContext, JobResult
+from work_fabric.jobs import JobExecutionContext, JobResult, UnknownJobEffect
 from work_fabric.scope import WorkScope
 
 Broadcast = Callable[[dict], Awaitable[None]]
@@ -458,7 +458,7 @@ class RuntimeInstaller:
             "failed": "error",
             "unknown_effect": "error",
         }.get(record.status, record.status)
-        return {
+        row = {
             "id": record.job_id,
             "runtime_id": str(manifest.get("runtime_id") or ""),
             "operation": str(manifest.get("operation") or "install"),
@@ -477,6 +477,10 @@ class RuntimeInstaller:
             "started_at": record.started_at or 0.0,
             "finished_at": record.completed_at or 0.0,
         }
+        if record.status == "unknown_effect":
+            notice = "The previous runtime change is unconfirmed. Check the installation before trying again."
+            row.update(outcome_unconfirmed=True, step=notice, error=notice)
+        return row
 
     @staticmethod
     def _public_job(job: dict) -> dict:
@@ -548,7 +552,7 @@ class RuntimeInstaller:
             },
             max_attempts=2,
             retry_policy={
-                "on_lease_expiry": "retry",
+                "on_lease_expiry": "unknown_effect",
                 "base_delay_s": 2.0,
                 "max_delay_s": 10.0,
             },
@@ -591,6 +595,8 @@ class RuntimeInstaller:
                     process.terminate()
 
     async def _work_job(self, execution: JobExecutionContext) -> JobResult:
+        if execution.job.attempt != 1:
+            raise UnknownJobEffect("An earlier runtime installation could not be confirmed.")
         manifest = dict(execution.job.input_manifest or {})
         target = self.target(str(manifest.get("target_id") or ""))
         if target is None:

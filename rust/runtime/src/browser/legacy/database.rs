@@ -24,6 +24,8 @@ fn stamp(db: &Path, suffix: &str) -> Result<Option<Stamp>> {
         return Ok(None);
     }
     let metadata = path.symlink_metadata()?;
+    #[cfg(windows)]
+    crate::execution_store::paths::require_private(&std::fs::File::open(&path)?)?;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     #[cfg(unix)]

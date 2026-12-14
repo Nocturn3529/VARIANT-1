@@ -431,12 +431,46 @@ The source build also opens the empty key forms and cancels them. The moved
 app keeps credential access off. The runner verifies the named screenshots
 and checks the number of local chat turns and worker launches for each case.
 
+Add `--managed-browser` to stage the pinned Playwright and Chromium files from
+this checkout and run four additional cases. The package check covers the
+browser files before and after relocation. On macOS the fixture exercises
+browser selection and tool calls. On Linux and Windows it checks the
+headless-only settings, backs out of the approval screen and verifies that
+approval is still required after relaunch. This check on Linux and Windows
+does not start a browser session. Use both flags to run all 68 cases.
+
 The output contains one record and a screenshot folder per successful run.
-Only a complete run writes `checks.json`, after all 28 or 64 cases, decoding and
+Only a complete run writes `checks.json`, after all requested cases, decoding and
 hashing every screenshot, verifying the moved application again and removing
 the temporary package. On a failure, keep the partial results and use a new
 directory for a repeat. These checks leave platform signing, actual key
 storage, live providers and device permissions for separate verification.
+
+### Check saved desktop results
+
+Keep the complete output directory, including `staged.json`, the individual
+run records and the PNG folders. Record the SHA-256 of `checks.json` separately
+on the machine that ran the test. To check a transferred copy, use a trusted
+checkout of that revision with its Python environment. For example, to check
+the extended Linux run, use
+
+```sh
+node scripts/verify-native-rollout.js --target linux-x86_64 --settings \
+  --sha256 "$EXPECTED_SHA256" "/absolute/path/to/desktop-run"
+```
+
+The other supported target names are `windows-x86_64` and `macos-aarch64`.
+Omit `--settings` to accept the base set of 28 cases. Add `--managed-browser`
+to require the four browser cases and a recorded browser payload digest.
+Without `--sha256` the command
+reports the digest but cannot tell whether the report and its files were
+replaced together. It checks the recorded build identities, desktop fixture,
+application version and worker source digest. It then checks the run order,
+receipts, activity counts, expected filenames and decoded PNGs. It does not
+launch any executable from the report or contact a provider.
+
+Use a separate run from each target system. Checking a copied report does
+not exercise the desktop on the computer that verifies it.
 
 ## Read earlier messages
 
@@ -585,6 +619,8 @@ On Linux and Windows, an authenticated telemetry request or a request to `/gpus`
 The native host scans the profile’s `models/user` folder. Use a managed installation or set `local.binary` in `config/llm_config.json` to a trusted llama-server executable. Qualify the model in `action_surface.support_matrix`. Changing a session to another installed model can start the server. The host verifies its model identity before accepting a reply, preserves other chats’ pinned routes and rolls back a failed switch. Eject stops a managed server and its children. An externally managed server with `autostart` disabled must report the configured model path on loopback. Its lifetime stays with its operator.
 
 `model:options`, `capabilities:get` and the local inventory are passive. A main window can request a managed llama.cpp installation when `inference:platform` reports `local_runtime.native_install` and the target is manageable. Send `inference:install` with a fresh `request_id`, `runtime_id` set to `llamacpp`, `target_id` set to `managed-binary:llamacpp`, and `operation` set to `install`, `update` or `repair`. Choose `auto` or a listed backend. The request can download the pinned release from GitHub and restart the active managed server. It does not download model weights. The installer checks the pinned size and SHA-256, validates unpacked files and probes the reported build before activation. A repair preserves an altered installation and can obtain a separate verified cache entry.
+
+If an installer lost its lease after starting, either host can report `outcome_unconfirmed: true`. Inspect the installed build and the saved runtime settings before deciding whether to start another installation. Neither host automatically repeats that interrupted operation. A lease that expired before the installer started can return to the queue.
 
 Read `inference:install:jobs` to recover progress after reconnecting. Cancel with `inference:install:cancel`, a fresh `request_id` and the exact job `id`. Python and Rust show each other’s pending jobs and allow cancellation. Each host runs only its own job kind. If the runtime or saved settings change before activation, refresh the inventory before starting a new request. A failed settings write causes the host to try to restore the previous running model. The release tests use synthetic archives and a simulated local server. Live downloads, hardware acceleration and real inference still need validation.
 
@@ -752,12 +788,16 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 - A pending question belongs to its original chat. A detached view of that chat can answer or skip it. Cancelling the turn closes the question. Reopening the profile retires abandoned questions.
 - Browser commands require a registered main window. Embedded tabs use the window’s browser. For other selections the Rust host owns a private Playwright driver. `browser.tabs()` reports this chat’s page handles. Use `page.observe()` for a fresh read. A reconnect or selection change invalidates old handles. Check the inventory after a lost reply before deciding whether to repeat an action.
 - `browser:state:get` queries this chat’s inventory without creating or showing tabs. A confirmed blank tab is ready. An empty inventory is idle. `browser:settings:get` lists available options and `browser:recordings:get` lists the viewed chat’s saved recordings. The main window may save an external choice for the active chat with `browser:selection:set`, `scope: "chat"`, `confirmed: true` and the current `expected_revision`. The desktop offers a headless managed browser with recording off. The choice persists. Its approval expires on a project change or host restart.
+- For a desktop without embedded tabs, check `hello.managed_browser_only` and register the main connection with `browser:host:register-managed`, schema `variant1.managed-only.v1` and a fresh lowercase UUID in `request_id`. The acknowledgement must report `embedded: false`. This connection receives no embedded tab commands. Only offer the managed option when the settings catalog lists it. A saved choice requires fresh approval after disconnect.
+- Managed-only selection requires the current idle chat, its exact revision and a separate confirmation. Use `mode: "managed"` with `headed: false` and `record_sessions: false`. When `hello.managed_browser_revoke` is true, use `browser:selection:revoke` with the same fields as selection, the current approved revision and a fresh request ID. A successful `browser:selection:revoked` response closes this chat’s managed session and leaves its saved choice intact. Refresh after an uncertain result.
+- Keep the browser preferences database and its SQLite sidecars private to the profile. If a link is detected, stop both applications and inspect the profile copy before making another selection.
 - The host also accepts loopback CDP, a previously provisioned application-owned browser copy with verified scope, and supported cloud services when enabled. These require their own explicit selections. An existing external default grants no access. Cloud service lookup uses fixed provider origins. The local tests use synthetic responses and do not exercise live accounts.
 - A main window registered with `selection_recovery: true` can offer a choice when a browser command is blocked. After saving, read the state again. Require a separate Retry or Cancel with the original `pending_operation_id` in `browser:resolve.operation_id`. The request expires after two minutes or when the owner disconnects or switches chats.
 - For native WebKit, inspect `browser.read().elements` or `page.observe().elements` and each element’s `metadata`. Use the current observation’s `element.click()`, `element.fill(text)` or `element.keys("Shift+Tab")` when available. A fresh observation supersedes older references. Input is scoped to the main document of the selected target tab, including a background tab. These are page events and some sites require hardware input. After an `unknown_effect` result, inspect the page before taking further action.
 - Child runs and automations verify their saved worker identity and restricted tool catalog before contacting a model. A pinned assignment can outlive the process. An incompatible assignment is unavailable until resolved. Other workers remain inspectable.
 - For a webhook task, send a POST to the loopback host at `/hook/<token>`. Treat the per-task URL as private. Include an `Idempotency-Key` or `X-Request-ID` to identify one occurrence. The host admits up to 8,000 bytes of payload as untrusted input, with a 1 MiB request limit. The same key and admitted payload recover the same job across restart. A changed payload for that key is rejected. Without a key each request starts a new occurrence.
-- Inspect an owned child with `children:snapshot:get` and `children:detail:get`. A subscription follows the authorized chat and closes on navigation. Reconnect by requesting the current snapshot.
+- When moving a stopped profile between hosts, leave queued child jobs with their original host. A host skips jobs owned by the other implementation during dispatch, cancellation and recovery. Returning to the original host can resume eligible work. Deleting a parent chat prevents either host from starting work for the retired chat.
+- Inspect an owned child with `children:snapshot:get` and `children:detail:get`. A subscription follows the authorized chat and closes on navigation. Reconnect by requesting the current snapshot. When the host can verify the run, `native_receipts` in the detail response gives the recorded tool kinds, identifiers and outcomes for that child. Missing receipts leave the outcome unknown. A truncated list shows only the most recent entries.
 - Development hosts can select absolute paths through `VARIANT1_EXECUTION_DB`, `VARIANT1_CODING_DB` and `VARIANT1_CODING_WORKTREE_ROOT`. Use separate databases for each profile. Packaged launches keep the installed path policy.
 - To opt in to the peer inbox in source mode, point `VARIANT1_RUST_PEER_DISCOVERY` at a private absolute directory. The `--peer-bridge` process takes `--harness grok`, `--profile-id` and the same `--discovery-dir`. Discovery and authorization are separate from the desktop bearer token. The bridge does not wake a conversation automatically. From a main window that has opened the chat, request `peers:grok:status` to see current registrations. Detached chats must return to the main window before changing delivery. A connected row with `guarded_delivery` on the result permits an explicit change from a saved automatic wake preference to inbox only. Send `peers:grok:delivery` with the chat, request and peer IDs, the expected profile, review, connection epoch and preference revision, and both delivery modes. If confirmation is lost, refresh the view before taking another action. Install and sign in to the Grok CLI yourself.
 - The source desktop can register the peer adapter for an existing Grok installation. Set `VARIANT1_RUST_GROK_EXECUTABLE` to the absolute path of a trusted executable and `VARIANT1_RUST_GROK_HOME` to a separate, existing Grok home. Also set the discovery directory above. The host ignores these setup options in a trial or installed app. Use a separate test account and home for development. The CLI receives the selected home and a minimal environment.

@@ -210,7 +210,7 @@ fn install_job(job: &Value) -> Value {
     };
     let number = |key: &str| progress[key].as_u64().unwrap_or_default();
     let error = !field(job, "error").is_empty() || !field(progress, "error").is_empty();
-    json!({"id":field(job,"job_id"),"runtime_id":field(plan,"runtime_id"),
+    let mut row = json!({"id":field(job,"job_id"),"runtime_id":field(plan,"runtime_id"),
         "operation":if operation.is_empty() {"install"} else {operation},
         "target_id":field(plan,"target_id"),"target_label":field(plan,"target_label"),
         "status":status,"progress":if status=="done" && number("progress")==0 {100} else {number("progress").min(100)},
@@ -219,7 +219,14 @@ fn install_job(job: &Value) -> Value {
         "backend":property("backend"),"tag":property("tag"),"done_bytes":number("done_bytes"),
         "total_bytes":number("total_bytes"),"created_at":job["created_at"],
         "started_at":job["started_at"].as_f64().unwrap_or_default(),
-        "finished_at":job["completed_at"].as_f64().unwrap_or_default()})
+        "finished_at":job["completed_at"].as_f64().unwrap_or_default()});
+    if job["status"] == "unknown_effect" {
+        let notice = "The previous runtime change is unconfirmed. Check the installation before trying again.";
+        row["outcome_unconfirmed"] = true.into();
+        row["step"] = notice.into();
+        row["error"] = notice.into();
+    }
+    row
 }
 
 impl Native {

@@ -20,6 +20,10 @@ pub enum Event {
         origin: String,
         chat_windows: bool,
         managed_capture: bool,
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        managed_browser_only: bool,
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        managed_browser_revoke: bool,
         web_search_choices: bool,
         searxng_review: bool,
         usage_summary: bool,
@@ -586,6 +590,18 @@ impl Link {
                                         config.runtime,
                                         &frame,
                                     ),
+                                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                                    managed_browser_only: main_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "managed_browser_only",
+                                    ),
+                                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                                    managed_browser_revoke: main_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "managed_browser_revoke",
+                                    ),
                                     trial_profile: trial_profile(config.runtime, &frame),
                                     prewarm_review: offers_prewarm(config.runtime, &frame),
                                     kernel_release_review: regular_offer(
@@ -860,6 +876,28 @@ mod tests {
         }
         hello.as_object_mut().unwrap().remove("trial_profile");
         assert!(!trial_profile(Runtime::Native, &hello));
+    }
+
+    #[test]
+    fn managed_browser_registration_requires_native_main_capability() {
+        let hello =
+            json!({"type":"hello","ready":true,"view_role":"main","managed_browser_only":true});
+        let offered = |runtime, hello: &Value| main_offer(runtime, hello, "managed_browser_only");
+        assert!(offered(Runtime::Native, &hello));
+        for (key, value) in [
+            ("type", json!("other")),
+            ("ready", json!(false)),
+            ("view_role", json!("pinned")),
+            ("managed_browser_only", json!(1)),
+            ("managed_browser_only", Value::Null),
+        ] {
+            let mut other = hello.clone();
+            other[key] = value;
+            assert!(!offered(Runtime::Native, &other));
+        }
+        for runtime in [Runtime::Adapter, Runtime::Python] {
+            assert!(!offered(runtime, &hello));
+        }
     }
 
     #[test]

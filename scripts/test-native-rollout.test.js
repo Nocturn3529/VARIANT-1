@@ -10,7 +10,7 @@ const {run, screenshots, verifyRun} = require('./test-native-rollout');
 const setup = {
   host: 'rust', service: 'native', adapters: 0, bundled: true, relaunched: true, exit: 'quit',
   getStarted: true, historyPages: false, trialProfile: false, controls: false,
-  chatWindows: false, credentialAccess: false, turns: 0, workers: 0, captures: 4,
+  chatWindows: false, credentialAccess: false, turns: 0, workers: 0, captures: 4, chats: 1, webPages: 0,
 };
 
 function fixture(t) {
@@ -32,7 +32,7 @@ test('incomplete or mismatched launches cannot count as successful trials', () =
 });
 
 test('turn controls and notebook workers require distinct evidence', () => {
-  const tools = {...setup, getStarted: false, turns: 3, workers: 2, exit: 'abrupt'};
+  const tools = {...setup, getStarted: false, turns: 3, workers: 2, exit: 'abrupt', chats: 2, captures: 3};
   verifyRun(tools, 'tools', true, true);
   assert.throws(() => verifyRun({...tools, workers: 1}, 'tools', true, true));
   assert.throws(() => verifyRun(tools, 'turns', true, true));
@@ -98,7 +98,7 @@ test('missing, extra or mislabelled captures stop the run', t => {
   Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
   fs.writeFileSync(png, bytes);
   assert.match(screenshots(tmp, 1)['sample.png'], /^[a-f0-9]{64}$/);
-  assert.throws(() => screenshots(tmp, 1, ['hub-review.png']), /Settings captures/);
+  assert.throws(() => screenshots(tmp, 1, ['hub-review.png']), /Named captures/);
   fs.writeFileSync(path.join(tmp, 'unknown'), bytes);
   assert.throws(() => screenshots(tmp, 1));
   assert.throws(() => screenshots(tmp, 2));
@@ -117,4 +117,124 @@ test('rejects swapped binaries and existing output before invoking any binary', 
   assert.throws(() => run({...options, worker: options.host}), /distinct builds/);
   assert.throws(() => run(options), {code: 'EEXIST'});
   assert.equal(fs.readdirSync(tmp).length, 4);
+});
+
+test('baseline scenarios require the actual counts and named captures for both builds', () => {
+  for (const [name, flag, chats, turns, workers, expected] of [
+    ['get-started', 'getStarted', 1, 0, 0, 'diagnostics empty-picker get-started setup-welcome'],
+    ['trial-profile', 'trialProfile', 1, 0, 0, 'diagnostics empty-picker get-started setup-welcome'],
+    ['tools', null, 2, 3, 2, 'conversation models welcome'],
+    ['history-pages', 'historyPages', 1, 0, 0, 'earlier history-window match oldest'],
+    ['chat-windows', 'chatWindows', 2, 2, 0, 'chat-window conversation models welcome window-owner'],
+    ['turns', 'controls', 2, 8, 0, 'conversation goal models queue welcome'],
+    ['credential-access', 'credentialAccess', 2, 2, 0, 'access-review access-saved conversation models welcome'],
+  ]) {
+    for (const bundled of [false, true]) {
+      const images = expected.split(' ').map(file => file + '.png');
+      const result = {...setup, getStarted: name === 'trial-profile', chats, turns, workers, bundled, captures: images.length};
+      if (flag) result[flag] = true;
+      assert.deepEqual(verifyRun(result, name, bundled, false), images);
+      for (const key of ['chats', 'turns', 'workers', 'webPages', 'captures']) {
+        assert.throws(() => verifyRun({...result, [key]: result[key] + 1}, name, bundled, false));
+      }
+    }
+  }
+});
+
+test('managed browser evidence is distinct for each desktop implementation', () => {
+  const {requested} = require('./test-native-rollout');
+  assert.equal(requested(true, true).length, 17);
+  assert.equal(requested(false, true).length, 8);
+  assert.equal(requested(true).includes('managed-browser'), false);
+  const portable = {...setup, managedBrowser: true, managedOnly: true, browserSelection: false,
+    getStarted: false, captures: 2};
+  const webkit = {...portable, managedOnly: false, browserSelection: true,
+    chats: 2, turns: 3, workers: 2, captures: 6};
+  const check = (result, platform) => verifyRun(result, 'managed-browser', true, false, platform);
+  for (const platform of ['windows', 'linux']) {
+    assert.deepEqual(check(portable, platform), ['managed-review.png', 'managed-settings.png']);
+    assert.throws(() => check(webkit, platform));
+    for (const alteration of [
+      {managedOnly: false}, {managedBrowser: false}, {browserSelection: true}, {workers: 1},
+      {turns: 1}, {webPages: 1}, {agentBrowser: true}, {managedTrace: true}, {managedImage: true},
+    ]) assert.throws(() => check({...portable, ...alteration}, platform));
+  }
+  assert.deepEqual(check(webkit, 'macos'), ['browser-choice', 'browser-settings', 'conversation',
+    'managed-review', 'models', 'welcome'].map(name => name + '.png'));
+  assert.throws(() => check(portable, 'macos'));
+  assert.throws(() => check(portable, 'unsupported'));
+  assert.throws(() => verifyRun({...setup, managedBrowser: true}, 'get-started', true, false, 'macos'));
+});
+
+test('a saved report is checked against its stage, ordered runs, individual records and images', t => {
+  const {createHash} = require('node:crypto');
+  const {inspect} = require('./verify-native-rollout');
+  const {requested} = require('./test-native-rollout');
+  const dir = fixture(t);
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const put = (name, row) => fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify(row, null, 2) + '\n');
+  const hashes = Object.fromEntries(['host', 'source', 'bundled', 'worker'].map(key => [key, digest(key)]));
+  const staged = {schema: 'variant1.installation-stage.v1', status: 'staged', desktop_verified: true,
+    platform: 'linux', arch: 'x86_64', version: 'fixture', host_sha256: hashes.host, desktop_sha256: hashes.bundled,
+    worker_sha256: hashes.worker, runtime_sha256: digest('runtime'), worker_contract_sha256: digest('contract'),
+    tree_sha256: digest('tree')};
+  const report = {schema: 'variant1.native-rollout.v1', hashes, staged, runs: [],
+    fixture: digest(fs.readFileSync(path.join(__dirname, 'test-rust-desktop.js')))};
+  const png = Buffer.alloc(4096);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(png);
+  const cases = {
+    'get-started': {}, 'trial-profile': {trialProfile: true}, tools: {workers: 2, turns: 3, captures: 3},
+    'history-pages': {historyPages: true}, 'chat-windows': {chatWindows: true}, turns: {controls: true, turns: 8},
+    'credential-access': {credentialAccess: true},
+  };
+  for (const bundled of [false, true]) {
+    for (const key of requested(false)) {
+      for (const abrupt of [false, true]) {
+        const exit = abrupt ? 'abrupt' : 'quit';
+        const name = [bundled ? 'moved' : 'source', key, exit].join('-');
+        const getStarted = ['get-started', 'trial-profile'].includes(key);
+        const active = !getStarted && key !== 'history-pages';
+        const result = {...setup, bundled, getStarted, exit, ...(active ? {chats: 2, turns: 2, captures: 5} : {}), ...cases[key]};
+        const row = {name, result, images: {}};
+        fs.mkdirSync(path.join(dir, name));
+        for (const file of verifyRun(result, key, bundled, abrupt)) {
+          row.images[file] = digest(png);
+          fs.writeFileSync(path.join(dir, name, file), png);
+        }
+        put(name, row);
+        report.runs.push(row);
+      }
+    }
+  }
+  put('checks', report);
+  put('staged', staged);
+  const {summary} = inspect(dir, {target: 'linux-x86_64'});
+  assert.equal(summary.runs, 28);
+  assert.equal(summary.captures, 120);
+  assert.throws(() => inspect(dir, {target: 'windows-x86_64'}), /target mismatch/);
+  assert.throws(() => inspect(dir, {sha256: digest('stale')}), /digest/);
+  assert.throws(() => inspect(dir, {settings: true}), /Missing settings/);
+  assert.throws(() => inspect(dir, {'managed-browser': true}), /Missing managed browser/);
+  put('checks', {...report, managed_browser: true});
+  assert.throws(() => inspect(dir));
+  const extended = {...staged, managed_browser_sha256: digest('pinned-browser')};
+  put('staged', extended);
+  put('checks', {...report, staged: extended});
+  assert.throws(() => inspect(dir));
+  put('checks', {...report, staged: extended, managed_browser: true});
+  assert.throws(() => inspect(dir), /Incomplete run list/);
+  put('staged', staged);
+  put('checks', {...report, runs: [report.runs[1], ...report.runs.slice(1)]});
+  assert.throws(() => inspect(dir), /misordered/);
+  put('checks', report);
+  put('staged', {...staged, version: 'changed'});
+  assert.throws(() => inspect(dir), /Staging record/);
+  put('staged', staged);
+  const first = report.runs[0];
+  put(first.name, {...first, name: '../other'});
+  assert.throws(() => inspect(dir), /Run record/);
+  put(first.name, first);
+  png[63] = 1;
+  fs.writeFileSync(path.join(dir, first.name, 'diagnostics.png'), png);
+  assert.throws(() => inspect(dir), /Capture digest/);
 });

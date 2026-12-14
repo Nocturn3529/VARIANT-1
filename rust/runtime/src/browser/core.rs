@@ -168,6 +168,11 @@ impl BrowserRuntime {
         self.available_catalog_for("", &Value::Null)
     }
 
+    pub fn headless_available(&self) -> bool {
+        Driver::availability(&self.config.app, self.config.installed)
+            .is_some_and(|(_, headless, _)| headless)
+    }
+
     pub fn available_catalog_for(&self, chat: &str, selection: &Value) -> Value {
         let mut catalog = Self::catalog();
         let cfg = &self.config;

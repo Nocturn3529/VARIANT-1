@@ -100,23 +100,17 @@ impl Preferences {
     }
 
     fn open(&self, write: bool, create: bool) -> Result<Option<Connection>> {
-        if !create && !self.path.try_exists()? {
-            ensure!(!self.path.is_symlink(), "invalid browser store");
+        if !create && !variant1_host::check_sqlite_files(&self.path)? {
             return Ok(None);
         }
         let root = Directory::open(self.path.parent().context("invalid database")?, create)?;
         let path = root
             .path
             .join(self.path.file_name().context("invalid database name")?);
-        for extension in ["", "-wal", "-shm", "-journal"] {
-            let mut name = path.clone().into_os_string();
-            name.push(extension);
-            let target = Path::new(&name);
-            ensure!(
-                !target.is_symlink() && (!target.try_exists()? || target.is_file()),
-                "invalid browser storage"
-            );
-        }
+        ensure!(
+            variant1_host::check_sqlite_files(&path)? || create,
+            "invalid browser storage"
+        );
         let mut flags = OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         flags |= if write {
             OpenFlags::SQLITE_OPEN_READ_WRITE

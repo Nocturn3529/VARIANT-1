@@ -4,6 +4,7 @@ mod downloads;
 mod elements;
 mod external;
 mod journal;
+mod managed_only;
 mod manual;
 mod pages;
 mod preferences;
@@ -35,6 +36,7 @@ pub(super) struct Browser {
 #[derive(Default)]
 struct Host {
     owner: String,
+    managed_only: bool,
     epoch: u64,
     out: Option<mpsc::Sender<Value>>,
     pending: HashMap<String, oneshot::Sender<Value>>,
@@ -138,7 +140,8 @@ impl Browser {
         self.require_selection(&call, &cancel, epoch).await?;
         let (snapshot, binding) = self.binding(&call.chat_id).await?;
         ensure!(
-            snapshot["selection"]["mode"] == "embedded" || binding.is_some(),
+            (snapshot["selection"]["mode"] == "embedded" && self.managed_epoch().is_none())
+                || binding.is_some(),
             preferences::STALE
         );
         use sha2::{Digest, Sha256};
@@ -175,37 +178,54 @@ impl Browser {
         ensure!(peer.pinned.is_none(), "browser requires main window");
         if msg["type"] == "browser:host:result" {
             let mut host = self.inside.lock().unwrap();
-            if host.owner == peer.id {
+            if host.owner == peer.id && !host.managed_only {
                 if let Some(send) = host.pending.remove(field(msg, "id")) {
                     let _ = send.send(msg["result"].clone());
                 }
             }
             return Ok(());
         }
+        let managed = msg["type"] != "browser:host:register";
+        if managed && !managed_only::registration(msg) {
+            return send(&peer.out,json!({"type":"error","request_id":msg["request_id"],"error":"invalid_browser_capabilities"})).await;
+        }
         let Some(controls) = controls::Controls::parse(msg.get("page_actions")) else {
             return send(&peer.out,json!({"type":"error","request_id":msg["request_id"],"error":"invalid_browser_capabilities"})).await;
         };
-        let active = self
-            .runs
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, r)| !r.ticket.is_empty() && !r.finalizing)
-            .map(|(chat, run)| json!({"owner_chat_id":chat,"run_id":run.id}))
-            .collect::<Vec<_>>();
+        let active = if managed {
+            Vec::new()
+        } else {
+            self.runs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, r)| !r.ticket.is_empty() && !r.finalizing)
+                .map(|(chat, run)| json!({"owner_chat_id":chat,"run_id":run.id}))
+                .collect::<Vec<_>>()
+        };
         let mut reply = json!({"type":"browser:host:registered","request_id":msg["request_id"],
             "available":true,"active_runs":active});
+        if managed {
+            reply["schema"] = managed_only::SCHEMA.into();
+            reply["embedded"] = false.into();
+        }
         if msg.get("page_actions").is_some() {
             reply["page_actions"] = controls.names();
         }
         {
             let mut host = self.inside.lock().unwrap();
-            if host.owner != peer.id {
+            if host.epoch != 0
+                && (host.managed_only || managed)
+                && (host.owner != peer.id || host.managed_only != managed)
+            {
+                reply = json!({"type":"error","request_id":msg["request_id"],"error":"browser_capabilities_changed"});
+            } else if host.owner != peer.id {
                 let mut nonce = [0u8; 8];
                 getrandom::fill(&mut nonce)
                     .map_err(|_| anyhow::anyhow!("browser identity unavailable"))?;
                 *host = Host {
                     owner: peer.id.clone(),
+                    managed_only: managed,
                     controls,
                     recovery: msg["selection_recovery"] == true,
                     viewed: peer.viewed.clone(),
@@ -220,26 +240,31 @@ impl Browser {
         send(&peer.out, reply).await
     }
 
-    pub(super) fn connected(&self) -> bool {
-        self.inside
-            .lock()
-            .unwrap()
-            .out
-            .as_ref()
-            .is_some_and(|out| !out.is_closed())
+    pub(super) fn available(&self) -> bool {
+        let managed_only = {
+            let host = self.inside.lock().unwrap();
+            if host.out.as_ref().is_none_or(|out| out.is_closed()) {
+                return false;
+            }
+            host.managed_only
+        };
+        !managed_only || self.external.runtime.headless_available()
     }
 
-    pub(super) fn disconnect(&self, peer: &str) {
+    pub(super) fn disconnect(&self, peer: &str) -> Option<u64> {
         let mut host = self.inside.lock().unwrap();
         if host.owner == peer {
+            let epoch = host.managed_only.then_some(host.epoch);
             *host = Host::default();
+            return epoch;
         }
+        None
     }
 
     pub(super) fn finish(&self, chat: &str, run: &str) {
         let mut host = self.inside.lock().unwrap();
         host.revoke_trace(chat, Some(run));
-        if host.touched.remove(run).as_deref() == Some(chat) {
+        if !host.managed_only && host.touched.remove(run).as_deref() == Some(chat) {
             if let (Some(out), Ok(id)) = (&host.out, secret()) {
                 if out
                     .try_send(json!({"type":"browser:host:command","id":id,"command":{
@@ -274,7 +299,10 @@ impl Browser {
                 .filter(|r| r.id == run && !r.finalizing && !r.ticket.is_empty())
                 .context("browser request requires an active chat turn")?;
             let mut host = self.inside.lock().unwrap();
-            ensure!(host.epoch == epoch, "browser connection changed");
+            ensure!(
+                host.epoch == epoch && !host.managed_only,
+                "browser connection changed"
+            );
             ensure!(
                 host.controls.accepts(field(&command, "action")),
                 "Unsupported page operation."
@@ -311,6 +339,12 @@ impl Browser {
             return Value::Null;
         };
         if let Some(grant) = grant {
+            if grant
+                .managed_epoch
+                .is_some_and(|epoch| !self.input_owner(chat, run, epoch))
+            {
+                return Value::Null;
+            }
             let command = json!({"action":"tabs","owner_chat_id":chat,"run_id":run});
             return self
                 .external

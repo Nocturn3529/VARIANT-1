@@ -177,6 +177,78 @@ pub(crate) struct Activity {
     pub status: String,
     pub run: Option<String>,
 }
+
+pub(crate) struct Receipt {
+    pub kind: String,
+    pub status: &'static str,
+}
+
+pub(crate) struct Receipts {
+    pub rows: Vec<Receipt>,
+    pub truncated: bool,
+}
+
+impl Receipts {
+    fn parse(value: &Value, owner: &str, agent: &Agent) -> Option<Self> {
+        let run = agent.run.as_deref()?;
+        if agent.parent.is_some()
+            || agent.parent_chat != owner
+            || !crate::local_models::hex(run, 48)
+            || value.as_object()?.len() != 8
+            || value["schema"] != "variant1.child-receipts.v1"
+            || value["parent_chat_id"] != owner
+            || value["child_id"] != agent.id
+            || value["child_chat_id"] != agent.chat
+            || value["run_id"] != run
+            || value["run_generation"] != agent.generation
+        {
+            return None;
+        }
+        let items = value["items"]
+            .as_array()
+            .filter(|items| items.len() <= 50)?;
+        let mut ids = HashSet::new();
+        let mut rows = Vec::with_capacity(items.len());
+        for item in items {
+            let id = item["receipt_id"].as_str()?;
+            let kind = item["kind"].as_str()?;
+            if item.as_object()?.len() != 3
+                || !crate::local_models::hex(id, 64)
+                || !ids.insert(id)
+                || !matches!(
+                    kind,
+                    "read_file"
+                        | "glob"
+                        | "grep"
+                        | "run_command"
+                        | "artifacts"
+                        | "web_search"
+                        | "skills"
+                        | "session"
+                        | "remote_handle_dispatch"
+                        | "other"
+                )
+            {
+                return None;
+            }
+            rows.push(Receipt {
+                kind: kind.into(),
+                status: match item["status"].as_str()? {
+                    "ok" => "Succeeded",
+                    "failed" => "Failed",
+                    "unknown_effect" => "Effect unknown",
+                    "pending" => "Pending",
+                    _ => return None,
+                },
+            });
+        }
+        Some(Self {
+            rows,
+            truncated: value["truncated"].as_bool()?,
+        })
+    }
+}
+
 pub(crate) struct Detail {
     pub index: usize,
     pub summary: String,
@@ -184,6 +256,7 @@ pub(crate) struct Detail {
     pub truncated: bool,
     pub activity: Vec<Activity>,
     pub more_activity: bool,
+    pub receipts: Option<Receipts>,
     pub error: String,
     pub reason: String,
 }
@@ -234,6 +307,7 @@ impl Detail {
             truncated: item["report_truncated"].as_bool()?,
             activity,
             more_activity: msg["truncated"].as_bool()?,
+            receipts: Receipts::parse(&msg["native_receipts"], owner, agent),
             error: copy(&item["error"], 2000)?,
             reason: copy(&item["terminal_reason"], 80)?,
         })

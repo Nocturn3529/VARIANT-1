@@ -40,6 +40,113 @@ fn open() -> (Deck, Value) {
     assert!(deck.ingest(snapshot.clone()).is_empty());
     (deck, snapshot)
 }
+
+fn direct_detail() -> (Deck, Value) {
+    let mut deck = ready();
+    let cmd = deck.read_agents(None).unwrap();
+    let mut snapshot = roster(&cmd);
+    let child = &mut snapshot["children"][1];
+    child["parent_chat_id"] = "viewer".into();
+    child["parent_child_id"] = Value::Null;
+    child["run_id"] = json!("a".repeat(48));
+    assert!(deck.ingest(snapshot.clone()).is_empty());
+    let mut msg = detail(&mut deck, &snapshot);
+    msg["native_receipts"] = json!({
+        "schema":"variant1.child-receipts.v1","parent_chat_id":"viewer",
+        "child_chat_id":"childchat_leaf","child_id":"beta","run_generation":2,"run_id":"a".repeat(48),
+        "truncated":false,"items":[
+            {"receipt_id":"b".repeat(64),"kind":"read_file","status":"pending"},
+            {"receipt_id":"c".repeat(64),"kind":"other","status":"ok"},
+            {"receipt_id":"d".repeat(64),"kind":"session","status":"failed"},
+            {"receipt_id":"e".repeat(64),"kind":"glob","status":"unknown_effect"}
+        ]
+    });
+    (deck, msg)
+}
+
+#[test]
+fn native_receipts_have_their_own_scope_order_and_lifetime() {
+    let (mut deck, msg) = direct_detail();
+    assert!(deck.ingest(msg).is_empty());
+    let detail = deck.agents.state().unwrap().detail.as_ref().unwrap();
+    assert!(detail.more_activity && detail.activity.len() == 1);
+    let receipts = detail.receipts.as_ref().unwrap();
+    assert!(!receipts.truncated);
+    assert_eq!(
+        receipts
+            .rows
+            .iter()
+            .map(|r| (r.kind.as_str(), r.status))
+            .collect::<Vec<_>>(),
+        [
+            ("read_file", "Pending"),
+            ("other", "Succeeded"),
+            ("session", "Failed"),
+            ("glob", "Effect unknown")
+        ]
+    );
+    assert!(
+        deck.ingest(
+            json!({"type":"children:changed","schema":"variant1.children-changed.v1",
+        "session_id":"viewer","revision":7})
+        )
+        .is_empty()
+    );
+    assert!(deck.agents.state().unwrap().detail.is_none());
+    assert_eq!(deck.current().unwrap().draft, "Keep this draft");
+}
+
+#[test]
+fn nested_agent_does_not_inherit_direct_child_receipts() {
+    let mut deck = ready();
+    let cmd = deck.read_agents(None).unwrap();
+    let mut snapshot = roster(&cmd);
+    snapshot["children"][1]["run_id"] = json!("a".repeat(48));
+    assert!(deck.ingest(snapshot.clone()).is_empty());
+    let mut msg = detail(&mut deck, &snapshot);
+    msg["native_receipts"] = direct_detail().1["native_receipts"].clone();
+    assert!(deck.ingest(msg).is_empty());
+    let child = deck.agents.state().unwrap().detail.as_ref().unwrap();
+    assert!(child.receipts.is_none());
+    assert_eq!(child.activity.len(), 1);
+}
+
+#[test]
+fn malformed_or_unrelated_receipts_never_replace_the_work_history() {
+    for (key, value) in [
+        ("/schema", json!("other")),
+        ("/parent_chat_id", json!("other")),
+        ("/child_chat_id", json!("childchat_root")),
+        ("/child_id", json!("alpha")),
+        ("/run_generation", json!(3)),
+        ("/run_id", json!("b".repeat(48))),
+        ("/truncated", json!("true")),
+        ("/items/0/receipt_id", json!("c".repeat(64))),
+        ("/items/0/receipt_id", json!("A".repeat(64))),
+        ("/items/0/kind", json!("untrusted")),
+        ("/items/0/status", json!("completed")),
+        (
+            "/items/0",
+            json!({"receipt_id":"f".repeat(64),"status":"ok","kind":"session","input":"private"}),
+        ),
+        (
+            "/items",
+            Value::Array(
+                (0..51)
+                    .map(|n| json!({"receipt_id":format!("{n:064x}"),"kind":"other","status":"ok"}))
+                    .collect(),
+            ),
+        ),
+    ] {
+        let (mut deck, mut msg) = direct_detail();
+        *msg["native_receipts"].pointer_mut(key).unwrap() = value;
+        assert!(deck.ingest(msg).is_empty());
+        let d = deck.agents.state().unwrap().detail.as_ref().unwrap();
+        assert!(d.receipts.is_none(), "{key}");
+        assert_eq!(d.activity[0].kind, "read");
+    }
+}
+
 fn detail(deck: &mut Deck, snapshot: &Value) -> Value {
     let cmd = deck.read_agents(Some(1)).unwrap();
     assert_eq!(

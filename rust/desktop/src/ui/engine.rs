@@ -159,6 +159,12 @@ pub(super) fn draw(
     }
     if let Some(last) = &data.job {
         match last.status.as_str() {
+            "error" if last.outcome_unconfirmed => {
+                ui.colored_label(
+                    Color32::LIGHT_YELLOW,
+                    "The previous engine change is unconfirmed. Check the installation before trying again.",
+                );
+            }
             "error" => {
                 ui.colored_label(
                     Color32::LIGHT_RED,

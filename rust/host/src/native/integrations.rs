@@ -84,7 +84,7 @@ impl Integrations {
         &self,
         tools: &ToolRuntime,
         chat: &str,
-        browser: bool,
+        browser: super::Browser,
         patch_review: bool,
         desktop_review: bool,
     ) -> Result<Value> {
@@ -98,7 +98,7 @@ impl Integrations {
             if trial {
                 disabled["connectors"] = json!("trial_profile");
             }
-            if !browser {
+            if !browser.available() {
                 disabled["browser"] = json!("no_browser");
             }
             if !patch_review {

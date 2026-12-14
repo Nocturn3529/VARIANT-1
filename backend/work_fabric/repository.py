@@ -51,6 +51,9 @@ from .scope import (
 SCHEMA_VERSION = 5
 CHAT_GOAL_MIGRATION_VERSION = 6
 _DEFAULT_INLINE_JSON_BYTES = 4 * 1024 * 1024
+_RUNTIME_INSTALL_JOBS = frozenset({
+    "inference.runtime.install.v1", "inference.runtime.install.native.v1",
+})
 _TERMINAL_OPERATION_STATES = frozenset({
     "succeeded", "failed", "cancelled", "unknown_effect"
 })
@@ -127,6 +130,20 @@ def _load_json(value: str | None, *, expected: type, field: str) -> Any:
             f"invalid {field}: expected {expected.__name__}, got {type(decoded).__name__}"
         )
     return decoded
+
+
+def _compatible_jobs(conn: sqlite3.Connection) -> str:
+    table = conn.execute(
+        "SELECT type FROM sqlite_schema WHERE name='runtime_child' COLLATE NOCASE"
+    ).fetchone()
+    if table is None:
+        return ""
+    if table[0] != "table":
+        return " AND kind<>'child.execute.v1'"
+    return (
+        " AND (kind<>'child.execute.v1' OR NOT EXISTS (SELECT 1 FROM runtime_child AS c"
+        " WHERE c.job_id=work_job.job_id OR c.child_id=work_job.owner_id))"
+    )
 
 
 class WorkRepository:
@@ -1136,6 +1153,29 @@ class WorkRepository:
                 (owner_kind, owner_id, kind, idempotency_key),
             ).fetchone())
 
+    def retired_chats(self) -> set[str]:
+        with self._read() as conn:
+            return {row[0] for row in conn.execute("SELECT chat_id FROM work_retired_chat")}
+
+    def retire_chats(self, chat_ids: Iterable[str]) -> None:
+        now = time.time()
+        with self._write() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO work_retired_chat(chat_id,retired_at) VALUES(?,?)",
+                ((_text(key, "chat id", required=True, limit=512), now) for key in chat_ids),
+            )
+
+    def retirement_batch(self, chat_id: str) -> list[str]:
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT job_id FROM work_job WHERE chat_id=? AND cancel_requested=0"
+                " AND status IN ('queued','leased','running','waiting','paused')"
+                + _compatible_jobs(conn)
+                + " ORDER BY updated_at DESC,priority DESC,job_id LIMIT 1000",
+                (chat_id,),
+            )
+            return [row[0] for row in rows]
+
     def get_job(self, job_id: str) -> JobRecord | None:
         with self._read() as conn:
             return self._job_from_row(conn.execute(
@@ -1202,6 +1242,10 @@ class WorkRepository:
         ).fetchone()
         if row is None:
             raise WorkNotFound(f"unknown work job: {job_id}")
+        if row["kind"] == "child.execute.v1" and not conn.execute(
+            "SELECT 1 FROM work_job WHERE job_id=?" + _compatible_jobs(conn), (str(job_id),),
+        ).fetchone():
+            raise WorkConflict("This child belongs to the native host")
         return row
 
     @staticmethod
@@ -1269,13 +1313,13 @@ class WorkRepository:
         if excluded:
             clauses.append("job_id NOT IN (" + ",".join("?" for _ in excluded) + ")")
             params.extend(excluded)
-        sql = (
-            "SELECT job_id, revision, kind FROM work_job WHERE " + " AND ".join(clauses)
-            + " ORDER BY priority DESC, available_at, created_at, job_id"
-        )
-        if not manifest_filters:
-            sql += " LIMIT 1"
         with self._write() as conn:
+            sql = "SELECT job_id, revision, kind FROM work_job WHERE " + " AND ".join(clauses)
+            if not clean_kinds or "child.execute.v1" in clean_kinds:
+                sql += _compatible_jobs(conn)
+            sql += " ORDER BY priority DESC, available_at, created_at, job_id"
+            if not manifest_filters:
+                sql += " LIMIT 1"
             for row in conn.execute(sql, tuple(params)):
                 accepts = manifest_filters.get(row["kind"]) if manifest_filters else None
                 if accepts is None:
@@ -1666,6 +1710,8 @@ class WorkRepository:
                 target = "cancelled"
             elif unknown_effect:
                 target = "unknown_effect"
+            elif row["status"] == "running" and row["kind"] in _RUNTIME_INSTALL_JOBS:
+                target = "failed"
             elif int(row["attempt"] or 0) < int(row["max_attempts"] or 1):
                 target = "queued"
             else:
@@ -1746,8 +1792,9 @@ class WorkRepository:
         with self._write() as conn:
             rows = conn.execute(
                 "SELECT * FROM work_job WHERE status IN ('leased','running') "
-                "AND lease_expires_at IS NOT NULL AND lease_expires_at<=? "
-                "ORDER BY lease_expires_at, job_id",
+                "AND lease_expires_at IS NOT NULL AND lease_expires_at<=?"
+                + _compatible_jobs(conn)
+                + " ORDER BY lease_expires_at, job_id",
                 (at,),
             ).fetchall()
             for row in rows:
@@ -1756,7 +1803,9 @@ class WorkRepository:
                     row["retry_policy_json"], expected=dict,
                     field="work_job.retry_policy_json",
                 )
-                if (
+                if old_status == "running" and row["kind"] in _RUNTIME_INSTALL_JOBS:
+                    target = "unknown_effect"
+                elif (
                     old_status == "running"
                     and row["kind"] == "automation.execute.v1"
                     and row["owner_kind"] == "automation"

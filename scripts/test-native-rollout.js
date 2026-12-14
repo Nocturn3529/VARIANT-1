@@ -10,11 +10,17 @@ const {parseArgs} = require('node:util');
 
 const root = path.resolve(__dirname, '..');
 const runner = path.join(__dirname, 'test-rust-desktop.js');
-const scenarios = [
-  'get-started', 'trial-profile', 'tools', 'history-pages',
-  'chat-windows', 'turns', 'credential-access',
-];
 const conversation = ['welcome', 'models', 'conversation'];
+const guide = {images: ['setup-welcome', 'get-started', 'empty-picker', 'diagnostics']};
+const scenarios = {
+  'get-started': guide,
+  'trial-profile': guide,
+  tools: {chat: true, turns: 3, workers: 2, images: conversation},
+  'history-pages': {images: ['earlier', 'history-window', 'match', 'oldest']},
+  'chat-windows': {chat: true, images: [...conversation, 'chat-window', 'window-owner']},
+  turns: {chat: true, turns: 8, images: [...conversation, 'goal', 'queue']},
+  'credential-access': {chat: true, images: [...conversation, 'access-review', 'access-saved']},
+};
 const settings = {
   'checkpoint-restore': {
     field: 'checkpointRestore', turns: 2, workers: 1,
@@ -88,8 +94,26 @@ function invoke(program, args, env) {
   return JSON.parse(output);
 }
 
-function verifyRun(result, scenario, bundled, abrupt) {
-  assert.ok(scenarios.includes(scenario) || Object.hasOwn(settings, scenario));
+function requested(settingsEnabled, managedBrowser) {
+  const names = Object.keys(scenarios);
+  if (settingsEnabled) names.push(...Object.keys(settings));
+  if (managedBrowser) names.push('managed-browser');
+  return names;
+}
+
+function browserChecks(platform) {
+  if (platform === 'macos') {
+    return {chat: true, turns: 3, workers: 2, images: [
+      ...conversation, 'browser-choice', 'browser-settings', 'managed-review',
+    ]};
+  }
+  assert.ok(platform === 'linux' || platform === 'windows', 'Unknown browser test platform');
+  return {images: ['managed-settings', 'managed-review']};
+}
+
+function verifyRun(result, scenario, bundled, abrupt, platform) {
+  const browser = scenario === 'managed-browser';
+  assert.ok(browser || Object.hasOwn(scenarios, scenario) || Object.hasOwn(settings, scenario));
   assert.equal(result.host, 'rust');
   assert.equal(result.service, 'native');
   assert.equal(result.adapters, 0);
@@ -102,54 +126,58 @@ function verifyRun(result, scenario, bundled, abrupt) {
   assert.equal(result.controls, scenario === 'turns');
   assert.equal(result.chatWindows, scenario === 'chat-windows');
   assert.equal(result.credentialAccess, scenario === 'credential-access');
+  assert.equal(result.managedBrowser ?? false, browser);
+  assert.equal(result.managedOnly ?? false, browser && platform !== 'macos');
+  assert.equal(result.browserSelection ?? false, browser && platform === 'macos');
+  for (const key of ['agentBrowser', 'managedImage', 'managedTrace']) {
+    assert.equal(result[key] ?? false, false);
+  }
   for (const [name, {field}] of Object.entries(settings)) {
     assert.equal(result[field] ?? false, scenario === name);
   }
-  if (Object.hasOwn(settings, scenario)) {
-    const {images, source = [], chat, turns = chat ? 2 : 0, workers = 0} = settings[scenario];
-    assert.equal(result.chats, chat ? 2 : 1);
-    assert.equal(result.turns, turns);
-    assert.equal(result.webPages, 0);
-    assert.equal(result.workers, workers);
-    const expected = [...images, ...(bundled ? [] : source)].map(name => name + '.png').sort();
-    assert.equal(result.captures, expected.length);
-    return expected;
-  }
-  if (result.getStarted || result.historyPages) {
-    assert.equal(result.turns, 0);
-    assert.equal(result.workers, 0);
-    assert.equal(result.captures, 4);
-  } else if (scenario === 'tools') {
-    assert.equal(result.turns, 3);
-    assert.equal(result.workers, 2);
-  }
+  const expectedRun = browser ? browserChecks(platform) : settings[scenario] || scenarios[scenario];
+  const {images, source = [], chat, turns = chat ? 2 : 0, workers = 0} = expectedRun;
+  assert.equal(result.chats, chat ? 2 : 1);
+  assert.equal(result.turns, turns);
+  assert.equal(result.webPages, 0);
+  assert.equal(result.workers, workers);
+  const expected = [...images, ...(bundled ? [] : source)].map(name => name + '.png').sort();
+  assert.equal(result.captures, expected.length);
+  return expected;
 }
 
 function screenshots(directory, count, expected) {
+  assert.ok(fs.lstatSync(directory).isDirectory(), 'Expected a capture directory');
   const names = fs.readdirSync(directory).sort();
   assert.equal(names.length, count, 'Capture count mismatch');
-  if (expected) assert.deepEqual(names, expected, 'Settings captures do not match the requested scenario');
+  if (expected) assert.deepEqual(names, expected, 'Named captures do not match the requested scenario');
   assert.ok(count > 0);
   return Object.fromEntries(names.map(name => {
     const file = path.join(directory, name);
-    assert.ok(name.endsWith('.png') && fs.lstatSync(file).isFile());
+    const info = fs.lstatSync(file);
+    assert.ok(name.endsWith('.png') && info.isFile() && info.nlink === 1 && info.size <= 64 * 1024 * 1024);
     const bytes = fs.readFileSync(file);
     assert.ok(bytes.length > 4000 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a');
     return [name, digest(bytes)];
   }));
 }
 
-function decode(out, runs) {
+function decode(out, runs, staged) {
   const python = path.join(root, 'backend', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const files = {};
   for (const run of runs) {
     for (const [name, sha] of Object.entries(run.images)) files[path.join(run.name, name)] = sha;
   }
   execFileSync(python, ['-I', '-B', '-c', `
-import hashlib, io, json, pathlib, sys
+import hashlib, io, json, pathlib, runpy, sys
 from PIL import Image
 
-for name, expected in json.load(sys.stdin).items():
+files, stage = json.load(sys.stdin)
+backend = pathlib.Path(sys.argv[1])
+identity = runpy.run_path(str(backend / "worker_bundle.py"))["source_identity"](backend)
+if stage["version"] != identity["version"] or stage["worker_contract_sha256"] != identity["contract_sha256"]:
+    raise ValueError("The application version or worker inputs differ from the staged build")
+for name, expected in files.items():
     data = pathlib.Path(name).read_bytes()
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f'Capture changed: {name}')
@@ -157,7 +185,7 @@ for name, expected in json.load(sys.stdin).items():
         image.verify()
     with Image.open(io.BytesIO(data), formats=['PNG']) as image:
         image.load()
-`], {cwd: out, env: environment(), input: JSON.stringify(files), windowsHide: true});
+`, path.join(root, 'backend')], {cwd: out, env: environment(), input: JSON.stringify([files, staged]), windowsHide: true});
 }
 
 function save(file, data) {
@@ -165,8 +193,7 @@ function save(file, data) {
 }
 
 function exercise(options, report, desktop, bundled) {
-  const requested = options.settings ? [...scenarios, ...Object.keys(settings)] : scenarios;
-  for (const scenario of requested) {
+  for (const scenario of requested(options.settings, options['managed-browser'])) {
     for (const abrupt of [false, true]) {
       const name = [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
       process.stderr.write(name + '\n');
@@ -185,7 +212,7 @@ function exercise(options, report, desktop, bundled) {
         env.VARIANT1_RUST_HOST_MODE = scenario === 'trial-profile' ? 'native-trial' : 'native';
       }
       const result = invoke(process.execPath, args, env);
-      const expected = verifyRun(result, scenario, bundled, abrupt);
+      const expected = verifyRun(result, scenario, bundled, abrupt, report.staged.platform);
       const images = screenshots(directory, result.captures, expected);
       const row = {name, result, images};
       save(directory + '.json', row);
@@ -211,12 +238,18 @@ function run(options) {
   try {
     const staged = invoke(host, [
       '--stage-installation', '--desktop', bundled, '--worker', worker, '--out', before,
+      ...(options['managed-browser'] ? ['--managed-browser-from', root] : []),
     ], environment());
     assert.equal(staged.schema, 'variant1.installation-stage.v1');
     assert.equal(staged.status, 'staged');
     assert.equal(staged.host_sha256, hashes.host);
     assert.equal(staged.desktop_sha256, hashes.bundled);
     assert.equal(staged.worker_sha256, hashes.worker);
+    if (options['managed-browser']) {
+      assert.match(staged.managed_browser_sha256, /^[0-9a-f]{64}$/);
+    } else {
+      assert.equal(staged.managed_browser_sha256, undefined);
+    }
     save(record, staged);
     fs.renameSync(before, after);
     function verify() {
@@ -226,6 +259,7 @@ function run(options) {
     verify();
     report = {schema: 'variant1.native-rollout.v1', hashes, fixture, staged, runs: []};
     if (options.settings) report.settings = true;
+    if (options['managed-browser']) report.managed_browser = true;
     exercise(options, report, source, false);
     const moved = process.platform === 'darwin'
       ? path.join(after, 'Contents', 'MacOS', desktopName) : path.join(after, desktopName);
@@ -233,7 +267,7 @@ function run(options) {
     verify();
     assert.deepEqual(binaries(options), hashes);
     assert.equal(digest(fs.readFileSync(runner)), fixture);
-    decode(out, report.runs);
+    decode(out, report.runs, staged);
   } finally {
     fs.rmSync(temp, {recursive: true, force: true, maxRetries: 3});
   }
@@ -245,7 +279,8 @@ function run(options) {
 if (require.main === module) {
   const options = Object.fromEntries([...inputs, 'out'].map(key => [key, {type: 'string'}]));
   options.settings = {type: 'boolean'};
+  options['managed-browser'] = {type: 'boolean'};
   run(parseArgs({options}).values);
 }
 
-module.exports = {decode, run, screenshots, verifyRun};
+module.exports = {decode, requested, run, screenshots, verifyRun};

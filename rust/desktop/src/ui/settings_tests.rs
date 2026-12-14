@@ -63,6 +63,58 @@ pub(super) fn render(
 }
 
 #[test]
+fn engine_distinguishes_unconfirmed_changes_on_refresh_and_completion() {
+    use crate::engine::tests::{load, page};
+    let now = Instant::now();
+    let uncertain =
+        "The previous engine change is unconfirmed. Check the installation before trying again.";
+    let failed = "The last installation failed. Check the local logs for details.";
+    for width in [280., 580.] {
+        let ctx = Context::default();
+        let draw = |panel: &mut crate::engine::Panel| {
+            render(&ctx, None, width, |ui| {
+                engine::draw(ui, panel, &mut sidebar::Manager::default(), now).1
+            })
+        };
+        let mut job = json!({"type":"inference:install:job","runtime_id":"llamacpp",
+            "target_id":"managed-binary:llamacpp","id":"local-test","status":"error"});
+        for marker in [
+            None,
+            Some(json!(false)),
+            Some(json!("true")),
+            Some(json!(true)),
+        ] {
+            if let Some(value) = marker {
+                job["outcome_unconfirmed"] = value;
+            }
+            let mut status = page();
+            status["install_jobs"] = json!([job]);
+            let (labels, command) = draw(&mut load(status, now));
+            assert!(command.is_none() && labels.contains_key("Install engine…"));
+            assert_eq!(
+                labels.contains_key(uncertain),
+                job["outcome_unconfirmed"] == true
+            );
+            assert_eq!(
+                labels.contains_key(failed),
+                job["outcome_unconfirmed"] != true
+            );
+        }
+        let mut status = page();
+        job["status"] = "running".into();
+        status["install_jobs"] = json!([job]);
+        let mut panel = load(status, now);
+        assert!(!draw(&mut panel).0.contains_key(uncertain));
+        job["status"] = "error".into();
+        panel.receive(&job, now);
+        let (labels, command) = draw(&mut panel);
+        assert!(labels.contains_key(uncertain) && !labels.contains_key(failed));
+        assert_eq!(command.unwrap()["type"], "inference:platform:get");
+        assert!(draw(&mut panel).1.is_none());
+    }
+}
+
+#[test]
 fn engine_consent_and_cancellation_require_distinct_clicks_and_requests() {
     for width in [280., 580.] {
         let ctx = Context::default();

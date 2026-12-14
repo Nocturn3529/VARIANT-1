@@ -8,6 +8,38 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(super) fn compatible(db: &Connection) -> Result<&'static str> {
+    if !db.table_exists(None, "runtime_child")? {
+        return Ok("kind<>'child.execute.v1'");
+    }
+    Ok(
+        "(kind<>'child.execute.v1' OR (owner_kind='child' AND EXISTS(
+        SELECT 1 FROM runtime_child AS child WHERE child.job_id=work_job.job_id
+        AND child.child_id=work_job.owner_id AND child.parent_chat_id=work_job.chat_id
+        AND CASE WHEN json_valid(work_job.input_manifest_json) THEN
+            json_type(work_job.input_manifest_json,'$.child_id')='text'
+            AND json_extract(work_job.input_manifest_json,'$.child_id')=child.child_id
+            AND json_type(work_job.input_manifest_json,'$.generation')='integer'
+            AND json_extract(work_job.input_manifest_json,'$.generation')=child.generation
+        ELSE 0 END)))",
+    )
+}
+
+fn ensure_owned(db: &Connection, job: &Value) -> Result<()> {
+    if job["kind"] == variant1_runtime::children::JOB_KIND {
+        let sql = format!(
+            "SELECT 1 FROM work_job WHERE job_id=? AND {}",
+            compatible(db)?
+        );
+        ensure!(
+            db.prepare_cached(&sql)?
+                .exists([field(job, "job_id", 512, true)?])?,
+            "This child belongs to a different host or assignment"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct Lease {
     id: String,
@@ -31,6 +63,7 @@ impl Lease {
     pub(super) fn validate(&self, db: &Connection, worker: &Arc<str>, at: f64) -> Result<Value> {
         ensure!(Arc::ptr_eq(&self.owner, worker), "foreign worker");
         let job = store::job(db, &self.id)?;
+        ensure_owned(db, &job)?;
         ensure!(
             matches!(job["status"].as_str(), Some("leased" | "running"))
                 && job["lease"]["owner"] == worker.as_ref()
@@ -172,8 +205,9 @@ pub(super) fn claim(
         .iter()
         .map(|kind| clean(kind, 240, true))
         .collect::<Result<Vec<_>>>()?;
+    let owned = compatible(db)?;
     let active: u64 = db.query_row(
-        "SELECT count(*) FROM work_job WHERE status IN ('leased','running')",
+        &format!("SELECT count(*) FROM work_job WHERE status IN ('leased','running') AND {owned}"),
         [],
         |r| r.get(0),
     )?;
@@ -184,14 +218,15 @@ pub(super) fn claim(
     let ttl = ttl.as_secs_f64().max(2.0);
     let expires = at + ttl;
     let next = {
-        let mut query = db.prepare_cached(
+        let mut query = db.prepare_cached(&format!(
             "SELECT job_id,revision,kind FROM work_job
         WHERE status='queued' AND available_at<=? AND cancel_requested=0
         AND NOT EXISTS (SELECT 1 FROM work_retired_chat WHERE chat_id=work_job.chat_id)
         AND (attempt<max_attempts OR continuation=1)
         AND kind IN (SELECT value FROM json_each(?))
-        ORDER BY priority DESC, available_at, created_at, job_id",
-        )?;
+        AND {owned}
+        ORDER BY priority DESC, available_at, created_at, job_id"
+        ))?;
         let mut rows = query.query(params![at, serde_json::to_string(&kinds)?])?;
         let mut next = None;
         while let Some(row) = rows.next()? {
@@ -354,6 +389,7 @@ pub(super) fn cancel(
     if job["scope"]["chat_id"] != "" && job["scope"]["chat_id"] != chat {
         return Ok(None);
     }
+    ensure_owned(db, &job)?;
     let reason = clean(reason, 4000, false)?;
     let revision = job["revision"].as_i64().context("invalid job revision")?;
     ensure!(

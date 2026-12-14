@@ -201,9 +201,11 @@ fn inspect_children(
         |r| r.get(0),
     )?;
     ensure!(revision < (1 << 53), "activity revision overflow");
-    Ok(
-        json!({"type":"children:detail","schema":"variant1.child-detail.v1","revision":snapshot["revision"],
-            "child":item,"activity":rows,"activity_revision":revision,"truncated":truncated,
-            "activity_provenance":"canonical_work_operations"}),
-    )
+    let mut detail = json!({"type":"children:detail","schema":"variant1.child-detail.v1",
+        "revision":snapshot["revision"],"child":item,"activity":rows,"activity_revision":revision,
+        "truncated":truncated,"activity_provenance":"canonical_work_operations"});
+    if let Some(native) = snapshot.get_mut("native_receipts") {
+        detail["native_receipts"] = native.take();
+    }
+    Ok(detail)
 }

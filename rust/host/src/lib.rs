@@ -10,4 +10,4 @@ mod storage;
 pub mod volume;
 pub mod workspace;
 pub use file_lock::FileLock;
-pub use storage::check_native_databases;
+pub use storage::{check_native_databases, check_sqlite_files};

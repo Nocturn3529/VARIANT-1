@@ -675,6 +675,8 @@ impl Native {
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
                 "chat_windows":true,"view_handoff":handoff,
                 "managed_tab_capture":peer.pinned.is_none(),"trial_profile":self.trial,
+                "managed_browser_only":peer.pinned.is_none(),
+                "managed_browser_revoke":peer.pinned.is_none(),
                 "web_search_choices":peer.pinned.is_none(),
                 "service_key_review":peer.pinned.is_none(),
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
@@ -709,8 +711,11 @@ impl Native {
         self.reviews.disconnect(&peer.id);
         peer.child_updates.cancel();
         peer.speech.close();
-        self.browser.disconnect(&peer.id);
+        let managed_epoch = self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
+        if let Some(epoch) = managed_epoch {
+            self.browser.external.release_epoch(epoch).await;
+        }
         if owned {
             let _ = self.revoke_desktop(&peer.viewed).await;
         }
@@ -921,7 +926,10 @@ impl Native {
             if kind.starts_with("automation:") || kind == "automations:history" {
                 return send(out, json!({"type":"automation:error","request_id":request,"error":"main_deck_required"})).await;
             }
-            if matches!(kind, "browser:host:register" | "browser:host:result") {
+            if matches!(
+                kind,
+                "browser:host:register" | "browser:host:register-managed" | "browser:host:result"
+            ) {
                 return send(
                     out,
                     json!({"type":"error","error":"detached_chat_browser_host_forbidden"}),
@@ -959,7 +967,10 @@ impl Native {
                 .await;
             }
         }
-        if matches!(kind, "browser:host:register" | "browser:host:result") {
+        if matches!(
+            kind,
+            "browser:host:register" | "browser:host:register-managed" | "browser:host:result"
+        ) {
             return self.browser.receive(peer, msg).await;
         }
         if matches!(
@@ -968,6 +979,7 @@ impl Native {
                 | "browser:state:get"
                 | "browser:recordings:get"
                 | "browser:selection:set"
+                | "browser:selection:revoke"
                 | "browser:resolve"
         ) {
             return self.browser_settings(peer, msg).await;
@@ -1215,7 +1227,7 @@ impl Native {
                     .settings(
                         &self.tools,
                         &peer.viewed,
-                        self.browser.connected(),
+                        self.browser.clone(),
                         self.reviews.enabled(peer, review::Channel::Patch),
                         self.reviews.enabled(peer, review::Channel::Desktop),
                     )

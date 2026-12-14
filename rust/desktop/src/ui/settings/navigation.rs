@@ -15,7 +15,7 @@ pub(super) enum Page {
     Recipes,
     Routing,
     Voice,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     Browser,
     Mcp,
     Plugins,
@@ -51,7 +51,7 @@ const GROUPS: &[(&str, &[Page])] = &[
         "Tools",
         &[
             Page::Voice,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Page::Browser,
             Page::Mcp,
             Page::Plugins,
@@ -78,7 +78,7 @@ impl Page {
             Self::Recipes => "Recipes",
             Self::Routing => "Provider recovery",
             Self::Voice => "Voice",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Self::Browser => "Browser",
             Self::Mcp => "MCP",
             Self::Plugins => "Plugins",
@@ -94,7 +94,7 @@ impl Page {
         match self {
             Self::Accounts => "Account settings",
             Self::Voice => "Voice settings",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Self::Browser => "Browser settings",
             Self::Mcp => "MCP settings",
             _ => self.name(),
@@ -107,6 +107,10 @@ impl Page {
 
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            Self::Browser => {
+                deck.managed_browser.ready() && deck.ready() && deck.history_error().is_none()
+            }
             Self::WebSearch => {
                 deck.web_search_choices && deck.epoch > 0 && deck.switching.is_none()
             }
@@ -157,7 +161,7 @@ impl Settings {
         if self.plugins.is_some() {
             return Page::Plugins;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if self.browser {
             return Page::Browser;
         }
@@ -222,6 +226,10 @@ pub(super) fn sections(
             );
             ui.add_space(2.);
             for &page in pages.iter().filter(|p| p.visible(native)) {
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                if page == Page::Browser && (!owned || !deck.managed_browser.ready()) {
+                    continue;
+                }
                 if page == Page::WebSearch && (!owned || !deck.web_search_choices) {
                     continue;
                 }

@@ -29,6 +29,8 @@ pub(crate) struct Settings {
     plugins: Option<Box<plugins::Panel>>,
     guide: bool,
     browser: bool,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    managed: Option<Box<crate::managed_browser::Panel>>,
     pub(super) accounts: bool,
     pub(crate) local: Option<crate::local_models::Library>,
     pub(crate) recipes: Option<crate::recipes::Panel>,
@@ -184,6 +186,13 @@ impl Control {
 }
 
 impl Settings {
+    #[cfg(all(feature = "smoke", any(target_os = "windows", target_os = "linux")))]
+    pub(crate) fn managed_browser_step(&self) -> Option<&'static str> {
+        self.managed
+            .as_deref()
+            .map(crate::managed_browser::Panel::smoke_step)
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn browser_open(&self) -> bool {
         self.open && self.browser
@@ -205,6 +214,11 @@ impl Settings {
     }
 
     pub(super) fn disconnect(&mut self) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            self.managed = None;
+            self.browser = false;
+        }
         self.external = None;
         self.usage = None;
         self.routing = None;
@@ -484,6 +498,58 @@ impl Desktop {
         }
     }
 
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pub(super) fn post_managed_browser(&mut self, command: Value) {
+        #[cfg(feature = "smoke")]
+        if std::env::var("VARIANT1_NATIVE_MANAGED_ONLY").as_deref() == Ok("1") {
+            assert!(matches!(
+                command["type"].as_str(),
+                Some(
+                    "browser:host:register-managed" | "browser:settings:get" | "browser:state:get"
+                )
+            ));
+        }
+        let now = Instant::now();
+        let permitted = !self.pinned
+            && self.config.runtime == Runtime::Native
+            && (self.deck.managed_browser.permits(&command, now)
+                || (self.settings.open
+                    && !self.windows.contains(&self.deck.active)
+                    && self
+                        .settings
+                        .managed
+                        .as_ref()
+                        .is_some_and(|p| p.permits(&self.deck, &command, now))));
+        let receipt = json!({"type":"error","request_id":command["request_id"]});
+        if !permitted || !Link::send(self.link.as_ref(), self.deck.epoch, command) {
+            self.receive_managed_browser(&receipt);
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pub(super) fn receive_managed_browser(&mut self, msg: &Value) -> bool {
+        let browser = msg["type"]
+            .as_str()
+            .is_some_and(|ty| ty.starts_with("browser:"));
+        if !browser && msg["type"] != "error" {
+            return false;
+        }
+        let now = Instant::now();
+        if self.deck.managed_browser.receive(msg, now) {
+            return true;
+        }
+        if let Some(panel) = &mut self.settings.managed
+            && panel.expects(msg)
+        {
+            if self.settings.open && !self.pinned && !self.windows.contains(&self.deck.active) {
+                let command = panel.receive(&self.deck, msg, now);
+                self.post(command);
+            }
+            return true;
+        }
+        browser
+    }
+
     fn settings_page(&mut self, page: Page) -> Option<Value> {
         if !page.enabled(&self.deck) || !page.visible(self.config.runtime == Runtime::Native) {
             return None;
@@ -598,6 +664,16 @@ impl Desktop {
                 self.browser.preferences.cancel_managed();
                 return self.browser.preferences.refresh(&self.deck, now);
             }
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            Page::Browser => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, cmd) = crate::managed_browser::Panel::open(&self.deck, now)?;
+                self.settings.browser = true;
+                self.settings.managed = Some(panel);
+                return Some(cmd);
+            }
             Page::Local => {
                 if self.pinned
                     || self.windows.contains(&self.deck.active)
@@ -623,6 +699,13 @@ impl Desktop {
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
+        }
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.settings.managed.as_ref().is_some_and(|p| {
+            self.pinned || self.windows.contains(&self.deck.active) || !p.valid(&self.deck)
+        }) {
+            self.settings.managed = None;
+            self.settings.browser = false;
         }
         if self.settings.usage.as_ref().is_some_and(|p| {
             self.pinned || self.windows.contains(&self.deck.active) || !p.current(&self.deck)
@@ -812,6 +895,13 @@ impl Desktop {
                             #[cfg(target_os = "macos")]
                             if let Some(cmd) = self.browser_settings(ui) {
                                 command = Some(cmd);
+                            }
+                            #[cfg(any(target_os = "windows", target_os = "linux"))]
+                            if let Some(panel) = &mut self.settings.managed {
+                                command =
+                                    panel.draw(ui, &self.deck, Instant::now(), |name, button| {
+                                        self.manager.watch(name, button)
+                                    });
                             }
                         } else {
                             ui.strong("Appearance");

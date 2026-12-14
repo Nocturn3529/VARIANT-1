@@ -37,8 +37,19 @@ impl ToolRuntime {
         child: &str,
         limit: usize,
     ) -> Result<Value> {
-        self.interactive_catalog(chat)?
-            .child_inspection(work, chat, child, limit)
+        let mut snapshot = self
+            .interactive_catalog(chat)?
+            .child_inspection(work, chat, child, limit)?;
+        if !child.is_empty() {
+            let item = &snapshot["children"][0];
+            if item["cleanup"].is_null() && item["parent_chat_id"] == chat {
+                if let Ok(Some(receipts)) = self.0.receipts.child_activity(work, chat, item, limit)
+                {
+                    snapshot["native_receipts"] = receipts;
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     pub fn catalog_status(&self, chat: &str) -> Result<Value> {

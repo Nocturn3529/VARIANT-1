@@ -103,10 +103,28 @@ fn detail(ui: &mut Ui, agent: &Agent, d: &Detail) {
     if d.truncated {
         ui.weak("The report was shortened.");
     }
+    if let Some(receipts) = &d.receipts {
+        ui.separator();
+        ui.strong("Native tool receipts");
+        if receipts.rows.is_empty() {
+            ui.weak("No receipts returned for this run.");
+        } else {
+            ui.weak("Current run · Latest requests first");
+            for item in &receipts.rows {
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(&item.kind);
+                    ui.label(item.status);
+                });
+            }
+        }
+        if receipts.truncated {
+            ui.weak("Earlier receipts are omitted.");
+        }
+    }
     ui.separator();
     ui.strong("Recent operations");
     if d.activity.is_empty() {
-        ui.weak("No recorded operations.");
+        ui.weak("No work records in this view.");
     }
     for item in &d.activity {
         ui.horizontal_wrapped(|ui| {
@@ -229,6 +247,7 @@ fn compact_agent_and_report_views_label_unverified_text_and_skip_hidden_fields()
     deck.recovery.native = true;
     deck.chats.entry(deck.active.clone()).or_default().loaded = true;
     let mut child = json!({"child_id":"alpha","child_chat_id":"childchat_agent","parent_chat_id":"here",
+        "run_id":"c".repeat(48),
         "run_generation":3,"name":"Plan","status":"completed","task":"Find options","cleanup":null,
         "outcome":{"status":"blocked","independently_verified":false},"project_roots":["HIDDEN"]});
     let req = deck.read_agents(None).unwrap();
@@ -270,6 +289,9 @@ fn compact_agent_and_report_views_label_unverified_text_and_skip_hidden_fields()
     child["terminal_reason"] = "".into();
     deck.ingest(json!({"type":"children:detail","schema":"variant1.child-detail.v1","session_id":"here",
         "request_id":cmd["request_id"],"revision":9,"child":child,"activity":[],"activity_revision":2,
+        "native_receipts":{"schema":"variant1.child-receipts.v1","parent_chat_id":"here","child_id":"alpha",
+             "child_chat_id":"childchat_agent","run_id":"c".repeat(48),"run_generation":3,"truncated":true,
+             "items":[{"receipt_id":"e".repeat(64),"kind":"read_file","status":"unknown_effect"}]},
         "activity_provenance":"canonical_work_operations","truncated":false}));
     for width in [235., 550.] {
         let text = inspect(&deck, width);
@@ -277,6 +299,11 @@ fn compact_agent_and_report_views_label_unverified_text_and_skip_hidden_fields()
             text.contains("Partial report")
                 && text.contains("shortened")
                 && text.contains("independently")
+                && text.contains("Native tool receipts")
+                && text.contains("read_file")
+                && text.contains("Effect unknown")
+                && text.contains("Earlier receipts")
+                && !text.contains(&"e".repeat(64))
                 && !text.contains("HIDDEN")
         );
     }

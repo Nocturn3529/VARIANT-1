@@ -180,18 +180,27 @@ impl WorkService {
     pub fn retire_chat_jobs(&self, chat: &str) -> Result<bool> {
         let chat = store::clean(chat, 512, true)?;
         self.write(|db| {
-            db.execute("INSERT OR IGNORE INTO work_retired_chat(chat_id,retired_at) VALUES(?,?)", rusqlite::params![chat, now()?])?;
-            let mut statement = db.prepare_cached(
-                "SELECT job_id FROM work_job WHERE chat_id=? AND status IN ('queued','leased','running','waiting','paused')"
+            db.execute(
+                "INSERT OR IGNORE INTO work_retired_chat(chat_id,retired_at) VALUES(?,?)",
+                rusqlite::params![chat, now()?],
             )?;
-            let jobs = statement.query_map([chat], |row| row.get::<_,String>(0))?
+            let mut statement = db.prepare_cached(&format!(
+                "SELECT job_id FROM work_job WHERE chat_id=?
+                AND status IN ('queued','leased','running','waiting','paused') AND {}",
+                jobs::compatible(db)?
+            ))?;
+            let jobs = statement
+                .query_map([chat], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut pending = false;
             for id in jobs {
                 let job = store::job(db, &id)?;
                 ensure!(job["scope"]["chat_id"] == chat, "job chat changed");
                 if job["kind"] == variant1_runtime::children::JOB_KIND {
-                    ensure!(job["cancel_requested"] == true, "unconfirmed child cancellation");
+                    ensure!(
+                        job["cancel_requested"] == true,
+                        "unconfirmed child cancellation"
+                    );
                     pending = true;
                     continue;
                 }

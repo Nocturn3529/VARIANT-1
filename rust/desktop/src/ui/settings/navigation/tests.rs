@@ -10,6 +10,8 @@ fn deck(plugins: bool) -> Deck {
     deck.service_key_review = true;
     deck.web_search_choices = true;
     deck.usage_summary = true;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    crate::managed_browser::tests::register(&mut deck);
     deck
 }
 
@@ -69,6 +71,24 @@ fn click(pos: Pos2) -> Vec<Event> {
         });
     }
     events
+}
+
+#[test]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn browser_requires_registration_and_opens_only_for_a_readable_chat() {
+    let size = vec2(650., 480.);
+    let ctx = Context::default();
+    desktop_style(&ctx);
+    let mut d = deck(true);
+    frame(&ctx, &d, size, 1., vec![]);
+    let (visible, _, _) = frame(&ctx, &d, size, 1., vec![]);
+    let pos = visible["Browser"];
+    assert_eq!(frame(&ctx, &d, size, 1., click(pos)).2, Some(Page::Browser));
+    d.chats.get_mut("example").unwrap().history_unavailable = true;
+    assert!(!Page::Browser.enabled(&d));
+    d.managed_browser.reset();
+    let (visible, _, _) = frame(&ctx, &d, size, 1., vec![]);
+    assert!(!visible.contains_key("Browser"));
 }
 
 #[test]

@@ -1,0 +1,97 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const {parseArgs} = require('node:util');
+const {decode, requested, screenshots, verifyRun} = require('./test-native-rollout');
+
+const hash = data => createHash('sha256').update(data).digest('hex');
+const platforms = new Set(['macos-aarch64', 'linux-x86_64', 'windows-x86_64']);
+
+function readRecord(file, limit) {
+  const info = fs.lstatSync(file);
+  assert.ok(info.isFile() && info.nlink === 1 && info.size <= limit, 'Expected a regular rollout record');
+  const raw = fs.readFileSync(file);
+  const data = JSON.parse(raw);
+  assert.ok(raw.equals(Buffer.from(JSON.stringify(data, null, 2) + '\n')), 'Unexpected record encoding');
+  return {data, sha256: hash(raw)};
+}
+
+function inspect(folder, options = {}) {
+  const out = path.resolve(folder);
+  assert.ok(fs.lstatSync(out).isDirectory(), 'Expected the rollout directory');
+  const {data: report, sha256} = readRecord(path.join(out, 'checks.json'), 2 ** 20);
+  if (options.sha256 !== undefined) assert.equal(sha256, options.sha256, 'Unexpected report digest');
+  assert.equal(report.schema, 'variant1.native-rollout.v1');
+  assert.ok(report.settings === undefined || report.settings === true);
+  if (options.settings) assert.equal(report.settings, true, 'Missing settings checks');
+  assert.ok(report.managed_browser === undefined || report.managed_browser === true);
+  if (options['managed-browser']) assert.equal(report.managed_browser, true, 'Missing managed browser checks');
+  const fixture = fs.readFileSync(path.join(__dirname, 'test-rust-desktop.js'), 'utf8').replaceAll('\r\n', '\n');
+  assert.ok([hash(fixture), hash(fixture.replaceAll('\n', '\r\n'))].includes(report.fixture),
+    'The desktop fixture differs from this checkout');
+  const stage = readRecord(path.join(out, 'staged.json'), 16384).data;
+  assert.deepEqual(stage, report.staged, 'Staging record mismatch');
+  assert.equal(stage.schema, 'variant1.installation-stage.v1');
+  assert.equal(stage.status, 'staged');
+  assert.equal(stage.desktop_verified, true);
+  const target = stage.platform + '-' + stage.arch;
+  assert.ok(platforms.has(target), 'Unexpected build target');
+  if (options.target !== undefined) assert.equal(target, options.target, 'Report target mismatch');
+  const {source, bundled, host, worker} = report.hashes;
+  const builds = [source, bundled, host, worker];
+  assert.equal(new Set(builds).size, 4);
+  for (const value of [...builds, stage.tree_sha256, stage.runtime_sha256, stage.worker_contract_sha256]) {
+    assert.match(value, /^[0-9a-f]{64}$/);
+  }
+  assert.equal(stage.desktop_sha256, bundled);
+  assert.equal(stage.host_sha256, host);
+  assert.equal(stage.worker_sha256, worker);
+  if (report.managed_browser) {
+    assert.match(stage.managed_browser_sha256, /^[0-9a-f]{64}$/);
+  } else {
+    assert.equal(stage.managed_browser_sha256, undefined);
+  }
+  const scenarios = requested(report.settings, report.managed_browser);
+  assert.ok(Array.isArray(report.runs));
+  assert.equal(report.runs.length, scenarios.length * 4, 'Incomplete run list');
+  let index = 0;
+  let captures = 0;
+  for (const moved of [false, true]) {
+    for (const scenario of scenarios) {
+      for (const abrupt of [false, true]) {
+        const name = [moved ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
+        const row = report.runs[index++];
+        assert.equal(row.name, name, 'Incomplete or misordered scenarios');
+        assert.deepEqual(readRecord(path.join(out, name + '.json'), 65536).data, row, 'Run record mismatch');
+        const expected = verifyRun(row.result, scenario, moved, abrupt, stage.platform);
+        const images = screenshots(path.join(out, name), row.result.captures, expected);
+        assert.deepEqual(images, row.images, 'Capture digest mismatch');
+        captures += expected.length;
+      }
+    }
+  }
+  return {report, summary: {target, version: stage.version, runs: index, captures, sha256}};
+}
+
+function verify(folder, options) {
+  const {report, summary} = inspect(folder, options);
+  decode(path.resolve(folder), report.runs, report.staged);
+  return summary;
+}
+
+if (require.main === module) {
+  const {values, positionals} = parseArgs({
+    allowPositionals: true,
+    options: {
+      target: {type: 'string'}, settings: {type: 'boolean'}, sha256: {type: 'string'},
+      'managed-browser': {type: 'boolean'},
+    },
+  });
+  assert.equal(positionals.length, 1, 'Specify one completed rollout directory');
+  console.log(JSON.stringify(verify(positionals[0], values)));
+}
+
+module.exports = {inspect, verify};

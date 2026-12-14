@@ -127,7 +127,11 @@ impl Browser {
     ) -> Result<()> {
         let chat = &call.chat_id;
         let mut info = self.effective(chat).await?;
-        if info["selection"]["mode"] == "embedded" || info["approved_for_process"] == true {
+        if info["approved_for_process"] == true {
+            return Ok(());
+        }
+        ensure!(self.managed_epoch().is_none(), CHOOSE);
+        if info["selection"]["mode"] == "embedded" {
             return Ok(());
         }
         let id = secret()?;

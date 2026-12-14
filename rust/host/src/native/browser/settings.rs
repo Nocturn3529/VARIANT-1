@@ -1,4 +1,4 @@
-use super::{field, pages, preferences, secret, send, Browser, Pending};
+use super::{field, managed_only, pages, preferences, secret, send, Browser, Pending};
 use crate::native::{Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -53,7 +53,10 @@ impl Browser {
 
     pub(super) async fn selected(&self, chat: &str) -> Result<bool> {
         let (info, binding) = self.binding(chat).await?;
-        Ok(info["selection"]["mode"] == "embedded" || binding.is_some())
+        Ok(
+            (info["selection"]["mode"] == "embedded" && self.managed_epoch().is_none())
+                || binding.is_some(),
+        )
     }
 
     async fn inventory(&self, chat: &str) -> Result<bool> {
@@ -61,6 +64,7 @@ impl Browser {
         let (tx, rx) = oneshot::channel();
         let epoch = {
             let mut host = self.inside.lock().unwrap();
+            ensure!(!host.managed_only, OWNER);
             let Some(out) = host.out.as_ref().filter(|v| !v.is_closed()) else {
                 return Ok(false);
             };
@@ -98,7 +102,12 @@ impl Browser {
             }
             return Ok(info);
         }
-        let (state, message) = if info["selection"]["mode"] != "embedded" {
+        let (state, message) = if self.managed_epoch().is_some() {
+            (
+                "selection_required",
+                "Choose and confirm a managed browser for this chat.",
+            )
+        } else if info["selection"]["mode"] != "embedded" {
             ("selection_required","This chat uses an external browser. Confirm a selection or choose the built-in browser.")
         } else {
             let result = self.inventory(chat).await;
@@ -150,9 +159,14 @@ impl Native {
         let prefs = self.browser.preferences.clone();
         let id = chat.to_owned();
         let runtime = self.browser.external.runtime.clone();
+        let managed = self.browser.managed_epoch().is_some();
         match kind {
             "browser:settings:get" => {
                 spawn_blocking(move || -> Result<_> {
+                    if managed {
+                        return Ok(json!({"default":prefs.effective("")?,"browsers":[],
+                            "catalog":managed_only::catalog(&runtime)}));
+                    }
                     let mut catalog = runtime.available_catalog();
                     catalog["external_confirmation_required"] = true.into();
                     if catalog["modes"]
@@ -172,14 +186,28 @@ impl Native {
                 })
                 .await?
             }
-            "browser:selection:set" => {
+            "browser:selection:set" | "browser:selection:revoke" => {
                 ensure!(peer.pinned.is_none(), OWNER);
+                let epoch = self.browser.selection_scope(peer)?;
+                ensure!(
+                    epoch.is_none() || managed_only::selection(msg, chat, kind),
+                    INVALID
+                );
                 ensure!(global || msg["scope"] == "chat", INVALID);
                 let revision = msg["expected_revision"]
                     .as_i64()
                     .filter(|r| *r >= 0)
                     .context(INVALID)?;
                 let selection = msg["selection"].clone();
+                if kind == "browser:selection:revoke" {
+                    let epoch = epoch.context(OWNER)?;
+                    let _guard = Admission::reserve(self, chat, peer, "")
+                        .map_err(|_| anyhow::anyhow!(BUSY))?;
+                    return self
+                        .browser
+                        .revoke_managed(chat, epoch, revision, &selection)
+                        .await;
+                }
                 let trace = msg
                     .get("allow_next_trace")
                     .map_or(Some(false), Value::as_bool)
@@ -205,7 +233,7 @@ impl Native {
                 };
                 let mut result = self
                     .browser
-                    .change(&id, selection, revision, msg["confirmed"] == true)
+                    .change(&id, selection, revision, msg["confirmed"] == true, epoch)
                     .await?;
                 if let Some(workspace) = workspace {
                     if let Ok(grant) = self.browser.arm_trace(peer, workspace).await {
@@ -243,12 +271,13 @@ impl Native {
         let mut reply = json!({"type":match kind{
             "browser:settings:get"=>"browser:settings","browser:recordings:get"=>"browser:recordings",
             "browser:selection:set"=>"browser:selection:result","browser:resolve"=>"browser:resolve:result",
+            "browser:selection:revoke"=>"browser:selection:revoked",
             _=>"browser:state"
         },"request_id":field(msg,"request_id")});
         if kind != "browser:settings:get" {
             reply["chat_id"] = json!(chat)
         }
-        if kind == "browser:selection:set" {
+        if matches!(kind, "browser:selection:set" | "browser:selection:revoke") {
             reply["scope"] = json!(field(msg, "scope"));
             reply["ok"] = json!(false)
         }

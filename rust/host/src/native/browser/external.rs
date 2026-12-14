@@ -25,6 +25,7 @@ struct Activity {
 pub(super) struct Binding {
     pub(super) selection: Value,
     pub(super) nonce: String,
+    pub(super) managed_epoch: Option<u64>,
     revision: i64,
 }
 
@@ -90,6 +91,23 @@ impl External {
         self.retire(chat).await
     }
 
+    pub(in crate::native) async fn release_epoch(&self, epoch: u64) {
+        let _guard = self.changed.lock().await;
+        let chats: Vec<_> = self
+            .approved
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, binding)| binding.managed_epoch == Some(epoch))
+            .map(|(chat, _)| chat.clone())
+            .collect();
+        for chat in chats {
+            if self.retire(&chat).await.is_err() {
+                eprintln!("[op] level=warn source=browser event=release_unconfirmed");
+            }
+        }
+    }
+
     pub(in crate::native) async fn finish(&self, chat: &str, run: &str) {
         let active = self.activity.lock().unwrap().remove(run);
         if let Some(Activity { binding, scope }) = active {
@@ -121,12 +139,45 @@ impl Browser {
         let prefs = self.preferences.clone();
         let id = chat.to_owned();
         let mut info = tokio::task::spawn_blocking(move || prefs.stored(&id)).await??;
-        let binding = self.external.approved(chat, &info);
+        let binding = self
+            .external
+            .approved(chat, &info)
+            .filter(|entry| entry.managed_epoch == self.managed_epoch());
         info["selection"] = preferences::public(&info["selection"]);
         if binding.is_some() {
             info["approved_for_process"] = true.into();
         }
         Ok((info, binding))
+    }
+
+    pub(super) async fn revoke_managed(
+        &self,
+        chat: &str,
+        epoch: u64,
+        revision: i64,
+        selection: &Value,
+    ) -> Result<Value> {
+        let _guard = self.external.changed.lock().await;
+        let (_, binding) = self.binding(chat).await?;
+        ensure!(
+            binding.is_some_and(|grant| grant.managed_epoch == Some(epoch)
+                && grant.revision == revision
+                && grant.selection == *selection),
+            preferences::STALE
+        );
+        {
+            let mut host = self.inside.lock().unwrap();
+            ensure!(
+                host.epoch == epoch && host.managed_only && host.viewed == chat,
+                preferences::STALE
+            );
+            host.revoke_trace(chat, None);
+            host.observations.forget_chat(chat);
+        }
+        self.external.retire(chat).await?;
+        Ok(
+            json!({"ok":true,"selection":selection,"revision":revision,"approved_for_process":false}),
+        )
     }
 
     pub(super) async fn change(
@@ -135,8 +186,10 @@ impl Browser {
         selection: Value,
         revision: i64,
         confirmed: bool,
+        managed_epoch: Option<u64>,
     ) -> Result<Value> {
         let _guard = self.external.changed.lock().await;
+        ensure!(managed_epoch == self.managed_epoch(), preferences::STALE);
         let prefs = self.preferences.clone();
         let id = chat.to_owned();
         let runtime = self.external.runtime.clone();
@@ -146,6 +199,9 @@ impl Browser {
                 preferences::STALE
             );
             let selection = preferences::normalize(&selection)?;
+            if managed_epoch.is_some() {
+                ensure!(runtime.headless_available(), preferences::UNSUPPORTED);
+            }
             if selection["mode"] != "embedded" {
                 ensure!(confirmed && !id.is_empty(), preferences::UNSUPPORTED);
                 let catalog = runtime.available_catalog_for(&id, &selection);
@@ -173,17 +229,23 @@ impl Browser {
             Some(Binding {
                 selection: chosen.clone(),
                 nonce: secret()?,
+                managed_epoch,
                 revision: revision.checked_add(1).context(preferences::STALE)?,
             })
         };
         if !chat.is_empty() {
             {
                 let mut host = self.inside.lock().unwrap();
+                ensure!(
+                    managed_epoch == host.managed_only.then_some(host.epoch),
+                    preferences::STALE
+                );
                 host.revoke_trace(chat, None);
                 host.observations.forget_chat(chat);
             }
             self.external.retire(chat).await?;
         }
+        ensure!(managed_epoch == self.managed_epoch(), preferences::STALE);
         let id = chat.to_owned();
         let mut reply =
             tokio::task::spawn_blocking(move || prefs.select(&id, &chosen, revision)).await??;

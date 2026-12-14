@@ -230,7 +230,7 @@ impl Native {
         let admission = Admission::reserve(self, chat, peer, "")?;
         let (epoch, old) = {
             let host = &mut *self.browser.inside.lock().unwrap();
-            ensure!(owned(host, peer), DENY);
+            ensure!(!host.managed_only && owned(host, peer), DENY);
             (host.epoch, host.capture.take())
         };
         action.check(msg)?;

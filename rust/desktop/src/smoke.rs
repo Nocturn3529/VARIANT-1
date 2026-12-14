@@ -28,6 +28,8 @@ mod keys;
 mod local_models;
 #[cfg(target_os = "macos")]
 mod managed_image;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod managed_only;
 #[cfg(target_os = "macos")]
 mod managed_trace;
 mod mcp;
@@ -827,6 +829,11 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if env::var("VARIANT1_NATIVE_MANAGED_ONLY").as_deref() == Ok("1") {
+                self.managed_only(app, ctx);
+                return;
+            }
             if env::var("VARIANT1_NATIVE_EXTERNAL_CONTEXT").as_deref() == Ok("1") {
                 self.external_context(app, ctx);
             } else if env::var("VARIANT1_NATIVE_PLUGIN_REVIEW").as_deref() == Ok("1") {

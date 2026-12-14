@@ -198,21 +198,16 @@ class WorkService:
         return updated
 
     async def delete_chat(self, chat_id: str) -> int:
-        """Cancel every nonterminal Work owner scoped to a deleted chat."""
+        """Retire the chat across hosts and cancel pending jobs owned here."""
 
         owner_chat = str(chat_id or "").strip()
         if not owner_chat:
             return 0
+        self.repository.retire_chats((owner_chat,))
         cancelled = 0
-        while True:
-            jobs = self.jobs.list(
-                chat_id=owner_chat, statuses=("queued", "leased", "running", "waiting", "paused"),
-                cancel_requested=False, limit=1000,
-            )
-            if not jobs:
-                break
-            for job in jobs:
-                self.cancel_job(job.job_id, reason="chat_deleted")
+        while jobs := self.repository.retirement_batch(owner_chat):
+            for job_id in jobs:
+                self.cancel_job(job_id, reason="chat_deleted")
                 cancelled += 1
         return cancelled
 

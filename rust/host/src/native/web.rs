@@ -530,7 +530,7 @@ impl Native {
             .settings(
                 &self.tools,
                 &peer.viewed,
-                self.browser.connected(),
+                self.browser.clone(),
                 self.reviews.enabled(peer, super::review::Channel::Patch),
                 self.reviews.enabled(peer, super::review::Channel::Desktop),
             )

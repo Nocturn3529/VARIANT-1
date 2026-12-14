@@ -110,7 +110,8 @@ const managedImage = !!values['managed-image'];
 const managedTrace = !!values['managed-trace'];
 const managedBrowser = !!values['managed-browser'] || managedImage || managedTrace;
 const tabImage = !!values['tab-image'];
-const browserSelection = !!values['browser-selection'] || managedBrowser;
+const managedOnly = !!values['managed-browser'] && ['linux', 'win32'].includes(process.platform);
+const browserSelection = !!values['browser-selection'] || (managedBrowser && !managedOnly);
 const browserNavigation = !!values['browser-navigation'];
 const pageActions = browserNavigation || !!values['page-actions'];
 const browserHistory = !!values['browser-history'];
@@ -1390,7 +1391,7 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
-  const setup = !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
+  const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
   const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
@@ -1596,6 +1597,7 @@ async function main() {
     if (modelRemoval) env.VARIANT1_NATIVE_REMOVAL = '1';
     if (modelLibrary) env.VARIANT1_NATIVE_HUB = '1';
     if (historyPages) env.VARIANT1_NATIVE_HISTORY = '1';
+    if (managedOnly) env.VARIANT1_NATIVE_MANAGED_ONLY = '1';
     if (setup) env.VARIANT1_NATIVE_SETUP = '1';
     if (values['chat-windows']) env.VARIANT1_NATIVE_WINDOWS = '1';
     if (values['details-window']) env.VARIANT1_NATIVE_DETAILS_WINDOW = '1';
@@ -1910,6 +1912,11 @@ async function main() {
         const defaults = await fs.readFile(path.join(root, 'config', 'llm_config.default.json'));
         assert.ok(defaults.equals(await fs.readFile(settingsFile)), 'Setup changed the host’s initial model settings');
         assert.deepEqual(workers, []);
+        if (managedOnly) {
+          assert.deepEqual(pages, []);
+          assert.ok(!(await exists(path.join(profile.dataDir, 'data', 'browser', 'browser-fabric.sqlite3'))),
+            'Review wrote a browser selection');
+        }
         if (modelLibrary) {
           const models = path.join(profile.dataDir, 'models');
           if (await exists(models)) {
@@ -1925,7 +1932,7 @@ async function main() {
           }
         }
         for (const [file, contents] of preservedModel) assert.equal(await fs.readFile(file, 'utf8'), contents);
-        assert.equal(await fs.readFile(ready, 'utf8'), externalContext ? (restore ? 'view reopened' : 'view inspected') : pluginReview ? 'plugin reviews declined' : modelRemoval ? 'removal declined' : searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
+        assert.equal(await fs.readFile(ready, 'utf8'), managedOnly ? 'browser approval absent' : externalContext ? (restore ? 'view reopened' : 'view inspected') : pluginReview ? 'plugin reviews declined' : modelRemoval ? 'removal declined' : searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
       }
       if (existingServer) {
         assert.equal(await fs.readFile(ready, 'utf8'), 'server disconnected');
@@ -1974,7 +1981,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of externalContext ? ['context-capture.png', 'context-read.png', 'context-search.png', 'context-entry.png'] : pluginReview ? ['plugins.png', 'plugin-enable.png', 'plugin-folder.png', 'plugin-install.png'] : modelRemoval ? ['managed-model.png', 'removal-review.png'] : searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png', 'python-close-review.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of managedOnly ? ['managed-settings.png', 'managed-review.png'] : externalContext ? ['context-capture.png', 'context-read.png', 'context-search.png', 'context-entry.png'] : pluginReview ? ['plugins.png', 'plugin-enable.png', 'plugin-folder.png', 'plugin-install.png'] : modelRemoval ? ['managed-model.png', 'removal-review.png'] : searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png', 'python-close-review.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -2107,7 +2114,8 @@ async function main() {
         adapters: adapters.length,
         chats: setup || existingServer || checkpointRestore ? 1 : 2,
         existingServer,
-        getStarted: setup && !historyPages && !modelLibrary && !modelRemoval && !searchSettings && !pluginReview && !externalContext,
+        ...(managedOnly ? {managedOnly: true} : {}),
+        getStarted: setup && !managedOnly && !historyPages && !modelLibrary && !modelRemoval && !searchSettings && !pluginReview && !externalContext,
         ...(externalContext ? {externalContext: true} : {}),
         ...(pluginReview ? {pluginReview: true} : {}),
         ...(modelRemoval ? {modelRemoval: true} : {}),
@@ -2177,7 +2185,7 @@ async function main() {
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: modelRemoval ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
+        captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
           Number(!!values['local-models']) + Number(checkpointRestore) +
           3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),

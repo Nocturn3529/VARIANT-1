@@ -455,6 +455,8 @@ pub struct Deck {
     pub(crate) web_search_choices: bool,
     pub(crate) searxng_review: bool,
     pub(crate) usage_summary: bool,
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
+    pub(crate) managed_browser: crate::managed_browser::Registration,
     pub(crate) service_key_review: bool,
     pub(crate) prewarm_review: bool,
     pub(crate) plugin_review: bool,
@@ -526,6 +528,8 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        #[cfg(any(target_os = "windows", target_os = "linux", test))]
+        self.managed_browser.reset();
         self.release_worker = None;
         self.suggestions.clear();
         self.agents.clear();
@@ -551,6 +555,8 @@ impl Deck {
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
+        #[cfg(any(target_os = "windows", target_os = "linux", test))]
+        self.managed_browser.reset();
         self.suggestions.clear();
         self.agents.clear();
         self.web_search_choices = false;

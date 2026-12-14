@@ -363,14 +363,37 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             max_concurrency=lambda: int(self.capacity()["max_active"]),
         )
         self._work_registered = True
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn:
             pending = conn.execute(
-                "SELECT child_id FROM astb_child_handle "
+                "SELECT child_id,parent_chat_id FROM astb_child_handle "
                 "WHERE status IN ('queued','running','interrupted') "
                 "ORDER BY created_at,child_id"
             ).fetchall()
+            if not pending:
+                return
+            retired = work.repository.retired_chats()
+            parents = {row["parent_chat_id"] for row in pending}
+            inherited = set()
+            if retired and any(key.startswith("childchat_") for key in parents):
+                ancestors = conn.execute(
+                    """WITH RECURSIVE removed(chat_id) AS (
+                        SELECT value FROM json_each(?)
+                        UNION
+                        SELECT h.child_chat_id FROM astb_child_handle h
+                        JOIN removed r ON h.parent_chat_id=r.chat_id
+                        WHERE h.child_chat_id GLOB 'childchat_?*'
+                        AND length(h.child_chat_id)<=240
+                        AND h.child_chat_id NOT GLOB '*[^A-Za-z0-9_.-]*'
+                    ) SELECT chat_id FROM removed""",
+                    (json.dumps(sorted(retired)),),
+                )
+                inherited = {row[0] for row in ancestors if row[0] in parents} - retired
+        if inherited:
+            work.repository.retire_chats(inherited)
+            retired.update(inherited)
         for row in pending:
-            self._admit_job(str(row["child_id"]))
+            if row["parent_chat_id"] not in retired:
+                self._admit_job(str(row["child_id"]))
 
     async def reconcile_runtime_sagas(self) -> dict[str, int]:
         """Drain legacy unpublished child births before the Work scheduler starts."""

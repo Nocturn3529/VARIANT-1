@@ -14,6 +14,8 @@ mod host;
 mod library;
 mod local_models;
 mod local_server;
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+mod managed_browser;
 mod messaging;
 mod models;
 mod mutation;

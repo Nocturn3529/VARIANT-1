@@ -199,6 +199,14 @@ impl Desktop {
         if self.pinned && !windows::allowed(&self.deck.active, &value) {
             return;
         }
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if value["type"]
+            .as_str()
+            .is_some_and(|ty| ty.starts_with("browser:"))
+        {
+            self.post_managed_browser(value);
+            return;
+        }
         if self.trial_profile && mcp::trial_blocked(&value) {
             self.settings.failed(&value);
             return;
@@ -557,6 +565,10 @@ impl Desktop {
                     origin,
                     chat_windows,
                     managed_capture: _managed,
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    managed_browser_only,
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    managed_browser_revoke,
                     web_search_choices,
                     searxng_review,
                     usage_summary,
@@ -579,6 +591,17 @@ impl Desktop {
                     self.deck.plugin_review = plugin_review;
                     self.deck.kernel_release_review = kernel_release_review;
                     self.post(Some(cmd));
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    if managed_browser_only
+                        && !self.pinned
+                        && self.config.runtime == Runtime::Native
+                    {
+                        let register = self
+                            .deck
+                            .managed_browser
+                            .register(managed_browser_revoke, std::time::Instant::now());
+                        self.post(register);
+                    }
                     if self.config.runtime == Runtime::Native {
                         #[cfg(target_os = "macos")]
                         {
@@ -611,6 +634,10 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    if self.receive_managed_browser(&value) {
+                        continue;
+                    }
                     if value["type"] == "tools" && value["web_search"] == true {
                         self.settings.search_changed();
                         self.settings.service_keys_changed();

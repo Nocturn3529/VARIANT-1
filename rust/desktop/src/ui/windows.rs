@@ -239,6 +239,10 @@ impl Window {
                     origin: id,
                     chat_windows: false,
                     managed_capture: false,
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        managed_browser_only: false,
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        managed_browser_revoke: false,
                     web_search_choices: false,
                     searxng_review: false,
                     usage_summary: false,
