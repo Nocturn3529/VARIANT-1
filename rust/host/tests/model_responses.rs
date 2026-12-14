@@ -120,7 +120,7 @@ fn transport_and_cache_identity_do_not_alias_chat_completions() {
 }
 
 #[test]
-fn replay_keeps_provider_item_id_distinct_from_result_id_and_filters_unknown_fields() {
+fn prior_item_id_stays_distinct_from_result_id_but_foreign_replay_is_never_sent() {
     let profile = ChatProfile::responses("http://127.0.0.1:3210", "example").unwrap();
     let replay = json!({"responses":{"item_id":"fc_specific","reasoning_items":[
         {"id":"rs","type":"reasoning","encrypted_content":"opaque","other":"IGNORE"},
@@ -139,7 +139,7 @@ fn replay_keeps_provider_item_id_distinct_from_result_id_and_filters_unknown_fie
     let payload = profile.prepare(&rows, &agent()).unwrap().payload;
     assert_eq!(payload["store"], false);
     let input = payload["input"].as_array().unwrap();
-    assert_eq!(input.len(), 8);
+    assert_eq!(input.len(), 7);
     assert_eq!(
         input[0]["content"][0],
         json!({"type":"input_image","image_url":"data:image/jpeg;base64,/9j/AA==","detail":"high"})
@@ -148,17 +148,15 @@ fn replay_keeps_provider_item_id_distinct_from_result_id_and_filters_unknown_fie
         input[2],
         json!({"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"checking"}]})
     );
+    assert_eq!(input[3]["id"], "fc_specific");
+    assert_eq!(input[4]["id"], "fc_c1_1");
     assert_eq!(
-        input[3],
-        json!({"type":"reasoning","id":"rs","encrypted_content":"opaque"})
-    );
-    assert_eq!(input[4]["id"], "fc_specific");
-    assert_eq!(input[5]["id"], "fc_c1_1");
-    assert_eq!(
-        input[6],
+        input[5],
         json!({"type":"function_call_output","call_id":"call_1","output":"first"})
     );
-    assert_eq!(input[7]["call_id"], input[5]["call_id"]);
+    assert_eq!(input[6]["call_id"], input[4]["call_id"]);
+    assert!(!payload.to_string().contains("opaque"));
+    assert!(!payload.to_string().contains("encrypted_content"));
     assert!(!payload.to_string().contains("IGNORE"));
 }
 

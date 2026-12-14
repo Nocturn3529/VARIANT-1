@@ -389,3 +389,28 @@ fn wrong_region_selector_loss_expiration_and_retirement_block_dispatch() {
         .is_err());
     assert!(access.catalog(&fixture.config).unwrap().is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_vault_with_a_valid_foreign_key_retires_prepared_dispatch() {
+    let fixture = Fixture::new(PROVIDER);
+    let access = fixture.access();
+    let selected = route(PROVIDER, MODEL);
+    let pending = access
+        .catalog(&fixture.config)
+        .unwrap()
+        .profile_for(&selected)
+        .unwrap();
+    let permit = access
+        .authenticate(&fixture.config, &selected, pending, "fixture-turn")
+        .unwrap()
+        .grant
+        .unwrap();
+    let discovery = access
+        .subscription_discovery(&fixture.config, PROVIDER)
+        .unwrap();
+    std::fs::write(&fixture.selector, fernet::Fernet::generate_key()).unwrap();
+    assert!(CredentialStore::open(&fixture.selector).is_ok());
+    assert!(!permit.consume(Some(&Arc::downgrade(&access.identity))));
+    assert!(!discovery.grant.unwrap().consume_discovery());
+}

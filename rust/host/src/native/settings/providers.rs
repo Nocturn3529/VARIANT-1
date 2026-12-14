@@ -117,11 +117,15 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
     };
     let mut row = json!({"name":id,"display_name":ChatProfile::subscription_name(id),
         "custom":false,"origin":"builtin","auth_methods":if ready{json!(["oauth"])}else{json!([])},
-        "api_style":"anthropic.messages","auth_style":"oauth","configured":configured,
+        "api_style":status["adapter"],"auth_style":"oauth","configured":configured,
         "description":detail,"api_key_configured":false,"credential_count":0,
         "base_url":ChatProfile::subscription_base(id),"base_url_editable":false,"model":model,
         "default_model":default,
         "connection":{"state":if configured{"saved"}else{"unchecked"},"detail":detail,"checked_at":0}});
+    if id == "openai-codex" {
+        row["supports_reasoning"] = true.into();
+        row["supports_vision"] = true.into();
+    }
     if let Some(connection) = current.connection(id) {
         row["connection"] = connection.clone();
     }

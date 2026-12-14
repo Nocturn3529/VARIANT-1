@@ -65,17 +65,41 @@ impl Native {
                     projector.is_empty() || !by_id && projector == field(&target, "mmproj"),
                     "This projector is unavailable."
                 );
-                self.catalog
-                    .select_local(field(&target, "path"), field(&target, "mmproj"))
-                    .await
-                    .context("The local model did not start.")?;
+                let path = field(&target, "path");
+                let projector = field(&target, "mmproj");
+                if by_id
+                    && [
+                        "expected_file_identity",
+                        "expected_current_model",
+                        "expected_instance",
+                    ]
+                    .iter()
+                    .any(|key| msg.get(key).is_some())
+                {
+                    engine
+                        .activate(path, projector, msg, self.catalog.local_writer().await?)
+                        .await?;
+                } else {
+                    self.catalog
+                        .select_local(path, projector)
+                        .await
+                        .context("The local model did not start.")?;
+                }
                 if by_id {
                     Ok(json!({"status":"switched","id":id}))
                 } else {
                     tokio::task::spawn_blocking(move || engine.models()).await?
                 }
             }
-            "eject" => engine.eject().await,
+            "eject" => {
+                let expected = msg
+                    .get("expected_instance")
+                    .map(|value| value.as_str().context("invalid process identity"))
+                    .transpose()?;
+                self.evict_process(engine.eviction_target()?, None, expected)
+                    .await?;
+                Ok(json!({"status":"ejected","model":engine.current()}))
+            }
             _ => bail!("This library operation is not available in the native host."),
         }
     }

@@ -174,8 +174,9 @@ impl LocalEngine {
         system.refresh_memory();
         snapshot["hardware"] = json!({"ram_total_mb":system.total_memory() >> 20,
             "ram_available_mb":system.available_memory() >> 20});
-        snapshot["installed"] = self.installed()?.into();
+        snapshot["installed"] = self.inventory(true)?.into();
         snapshot["runtime"] = self.status();
+        snapshot["guarded_controls"] = true.into();
         snapshot["supported_actions"] =
             json!(["search", "files", "download", "cancel", "activate", "eject", "delete"]);
         Ok(snapshot)

@@ -33,6 +33,7 @@ const {values} = parseArgs({
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
     files: {type: 'boolean'},
+    summaries: {type: 'boolean'},
     accounts: {type: 'boolean'},
     changes: {type: 'boolean'},
     terminal: {type: 'boolean'},
@@ -896,11 +897,11 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  const scenario = ['accounts', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['summaries', 'accounts', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.accounts && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values.summaries && !values.accounts && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1011,6 +1012,7 @@ async function main() {
     }
     await fs.mkdir(out, {recursive: true});
     const checkChanges = values.changes ? await require('./test-native-changes-fixture')(out) : null;
+    if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
     if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
     if (checkChanges) env.VARIANT1_NATIVE_CHANGES = '1';
     if (values.terminal) {
@@ -1065,6 +1067,18 @@ async function main() {
     if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
     provider = await startChatFixture(profile.dataDir, {
+      streamPrelude: values.summaries ? async (body, emit) => {
+        const color = body.model === scenarios[0].model ? 'amber' : 'indigo';
+        const marker = path.join(out, 'summary-' + color);
+        emit({reasoning: 'omitted-field', reasoning_details: [
+          {type: 'reasoning.encrypted', data: 'omitted-marker'},
+          {type: 'reasoning.text', text: 'omitted-value'},
+          {type: 'reasoning.summary', summary: 'Public outline for ' + color},
+        ]});
+        const until = Date.now() + 8000;
+        while (!(await exists(marker)) && Date.now() < until) await delay(25);
+        emit({reasoning_details: [{type: 'reasoning.summary', summary: ' · 範囲'}]});
+      } : undefined,
       usageFor: values.runtime ? () => {
         const prompt = [62368, 4354, 14709][calls.length - 1];
         return {prompt_tokens: prompt, completion_tokens: 12, total_tokens: prompt + 12};
@@ -1183,6 +1197,9 @@ async function main() {
         assert.equal(await fs.readFile(path.join(project, 'Notes 東京.md'), 'utf8'),
           '# Field notes\r\n\r\nIndigo notebook\r\n\r\nCheck the latest release.');
       }
+      if (values.summaries) {
+        for (const name of ['amber', 'indigo']) assert.ok(await exists(path.join(out, 'summary-' + name)), 'Missing live summary for ' + name);
+      }
       if (turns) turns.verify();
       else if (!tools)
         assert.deepEqual(
@@ -1223,7 +1240,8 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
-          ...(values.accounts ? ['accounts.png', 'device.png'] : []),
+          ...(values.summaries ? ['summary.png'] : []),
+          ...(values.accounts ? ['accounts.png', 'device.png', 'codex-device.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
@@ -1305,6 +1323,7 @@ async function main() {
         spokenReplies,
         mcpGrant,
         files: !!values.files,
+        summaries: !!values.summaries,
         accounts: !!values.accounts,
         changes: !!values.changes,
         terminal: !!values.terminal,
@@ -1313,7 +1332,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 3 : values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

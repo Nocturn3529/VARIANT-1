@@ -14,32 +14,36 @@ fn nonce() -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Region {
-    Global,
-    China,
+pub(crate) enum Provider {
+    MiniMaxGlobal,
+    MiniMaxChina,
+    Codex,
 }
 
-impl Region {
-    pub const ALL: [Self; 2] = [Self::Global, Self::China];
+impl Provider {
+    pub const ALL: [Self; 3] = [Self::MiniMaxGlobal, Self::MiniMaxChina, Self::Codex];
 
     fn id(self) -> &'static str {
         match self {
-            Self::Global => "minimax-oauth",
-            Self::China => "minimax-oauth-cn",
+            Self::MiniMaxGlobal => "minimax-oauth",
+            Self::MiniMaxChina => "minimax-oauth-cn",
+            Self::Codex => "openai-codex",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Global => "MiniMax Global",
-            Self::China => "MiniMax China",
+            Self::MiniMaxGlobal => "MiniMax Global",
+            Self::MiniMaxChina => "MiniMax China",
+            Self::Codex => "OpenAI Codex",
         }
     }
 
     pub fn domain(self) -> &'static str {
         match self {
-            Self::Global => "api.minimax.io",
-            Self::China => "api.minimaxi.com",
+            Self::MiniMaxGlobal => "api.minimax.io",
+            Self::MiniMaxChina => "api.minimaxi.com",
+            Self::Codex => "auth.openai.com",
         }
     }
 }
@@ -68,7 +72,7 @@ pub(crate) enum Action {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Review {
-    pub region: Region,
+    pub provider: Provider,
     pub action: Action,
     revision: u64,
     expires: Instant,
@@ -89,7 +93,7 @@ pub(crate) enum Stage {
     },
     Canceling {
         id: String,
-        region: Region,
+        provider: Provider,
         deadline: Instant,
     },
     Uncertain,
@@ -97,7 +101,7 @@ pub(crate) enum Stage {
 
 pub(crate) struct Accounts {
     pub stage: Stage,
-    rows: [Option<Status>; 2],
+    rows: [Option<Status>; Provider::ALL.len()],
     pub notice: Option<&'static str>,
 }
 
@@ -111,7 +115,7 @@ impl Accounts {
                     id,
                     deadline: now + CHECK,
                 },
-                rows: [None, None],
+                rows: [None; Provider::ALL.len()],
                 notice: None,
             },
             get,
@@ -129,12 +133,12 @@ impl Accounts {
         matches!(self.stage, Stage::Ready | Stage::Uncertain).then(|| self.refresh(now, None))
     }
 
-    pub fn status(&self, region: Region) -> Option<Status> {
-        self.rows[region as usize]
+    pub fn status(&self, provider: Provider) -> Option<Status> {
+        self.rows[provider as usize]
     }
 
-    pub fn review(&mut self, region: Region, action: Action, now: Instant) {
-        let Some(status) = self.status(region) else {
+    pub fn review(&mut self, provider: Provider, action: Action, now: Instant) {
+        let Some(status) = self.status(provider) else {
             return;
         };
         if !matches!(self.stage, Stage::Ready)
@@ -145,7 +149,7 @@ impl Accounts {
         }
         self.notice = None;
         self.stage = Stage::Review(Review {
-            region,
+            provider,
             action,
             revision: status.revision,
             expires: now + Duration::from_secs(120),
@@ -163,7 +167,7 @@ impl Accounts {
             ));
         }
         let id = nonce();
-        let mut command = json!({"provider":review.region.id(),"request_id":id,"expected_revision":review.revision});
+        let mut command = json!({"provider":review.provider.id(),"request_id":id,"expected_revision":review.revision});
         match review.action {
             Action::Connect => {
                 command["type"] = "cloud:oauth:start".into();
@@ -184,12 +188,12 @@ impl Accounts {
         match &self.stage {
             Stage::Review(_) => self.stage = Stage::Ready,
             Stage::Waiting { id, review, .. } if review.action == Action::Connect => {
-                let region = review.region;
+                let provider = review.provider;
                 let command =
-                    json!({"type":"cloud:oauth:cancel","provider":region.id(),"request_id":id});
+                    json!({"type":"cloud:oauth:cancel","provider":provider.id(),"request_id":id});
                 self.stage = Stage::Canceling {
                     id: id.clone(),
-                    region,
+                    provider,
                     deadline: now + CHECK,
                 };
                 return Some(command);
@@ -200,7 +204,7 @@ impl Accounts {
     }
 
     fn uncertain(&mut self) {
-        self.rows = [None, None];
+        self.rows = [None; Provider::ALL.len()];
         self.stage = Stage::Uncertain;
         self.notice = Some("Account status is unconfirmed. Refresh before making another change.");
     }
@@ -258,7 +262,7 @@ impl Accounts {
         if let Some(command) = self.tick(now) {
             return Some(command);
         }
-        if matches!(reply.body, Body::Error) && reply.region.is_none() {
+        if matches!(reply.body, Body::Error) && reply.provider.is_none() {
             self.uncertain();
             return None;
         }
@@ -277,7 +281,7 @@ impl Accounts {
                 deadline,
                 device,
                 ..
-            } if reply.region == Some(review.region) => {
+            } if reply.provider == Some(review.provider) => {
                 let notice = match (review.action, reply.body) {
                     (Action::Connect, Body::Challenge(challenge))
                         if device.is_none() && challenge.expires > now =>
@@ -304,7 +308,7 @@ impl Accounts {
                 };
                 Some(self.refresh(now, Some(notice)))
             }
-            Stage::Canceling { region, .. } if reply.region == Some(*region) => {
+            Stage::Canceling { provider, .. } if reply.provider == Some(*provider) => {
                 let notice = match reply.body {
                     Body::Canceled(true) => "Sign-in canceled.",
                     Body::Canceled(false) | Body::Complete | Body::Error => {

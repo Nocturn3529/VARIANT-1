@@ -6,6 +6,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod summaries;
+use summaries::PublicSummary;
+
 #[path = "turns.rs"]
 pub mod turns;
 
@@ -45,7 +48,23 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug)]
-pub struct Step {
+pub enum Step {
+    Tool(ToolStep),
+    Summary(PublicSummary),
+}
+
+#[cfg(any(test, feature = "smoke"))]
+impl Step {
+    pub fn expect_tool(&self) -> &ToolStep {
+        match self {
+            Self::Tool(tool) => tool,
+            Self::Summary(_) => panic!("Expected a tool call"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolStep {
     pub id: String,
     pub name: String,
     pub outcome: Outcome,
@@ -76,7 +95,10 @@ fn record_step(steps: &mut Vec<Step>, item: &Value) {
         .chars()
         .take(800)
         .collect::<String>();
-    if let Some(step) = steps.iter_mut().find(|s| s.id == id) {
+    if let Some(step) = steps.iter_mut().find_map(|entry| match entry {
+        Step::Tool(s) if s.id == id => Some(s),
+        _ => None,
+    }) {
         step.duration = duration.or(step.duration);
         if !preview.is_empty() {
             step.preview = preview;
@@ -100,13 +122,13 @@ fn record_step(steps: &mut Vec<Step>, item: &Value) {
             .take(80)
             .collect()
     };
-    steps.push(Step {
+    steps.push(Step::Tool(ToolStep {
         id: id.to_owned(),
         name,
         outcome,
         duration,
         preview,
-    });
+    }));
 }
 
 #[derive(Default)]
@@ -236,8 +258,21 @@ impl Chat {
             .map(|row| {
                 let mut steps = Vec::new();
                 if row["role"] == "assistant" {
-                    for step in list(&row["steps"]).filter(|s| s["kind"] == "tool") {
-                        record_step(&mut steps, step);
+                    let cloud = row["receipt"]["route"]
+                        .as_str()
+                        .or_else(|| s["model_route"]["mode"].as_str())
+                        == Some("cloud");
+                    for step in list(&row["steps"]) {
+                        if step["kind"] == "tool" {
+                            record_step(&mut steps, step);
+                        } else if cloud {
+                            PublicSummary::restore(&mut steps, step);
+                        }
+                    }
+                    if cloud {
+                        for summary in list(&row["provider_summaries"]) {
+                            PublicSummary::restore(&mut steps, summary);
+                        }
                     }
                 }
                 Line {
@@ -387,6 +422,9 @@ impl Deck {
         self.applied = None;
         for c in self.chats.values_mut() {
             c.loaded = false;
+            if let Some(pending) = &mut c.pending {
+                pending.finalize_summaries(false);
+            }
             c.usage.disconnect();
             c.goals.disconnect();
             c.controls.disconnect();
@@ -459,6 +497,7 @@ impl Deck {
             return None;
         }
         turn.stopping = true;
+        turn.finalize_summaries(false);
         Some(
             json!({"type":"cancel","session_id":self.active,"run_id":turn.run,"admission_id":turn.admission}),
         )
@@ -854,6 +893,14 @@ impl Deck {
                             chat.controls.watch();
                         }
                     }
+                    "thinking"
+                        if self.epoch > 0
+                            && chat.loaded
+                            && chat.route["mode"] == "cloud"
+                            && !chat.settled.contains(&turn.run) =>
+                    {
+                        turn.summary(&msg);
+                    }
                     "activity"
                         if !turn.run.is_empty()
                             && msg["run_id"] == turn.run
@@ -868,6 +915,9 @@ impl Deck {
                         .reply
                         .push_str(msg["token"].as_str().unwrap_or_default()),
                     "done" if !turn.run.is_empty() && msg["run_id"] == turn.run => {
+                        turn.finalize_summaries(
+                            msg["status"] == "ok" && msg["cancelled"] != true && !turn.stopping,
+                        );
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
                         if !turn.text.is_empty() {
                             chat.lines.push(Line {
@@ -878,7 +928,9 @@ impl Deck {
                         }
                         if !reply.is_empty() || !turn.steps.is_empty() {
                             for step in &mut turn.steps {
-                                if step.outcome == Outcome::Running {
+                                if let Step::Tool(step) = step
+                                    && step.outcome == Outcome::Running
+                                {
                                     step.outcome = Outcome::Unknown
                                 }
                             }

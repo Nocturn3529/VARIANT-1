@@ -1,4 +1,5 @@
 use super::access::Grant;
+use super::builtin::{codex_model, CODEX, CODEX_MODELS};
 use super::catalog::{valid_name, MAX_MODELS};
 use super::{ChatProfile, Endpoint, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
@@ -82,6 +83,9 @@ fn reasoning(row: &Value) -> Option<Value> {
 
 pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
     let mut detail = json!({"id":name});
+    if provider == CODEX {
+        return detail;
+    }
     if let Some(limit) = context_length(row) {
         detail["context_length"] = json!(limit);
     }
@@ -96,6 +100,9 @@ pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
 impl Discovery {
     pub(super) fn target(profile: &ChatProfile) -> String {
         let base = profile.base_url();
+        if profile.builtin == Some(CODEX) {
+            return CODEX_MODELS.to_owned();
+        }
         if profile.builtin.is_some() {
             if profile.endpoint() == Endpoint::Gemini {
                 return format!("{base}/models?pageSize=100");
@@ -134,7 +141,9 @@ impl Discovery {
         let target = Self::target(&profile);
         let endpoint = profile.endpoint();
         let mut headers = profile.headers;
-        headers.remove(CONTENT_TYPE);
+        if profile.builtin != Some(CODEX) {
+            headers.remove(CONTENT_TYPE);
+        }
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         Ok(Self {
             target,
@@ -149,7 +158,19 @@ impl Discovery {
         let gemini = self.endpoint == Endpoint::Gemini;
         let native_gemini =
             gemini && (self.builtin.is_some() || row.get("supportedGenerationMethods").is_some());
-        let raw = if native_gemini {
+        let raw = if self.builtin == Some(CODEX) {
+            if let Some(value) = row.get("visibility").filter(|v| !v.is_null()) {
+                let visibility = value.as_str()?.trim();
+                if visibility.eq_ignore_ascii_case("hide")
+                    || visibility.eq_ignore_ascii_case("hidden")
+                {
+                    return None;
+                }
+            }
+            ["slug", "id", "model"]
+                .into_iter()
+                .find_map(|key| row[key].as_str().filter(|text| !text.is_empty()))?
+        } else if native_gemini {
             if !row["supportedGenerationMethods"]
                 .as_array()?
                 .iter()
@@ -172,6 +193,7 @@ impl Discovery {
             name
         };
         if !valid_name(name)
+            || (self.builtin == Some(CODEX) && !codex_model(name))
             || raw.chars().any(char::is_control)
             || (native_gemini
                 && !name
@@ -196,7 +218,11 @@ impl Discovery {
 
     fn details(&self, data: &[u8]) -> Option<Vec<Value>> {
         let payload = parse_payload(data).ok()?;
-        let rows = if self.builtin.is_some() {
+        let rows = if self.builtin == Some(CODEX) {
+            payload["models"]
+                .as_array()
+                .or_else(|| payload["data"].as_array())?
+        } else if self.builtin.is_some() {
             payload[if self.endpoint == Endpoint::Gemini {
                 "models"
             } else {
@@ -255,6 +281,7 @@ impl Discovery {
         };
         result.status = response.status().as_u16();
         if !response.status().is_success()
+            || (self.builtin == Some(CODEX) && result.status != 200)
             || response
                 .content_length()
                 .is_some_and(|n| n > BODY_LIMIT as u64)

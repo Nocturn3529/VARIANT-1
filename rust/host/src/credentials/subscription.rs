@@ -1,3 +1,4 @@
+mod codex;
 mod minimax;
 
 use super::{CredentialError, CredentialStore, SealedToken};
@@ -9,13 +10,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const INVALID: &str = "Subscription credentials are unavailable.";
 const SOURCE: &str = "user_code_pkce";
+const DEVICE: &str = "device_code";
+const CODEX: &str = "openai-codex";
 
 fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
 pub fn supported(provider: &str) -> bool {
-    matches!(provider, "minimax-oauth" | "minimax-oauth-cn")
+    matches!(provider, "minimax-oauth" | "minimax-oauth-cn" | CODEX)
 }
 
 pub fn permitted(cloud: &Value, provider: &str) -> bool {
@@ -68,12 +71,49 @@ pub fn editable(cloud: &Value, id: &str) -> bool {
             || owned(id, saved))
 }
 
+pub(crate) fn account_id<'a>(
+    provider: &str,
+    record: &'a Value,
+) -> Result<Option<&'a str>, CredentialError> {
+    if provider != CODEX {
+        return Ok(None);
+    }
+    let id = match record.get("account_id") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => value.as_str().ok_or(CredentialError::InvalidSettings)?,
+    };
+    if id.len() > 256
+        || !id
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"_-.:@".contains(&v))
+    {
+        return Err(CredentialError::InvalidSettings);
+    }
+    Ok((!id.is_empty()).then_some(id))
+}
+
 pub fn owned(provider: &str, record: &Value) -> bool {
-    supported(provider)
-        && record["client_id"] == minimax::CLIENT_ID
-        && record["scope"] == minimax::SCOPE
+    let accepted = match provider {
+        CODEX => {
+            record["client_id"] == codex::CLIENT_ID
+                && record["auth_flow"] == DEVICE
+                && record.get("scope").is_none_or(|v| {
+                    v.as_str().is_some_and(|text| {
+                        text.len() <= 1024
+                            && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+                    })
+                })
+                && account_id(provider, record).is_ok()
+        }
+        "minimax-oauth" | "minimax-oauth-cn" => {
+            record["client_id"] == minimax::CLIENT_ID
+                && record["scope"] == minimax::SCOPE
+                && record["auth_flow"] == SOURCE
+        }
+        _ => false,
+    };
+    accepted
         && record["token_type"] == "Bearer"
-        && record["auth_flow"] == SOURCE
         && record["managed_external"] == false
         && record.get("provider").is_none_or(|value| value == provider)
 }
@@ -89,7 +129,7 @@ fn usable(record: &Value, at: u64) -> bool {
     sealed(&record["access_token"]) && record["expires_at"].as_u64().is_some_and(|v| v > at)
 }
 
-pub fn principal(provider: &str, record: &Value) -> Option<String> {
+fn login_id(provider: &str, record: &Value) -> Option<String> {
     if !owned(provider, record) {
         return None;
     }
@@ -112,6 +152,20 @@ pub fn principal(provider: &str, record: &Value) -> Option<String> {
     Some(format!("{:x}", digest.finalize()))
 }
 
+pub fn principal(provider: &str, record: &Value) -> Option<String> {
+    let login = login_id(provider, record)?;
+    if provider != CODEX {
+        return Some(login);
+    }
+    let id = account_id(provider, record).ok()?.unwrap_or_default();
+    let mut digest = Sha256::new();
+    digest.update(b"variant1.codex.session.v1\0");
+    digest.update(login.as_bytes());
+    digest.update([0]);
+    digest.update(id.as_bytes());
+    Some(format!("{:x}", digest.finalize()))
+}
+
 pub fn active(provider: &str, record: &Value, at: u64) -> bool {
     principal(provider, record).is_some()
         && (usable(record, at) || sealed(&record["refresh_token"]))
@@ -119,6 +173,7 @@ pub fn active(provider: &str, record: &Value, at: u64) -> bool {
 
 pub fn status(provider: &str, record: &Value, at: u64) -> Value {
     let managed = owned(provider, record);
+    let codex = provider == CODEX;
     let available = managed && usable(record, at);
     let connected = active(provider, record, at);
     let expiry = if managed {
@@ -130,10 +185,10 @@ pub fn status(provider: &str, record: &Value, at: u64) -> Value {
         "provider": provider, "stored": managed && (sealed(&record["access_token"]) || sealed(&record["refresh_token"])),
         "connected":connected,"usable":available,"needs_refresh":connected && !available,
         "client_id_set":managed,"expires_at":expiry,"expires_in":expiry.saturating_sub(at),
-        "scope": if managed {minimax::SCOPE} else {""},
-        "token_type":"Bearer","auth_flow":if managed {SOURCE} else {""},
-        "managed_external":false,"account_id_present":false,"project_id_present":false,
-        "account_tier":"","transport":"anthropic","adapter":"anthropic.messages"
+        "scope": if managed && !codex {minimax::SCOPE} else {""},
+        "token_type":"Bearer","auth_flow":if managed && codex {DEVICE} else if managed {SOURCE} else {""},
+        "managed_external":false,"account_id_present":managed && account_id(provider,record).is_ok_and(|v|v.is_some()),"project_id_present":false,
+        "account_tier":"","transport":if codex {"responses"}else{"anthropic"},"adapter":if codex{"openai_codex.responses"}else{"anthropic.messages"}
     })
 }
 
@@ -144,7 +199,7 @@ fn secret<T>(
 ) -> Result<T, CredentialError> {
     let invalid = CredentialError::InvalidToken;
     let bytes = store.unseal(field.as_str().ok_or(invalid)?)?;
-    if bytes.len() > 16 * 1024 || !bytes.iter().all(u8::is_ascii_graphic) {
+    if bytes.len() > 32 * 1024 || !bytes.iter().all(u8::is_ascii_graphic) {
         return Err(invalid);
     }
     Ok(apply(std::str::from_utf8(&bytes).map_err(|_| invalid)?))
@@ -160,7 +215,15 @@ pub(crate) fn with_access<T>(
     if principal(provider, record).is_none() || !usable(record, at) {
         return Err(CredentialError::Unavailable);
     }
-    secret(store, &record["access_token"], apply)
+    let account = account_id(provider, record)?;
+    secret(store, &record["access_token"], |value| {
+        if provider == CODEX {
+            codex::validate(value, account, at).map_err(|_| CredentialError::InvalidToken)?;
+        } else if value.len() > 16 * 1024 {
+            return Err(CredentialError::InvalidToken);
+        }
+        Ok(apply(value))
+    })?
 }
 
 pub struct Account {
@@ -171,7 +234,12 @@ pub struct Account {
 
 pub struct Pending {
     account: Account,
-    grant: minimax::Grant,
+    grant: Grant,
+}
+
+enum Grant {
+    UserCode(minimax::Grant),
+    Device(codex::Grant),
 }
 
 pub struct Change {
@@ -205,30 +273,75 @@ impl Account {
 
     pub async fn start(self) -> Result<Pending> {
         self.verify()?;
-        let grant = minimax::request(&self.provider).await?;
+        let grant = if self.provider == CODEX {
+            Grant::Device(codex::request(&self.provider).await?)
+        } else {
+            Grant::UserCode(minimax::request(&self.provider).await?)
+        };
         Ok(Pending {
             account: self,
             grant,
         })
     }
 
-    fn change(self, tokens: minimax::Tokens, mut row: Value) -> Result<Change> {
+    fn change(self, tokens: minimax::Tokens, row: Value) -> Result<Change> {
+        ensure!(self.provider != CODEX, INVALID);
+        self.seal_tokens(
+            &tokens.access_token,
+            &tokens.refresh_token,
+            tokens.expires_at,
+            row,
+        )
+    }
+
+    fn device_change(self, tokens: codex::Tokens, mut row: Value, renew: bool) -> Result<Change> {
+        ensure!(self.provider == CODEX, INVALID);
+        if renew {
+            let old = account_id(&self.provider, &row)?.unwrap_or_default();
+            ensure!(
+                tokens.account_id.is_empty() || old == tokens.account_id.as_str(),
+                INVALID
+            );
+        } else {
+            row["account_id"] = tokens.account_id.as_str().into();
+        }
+        if !renew || !tokens.scope.is_empty() {
+            row["scope"] = tokens.scope.as_str().into();
+        }
+        self.seal_tokens(
+            &tokens.access_token,
+            &tokens.refresh_token,
+            tokens.expires_at,
+            row,
+        )
+    }
+
+    fn seal_tokens(
+        self,
+        access: &str,
+        refresh: &str,
+        expiry: u64,
+        mut row: Value,
+    ) -> Result<Change> {
         self.verify()?;
-        ensure!(tokens.expires_at > now()?, INVALID);
-        let previous = principal(&self.provider, &row);
-        row["access_token"] = self.store.seal(&tokens.access_token)?.encoded().into();
-        row["refresh_token"] = self.store.seal(&tokens.refresh_token)?.encoded().into();
-        row["expires_at"] = tokens.expires_at.into();
+        ensure!(expiry > now()? && owned(&self.provider, &row), INVALID);
+        let previous = login_id(&self.provider, &row);
+        row["access_token"] = self.store.seal(access)?.encoded().into();
+        row["refresh_token"] = if refresh.is_empty() {
+            Value::from("")
+        } else {
+            self.store.seal(refresh)?.encoded().into()
+        };
+        row["expires_at"] = expiry.into();
         let login = previous
-            .or_else(|| principal(&self.provider, &row))
+            .or_else(|| login_id(&self.provider, &row))
             .context(INVALID)?;
         row["native_login"] = login.into();
         row["provider"] = self.provider.clone().into();
         ensure!(
-            secret(&self.store, &row["access_token"], |v| v
-                == tokens.access_token.as_str())?
-                && secret(&self.store, &row["refresh_token"], |v| v
-                    == tokens.refresh_token.as_str())?,
+            secret(&self.store, &row["access_token"], |v| v == access)?
+                && (refresh.is_empty()
+                    || secret(&self.store, &row["refresh_token"], |v| v == refresh)?),
             INVALID
         );
         self.verify()?;
@@ -247,32 +360,45 @@ impl Account {
         let token = self
             .store
             .unseal(row["refresh_token"].as_str().context(INVALID)?)?;
-        let response = minimax::refresh(
-            &self.provider,
-            std::str::from_utf8(&token).ok().context(INVALID)?,
-        )
-        .await?;
-        self.change(response, row)
+        let previous = std::str::from_utf8(&token).ok().context(INVALID)?;
+        if self.provider == CODEX {
+            let response = codex::refresh(&self.provider, previous).await?;
+            self.device_change(response, row, true)
+        } else {
+            let response = minimax::refresh(&self.provider, previous).await?;
+            self.change(response, row)
+        }
     }
 }
 
 impl Pending {
     pub fn verification(&self) -> (&str, &str, u64) {
-        (
-            &self.grant.verification_uri,
-            &self.grant.user_code,
-            self.grant.expires_in(),
-        )
+        match &self.grant {
+            Grant::Device(grant) => (grant.verification_uri, &grant.user_code, grant.expires_in()),
+            Grant::UserCode(grant) => (
+                &grant.verification_uri,
+                &grant.user_code,
+                grant.expires_in(),
+            ),
+        }
     }
 
     pub async fn poll(self) -> Result<Change> {
-        let tokens = minimax::poll(self.grant).await?;
-        let row = json!({
-            "client_id":minimax::CLIENT_ID, "scope":minimax::SCOPE,
-            "token_type":"Bearer", "auth_flow":SOURCE,
-            "managed_external":false, "provider":self.account.provider
-        });
-        self.account.change(tokens, row)
+        let mut row = json!({"token_type":"Bearer","managed_external":false,"provider":self.account.provider});
+        match self.grant {
+            Grant::Device(grant) => {
+                row["client_id"] = codex::CLIENT_ID.into();
+                row["auth_flow"] = DEVICE.into();
+                self.account
+                    .device_change(codex::poll(grant).await?, row, false)
+            }
+            Grant::UserCode(grant) => {
+                row["client_id"] = minimax::CLIENT_ID.into();
+                row["scope"] = minimax::SCOPE.into();
+                row["auth_flow"] = SOURCE.into();
+                self.account.change(minimax::poll(grant).await?, row)
+            }
+        }
     }
 }
 

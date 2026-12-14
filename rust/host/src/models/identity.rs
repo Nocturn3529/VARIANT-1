@@ -20,6 +20,9 @@ impl ChatProfile {
         match self.endpoint() {
             Endpoint::Local => self.local_adapter,
             Endpoint::Cloud => "openai.chat_completions",
+            Endpoint::Responses if self.builtin == Some(super::builtin::CODEX) => {
+                "openai_codex.responses"
+            }
             Endpoint::Responses => "openai.responses",
             Endpoint::Anthropic => "anthropic.messages",
             Endpoint::Gemini => "gemini.generate_content",
@@ -41,7 +44,8 @@ impl ChatProfile {
             .and_then(|grant| grant.principal.as_deref())
             .unwrap_or(account_id);
         let adapter = match (provider, self.endpoint()) {
-            ("anthropic", Endpoint::Anthropic)
+            (super::builtin::CODEX, Endpoint::Responses)
+            | ("anthropic", Endpoint::Anthropic)
             | ("gemini", Endpoint::Gemini)
             | ("hermes", Endpoint::Cloud)
             | (_, Endpoint::Local) => self.adapter(),

@@ -18,6 +18,7 @@ pub(super) struct OAuth {
     owners: Owners,
     global: Mutex<()>,
     china: Mutex<()>,
+    codex: Mutex<()>,
 }
 
 impl OAuth {
@@ -82,6 +83,9 @@ impl Request {
     fn accepts(&self, msg: &Value) -> bool {
         subscription::supported(&self.provider)
             && !self.id.is_empty()
+            && (self.provider != "openai-codex"
+                || msg["type"] != "cloud:oauth:start"
+                || self.expected.is_some() && msg["open_browser"] == false)
             && msg.as_object().is_some_and(|row| {
                 row.keys().all(|k| match k.as_str() {
                     "request_id" | "provider" | "type" => true,
@@ -243,6 +247,7 @@ impl Native {
         let gate = match provider {
             "minimax-oauth" => &self.oauth.global,
             "minimax-oauth-cn" => &self.oauth.china,
+            "openai-codex" => &self.oauth.codex,
             _ => return Ok(()),
         };
         let epoch = self.catalog.model_generation();

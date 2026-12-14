@@ -14,6 +14,7 @@ use tokio::sync::{watch, Semaphore};
 use variant1_host::models::{ChatStream, LocalLease};
 
 mod history;
+mod recipes;
 use history::{History, Receipt};
 
 const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -144,7 +145,7 @@ impl Streaming {
 }
 
 impl Native {
-    pub(crate) async fn inference_http(&self, request: Request) -> Response {
+    pub(crate) async fn inference_http(self: &Arc<Self>, request: Request) -> Response {
         tokio::select! {
             biased;
             _=self.wait_for_stop()=>unavailable(),
@@ -152,25 +153,25 @@ impl Native {
         }
     }
 
-    async fn inference_route(&self, request: Request) -> Response {
+    async fn inference_route(self: &Arc<Self>, request: Request) -> Response {
         let local = &self.catalog.local;
         let path = request.uri().path();
         match path {
             "/status" | "/v1/status" => {
+                let mut page = json!({"type":"inference:operations"});
+                if self.project_launches(&mut page).await.is_err() {
+                    return unavailable();
+                }
                 let engine = local.status();
                 return Json(
                     json!({"ready":engine["ready"]==true,"model":name(field(&engine,"model")),
-                    "runtime":engine,"recipes":inventory::process()}),
+                    "runtime":engine,"recipes":page["runtime"]}),
                 )
                 .into_response();
             }
             "/gpus" => return Json(json!([])).into_response(),
-            "/evict" => {
-                return match local.eject().await {
-                    Ok(_) => Json(json!({"ok":true})).into_response(),
-                    Err(_) => unavailable(),
-                }
-            }
+            "/evict" => return self.http_evict(request).await,
+            _ if path.starts_with("/launch/") => return self.http_launch(request).await,
             "/runtime/targets" | "/recipes" => {
                 let Ok(permit) = self.inference.slots.clone().try_acquire_owned() else {
                     return failure(StatusCode::TOO_MANY_REQUESTS, "Inventory busy");
@@ -189,12 +190,17 @@ impl Native {
                 })
                 .await
                 {
-                    Ok(Ok(value)) => Json(value).into_response(),
+                    Ok(Ok(mut value)) => {
+                        if !targets && self.project_launches(&mut value).await.is_err() {
+                            return unavailable();
+                        }
+                        Json(value).into_response()
+                    }
                     _ => failure(StatusCode::INTERNAL_SERVER_ERROR, "Inventory unavailable"),
                 };
             }
             "/v1/models" | "/v1/chat/completions" | "/v1/tokenize" | "/tokenize" => {}
-            _ => return failure(StatusCode::NOT_IMPLEMENTED, "Recipe launch unavailable"),
+            _ => return failure(StatusCode::NOT_FOUND, "Unknown inference endpoint"),
         }
         let gateway = &self.inference.gateway;
         let Ok(capacity) = gateway.slots.clone().try_acquire_owned() else {

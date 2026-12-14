@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "runtime_tests.rs"]
 mod runtime;
+#[path = "summary_tests.rs"]
+mod summaries;
 #[path = "turn_tests.rs"]
 mod turn_cases;
 
@@ -263,8 +265,8 @@ fn tool_activity_is_scoped_and_merged_by_execution_across_repeated_frames() {
     d.ingest(json!({"type":"done","session_id":"a","run_id":"r","text":"response"}));
     let steps = &d.chats["a"].lines[1].steps;
     assert_eq!(steps.len(), 1);
-    assert_eq!(steps[0].outcome, Outcome::Completed);
-    assert_eq!(steps[0].name, "Python");
+    assert_eq!(steps[0].expect_tool().outcome, Outcome::Completed);
+    assert_eq!(steps[0].expect_tool().name, "Python");
     let mut stored = session("a");
     stored["session"]["messages"] = json!([
     {"role":"user","text":"calculate"},{"role":"assistant","text":"response","steps":[
@@ -275,8 +277,8 @@ fn tool_activity_is_scoped_and_merged_by_execution_across_repeated_frames() {
     d.ingest(stored);
     let steps = &d.chats["a"].lines[1].steps;
     assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].outcome, Outcome::Completed);
-    assert_eq!(steps[1].outcome, Outcome::Failed);
+    assert_eq!(steps[0].expect_tool().outcome, Outcome::Completed);
+    assert_eq!(steps[1].expect_tool().outcome, Outcome::Failed);
 }
 
 #[test]

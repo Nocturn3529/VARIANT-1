@@ -41,7 +41,7 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
     tests/test_rust_host_searxng.py tests/test_rust_host_service_settings.py tests/test_rust_host_webhooks.py \
     tests/test_rust_host_usage.py tests/test_rust_host_inference.py tests/test_rust_host_recipes.py \
     tests/test_rust_host_recipe_launch.py \
-    tests/test_rust_host_http.py \
+    tests/test_rust_host_http.py tests/test_rust_host_http_recipes.py tests/test_rust_host_egress.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
@@ -141,6 +141,10 @@ With the model credential store selected, the main window can request MiniMax de
 
 At admission the host binds each turn to the selected provider, model, account and endpoint. A refresh for the same MiniMax login can renew its credentials during an admitted interactive request or an explicit listing. Opening the picker sends no refresh request. A change to the selected account while waiting for a reply blocks further output and tool execution from that response. A change to an unrelated account leaves the selected route usable. A session can retain an explicitly discovered model across restart while its stored selection and provider settings still match.
 
+The main window also supports device sign-in for `openai-codex`. The operator opens the displayed address and enters the one-time code. The host uses its selected credential store and never imports CLI credentials. An encrypted continuation returned with a tool call stays in memory for that generation. The host leaves it out of the transcript and public summaries.
+
+Before sending a cloud request, the host checks the outgoing payload, including earlier messages and Python results. It replaces known credentials in text with placeholders. A suspected secret in a user message blocks the request while that message remains in context. Start a new chat without it or select a local model. For a completed Python call, the host can withhold the affected historical fields without running the cell again. These checks leave local chat history intact. Keep credentials out of chat and notebook output.
+
 ### Short-lived helpers
 
 The native executable can run the following operations without opening the listener or starting the agent. A successful operation exits with code 0. An operation failure returns 1 and invalid arguments return 2.
@@ -150,6 +154,8 @@ The native executable can run the following operations without opening the liste
 - `--cleanup-searxng <absolute-profile>` runs after the owning host exits. It checks ownership and local managed settings before attempting cleanup. A missing container record requires no action.
 
 ### Local inference
+
+Read `local-models:get` to inspect the installed files and selected runtime. On a host with `guarded_controls`, include the chosen row's `id` as `model_id` and its `file_identity` as `expected_file_identity` in `local-models:activate`. Include `runtime.model` as `expected_current_model` and `runtime.instance_id` as `expected_instance`. Use an empty string for a missing process. To stop a running managed model, send `local-models:eject` with its nonempty `expected_instance`. If the file or process changed, inspect the library again before making a new choice.
 
 For a split GGUF, select the first part. The host checks all numbered parts and the declared projector at selection, before launch and on reuse. An incomplete set, a linked component or an unexpected file replacement invalidates the selection. Re-select a manually managed model after replacing a part. New managed downloads include a file identity record. A copy that changes file identities may need to be imported again.
 
@@ -173,7 +179,7 @@ For a saved `llamacpp` recipe, send `inference:recipe:launch` with its `id` and 
 
 The initial `inference:runtime:process` reply identifies the job. Read `inference:recipes` for its current state. Repeating an identical launch request returns its original job. Use `inference:recipe:cancel` with that `job_id` to cancel pending work. A queued launch belongs to the host that created it. A pending launch on either host prevents a second launch.
 
-Use `inference:runtime:restart` or `inference:runtime:evict` with the active recipe `id` to replace or stop its server. Each restart targets the process selected at admission. A direct model switch revokes the previous recipe’s control over the process. If a switch fails or is cancelled, the engine attempts to restore the prior model and its recipe controls after checking file identities.
+Use `inference:runtime:restart` or `inference:runtime:evict` with the active recipe `id` and its `process.instance_id` as `expected_instance` to replace or stop its server. Each restart targets the process selected at admission. A direct model switch revokes the previous recipe’s control over the process. If a switch fails or is cancelled, the engine attempts to restore the prior model and its recipe controls after checking file identities.
 
 Send `inference:benchmark:start` from the main window with a fresh `request_id` and optionally a model, endpoint, prompt and round count. Omitting the endpoint uses the selected local model. Explicit endpoints receive the prompt through their OpenAI-compatible chat API with no credentials or redirects. The default is three rounds, with a maximum of ten and a prompt limit of 2,000 characters. Use `inference:benchmark:cancel` with the job's `id` and a new request ID to stop. Read `inference:benchmarks` for progress and completed results.
 
@@ -181,7 +187,9 @@ The host retains up to 250 benchmark reports locally and returns the latest 100.
 
 Only `inference:node:probe` requests node diagnostics. It reads the registered model list, checks that the node and its credential are still current, then queries the management endpoints. Redirects are disabled. A service credential is bound to the configured base URL and is omitted for a separate management URL. Legacy environment-variable credentials require explicit reconfiguration. Results stay in memory and a changed registration invalidates the report.
 
-The local HTTP routes require the host bearer token. Read `/status`, `/v1/status`, `/recipes` or `/runtime/targets` for passive inspection. Fetching `/v1/models` can start the selected model. Send a JSON object of at most 64 MiB to `/v1/chat/completions`, `/v1/tokenize` or `/tokenize`. Chat accepts the selected file name, `default`, `variant1-local` or an omitted model. Each request leases the same local engine used by chat. A streamed reply holds the lease until completion or disconnect. `POST /evict` waits for that lease. The host sends its own request to the verified local endpoint, strips caller credentials and cookies, and disables redirects and retries. Request history records timing and counts without prompts or replies. Recipe launch and live GPU sampling remain unavailable.
+The local HTTP routes require the host bearer token. Read `/status`, `/v1/status`, `/recipes` or `/runtime/targets` for passive inspection. Fetching `/v1/models` can start the selected model. Send a JSON object of at most 64 MiB to `/v1/chat/completions`, `/v1/tokenize` or `/tokenize`. Chat accepts the selected file name, `default`, `variant1-local` or an omitted model. Each request leases the same local engine used by chat. A streamed reply holds the lease until completion or disconnect. The host sends its own request to the verified local endpoint, strips caller credentials and cookies, and disables redirects and retries. Request history records timing and counts without prompts or replies. Live GPU sampling remains unavailable.
+
+`POST /launch/{recipe_id}` queues a saved local recipe through the same job service as the main window. Include a unique `request_id` and the recipe’s `expected_updated_at` to bind the request to the reviewed version. An identical request ID for the same launch returns the prior job. Check `/recipes` for progress. `POST /evict` waits for the current stream and refuses to stop a replacement process. Include the recipe `id` and `expected_instance` for a specific recipe, or just `expected_instance` for a direct selection. Both routes accept an empty body for older callers or a JSON object of up to 4 KiB. A bodyless launch gets a new request ID every time. Check status after a lost reply before sending another request.
 
 `doctor:run` reports local configuration issues without contacting providers. The main window can change `local:prewarm:set`. Automatic warmup requires a saved preference, managed startup explicitly enabled and a verified local model and executable. It leaves an externally managed listener alone. Eject stops a pending launch and preserves the preference.
 

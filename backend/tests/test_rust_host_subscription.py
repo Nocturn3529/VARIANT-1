@@ -14,6 +14,7 @@ from tests.test_rust_host_provider_setup import config, entry
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the native Rust host")
 GLOBAL = "minimax-oauth"
 REGIONAL = "minimax-oauth-cn"
+CODEX = "openai-codex"
 
 
 def send(ws, kind, expected, request, *, provider=GLOBAL, **payload):
@@ -32,7 +33,7 @@ def bootstrap(tmp_path, selected):
         with host.ws() as ws:
             native_session(ws)
             state = config(ws)
-            for account in (GLOBAL, REGIONAL):
+            for account in (GLOBAL, REGIONAL, CODEX):
                 assert entry(state, account)["auth_methods"] == ["oauth"]
                 assert not state["oauth_by_provider"][account]["stored"]
                 assert state["credential_revision_by_provider"][account] == 0
@@ -54,12 +55,12 @@ def bootstrap(tmp_path, selected):
     return path, data
 
 
-def test_without_storage_the_two_subscription_rows_are_passive_and_disabled(tmp_path):
+def test_without_storage_subscription_rows_are_passive_and_disabled(tmp_path):
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             native_session(ws)
             state = config(ws)
-            for provider in (GLOBAL, REGIONAL):
+            for provider in (GLOBAL, REGIONAL, CODEX):
                 assert entry(state, provider)["auth_methods"] == []
                 assert not state["oauth_by_provider"][provider]["connected"]
         host.shutdown()
@@ -135,5 +136,81 @@ def test_incompatible_subscription_authority_never_enters_the_picker(tmp_path, s
             ids = {row["id"] for row in options(ws, chat)["providers"]}
             assert GLOBAL not in ids and REGIONAL in ids
             send(ws, "disconnect", "disconnect:error", "denied", expected_revision=4)
+        host.shutdown()
+    assert path.read_bytes() == before
+
+
+def codex_fixture(tmp_path, selected):
+    path, data = bootstrap(tmp_path, selected)
+    cloud = data["cloud"]
+    cloud["oauth"][CODEX] = dict(
+        cloud["oauth"][GLOBAL], provider=CODEX, client_id="app_EMoamEEZ73f0CkXaXp7hrann",
+        auth_flow="device_code", account_id="fixture-account-private", scope="private-scope-value",
+    )
+    cloud["credential_revisions"][CODEX] = 11
+    path.write_text(json.dumps(data))
+    return path, data
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fixture uses a disposable Fernet store")
+@pytest.mark.parametrize("expired", [False, True])
+def test_codex_device_row_is_private_revision_bound_and_disconnectable(tmp_path, selected, expired):
+    path, data = codex_fixture(tmp_path, selected)
+    if expired:
+        data["cloud"]["oauth"][CODEX]["expires_at"] = 1
+        path.write_text(json.dumps(data))
+    before = path.read_bytes()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            state = safe(config(ws))
+            row = entry(state, CODEX)
+            status = state["oauth_by_provider"][CODEX]
+            assert row["auth_methods"] == ["oauth"] and not row["base_url_editable"]
+            assert row["base_url"] == "https://chatgpt.com/backend-api/codex"
+            assert row["api_style"] == status["adapter"] == "openai_codex.responses"
+            assert status["transport"] == "responses" and status["auth_flow"] == "device_code"
+            assert status["stored"] and status["connected"] and status["account_id_present"]
+            assert status["needs_refresh"] is expired and status["usable"] is not expired
+            assert not status["managed_external"] and not status["scope"]
+            assert state["credential_revision_by_provider"][CODEX] == 11
+            for private in ("fixture-account-private", "private-scope-value"):
+                assert private not in json.dumps([state, options(ws, sid)])
+            send(ws, "disconnect", "disconnect:error", "wrong", provider=CODEX, expected_revision=10)
+            command(ws, "set", "no-api-key", CODEX, key=FIRST, rejected=True)
+            assert path.read_bytes() == before
+            reply = send(ws, "disconnect", "disconnected", "release", provider=CODEX, expected_revision=11)
+            assert not reply["status"]["connected"]
+            state = safe(frame(ws, "config"))
+            assert state["credential_revision_by_provider"][CODEX] == 12
+            assert not state["oauth_by_provider"][CODEX]["stored"]
+            send(ws, "disconnect", "disconnect:error", "release", provider=CODEX, expected_revision=11)
+        host.shutdown()
+    assert json.loads(path.read_bytes())["cloud"]["oauth"] == {
+        key: data["cloud"]["oauth"][key] for key in (GLOBAL, REGIONAL)
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fixture uses a disposable Fernet store")
+@pytest.mark.parametrize("kind", ["cli", "external", "endpoint", "region", "account"])
+def test_codex_unowned_or_overridden_rows_are_inert(tmp_path, selected, kind):
+    path, data = codex_fixture(tmp_path, selected)
+    cloud = data["cloud"]
+    if kind == "endpoint":
+        cloud.setdefault("provider_options", {})[CODEX] = {"base_url": "http://127.0.0.1:1"}
+    else:
+        cloud["oauth"][CODEX].update({
+            "cli": {"auth_flow": "codex_cli"}, "external": {"managed_external": True},
+            "region": {"provider": REGIONAL}, "account": {"account_id": "owner\r\nother"},
+        }[kind])
+    path.write_text(json.dumps(data))
+    before = path.read_bytes()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            row = entry(safe(config(ws)), CODEX)
+            assert not row["auth_methods"] and not row["configured"]
+            assert CODEX not in {group["id"] for group in options(ws, sid)["providers"]}
+            send(ws, "disconnect", "disconnect:error", "clear", provider=CODEX, expected_revision=11)
         host.shutdown()
     assert path.read_bytes() == before

@@ -12,6 +12,7 @@ use cloud::Generation;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use variant1_host::gateway::CredentialResolver;
 use variant1_host::models::{
     AdmittedRequest, CatalogModel, ChatClient, ChatProfile, LocalEngine, ModelAccess, ModelCatalog,
     RequestKind, RequestPolicy,
@@ -29,6 +30,7 @@ pub(super) struct Catalog {
     live: RwLock<Arc<Generation>>,
     checks: Mutex<std::collections::HashMap<String, std::sync::Weak<()>>>,
     key: Option<PathBuf>,
+    services: Option<(PathBuf, CredentialResolver)>,
     action_surface: Value,
     dir: PathBuf,
     writer: Arc<Mutex<()>>,
@@ -59,10 +61,15 @@ impl Catalog {
             local_settings: Arc::new(Mutex::new(local::digest(&settings)?)),
             live,
             key: key.map(PathBuf::from),
+            services: None,
             writer: Arc::default(),
             action_surface: settings["action_surface"].take(),
             dir,
         })
+    }
+
+    pub(super) fn protect_services(&mut self, key: &Path, resolver: CredentialResolver) {
+        self.services = Some((key.to_owned(), resolver));
     }
 
     pub(super) fn snapshot(&self) -> Snapshot<'_> {
@@ -335,10 +342,9 @@ impl Snapshot<'_> {
             .models
             .profile_for(route)
             .context("unavailable route")?;
-        if !profile.needs_credential() {
-            return Ok(profile);
-        }
-        let access = self.state.access.clone().context("missing credentials")?;
+        let access = self.state.access.clone();
+        let models = self.catalog.key.clone();
+        let services = self.catalog.services.clone();
         let dir = self.catalog.dir.clone();
         let writer = self.catalog.settings_writer();
         let route = route.clone();
@@ -348,7 +354,19 @@ impl Snapshot<'_> {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("settings busy"))?;
             document::inspect(&dir, |settings| {
-                Ok(access.authenticate(settings, &route, profile, &chat)?)
+                let profile = if profile.needs_credential() {
+                    access
+                        .context("missing credentials")?
+                        .authenticate(settings, &route, profile, &chat)?
+                } else {
+                    profile
+                };
+                Ok(profile.with_cloud_checks(
+                    settings,
+                    models.as_deref(),
+                    services.as_ref().map(|(key, _)| key.as_path()),
+                    services.as_ref().map(|(_, resolve)| resolve),
+                )?)
             })
         })
         .await??;

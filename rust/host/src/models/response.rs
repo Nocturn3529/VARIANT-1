@@ -27,6 +27,7 @@ impl Endpoint {
 pub enum ResponseError {
     Configuration,
     InvalidMessages,
+    SecretEgress,
     UnsolicitedTools,
     Status(u16),
     Transport,
@@ -47,6 +48,11 @@ pub struct Usage {
 
 impl std::fmt::Display for ResponseError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if matches!(self, Self::SecretEgress) {
+            return formatter.write_str(
+                "A possible secret was found. Start a new chat without it or switch to a local model.",
+            );
+        }
         write!(formatter, "Model request failed ({self:?})")
     }
 }
@@ -222,6 +228,7 @@ impl Attempt {
             return Err(ResponseError::Status(response.status().as_u16()));
         }
         let mut stream = ChatStream::for_endpoint(self.endpoint);
+        stream.tools.capture_replay = true;
         stream.receipt = Some(self.receipt.clone());
         if let Some(provider) = &mut stream.provider {
             provider.observe(&self.receipt);
@@ -264,7 +271,9 @@ pub async fn read_chat_response(
     cancelled: impl Future<Output = ()>,
 ) -> Result<AssistantTurn, ResponseError> {
     let receipt = tokio::sync::watch::channel(Value::Null).0;
-    read_observed(response, endpoint, sender, cancelled, receipt).await
+    let mut turn = read_observed(response, endpoint, sender, cancelled, receipt).await?;
+    turn.strip_replay();
+    Ok(turn)
 }
 
 pub(super) async fn read_observed(

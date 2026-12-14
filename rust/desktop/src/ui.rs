@@ -1108,6 +1108,7 @@ impl Desktop {
             pos2(rect.left(), rect.top()),
             pos2(rect.right(), top.max(rect.top())),
         );
+        let browser_waiting = self.browser_waiting();
         if let Some(chat) = self.deck.current()
             && (!chat.lines.is_empty() || chat.pending.is_some())
         {
@@ -1125,15 +1126,15 @@ impl Desktop {
                         ui.vertical(|ui| {
                             ui.set_width(width);
                             for line in &chat.lines {
-                                activity(ui, &line.steps);
+                                activity(ui, &line.steps, &mut self.manager);
                                 bubble(ui, line.user, &line.text, width);
                             }
                             if let Some(turn) = &chat.pending {
                                 bubble(ui, true, &turn.text, width);
-                                activity(ui, &turn.steps);
+                                activity(ui, &turn.steps, &mut self.manager);
                                 bubble(ui, false, &turn.reply, width);
                                 ui.horizontal(|ui| {
-                                    if self.browser_waiting() && !turn.stopping {
+                                    if browser_waiting && !turn.stopping {
                                         ui.weak("Waiting for your browser choice…");
                                         return;
                                     }
@@ -1390,8 +1391,38 @@ impl Desktop {
     }
 }
 
-fn activity(ui: &mut Ui, steps: &[Step]) {
-    for step in steps {
+fn activity(ui: &mut Ui, steps: &[Step], manager: &mut sidebar::Manager) {
+    let mut visible = false;
+    for item in steps {
+        let step = match item {
+            Step::Tool(step) => step,
+            Step::Summary(summary) => {
+                if summary.text.is_empty() {
+                    continue;
+                }
+                visible = true;
+                let (label, color) = if summary.running {
+                    ("Reasoning summary · updating", GREEN)
+                } else {
+                    ("Reasoning summary", MUTED)
+                };
+                let header = CollapsingHeader::new(RichText::new(label).size(12.).color(color))
+                    .id_salt(("provider_summary", &summary.id))
+                    .show(ui, |ui| {
+                        ui.add(
+                            Label::new(RichText::new(&summary.text).size(13.).color(PAPER))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                manager.watch("Reasoning summary", &header.header_response);
+                if header.fully_open() {
+                    manager.watch("Expanded summary", &header.header_response);
+                }
+                continue;
+            }
+        };
+        visible = true;
         let name = &step.name;
         let (text, color) = match step.outcome {
             Outcome::Running => (format!("Running {name}…"), GREEN),
@@ -1424,7 +1455,7 @@ fn activity(ui: &mut Ui, steps: &[Step]) {
                 });
         }
     }
-    if !steps.is_empty() {
+    if visible {
         ui.add_space(3.);
     }
 }

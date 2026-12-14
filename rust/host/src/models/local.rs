@@ -51,6 +51,64 @@ pub struct LocalInstance {
     owner: u64,
 }
 
+pub struct LocalEviction {
+    engine: LocalEngine,
+    server: Option<std::sync::Weak<Server>>,
+    sequence: u64,
+}
+
+impl LocalEviction {
+    pub async fn eject(
+        self,
+        recipe: Option<&LocalInstance>,
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        self.validate(recipe, expected)?;
+        let engine = &self.engine;
+        engine.invalidate_prewarm();
+        let _permit = engine.0.slot.clone().acquire_owned().await?;
+        let _transition = engine.0.lifecycle.lock().await;
+        self.validate(recipe, expected)?;
+        engine.stop().await?;
+        Ok(json!({"status":"ejected","model":engine.current()}))
+    }
+
+    fn validate(&self, recipe: Option<&LocalInstance>, expected: Option<&str>) -> Result<()> {
+        let engine = &self.engine;
+        let state = engine.state();
+        let same = match (&self.server, &state.live) {
+            (None, None) => true,
+            (Some(original), Some(live)) => original.ptr_eq(&Arc::downgrade(live)),
+            _ => false,
+        };
+        ensure!(
+            same && state.sequence == self.sequence && state.switching.is_none(),
+            "local model changed"
+        );
+        if let Some(instance) = recipe {
+            ensure!(
+                instance.engine.ptr_eq(&Arc::downgrade(&engine.0))
+                    && state.owner == Some(instance.owner)
+                    && state.live.as_ref().is_some_and(|server| server.alive()),
+                "recipe changed"
+            );
+        }
+        if let Some(expected) = expected {
+            ensure!(
+                state
+                    .live
+                    .as_ref()
+                    .filter(|s| s.alive())
+                    .and_then(|s| s.instance_id())
+                    .as_deref()
+                    == Some(expected),
+                "process changed"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl LocalInstance {
     pub fn status(&self) -> Option<Value> {
         let inner = self.engine.upgrade()?;
@@ -74,6 +132,42 @@ impl LocalInstance {
 }
 
 struct Pending(LocalEngine, u64);
+
+enum SelectionGuard {
+    Any,
+    Restart(String),
+    Activate { model: String, instance: String },
+}
+
+impl SelectionGuard {
+    fn validate(&self, state: &State, options: &Options, requested: &Selection) -> Result<()> {
+        let live = state.live.as_ref().filter(|server| server.alive());
+        match self {
+            Self::Any => {}
+            Self::Activate { model, instance } => {
+                ensure!(
+                    options.managed
+                        && state.selected.visible().path == *model
+                        && live
+                            .and_then(|server| server.instance_id())
+                            .unwrap_or_default()
+                            == *instance,
+                    "local selection changed"
+                );
+            }
+            Self::Restart(id) => {
+                let server = live.context("recipe no longer active")?;
+                ensure!(
+                    server.instance_id().as_ref() == Some(id)
+                        && &state.selected == requested
+                        && requested.stamps()? == server.stamps,
+                    "recipe changed before restart"
+                );
+            }
+        }
+        Ok(())
+    }
+}
 
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -205,7 +299,11 @@ impl LocalEngine {
             .live
             .as_ref()
             .filter(|server| server.alive())
-            .map(|server| server.status.clone())
+            .map(|server| {
+                let mut status = server.status.clone();
+                status["instance_id"] = server.instance_id().into();
+                status
+            })
             .or_else(|| self.0.options.as_ref().map(Options::status))
             .unwrap_or_else(|| json!({"ready":false,"pid":null,"managed":false}));
         let selected = state.selected.visible();
@@ -242,6 +340,10 @@ impl LocalEngine {
     }
 
     pub fn installed(&self) -> Result<Vec<Value>> {
+        self.inventory(false)
+    }
+
+    fn inventory(&self, reviewed: bool) -> Result<Vec<Value>> {
         let status = self.status();
         let active = if status["ready"] == true {
             status["model"].as_str().unwrap_or_default()
@@ -253,7 +355,13 @@ impl LocalEngine {
             .library
             .scan()?
             .iter()
-            .map(|entry| entry.installed(active))
+            .map(|entry| {
+                let mut row = entry.installed(active);
+                if reviewed {
+                    row["file_identity"] = entry.selection.fingerprint().ok().into();
+                }
+                row
+            })
             .collect())
     }
 
@@ -408,6 +516,44 @@ impl LocalEngine {
         cancel: Cancellation,
         commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
     ) -> Result<LocalInstance> {
+        let guard = expected_instance.map_or(SelectionGuard::Any, SelectionGuard::Restart);
+        self.select_checked(path, mmproj, guard, expected_files, cancel, commit)
+            .await
+    }
+
+    pub async fn activate(
+        &self,
+        path: &str,
+        mmproj: &str,
+        review: &Value,
+        commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let field = |key: &str| review[key].as_str().context("incomplete model review");
+        let guard = SelectionGuard::Activate {
+            model: field("expected_current_model")?.to_owned(),
+            instance: field("expected_instance")?.to_owned(),
+        };
+        self.select_checked(
+            path,
+            mmproj,
+            guard,
+            Some(field("expected_file_identity")?),
+            Cancellation::default(),
+            commit,
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn select_checked(
+        &self,
+        path: &str,
+        mmproj: &str,
+        guard: SelectionGuard,
+        expected_files: Option<&str>,
+        cancel: Cancellation,
+        commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
+    ) -> Result<LocalInstance> {
         ensure!(!cancel.is_cancelled(), "model launch cancelled");
         let requested = self.0.library.find(path)?.selection;
         if let Some(files) = expected_files {
@@ -422,6 +568,10 @@ impl LocalEngine {
         );
         let pending = {
             let mut state = self.state();
+            if matches!(guard, SelectionGuard::Activate { .. }) {
+                ensure!(state.switching.is_none(), "model selection in progress");
+            }
+            guard.validate(&state, self.options()?, &requested)?;
             state.sequence += 1;
             state.switching = Some(requested.path.clone());
             Pending(self.clone(), state.sequence)
@@ -440,16 +590,8 @@ impl LocalEngine {
             let (previous, rollback) = {
                 let state = engine.state();
                 ensure!(state.sequence == pending.1, "model selection superseded");
+                guard.validate(&state, options, &requested)?;
                 let live = state.live.as_ref().filter(|server| server.alive());
-                if let Some(id) = expected_instance {
-                    let server = live.context("recipe no longer active")?;
-                    ensure!(
-                        server.instance_id().as_ref() == Some(&id)
-                            && state.selected == requested
-                            && requested.stamps()? == server.stamps,
-                        "recipe changed before restart"
-                    );
-                }
                 (
                     state.selected.clone(),
                     live.map(|server| (state.owner, server.stamps.clone())),
@@ -526,24 +668,17 @@ impl LocalEngine {
     }
 
     pub async fn eject(&self) -> Result<Value> {
-        self.eject_if(None).await
+        self.eviction_target()?.eject(None, None).await
     }
 
-    pub async fn eject_if(&self, expected: Option<&LocalInstance>) -> Result<Value> {
-        self.invalidate_prewarm();
-        let _permit = self.0.slot.clone().acquire_owned().await?;
-        let _transition = self.0.lifecycle.lock().await;
-        if let Some(instance) = expected {
-            let state = self.state();
-            ensure!(
-                instance.engine.ptr_eq(&Arc::downgrade(&self.0))
-                    && state.owner == Some(instance.owner)
-                    && state.live.as_ref().is_some_and(|server| server.alive()),
-                "local model changed"
-            );
-        }
-        self.stop().await?;
-        Ok(json!({"status":"ejected","model":self.current()}))
+    pub fn eviction_target(&self) -> Result<LocalEviction> {
+        let state = self.state();
+        ensure!(state.switching.is_none(), "model selection in progress");
+        Ok(LocalEviction {
+            engine: self.clone(),
+            server: state.live.as_ref().map(Arc::downgrade),
+            sequence: state.sequence,
+        })
     }
 
     pub async fn shutdown(&self) -> Result<()> {

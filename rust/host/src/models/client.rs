@@ -3,11 +3,15 @@ use super::{response, AssistantTurn, Endpoint, ModelEvent, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Url};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::future::Future;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
+
+#[cfg(test)]
+pub(super) mod codex_tests;
 
 pub struct PreparedChatRequest {
     pub endpoint: Endpoint,
@@ -16,6 +20,7 @@ pub struct PreparedChatRequest {
     pub payload: Value,
     receipt: response::receipt::Receipt,
     destination: Destination,
+    continuation: Option<super::messages::PendingReplay>,
 }
 
 struct Destination {
@@ -23,6 +28,7 @@ struct Destination {
     url: String,
     headers: HeaderMap,
     model: Option<Value>,
+    payload_digest: Option<[u8; 32]>,
     grant: Option<Grant>,
 }
 
@@ -39,6 +45,7 @@ pub struct ChatProfile {
     pub(super) llama_budget: Option<i64>,
     pub(super) effort: Option<String>,
     pub(super) grant: Option<Grant>,
+    pub(super) egress: Option<Arc<super::outbound::Guard>>,
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +90,12 @@ fn request_url(value: &str, endpoint: Endpoint) -> Result<Url, ResponseError> {
 }
 
 impl PreparedChatRequest {
+    fn payload_digest(payload: &Value) -> Result<[u8; 32], ResponseError> {
+        let mut digest = Sha256::new();
+        serde_json::to_writer(&mut digest, payload).map_err(|_| ResponseError::Configuration)?;
+        Ok(digest.finalize().into())
+    }
+
     pub fn response_receipt(&self) -> tokio::sync::watch::Receiver<Value> {
         self.receipt.subscribe()
     }
@@ -92,6 +105,10 @@ impl PreparedChatRequest {
             || self.endpoint != self.destination.endpoint
             || self.headers != self.destination.headers
             || self.payload.get("model") != self.destination.model.as_ref()
+            || self
+                .destination
+                .payload_digest
+                .is_some_and(|stamp| Self::payload_digest(&self.payload).ok() != Some(stamp))
         {
             return Err(ResponseError::Configuration);
         }
@@ -335,6 +352,7 @@ impl ChatProfile {
             llama_budget,
             effort: None,
             grant: None,
+            egress: None,
         })
     }
 
@@ -383,6 +401,24 @@ impl ChatProfile {
         messages: &[Value],
         options: &ChatOptions,
     ) -> Result<PreparedChatRequest, ResponseError> {
+        self.prepare_inner(messages, options, None)
+    }
+
+    pub fn prepare_with_replay(
+        &self,
+        messages: &[Value],
+        options: &ChatOptions,
+        replay: &super::ResponsesReplay,
+    ) -> Result<PreparedChatRequest, ResponseError> {
+        self.prepare_inner(messages, options, Some(replay))
+    }
+
+    fn prepare_inner(
+        &self,
+        messages: &[Value],
+        options: &ChatOptions,
+        replay: Option<&super::ResponsesReplay>,
+    ) -> Result<PreparedChatRequest, ResponseError> {
         if self.needs_credential()
             || options.max_tokens == 0
             || !options.temperature.is_finite()
@@ -390,7 +426,28 @@ impl ChatProfile {
         {
             return Err(ResponseError::Configuration);
         }
-        let payload = super::profiles::prepare(self, options, messages)?;
+        let mut payload = super::profiles::prepare(self, options, messages)?;
+        let model = payload.get("model").cloned();
+        if let Some(guard) = &self.egress {
+            let cache = payload.get("prompt_cache_key").cloned();
+            let tools = payload.get("tools").cloned();
+            let choice = payload.get("tool_choice").cloned();
+            guard.apply(&mut payload)?;
+            if payload.get("model") != model.as_ref()
+                || payload.get("prompt_cache_key") != cache.as_ref()
+                || payload.get("tools") != tools.as_ref()
+                || payload.get("tool_choice") != choice.as_ref()
+            {
+                return Err(ResponseError::SecretEgress);
+            }
+        }
+        let continuation = replay
+            .map(|state| state.prepare(self, messages, &payload))
+            .transpose()?
+            .flatten();
+        let bound = self.builtin == Some(super::builtin::CODEX)
+            || continuation.is_some()
+            || self.egress.is_some();
         Ok(PreparedChatRequest {
             receipt: tokio::sync::watch::channel(Value::Object(Default::default())).0,
             endpoint: self.endpoint,
@@ -400,9 +457,13 @@ impl ChatProfile {
                 url: self.url.clone(),
                 headers: self.headers.clone(),
                 endpoint: self.endpoint,
-                model: payload.get("model").cloned(),
+                model,
+                payload_digest: bound
+                    .then(|| PreparedChatRequest::payload_digest(&payload))
+                    .transpose()?,
                 grant: self.grant.clone(),
             },
+            continuation,
             payload,
         })
     }
@@ -442,13 +503,16 @@ impl ChatClient {
 
     pub async fn stream(
         &self,
-        request: PreparedChatRequest,
+        mut request: PreparedChatRequest,
         events: Sender<ModelEvent>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<AssistantTurn, ResponseError> {
         let url = request.validated_url(self.identity.as_ref())?;
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();
+        if let Some(pending) = &request.continuation {
+            pending.apply(&mut request.payload)?;
+        }
         let outbound = self
             .client
             .post(url)
@@ -495,6 +559,11 @@ impl ChatClient {
                     }
                 }
             }
+        }
+        if let Some(pending) = request.continuation {
+            pending.record(&mut result)?;
+        } else {
+            result.strip_replay();
         }
         Ok(result)
     }

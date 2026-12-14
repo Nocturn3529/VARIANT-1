@@ -204,7 +204,8 @@ impl Native {
             telemetry,
         ) = tokio::task::spawn_blocking(move || {
             let credentials = onboarding::prepare(&profile)?;
-            let catalog = Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
+            let mut catalog =
+                Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
             let recovery = recovery::Recovery::open(&profile, catalog.settings_writer())?;
             let interpreter = kernel
                 .command
@@ -255,6 +256,7 @@ impl Native {
             jobs::start(&work, &kernels)?;
             let peers = PeerService::open(&profile, &store)?;
             let messaging = messaging::Messaging::open(&profile, credentials.services.as_deref())?;
+            messaging.protect_services(&mut catalog, credentials.services.as_deref());
             let questions = Questions::new(work.clone(), runs.clone())?;
             let mut registry = registry(
                 peers.clone(),

@@ -56,6 +56,16 @@ impl Messaging {
         })
     }
 
+    pub(super) fn protect_services(
+        &self,
+        catalog: &mut super::catalog::Catalog,
+        key: Option<&Path>,
+    ) {
+        if let (Some(store), Some(key)) = (&self.credentials, key) {
+            catalog.protect_services(key, store.resolver());
+        }
+    }
+
     pub(super) async fn start(&self, native: &Arc<Native>) -> Result<()> {
         let plugins = std::env::var_os("VARIANT1_RUST_MESSAGING_PLUGINS");
         match std::env::var_os("VARIANT1_RUST_MESSAGING")

@@ -11,6 +11,7 @@ mod mcp;
 mod review;
 #[cfg(target_os = "macos")]
 mod speech;
+mod summaries;
 mod tool_catalog;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
@@ -681,6 +682,9 @@ impl Smoke {
         if !self.input.is_empty() || ctx.will_discard() {
             return;
         }
+        if env::var("VARIANT1_NATIVE_SUMMARIES").as_deref() == Ok("1") && self.summaries(app, ctx) {
+            return;
+        }
         if env::var("VARIANT1_NATIVE_ACCOUNTS").as_deref() == Ok("1") && self.accounts(app, ctx) {
             return;
         }
@@ -1138,7 +1142,7 @@ impl Smoke {
                             &c.lines[3],
                         ] {
                             assert_eq!(line.steps.len(), 1);
-                            let step = &line.steps[0];
+                            let step = line.steps[0].expect_tool();
                             assert_eq!(step.name, "Python");
                             assert_eq!(step.outcome, crate::deck::Outcome::Completed);
                             assert!(

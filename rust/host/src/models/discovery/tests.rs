@@ -53,6 +53,53 @@ fn details(request: &Discovery, payload: Value) -> Option<Vec<Value>> {
 }
 
 #[test]
+fn codex_requires_a_bound_device_grant_and_parses_the_first_party_listing() {
+    let mut fixture = crate::models::client::codex_tests::Fixture::new();
+    let access = fixture.access();
+    let request = access
+        .subscription_discovery(&fixture.settings, CODEX)
+        .unwrap();
+    assert_eq!(
+        request.target,
+        "https://chatgpt.com/backend-api/codex/models?client_version=1.0.0"
+    );
+    assert_eq!(request.headers["authorization"], "Bearer synthetic-access");
+    assert_eq!(request.headers["chatgpt-account-id"], "synthetic-account");
+    assert!(request.headers["chatgpt-account-id"].is_sensitive());
+    assert_eq!(request.headers["accept"], "application/json");
+    assert_eq!(request.headers["content-type"], "application/json");
+    assert_eq!(request.headers["originator"], "VARIANT-1");
+    assert_eq!(request.headers["user-agent"], "VARIANT-1/0.1.0");
+    assert!(!request.headers.contains_key("session_id"));
+    assert!(!request.headers.contains_key("x-api-key"));
+    let rows = json!([
+        {"slug":"gpt-5.6-luna","id":"gpt-alternative","context_length":5000000,"display_name":"ignored"},
+        {"slug":"gpt-5.6-luna","visibility":"list"},
+        {"id":"gpt-5.5","model":"gpt-ignore"},
+        {"model":"gpt-5.3-codex-spark"},
+        {"slug":"gpt-hidden","visibility":" Hidden "},{"id":"gpt-denied","visibility":"hide"},
+        {"slug":"gpt-synthetic-account"},{"id":"gpt-synthetic-access"},{"id":"gpt-5 /path"},
+        {"model":"o3"}, {"id":"gpt-"}, "gpt-bare", null, {}
+    ]);
+    let expected = vec![
+        json!({"id":"gpt-5.6-luna"}),
+        json!({"id":"gpt-5.5"}),
+        json!({"id":"gpt-5.3-codex-spark"}),
+    ];
+    assert_eq!(
+        details(&request, json!({"models":rows,"data":[{"id":"gpt-other"}]})).unwrap(),
+        expected
+    );
+    assert_eq!(details(&request, json!({"data":rows})).unwrap(), expected);
+    assert!(details(&request, json!([{"id":"gpt-test"}])).is_none());
+    fixture.settings["cloud"]["provider_options"][CODEX] = json!({"discover_models":false});
+    assert!(fixture
+        .access()
+        .subscription_discovery(&fixture.settings, CODEX)
+        .is_err());
+}
+
+#[test]
 fn gemini_uses_generating_names_and_input_limit_only() {
     let discovery = builtin("gemini", "http://127.0.0.1:1711/gemini/v1beta");
     assert_eq!(

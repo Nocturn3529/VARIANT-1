@@ -87,3 +87,25 @@ fn request_correlation_never_accepts_supplied_secrets_or_destinations() {
         }
     }
 }
+
+#[test]
+fn codex_requests_require_a_display_only_device_flow_and_an_explicit_revision() {
+    let start = json!({"type":"cloud:oauth:start","provider":"openai-codex",
+        "request_id":"device-1","open_browser":false,"expected_revision":0});
+    assert!(Request::read(&start).accepts(&start));
+    for key in ["open_browser", "expected_revision"] {
+        let mut stale = start.clone();
+        stale.as_object_mut().unwrap().remove(key);
+        assert!(!Request::read(&stale).accepts(&stale));
+    }
+    for (key, value) in [
+        ("open_browser", json!(true)),
+        ("auth_flow", json!("codex_cli")),
+        ("account_id", json!("other")),
+        ("endpoint", json!("http://127.0.0.1:1")),
+    ] {
+        let mut forged = start.clone();
+        forged[key] = value;
+        assert!(!Request::read(&forged).accepts(&forged));
+    }
+}

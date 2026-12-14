@@ -1,6 +1,8 @@
 use super::{now, ChatProfile, CredentialError, CredentialStore, Discovery, ModelAccess, INVALID};
 use crate::credentials::subscription;
-use crate::models::{Endpoint, ResponseError};
+use crate::models::builtin::{CODEX, CODEX_MODELS};
+use crate::models::Endpoint;
+use reqwest::header::HeaderValue;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -13,6 +15,7 @@ mod tests;
 pub(super) struct SubscriptionLease {
     expires_at: u64,
     selector: PathBuf,
+    sealed_access: Arc<zeroize::Zeroizing<String>>,
 }
 
 impl SubscriptionLease {
@@ -22,6 +25,9 @@ impl SubscriptionLease {
                 .selector
                 .symlink_metadata()
                 .is_ok_and(|entry| entry.is_file())
+            && CredentialStore::open(&self.selector)
+                .and_then(|store| store.unseal(&self.sealed_access))
+                .is_ok()
     }
 }
 
@@ -31,13 +37,13 @@ pub(super) fn enabled(cloud: &Value, provider: &str, at: u64) -> bool {
 }
 
 impl ModelAccess {
-    pub(super) fn subscription_access<T>(
+    pub(super) fn subscription_access(
         &self,
         settings: &Value,
         provider: &str,
         at: u64,
-        apply: impl FnOnce(&str) -> Result<T, ResponseError>,
-    ) -> Result<(T, SubscriptionLease), CredentialError> {
+        mut profile: ChatProfile,
+    ) -> Result<(ChatProfile, SubscriptionLease), CredentialError> {
         let record = &settings["cloud"]["oauth"][provider];
         let lease = SubscriptionLease {
             expires_at: record["expires_at"]
@@ -45,13 +51,31 @@ impl ModelAccess {
                 .filter(|expiry| *expiry > at)
                 .ok_or(CredentialError::StaleLease)?,
             selector: self.selector.clone(),
+            sealed_access: Arc::new(zeroize::Zeroizing::new(
+                record["access_token"]
+                    .as_str()
+                    .filter(|v| v.len() <= 524_288)
+                    .ok_or(INVALID)?
+                    .to_owned(),
+            )),
         };
-        if !lease.valid() {
+        if !lease
+            .selector
+            .symlink_metadata()
+            .is_ok_and(|entry| entry.is_file())
+        {
             return Err(CredentialError::StaleLease);
         }
+        if let Some(account) = subscription::account_id(provider, record)? {
+            let mut value = HeaderValue::from_str(account).map_err(|_| INVALID)?;
+            value.set_sensitive(true);
+            profile.headers.insert("chatgpt-account-id", value);
+        }
         let store = CredentialStore::open(&self.selector)?;
-        let value = subscription::with_access(&store, provider, record, at, apply)?
-            .map_err(|_| CredentialError::InvalidToken)?;
+        let value = subscription::with_access(&store, provider, record, at, |key| {
+            profile.with_api_key(key)
+        })?
+        .map_err(|_| CredentialError::InvalidToken)?;
         Ok((value, lease))
     }
 
@@ -68,15 +92,19 @@ impl ModelAccess {
             return Err(INVALID);
         }
         let mut grant = self.grant(settings, provider, base, true).ok_or(INVALID)?;
-        let profile = ChatProfile::subscription(provider, "models").map_err(|_| INVALID)?;
-        if profile.endpoint() != Endpoint::Anthropic
-            || Discovery::target(&profile) != format!("{base}/v1/models")
-        {
+        let model = ChatProfile::subscription_default(provider).ok_or(INVALID)?;
+        let profile = ChatProfile::subscription(provider, model).map_err(|_| INVALID)?;
+        let valid = if provider == CODEX {
+            profile.endpoint() == Endpoint::Responses && Discovery::target(&profile) == CODEX_MODELS
+        } else {
+            profile.endpoint() == Endpoint::Anthropic
+                && Discovery::target(&profile) == format!("{base}/v1/models")
+        };
+        if !valid {
             return Err(CredentialError::InvalidDestination);
         }
-        let (mut request, lease) = self.subscription_access(settings, provider, now()?, |key| {
-            Discovery::new(profile, Some(key))
-        })?;
+        let (profile, lease) = self.subscription_access(settings, provider, now()?, profile)?;
+        let mut request = Discovery::new(profile, None).map_err(|_| INVALID)?;
         grant.subscription = Some(lease);
         grant.consumed = Some(Arc::new(AtomicBool::new(false)));
         request.grant = Some(grant);

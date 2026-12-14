@@ -2625,6 +2625,7 @@ dependencies = [
  "hmac",
  "image",
  "libc",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

@@ -8,6 +8,15 @@ use std::collections::{BTreeMap, HashMap};
 const BAD: StreamError = StreamError::MalformedToolStream;
 const MAX_ITEMS: usize = 4096;
 const MAX_ID_BYTES: usize = 4096;
+const MAX_OUTPUT: usize = MAX_FRAME_CHARS * 4;
+
+fn charge(total: &mut usize, bytes: usize, limit: usize) -> Result<(), StreamError> {
+    *total = total.saturating_add(bytes);
+    if *total > limit {
+        return Err(StreamError::OversizedEvent);
+    }
+    Ok(())
+}
 
 fn optional_id(value: &Value, key: &str) -> Result<Option<String>, StreamError> {
     match value.get(key) {
@@ -46,6 +55,8 @@ struct Pending {
     name: Option<String>,
     raw: String,
     arguments: Option<Map<String, Value>>,
+    bytes: usize,
+    last_delta: Option<(u64, usize)>,
     done: bool,
 }
 
@@ -56,7 +67,21 @@ impl Pending {
                 if self.done || self.arguments.is_some() {
                     return Err(BAD);
                 }
-                self.raw.push_str(item["delta"].as_str().ok_or(BAD)?);
+                let delta = item["delta"].as_str().ok_or(BAD)?;
+                if let Some(seq) = item.get("sequence_number") {
+                    let seq = seq.as_u64().ok_or(BAD)?;
+                    if let Some((prior, start)) = self.last_delta {
+                        if seq == prior && self.raw[start..] == *delta {
+                            return Ok(());
+                        }
+                        if seq <= prior {
+                            return Err(BAD);
+                        }
+                    }
+                    self.last_delta = Some((seq, self.raw.len()));
+                }
+                self.bytes += delta.len();
+                self.raw.push_str(delta);
             }
             "response.output_item.added" => {
                 if self.done {
@@ -89,6 +114,11 @@ impl Pending {
 
     fn snapshot(&mut self, value: &Value) -> Result<(), StreamError> {
         let parsed = args(value)?;
+        self.bytes = self.bytes.max(
+            value
+                .as_str()
+                .map_or_else(|| value.to_string().len(), str::len),
+        );
         if self.arguments.as_ref().is_some_and(|old| old != &parsed) {
             return Err(BAD);
         }
@@ -99,13 +129,20 @@ impl Pending {
         Ok(())
     }
 
-    fn complete(self) -> Result<ToolCall, StreamError> {
+    fn complete(self, reasoning: Vec<Value>) -> Result<ToolCall, StreamError> {
         if !self.done {
             return Err(BAD);
         }
         let mut replay = Map::new();
+        let mut responses = Map::new();
         if let Some(id) = self.item_id.as_ref() {
-            replay.insert("responses".into(), json!({"item_id":id}));
+            responses.insert("item_id".into(), id.clone().into());
+        }
+        if !reasoning.is_empty() {
+            responses.insert("reasoning_items".into(), Value::Array(reasoning));
+        }
+        if !responses.is_empty() {
+            replay.insert("responses".into(), Value::Object(responses));
         }
         Ok(ToolCall {
             id: self.call_id.or(self.item_id).ok_or(BAD)?,
@@ -123,15 +160,42 @@ struct Piece {
     last_sequence: Option<u64>,
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Kind {
+    Function,
+    Message,
+    Reasoning,
+}
+
+struct Output {
+    kind: Kind,
+    id: Option<String>,
+    encrypted: Option<String>,
+}
+
+impl Output {
+    fn replay(self) -> Option<Value> {
+        let mut row = Map::new();
+        row.insert("encrypted_content".into(), self.encrypted?.into());
+        row.insert("type".into(), "reasoning".into());
+        if let Some(id) = self.id {
+            row.insert("id".into(), id.into());
+        }
+        Some(Value::Object(row))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Responses {
     pub(super) finish: Option<Disposition>,
     response_id: Option<String>,
     items: HashMap<String, u64>,
+    output: BTreeMap<u64, Output>,
     calls: HashMap<String, u64>,
     pending: BTreeMap<u64, Pending>,
     pieces: HashMap<(bool, u64, u64), Piece>,
     retained: usize,
+    received: usize,
 }
 
 impl Responses {
@@ -140,13 +204,14 @@ impl Responses {
         outer: &Value,
         item: &Value,
         index: Option<u64>,
+        kind: Kind,
         call: Option<&str>,
     ) -> Result<u64, StreamError> {
         let mut id = optional_id(outer, "item_id")?;
-        if item
-            .get("type")
-            .is_some_and(|kind| kind == "function_call" || kind == "message" || kind == "reasoning")
-        {
+        let snapshot = item.get("type").is_some_and(|kind| {
+            kind == "function_call" || kind == "message" || kind == "reasoning"
+        });
+        if snapshot {
             bind(&mut id, optional_id(item, "id")?)?;
         }
         let explicit = outer
@@ -162,20 +227,29 @@ impl Responses {
             }
             position = Some(value);
         }
-        let slot = position.unwrap_or_else(|| {
-            if item["type"] == "function_call" {
-                self.pending
-                    .last_key_value()
-                    .map_or(0, |(i, _)| i.saturating_add(1))
-            } else {
-                0
-            }
-        });
-        if let Some(id) = id {
-            self.items.insert(id, slot);
-        }
-        if self.items.len() > MAX_ITEMS {
+        let slot = match position {
+            Some(slot) => slot,
+            None if id.is_none() && !snapshot && kind != Kind::Function => return Ok(0),
+            None if id.is_none() && !snapshot => 0,
+            None => self
+                .output
+                .last_key_value()
+                .map_or(0, |(i, _)| i.saturating_add(1)),
+        };
+        if self.output.len() >= MAX_ITEMS && !self.output.contains_key(&slot) {
             return Err(StreamError::OversizedEvent);
+        }
+        let binding = self.output.entry(slot).or_insert(Output {
+            kind,
+            id: None,
+            encrypted: None,
+        });
+        if binding.kind != kind {
+            return Err(BAD);
+        }
+        if let Some(id) = id {
+            bind(&mut binding.id, Some(id.clone()))?;
+            self.items.insert(id, slot);
         }
         Ok(slot)
     }
@@ -188,8 +262,9 @@ impl Responses {
         index: Option<u64>,
         emit: &mut impl FnMut(ChatEvent),
     ) -> Result<(), StreamError> {
-        let call_id = optional_id(item, "call_id")?;
-        let slot = self.position(outer, item, index, call_id.as_deref())?;
+        let mut call_id = optional_id(item, "call_id")?;
+        bind(&mut call_id, optional_id(outer, "call_id")?)?;
+        let slot = self.position(outer, item, index, Kind::Function, call_id.as_deref())?;
         if let Some(id) = call_id.as_ref() {
             self.calls.insert(id.clone(), slot);
         }
@@ -206,7 +281,9 @@ impl Responses {
             bind(&mut pending.item_id, optional_id(item, "id")?)?;
         }
         bind(&mut pending.name, optional_id(item, "name")?)?;
-        pending.update(kind, item)
+        let prior = pending.bytes;
+        pending.update(kind, item)?;
+        charge(&mut self.retained, pending.bytes - prior, MAX_OUTPUT)
     }
 
     fn piece(
@@ -242,10 +319,7 @@ impl Responses {
         if new.is_empty() {
             return Ok(());
         }
-        self.retained = self.retained.saturating_add(new.len());
-        if self.retained > MAX_FRAME_CHARS * 4 {
-            return Err(StreamError::OversizedEvent);
-        }
+        charge(&mut self.retained, new.len(), MAX_OUTPUT)?;
         piece.text.push_str(new);
         if key.0 {
             emit(ChatEvent {
@@ -275,7 +349,15 @@ impl Responses {
             Some("message") => false,
             _ => return Err(StreamError::MalformedEvent),
         };
-        let slot = self.position(outer, item, index, None)?;
+        let class = if summary {
+            Kind::Reasoning
+        } else {
+            Kind::Message
+        };
+        let slot = self.position(outer, item, index, class, None)?;
+        if summary && kind != "response.output_item.added" {
+            self.reasoning(slot, item)?;
+        }
         let key = if summary { "summary" } else { "content" };
         let Some(parts) = item.get(key) else {
             return Ok(());
@@ -301,6 +383,45 @@ impl Responses {
         Ok(())
     }
 
+    fn reasoning(&mut self, slot: u64, item: &Value) -> Result<(), StreamError> {
+        let binding = self.output.get_mut(&slot).ok_or(BAD)?;
+        if item
+            .get("status")
+            .is_some_and(|s| !s.is_null() && s != "completed")
+        {
+            return Err(BAD);
+        }
+        if item["encrypted_content"].is_null() {
+            return Ok(());
+        }
+        let encrypted = item["encrypted_content"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BAD)?;
+        if let Some(prior) = &binding.encrypted {
+            return if prior == encrypted { Ok(()) } else { Err(BAD) };
+        }
+        charge(&mut self.retained, encrypted.len(), MAX_OUTPUT)?;
+        binding.encrypted = Some(encrypted.to_owned());
+        Ok(())
+    }
+
+    fn commit(&mut self, tools: &mut ToolCalls) -> Result<(), StreamError> {
+        let mut outputs = std::mem::take(&mut self.output).into_iter().peekable();
+        for (index, slot) in std::mem::take(&mut self.pending) {
+            let mut items = Vec::new();
+            while let Some((_, item)) = outputs.next_if(|(position, _)| *position < index) {
+                if tools.capture_replay {
+                    if let Some(row) = item.replay() {
+                        items.push(row);
+                    }
+                }
+            }
+            tools.start(index, slot.complete(items)?, 0)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn receive(
         &mut self,
         frame: Value,
@@ -308,6 +429,7 @@ impl Responses {
         tools: &mut ToolCalls,
         emit: &mut impl FnMut(ChatEvent),
     ) -> Result<(), StreamError> {
+        charge(&mut self.received, bytes, MAX_OUTPUT * 4)?;
         let kind = frame["type"].as_str().ok_or(StreamError::MalformedEvent)?;
         let response = &frame["response"];
         bind(&mut self.response_id, optional_id(response, "id")?)?;
@@ -323,7 +445,12 @@ impl Responses {
             | "response.reasoning_summary_part.added"
             | "response.reasoning_summary_part.done" => {
                 let summary = kind.contains("summary");
-                let slot = self.position(&frame, &frame, None, None)?;
+                let class = if summary {
+                    Kind::Reasoning
+                } else {
+                    Kind::Message
+                };
+                let slot = self.position(&frame, &frame, None, class, None)?;
                 let idx = frame[if summary {
                     "summary_index"
                 } else {
@@ -351,16 +478,21 @@ impl Responses {
                 )
             }
             "response.reasoning.delta" | "response.reasoning_text.delta" => {
+                charge(
+                    &mut self.retained,
+                    frame["delta"].as_str().map_or(0, str::len),
+                    MAX_OUTPUT,
+                )?;
                 text(&frame["delta"], true, emit)
             }
             "response.output_item.added" | "response.output_item.done" => {
                 if frame["item"]["type"] == "function_call" {
-                    tools.reserve(bytes, 1)?;
+                    tools.reserve(0, 1)?;
                 }
                 self.item(kind, &frame, &frame["item"], None, emit)
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
-                tools.reserve(bytes, 1)?;
+                tools.reserve(0, 1)?;
                 self.function(kind, &frame, &frame, None, emit)
             }
             "response.completed" => {
@@ -373,25 +505,27 @@ impl Responses {
                     if rows.len() > MAX_ITEMS {
                         return Err(StreamError::OversizedEvent);
                     }
-                    for &index in self.pending.keys() {
+                    for (&index, output) in &self.output {
                         let slot = usize::try_from(index).map_err(|_| BAD)?;
-                        if rows
-                            .get(slot)
-                            .is_none_or(|row| row["type"] != "function_call")
-                        {
-                            return Err(BAD);
+                        if output.kind == Kind::Function || output.encrypted.is_some() {
+                            let row = rows.get(slot).ok_or(BAD)?;
+                            if output.encrypted.is_some()
+                                && row["encrypted_content"].is_null()
+                                && (output.id.is_none()
+                                    || output.id.as_deref() != row["id"].as_str())
+                            {
+                                return Err(BAD);
+                            }
                         }
                     }
                     if rows.iter().any(|row| row["type"] == "function_call") {
-                        tools.reserve(bytes, 1)?;
+                        tools.reserve(0, 1)?;
                     }
                     for (index, item) in rows.iter().enumerate() {
                         self.item(kind, &frame, item, Some(index as u64), emit)?;
                     }
                 }
-                for (index, slot) in std::mem::take(&mut self.pending) {
-                    tools.start(index, slot.complete()?, 0)?;
-                }
+                self.commit(tools)?;
                 self.finish = Some(Disposition::Stop);
                 usage(&response["usage"], emit)
             }
@@ -414,6 +548,129 @@ impl Responses {
             | "response.refusal.delta"
             | "response.refusal.done" => Ok(()),
             _ => Err(StreamError::MalformedEvent),
+        }
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    fn done(index: usize, item: &Value) -> Value {
+        json!({"type":"response.output_item.done","output_index":index,"item":item})
+    }
+
+    fn complete(rows: &[Value]) -> Value {
+        json!({"type":"response.completed","response":{"output":rows}})
+    }
+
+    fn tool() -> Value {
+        json!({"type":"function_call","id":"fc","call_id":"call","name":"ipython","arguments":"{\"code\":\"ok\"}"})
+    }
+
+    fn opaque() -> Value {
+        json!({"type":"reasoning","id":"rs","encrypted_content":"opaque"})
+    }
+
+    fn collect(frames: Vec<Value>, budget: usize) -> Result<Vec<ToolCall>, StreamError> {
+        let mut stream = Responses {
+            retained: MAX_OUTPUT - budget,
+            ..Default::default()
+        };
+        let mut tools = ToolCalls::default();
+        tools.capture_replay = true;
+        for frame in frames {
+            let bytes = frame.to_string().len();
+            stream.receive(frame, bytes, &mut tools, &mut |_| {})?;
+        }
+        tools.complete()
+    }
+
+    #[test]
+    fn inconsistent_replay_or_slot_cannot_finalize_a_tool() {
+        let one = opaque();
+        let mut conflict = one.clone();
+        conflict["encrypted_content"] = json!("different");
+        let mut wrong_id = one.clone();
+        wrong_id["id"] = json!("other");
+        let mut wrong_status = one.clone();
+        wrong_status["status"] = json!("in_progress");
+        for events in [
+            vec![done(0, &one), complete(&[conflict.clone(), tool()])],
+            vec![
+                done(0, &one),
+                done(0, &conflict),
+                complete(&[one.clone(), tool()]),
+            ],
+            vec![done(0, &one), complete(&[wrong_id, tool()])],
+            vec![done(0, &one), complete(&[tool()])],
+            vec![done(1, &one), complete(&[tool()])],
+            vec![done(1, &one), complete(&[one.clone(), tool()])],
+            vec![complete(&[wrong_status, tool()])],
+            vec![complete(&[
+                json!({"type":"reasoning","encrypted_content":[]}),
+                tool(),
+            ])],
+            vec![complete(&[
+                json!({"type":"reasoning","encrypted_content":" "}),
+                tool(),
+            ])],
+            vec![complete(&[one.clone(), one, tool()])],
+        ] {
+            assert_eq!(collect(events, MAX_OUTPUT).unwrap_err(), BAD);
+        }
+    }
+
+    #[test]
+    fn matching_aliases_and_repeated_snapshots_are_charged_and_committed_once() {
+        let tool = tool();
+        let args = &tool["arguments"];
+        let arg_bytes = args.as_str().unwrap().len();
+        let delta = json!({"type":"response.function_call_arguments.delta","item_id":"fc","sequence_number":12,"delta":args});
+        let events = vec![
+            done(0, &opaque()),
+            json!({"type":"response.output_item.added","output_index":1,
+                "item":{"id":"fc","type":"function_call","arguments":"","call_id":"call"}}),
+            delta.clone(),
+            delta,
+            json!({"type":"response.function_call_arguments.done","item_id":"fc","arguments":args}),
+            json!({"type":"response.output_item.done","item":tool}),
+            complete(&[opaque(), tool]),
+        ];
+        let budget = arg_bytes + "opaque".len();
+        let calls = collect(events.clone(), budget).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args["code"], "ok");
+        assert_eq!(
+            calls[0].provider_replay["responses"]["reasoning_items"],
+            json!([opaque()])
+        );
+        assert_eq!(
+            collect(events.clone(), budget - 1).unwrap_err(),
+            StreamError::OversizedEvent
+        );
+        let mut tamper = events;
+        tamper[3]["delta"] = json!("changed");
+        assert_eq!(collect(tamper, budget).unwrap_err(), BAD);
+    }
+
+    #[test]
+    fn unfinished_tool_outputs_never_release_replay_and_all_text_is_bounded() {
+        for terminal in ["response.cancelled", "response.incomplete"] {
+            let events = vec![
+                done(0, &opaque()),
+                done(1, &tool()),
+                json!({"type":terminal,"response":{}}),
+            ];
+            assert!(collect(events, MAX_OUTPUT).unwrap().is_empty());
+        }
+        for kind in [
+            "response.output_text.delta",
+            "response.reasoning_text.delta",
+            "response.reasoning_summary_text.delta",
+        ] {
+            let events = vec![json!({"type":kind,"delta":"🙂"}), done(0, &opaque())];
+            assert_eq!(collect(events, 9).unwrap_err(), StreamError::OversizedEvent);
         }
     }
 }

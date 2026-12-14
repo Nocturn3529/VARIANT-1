@@ -276,6 +276,14 @@ impl Admission {
                         .map(ToString::to_string)
                         .or_else(|| {
                             error
+                                .downcast_ref::<variant1_host::models::ResponseError>()
+                                .filter(|e| {
+                                    **e == variant1_host::models::ResponseError::SecretEgress
+                                })
+                                .map(ToString::to_string)
+                        })
+                        .or_else(|| {
+                            error
                                 .downcast_ref::<super::recovery::CoolingDown>()
                                 .map(ToString::to_string)
                         })

@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use variant1_host::models::ToolCall;
 use variant1_host::models::{
     AssistantTurn, ChatClient, Disposition, ModelEvent, PreparedChatRequest, RequestKind,
-    ResponseError,
+    ResponseError, ResponsesReplay,
 };
 use variant1_runtime::kernel::CellRequest;
 
@@ -36,6 +36,7 @@ enum Surface<'a> {
 struct ModelCall<'a> {
     native: &'a Native,
     pin: &'a RoutePin,
+    replay: &'a ResponsesReplay,
     policy: &'a super::recovery::Policy,
     sid: &'a str,
     run_id: &'a str,
@@ -152,9 +153,7 @@ impl ModelCall<'_> {
             self.native
                 .recovery
                 .admit(self.policy, route, profile, &self.native.catalog)?;
-        let request = profile
-            .prepare(history, &admitted.options)
-            .map_err(|_| anyhow::anyhow!("invalid request"))?;
+        let request = profile.prepare_with_replay(history, &admitted.options, self.replay)?;
         let receipt = request.response_receipt();
         let goal = match self.chat {
             Some(chat) => chat.chargeable_goal().await?,
@@ -256,9 +255,11 @@ impl Native {
     ) -> Result<String> {
         let policy = self.recovery.policy();
         let pin = self.catalog.pin(None, route)?;
+        let replay = ResponsesReplay::default();
         let request = ModelCall {
             native: self,
             pin: &pin,
+            replay: &replay,
             policy: &policy,
             sid: chat,
             run_id,
@@ -560,6 +561,7 @@ impl<'a> Driver<'a> {
         totals: &mut Totals,
     ) -> Result<String> {
         let mut calls = HashSet::new();
+        let replay = ResponsesReplay::default();
         let policy = self.native.recovery.policy();
         let kind = match self.surface {
             Surface::Chat(_) => RequestKind::Chat,
@@ -575,6 +577,7 @@ impl<'a> Driver<'a> {
             let response = ModelCall {
                 native: self.native,
                 pin,
+                replay: &replay,
                 policy: &policy,
                 sid: self.sid,
                 run_id: self.run_id,

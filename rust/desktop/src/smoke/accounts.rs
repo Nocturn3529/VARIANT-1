@@ -1,5 +1,5 @@
 use super::*;
-use crate::accounts::{Region, Stage};
+use crate::accounts::{Provider, Stage};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -42,56 +42,67 @@ impl Fixture {
         let id = cmd["request_id"].as_str().unwrap();
         let global = "minimax-oauth";
         let china = "minimax-oauth-cn";
-        let (region, host, revision) = if step < 5 {
-            (global, "api.minimax.io", 41)
-        } else {
-            (china, "api.minimaxi.com", 92)
+        let codex = "openai-codex";
+        let (provider, address, revision) = match step {
+            0..=4 => (
+                global,
+                "https://api.minimax.io/verify?user_code=ABCD-1234",
+                41,
+            ),
+            5..=9 => (
+                china,
+                "https://api.minimaxi.com/verify?user_code=ABCD-1234",
+                92,
+            ),
+            _ => (codex, "https://auth.openai.com/codex/device", 6),
         };
         match step {
             0 => {
                 assert_eq!(kind, "config:get");
                 None
             }
-            1 | 4 | 7 | 9 => {
+            1 | 4 | 7 | 9 | 12 => {
                 assert_eq!(kind, "config:get");
                 assert!(self.pending.is_none());
-                let connected = step != 9;
+                let connected = step < 9;
                 Some(json!({"type":"config","request_id":id,
-                    "providers":[{"name":global,"auth_methods":["oauth"]},{"name":china,"auth_methods":["oauth"]}],
-                    "credential_revision_by_provider":{(global):41,(china):if connected {92} else {93}},
+                    "providers":[{"name":global,"auth_methods":["oauth"]},{"name":china,"auth_methods":["oauth"]},{"name":codex,"auth_methods":["oauth"],"api_style":"openai_codex.responses"}],
+                    "credential_revision_by_provider":{(global):41,(codex):6,(china):if connected {92} else {93}},
                     "oauth_by_provider":{
+                        (codex):{"stored":false,"connected":false,"usable":false,"needs_refresh":false,
+                            "adapter":"openai_codex.responses","transport":"responses","managed_external":false,"auth_flow":""},
                         (global):{"stored":false,"connected":false,"usable":false,"needs_refresh":false},
                         (china):{"stored":connected,"connected":connected,"usable":connected,"needs_refresh":false}
                     }
                 }))
             }
-            2 | 5 => {
+            2 | 5 | 10 => {
                 assert_eq!(
                     cmd,
-                    &json!({"type":"cloud:oauth:start","provider":region,"request_id":id,"open_browser":false,"expected_revision":revision})
+                    &json!({"type":"cloud:oauth:start","provider":provider,"request_id":id,"open_browser":false,"expected_revision":revision})
                 );
                 assert!(self.pending.replace(id.to_owned()).is_none());
                 Some(
-                    json!({"type":"cloud:oauth:pending","provider":region,"request_id":id,
-                    "verification_url":format!("https://{host}/verify?user_code=ABCD-1234"),
+                    json!({"type":"cloud:oauth:pending","provider":provider,"request_id":id,
+                    "verification_url":address,
                     "user_code":"ABCD-1234","expires_in":300}),
                 )
             }
-            3 | 6 => {
+            3 | 6 | 11 => {
                 assert_eq!(
                     cmd,
-                    &json!({"type":"cloud:oauth:cancel","provider":region,"request_id":self.pending.take().unwrap()})
+                    &json!({"type":"cloud:oauth:cancel","provider":provider,"request_id":self.pending.take().unwrap()})
                 );
                 Some(
-                    json!({"type":"cloud:oauth:cancelled","provider":region,"request_id":id,"cancelled":true}),
+                    json!({"type":"cloud:oauth:cancelled","provider":provider,"request_id":id,"cancelled":true}),
                 )
             }
             8 => {
                 assert_eq!(
                     cmd,
-                    &json!({"type":"cloud:oauth:disconnect","provider":region,"request_id":id,"expected_revision":revision})
+                    &json!({"type":"cloud:oauth:disconnect","provider":provider,"request_id":id,"expected_revision":revision})
                 );
-                Some(json!({"type":"cloud:oauth:disconnected","provider":region,"request_id":id}))
+                Some(json!({"type":"cloud:oauth:disconnected","provider":provider,"request_id":id}))
             }
             _ => panic!("Account action replayed"),
         }
@@ -113,10 +124,10 @@ impl Smoke {
             (_, 0) | (13, 11) => "Settings",
             (_, 1) | (13, 12) => "Account settings",
             (_, 2) if ready => {
-                for region in Region::ALL {
+                for provider in Provider::ALL {
                     let status = panel
                         .unwrap()
-                        .status(region)
+                        .status(provider)
                         .expect("Native provider status");
                     assert!(!status.stored && !status.connected);
                 }
@@ -131,7 +142,7 @@ impl Smoke {
                 ""
             }
             (13, 4) if self.output.join("accounts.png").is_file() => "MiniMax Global",
-            (13, 5 | 9 | 14) => "Confirm account change",
+            (13, 5 | 9 | 14 | 16) => "Confirm account change",
             (13, 6) if waiting => {
                 self.snapshot(ctx, "device");
                 ""
@@ -141,10 +152,22 @@ impl Smoke {
             (13, 10) if waiting => "Close settings",
             (13, 13) if ready => "Disconnect MiniMax China",
             (13, 15) if ready => {
-                assert!(!panel.unwrap().status(Region::China).unwrap().stored);
-                "Close settings"
+                assert!(
+                    !panel
+                        .unwrap()
+                        .status(Provider::MiniMaxChina)
+                        .unwrap()
+                        .stored
+                );
+                "OpenAI Codex"
             }
-            (13, 16) | (32, 3) if !app.settings.open && panel.is_none() => return false,
+            (13, 17) if waiting => {
+                self.snapshot(ctx, "codex-device");
+                ""
+            }
+            (13, 18) if self.output.join("codex-device.png").is_file() => "Cancel sign-in",
+            (13, 19) if ready => "Close settings",
+            (13, 20) | (32, 3) if !app.settings.open && panel.is_none() => return false,
             _ => return true,
         };
         if !hit.is_empty() {

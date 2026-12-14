@@ -10,6 +10,8 @@ With the native Rust service, type above the model picker during a turn. Press E
 
 Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
 
+For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
+
 ## Edit project files
 
 On macOS and Linux, open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs and edits, even when two chats share a folder.
@@ -63,11 +65,11 @@ When an agent is waiting for an unavailable browser, a prompt appears above the 
 
 When paired with a host that supports page controls, the built-in browser can wait up to 20 seconds for a CSS selector in the current document. Back, Forward and Reload act on the requested tab and leave the visible tab selected. A select control accepts option values or labels from the observed page. Read the page again to refresh element references after navigation or a rejected action.
 
-## Connect a MiniMax subscription
+## Connect a subscription
 
-Open **Settings → Accounts** in the native app. MiniMax Global and MiniMax China have separate sign-ins. Each applies to chats using that region in the current profile. The host enables the controls when credential storage is available for the provider.
+Open **Settings → Accounts** in the native app. MiniMax Global, MiniMax China and OpenAI Codex have separate sign-ins. Each applies to chats using that provider in the current profile. The Codex device flow leaves your existing Codex CLI account alone. The host enables the controls when credential storage is available for the provider.
 
-Choose **Connect…** and review the region before selecting **Request code**. Open the displayed address yourself, check the one-time code and keep the panel open until sign-in finishes. Canceling, leaving Accounts or closing Settings dismisses the code and asks the host to cancel. After a lost connection, refresh the account status before trying again. **Disconnect…** requires separate confirmation and removes the saved sign-in for that region from this profile.
+Choose **Connect…** and review the provider before selecting **Request code**. Open the displayed address yourself, check the one-time code and keep the panel open until sign-in finishes. Canceling, leaving Accounts or closing Settings dismisses the code and asks the host to cancel. After a lost connection, refresh the account status before trying again. **Disconnect…** requires separate confirmation and removes the saved sign-in for that provider from this profile.
 
 ## Connect an MCP server
 
@@ -125,7 +127,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
-| `--accounts` | Read the two MiniMax status rows from a disposable native host. Test both regions, cancellation, disconnect and relaunch with synthetic account replies. The smoke fixture intercepts account changes before socket dispatch and never visits a verification address. |
+| `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
+| `--accounts` | Read the MiniMax and Codex status rows from a disposable native host. Test both MiniMax regions, the exact Codex verification address, cancellation, disconnect and relaunch with synthetic account replies. The smoke fixture intercepts account changes before socket dispatch and never visits a verification address. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |

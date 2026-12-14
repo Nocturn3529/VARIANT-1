@@ -3,6 +3,20 @@ use reqwest::header::HeaderValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+pub(super) const CODEX: &str = "openai-codex";
+pub(super) const CODEX_MODELS: &str =
+    "https://chatgpt.com/backend-api/codex/models?client_version=1.0.0";
+pub(super) const CODEX_RESPONSES: &str = "https://chatgpt.com/backend-api/codex/responses";
+
+pub(super) fn codex_model(model: &str) -> bool {
+    model.strip_prefix("gpt-").is_some_and(|name| {
+        name.bytes().any(|b| b.is_ascii_alphanumeric())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
 pub(super) struct Builtin {
     pub id: &'static str,
     pub base: &'static str,
@@ -28,6 +42,13 @@ const fn provider(
 }
 
 pub(super) const SUBSCRIPTIONS: &[Builtin] = &[
+    provider(
+        CODEX,
+        "https://chatgpt.com/backend-api/codex",
+        "OpenAI Codex (ChatGPT OAuth)",
+        true,
+        true,
+    ),
     provider(
         "minimax-oauth",
         "https://api.minimax.io/anthropic",
@@ -364,7 +385,13 @@ impl ChatProfile {
     }
 
     pub fn subscription_default(provider: &str) -> Option<&'static str> {
-        Self::subscription_base(provider).map(|_| "MiniMax-M2.7")
+        Self::subscription_base(provider).map(|_| {
+            if provider == CODEX {
+                "gpt-5.3-codex-spark"
+            } else {
+                "MiniMax-M2.7"
+            }
+        })
     }
 
     pub(super) fn subscription(provider: &str, model: &str) -> Result<Self, ResponseError> {
@@ -375,7 +402,22 @@ impl ChatProfile {
         if !super::catalog::valid_name(model) {
             return Err(ResponseError::Configuration);
         }
-        let mut profile = Self::new(Endpoint::Anthropic, entry.base, model, None)?;
+        let mut profile = if provider == CODEX {
+            if !codex_model(model) {
+                return Err(ResponseError::Configuration);
+            }
+            let mut profile = Self::new(Endpoint::Responses, entry.base, model, None)?;
+            profile.url = CODEX_RESPONSES.to_owned();
+            profile
+                .headers
+                .insert("originator", HeaderValue::from_static("VARIANT-1"));
+            profile
+                .headers
+                .insert("user-agent", HeaderValue::from_static("VARIANT-1/0.1.0"));
+            profile
+        } else {
+            Self::new(Endpoint::Anthropic, entry.base, model, None)?
+        };
         profile.builtin = Some(entry.id);
         Ok(profile)
     }
@@ -463,6 +505,7 @@ impl ChatProfile {
             return Err(ResponseError::Configuration);
         }
         let name = match self.builtin {
+            Some(CODEX) => "session_id",
             Some("xai") => "x-grok-conv-id",
             Some("opencode-go" | "opencode-zen") => "x-opencode-session",
             _ => return Ok(self),
@@ -588,7 +631,7 @@ fn sampling(payload: &mut Value, profile: &ChatProfile, options: &ChatOptions) {
 }
 
 pub(super) fn project(payload: &mut Value, profile: &ChatProfile, options: &ChatOptions) {
-    if profile.endpoint() != Endpoint::Gemini {
+    if profile.endpoint() != Endpoint::Gemini && profile.policy() != CODEX {
         sampling(payload, profile, options);
     }
     let provider = profile.policy();
@@ -597,7 +640,7 @@ pub(super) fn project(payload: &mut Value, profile: &ChatProfile, options: &Chat
     let effort = if minimum {
         let level = rule.levels.first().copied();
         match provider {
-            "openai" => minimum_openai(profile.model()).or(level),
+            "openai" | CODEX => minimum_openai(profile.model()).or(level),
             "openrouter" => profile
                 .model()
                 .strip_prefix("openai/")
@@ -608,6 +651,16 @@ pub(super) fn project(payload: &mut Value, profile: &ChatProfile, options: &Chat
     } else {
         profile.effort.as_deref().or(rule.default)
     };
+    if provider == CODEX {
+        if let Some(level) = effort {
+            payload["reasoning"]["effort"] = json!(level);
+            if !matches!(level, "none" | "off") && (!minimum || options.ipython) {
+                payload["reasoning"]["summary"] = json!("auto");
+                payload["include"] = json!(["reasoning.encrypted_content"]);
+            }
+        }
+        return;
+    }
     if provider == "openrouter" {
         if effort == Some("off") {
             payload["reasoning"]["enabled"] = json!(false);

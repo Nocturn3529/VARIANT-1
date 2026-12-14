@@ -66,6 +66,28 @@ fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
+        "thinking" => {
+            if runtime != Runtime::Native || frame["summary_source"] != "provider_summary" {
+                return None;
+            }
+            frame.as_object_mut()?.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "type"
+                        | "session_id"
+                        | "chat_id"
+                        | "run_id"
+                        | "admission_id"
+                        | "ticket_id"
+                        | "segment"
+                        | "summary_id"
+                        | "summary_revision"
+                        | "summary_source"
+                        | "status"
+                        | "text"
+                )
+            });
+        }
         "tools" => {
             if frame["request_id"].as_str()?.is_empty() || frame["chat_id"].as_str()?.is_empty() {
                 return None;
@@ -288,6 +310,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn public_summary_frames_are_typed_and_projected() {
+        let message = json!({"type":"thinking","summary_source":"provider_summary","text":"outline","run_id":"r"});
+        for runtime in [Runtime::Adapter, Runtime::Python] {
+            assert!(incoming(runtime, message.clone()).is_none());
+        }
+        for source in [Value::Null, json!("provider_reasoning"), json!("summary")] {
+            assert!(
+                incoming(
+                    Runtime::Native,
+                    json!({"type":"thinking","summary_source":source,"text":"omitted"})
+                )
+                .is_none()
+            );
+        }
+        let mut full = message.clone();
+        full["reasoning"] = json!("excluded");
+        full["reasoning_details"] = json!([{"type":"reasoning.text","text":"excluded"}]);
+        full["private"] = json!("excluded");
+        assert_eq!(desktop_frame(Runtime::Native, full), Some(message));
+    }
     #[test]
     fn only_native_services_can_supply_speech() {
         for runtime in [Runtime::Python, Runtime::Adapter] {

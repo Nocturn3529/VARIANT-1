@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::task::spawn_blocking;
-use variant1_host::models::LocalInstance;
+use variant1_host::models::{LocalEviction, LocalInstance};
 use variant1_host::workspace::WorkService;
 
 const SCHEMA: &str = "variant1.native.recipe.launch.v1";
@@ -63,6 +63,7 @@ impl State {
             result["available"] = true.into();
             result["ready"] = live["ready"].clone();
             result["pid"] = live["pid"].clone();
+            result["instance_id"] = live["instance_id"].clone();
             result["recipe_id"] = row["id"].clone();
             result["recipe_name"] = row["name"].clone();
             result["runtime_id"] = row["runtime_id"].clone();
@@ -148,6 +149,11 @@ impl Native {
             let instance = status["instance_id"]
                 .as_str()
                 .context("missing process identity")?;
+            ensure!(
+                msg.get("expected_instance")
+                    .is_none_or(|value| value == instance),
+                "recipe process changed"
+            );
             (
                 id.to_owned(),
                 Some(active.digest.clone()),
@@ -191,12 +197,53 @@ impl Native {
         Ok(status)
     }
 
-    async fn change_process(self: &Arc<Self>, msg: &Value) -> Result<Value> {
+    pub(in crate::native) async fn evict_process(
+        &self,
+        target: LocalEviction,
+        id: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<()> {
+        let _serial = self.inference.launches.changes.lock().await;
+        ensure!(self.pending_recipe().await?.is_null(), "launch pending");
+        let active = {
+            let state = self.inference.launches.lock()?;
+            state
+                .active()
+                .map(|a| (a.instance.clone(), field(&a.row, "id").to_owned()))
+        };
+        if let Some(id) = id {
+            ensure!(
+                active.as_ref().is_some_and(|(_, current)| current == id),
+                "recipe changed"
+            );
+        }
+        target
+            .eject(active.as_ref().map(|(instance, _)| instance), expected)
+            .await?;
+        if let Some((_, id)) = active {
+            let mut state = self.inference.launches.lock()?;
+            state.active = None;
+            state.record(&id, "Model ejected");
+        }
+        Ok(())
+    }
+
+    pub(super) async fn change_process(self: &Arc<Self>, msg: &Value) -> Result<Value> {
         let rid = field(msg, "request_id");
         ensure!(
             !rid.is_empty() && rid.len() <= 200 && !rid.chars().any(char::is_control),
             "missing request id"
         );
+        if msg["type"] == "inference:runtime:evict" {
+            let target = self.catalog.local.eviction_target()?;
+            let id = msg["id"].as_str().context("missing recipe")?;
+            let expected = msg
+                .get("expected_instance")
+                .map(|v| v.as_str().context("missing instance"))
+                .transpose()?;
+            self.evict_process(target, Some(id), expected).await?;
+            return Ok(Value::Null);
+        }
         let _serial = self.inference.launches.changes.lock().await;
         match field(msg, "type") {
             "inference:recipe:launch" => self.start_recipe(msg, false).await,
@@ -210,23 +257,6 @@ impl Native {
                     .to_owned();
                 let cancelled = spawn_blocking(move || work.cancel_recipe(&expected)).await??;
                 Ok(json!({"type":"inference:recipe:cancelled","cancelled":cancelled}))
-            }
-            "inference:runtime:evict" => {
-                ensure!(self.pending_recipe().await?.is_null(), "launch pending");
-                let (instance, id) = {
-                    let state = self.inference.launches.lock()?;
-                    let active = state.active().context("no active recipe")?;
-                    ensure!(msg["id"] == active.row["id"], "recipe changed");
-                    (
-                        active.instance.clone(),
-                        active.row["id"].as_str().unwrap_or_default().to_owned(),
-                    )
-                };
-                self.catalog.local.eject_if(Some(&instance)).await?;
-                let mut state = self.inference.launches.lock()?;
-                state.active = None;
-                state.record(&id, "Model ejected");
-                Ok(Value::Null)
             }
             _ => anyhow::bail!("invalid recipe action"),
         }

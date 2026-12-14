@@ -7,15 +7,25 @@ const MAX_TOOL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_SLOTS: usize = 1024;
 const MAX_TOOL_FRAGMENTS: usize = 65536;
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct ToolCall {
     pub id: String,
     pub tool: String,
     pub args: Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub argument_error: Option<&'static str>,
-    #[serde(skip_serializing_if = "Map::is_empty")]
+    #[serde(skip)]
     pub provider_replay: Map<String, Value>,
+}
+
+impl std::fmt::Debug for ToolCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolCall")
+            .field("id", &self.id)
+            .field("tool", &self.tool)
+            .field("argument_error", &self.argument_error)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Default)]
@@ -29,6 +39,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(super) struct ToolCalls {
+    pub(super) capture_replay: bool,
     slots: BTreeMap<u64, Slot>,
     bytes: usize,
     count: usize,
@@ -141,7 +152,12 @@ impl ToolCalls {
                 slot.id = id.to_owned();
             }
             if let Some(replay) = call.get("provider_replay").and_then(Value::as_object) {
-                slot.replay.extend(replay.clone());
+                slot.replay.extend(
+                    replay
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "responses")
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
             }
             let function = &call["function"];
             if let Some(name) = function

@@ -13,7 +13,7 @@ const scenarios = ['amber', 'indigo'].map(color => ({
 const defaultModel = 'restart-default';
 const models = [defaultModel, ...scenarios.map(chat => chat.model)];
 
-async function startChatFixture(dataDir, {completionFor, usageFor} = {}) {
+async function startChatFixture(dataDir, {completionFor, usageFor, streamPrelude} = {}) {
   // Use the normal custom endpoint and support configuration in a disposable install.
   // The deliberately different default makes losing either saved selection observable.
   const server = http.createServer(async (req, res) => {
@@ -45,6 +45,7 @@ async function startChatFixture(dataDir, {completionFor, usageFor} = {}) {
       const delta = {role: 'assistant', ...reply};
       if (reply.tool_calls) delta.tool_calls = reply.tool_calls.map((tool, index) => ({...tool, index}));
       res.writeHead(200, {'Content-Type': 'text/event-stream'});
+      if (streamPrelude) await streamPrelude(body, (part) => res.write(chunk(part, null)));
       res.end(chunk(delta, null) + chunk({}, finish_reason) + 'data: [DONE]\n\n');
     } catch (error) {
       if (!res.headersSent) json(500, {error: {message: error.message}});

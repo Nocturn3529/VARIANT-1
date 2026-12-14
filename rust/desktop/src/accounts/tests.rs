@@ -3,17 +3,32 @@ use super::*;
 fn config(get: &Value) -> Value {
     let mut view = json!({"type":"config","request_id":get["request_id"],"providers":[],
         "credentials_by_provider":{"minimax-oauth":["sensitive"]},"other":"sensitive"});
-    for region in Region::ALL {
-        let id = region.id();
+    for provider in Provider::ALL {
+        let id = provider.id();
         view["providers"]
             .as_array_mut()
             .unwrap()
             .push(json!({"name":id,"custom":false,
             "auth_methods":["oauth"],"base_url":"sensitive","display_name":"sensitive"}));
         view["credential_revision_by_provider"][id] =
-            json!(if region == Region::Global { 0 } else { 91 });
-        let on = region == Region::China;
+            json!(if provider == Provider::MiniMaxGlobal {
+                0
+            } else {
+                91
+            });
+        let on = provider == Provider::MiniMaxChina;
         view["oauth_by_provider"][id] = json!({"provider":id,"stored":on,"connected":on,"usable":on,"needs_refresh":false,"access_token":"sensitive"});
+        if provider == Provider::Codex {
+            view["providers"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["api_style"] = json!("openai_codex.responses");
+            view["oauth_by_provider"][id]["adapter"] = json!("openai_codex.responses");
+            view["oauth_by_provider"][id]["transport"] = json!("responses");
+            view["oauth_by_provider"][id]["managed_external"] = json!(false);
+            view["oauth_by_provider"][id]["auth_flow"] = json!("");
+        }
     }
     view
 }
@@ -36,7 +51,7 @@ fn event(cmd: &Value, kind: &str) -> Value {
 
 fn begin(now: Instant) -> (Accounts, Value) {
     let mut panel = ready(now);
-    panel.review(Region::Global, Action::Connect, now);
+    panel.review(Provider::MiniMaxGlobal, Action::Connect, now);
     let command = panel.confirm(now).unwrap();
     (panel, command)
 }
@@ -46,10 +61,10 @@ fn requires_explicit_review_and_revision_for_each_request() {
     let now = Instant::now();
     let mut panel = ready(now);
     assert!(panel.confirm(now).is_none());
-    panel.review(Region::Global, Action::Disconnect, now);
+    panel.review(Provider::MiniMaxGlobal, Action::Disconnect, now);
     assert!(panel.confirm(now).is_none());
-    panel.review(Region::China, Action::Disconnect, now);
-    panel.review(Region::Global, Action::Connect, now);
+    panel.review(Provider::MiniMaxChina, Action::Disconnect, now);
+    panel.review(Provider::MiniMaxGlobal, Action::Connect, now);
     let command = panel.confirm(now).unwrap();
     assert_eq!(
         command,
@@ -99,11 +114,11 @@ fn no_stale_grants_or_unavailable_controls() {
             }
         }
         panel.receive(parse(frame, now).unwrap(), now);
-        panel.review(Region::Global, Action::Connect, now);
+        panel.review(Provider::MiniMaxGlobal, Action::Connect, now);
         assert!(panel.confirm(now).is_none(), "{key}");
     }
     let mut panel = ready(now);
-    panel.review(Region::China, Action::Disconnect, now);
+    panel.review(Provider::MiniMaxChina, Action::Disconnect, now);
     assert_eq!(
         panel.confirm(now + Duration::from_secs(120)).unwrap()["type"],
         "config:get"
@@ -249,5 +264,93 @@ fn no_raw_error_or_retry_after_completion() {
         assert!(!panel.notice.unwrap().contains("sensitive"));
         assert!(panel.receive(parse(msg, now).unwrap(), now).is_none());
         assert!(panel.confirm(now).is_none());
+    }
+}
+
+#[test]
+fn codex_prompt_pins_device_url_even_if_the_query_or_domain_looks_valid() {
+    let now = Instant::now();
+    let mut panel = ready(now);
+    panel.review(Provider::Codex, Action::Connect, now);
+    let start = panel.confirm(now).unwrap();
+    assert_eq!(
+        start,
+        json!({"type":"cloud:oauth:start","provider":"openai-codex",
+        "request_id":start["request_id"],"expected_revision":91,"open_browser":false})
+    );
+    let mut frame = event(&start, "pending");
+    for spoof in [
+        "https://auth.openai.com/codex/device?user_code=ABCD-1234",
+        "https://auth.openai.com/codex/device#ABCD-1234",
+        "https://auth.openai.com:443/codex/device",
+        "https://auth.openai.com/codex/device/",
+        "https://auth.openai.com/codex/../codex/device",
+        "https://api.minimax.io/verify",
+        "https://auth.openai.com.example/codex/device",
+        "http://auth.openai.com/codex/device",
+    ] {
+        frame["verification_url"] = json!(spoof);
+        assert!(matches!(
+            parse(frame.clone(), now).unwrap().body,
+            wire::Body::Invalid
+        ));
+    }
+    frame["verification_url"] = json!("https://auth.openai.com/codex/device");
+    let mut invalid = frame.clone();
+    invalid["user_code"] = json!("invalid code");
+    assert!(matches!(
+        parse(invalid, now).unwrap().body,
+        wire::Body::Invalid
+    ));
+    panel.receive(parse(frame, now).unwrap(), now);
+    assert!(matches!(
+        panel.stage,
+        Stage::Waiting {
+            device: Some(_),
+            ..
+        }
+    ));
+    let refresh = panel
+        .receive(parse(event(&start, "complete"), now).unwrap(), now)
+        .unwrap();
+    let mut changed = config(&refresh);
+    changed["credential_revision_by_provider"]["openai-codex"] = json!(92);
+    let view = &mut changed["oauth_by_provider"]["openai-codex"];
+    view["stored"] = true.into();
+    view["auth_flow"] = "device_code".into();
+    panel.receive(parse(changed, now).unwrap(), now);
+    panel.review(Provider::Codex, Action::Disconnect, now);
+    let remove = panel.confirm(now).unwrap();
+    assert_eq!(
+        remove,
+        json!({"type":"cloud:oauth:disconnect","provider":"openai-codex",
+        "request_id":remove["request_id"],"expected_revision":92})
+    );
+    assert_ne!(start["request_id"], remove["request_id"]);
+}
+
+#[test]
+fn codex_rejects_an_external_or_unverified_login() {
+    for (key, value) in [
+        ("managed_external", json!(true)),
+        ("managed_external", Value::Null),
+        ("transport", json!("other")),
+        ("adapter", json!("anthropic.messages")),
+        ("auth_flow", json!("external")),
+    ] {
+        let now = Instant::now();
+        let (mut panel, get) = Accounts::open(now);
+        let mut frame = config(&get);
+        let view = &mut frame["oauth_by_provider"]["openai-codex"];
+        view["stored"] = true.into();
+        view["auth_flow"] = "device_code".into();
+        view[key] = value;
+        panel.receive(parse(frame, now).unwrap(), now);
+        for action in [Action::Connect, Action::Disconnect] {
+            panel.review(Provider::Codex, action, now);
+            assert!(panel.confirm(now).is_none());
+        }
+        panel.review(Provider::MiniMaxGlobal, Action::Connect, now);
+        assert!(panel.confirm(now).is_some());
     }
 }

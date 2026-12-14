@@ -164,6 +164,13 @@ fn family_limit(provider: &str, model: &str) -> Option<u64> {
         return None;
     }
     let lower = model.to_ascii_lowercase();
+    if provider == super::builtin::CODEX {
+        return Some(if lower.starts_with("gpt-5.6") || lower == "gpt-5.5" {
+            272_000
+        } else {
+            128_000
+        });
+    }
     for (family, limit) in [
         ("gemini", 1_048_576),
         ("claude", 200_000),

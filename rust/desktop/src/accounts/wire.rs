@@ -1,10 +1,10 @@
-use super::{Device, PREFIX, Region, Status};
+use super::{Device, PREFIX, Provider, Status};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub(crate) enum Body {
-    Config([Option<Status>; 2]),
+    Config([Option<Status>; Provider::ALL.len()]),
     Challenge(Device),
     Complete,
     Disconnected,
@@ -16,7 +16,7 @@ pub(crate) enum Body {
 
 pub(crate) struct Reply {
     pub(super) id: String,
-    pub(super) region: Option<Region>,
+    pub(super) provider: Option<Provider>,
     pub(super) body: Body,
 }
 
@@ -29,23 +29,35 @@ pub(crate) fn intercept(frame: &Value) -> bool {
             .is_some_and(|s| s.starts_with(PREFIX))
 }
 
-fn status(frame: &Value, region: Region) -> Option<Status> {
-    let id = region.id();
+fn status(frame: &Value, provider: Provider) -> Option<Status> {
+    let id = provider.id();
     let mut providers = frame["providers"]
         .as_array()?
         .iter()
         .filter(|row| row["name"] == id);
-    let provider = providers.next()?;
+    let row = providers.next()?;
     if providers.next().is_some()
-        || provider.get("custom").is_some_and(|v| v != false)
-        || provider.get("auth_style").is_some_and(|v| v != "oauth")
-        || provider.get("origin").is_some_and(|v| v != "builtin")
+        || row.get("custom").is_some_and(|v| v != false)
+        || row.get("auth_style").is_some_and(|v| v != "oauth")
+        || row.get("origin").is_some_and(|v| v != "builtin")
     {
         return None;
     }
-    let methods = provider["auth_methods"].as_array()?;
+    let methods = row["auth_methods"].as_array()?;
     let view = &frame["oauth_by_provider"][id];
     if view.get("provider").is_some_and(|v| v != id) {
+        return None;
+    }
+    if view.get("managed_external").is_some_and(|v| v != false) {
+        return None;
+    }
+    if provider == Provider::Codex
+        && (row["api_style"] != "openai_codex.responses"
+            || view["adapter"] != "openai_codex.responses"
+            || view["transport"] != "responses"
+            || view["managed_external"] != false
+            || (view["stored"] == true && view["auth_flow"] != "device_code"))
+    {
         return None;
     }
     let status = Status {
@@ -69,7 +81,7 @@ fn take_string(frame: &mut Value, key: &str) -> Option<Zeroizing<String>> {
     }
 }
 
-fn challenge(frame: &mut Value, region: Region, now: Instant) -> Option<Device> {
+fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Device> {
     let address = take_string(frame, "verification_url");
     let code = take_string(frame, "user_code")?;
     let address = address?;
@@ -83,23 +95,29 @@ fn challenge(frame: &mut Value, region: Region, now: Instant) -> Option<Device> 
     {
         return None;
     }
-    let path = address
-        .strip_prefix("https://")?
-        .strip_prefix(region.domain())?
-        .strip_prefix('/')?;
-    let path = match path.split_once('?') {
-        Some((path, query)) if query.strip_prefix("user_code=") == Some(code.as_str()) => path,
-        Some(_) => return None,
-        None => path,
-    };
-    if path.starts_with('/')
-        || path.contains("//")
-        || path.split('/').any(|p| matches!(p, "." | ".."))
-        || !path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
-    {
-        return None;
+    if provider == Provider::Codex {
+        if address.as_str() != "https://auth.openai.com/codex/device" {
+            return None;
+        }
+    } else {
+        let path = address
+            .strip_prefix("https://")?
+            .strip_prefix(provider.domain())?
+            .strip_prefix('/')?;
+        let path = match path.split_once('?') {
+            Some((path, query)) if query.strip_prefix("user_code=") == Some(code.as_str()) => path,
+            Some(_) => return None,
+            None => path,
+        };
+        if path.starts_with('/')
+            || path.contains("//")
+            || path.split('/').any(|p| matches!(p, "." | ".."))
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
+        {
+            return None;
+        }
     }
     Some(Device {
         code,
@@ -113,21 +131,21 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
     uuid::Uuid::try_parse(id.strip_prefix(PREFIX)?).ok()?;
     let id = id.to_owned();
     let kind = frame["type"].as_str()?;
-    let region = Region::ALL
+    let provider = Provider::ALL
         .into_iter()
         .find(|r| frame["provider"] == r.id());
     let body = match kind {
-        "config" => Body::Config(Region::ALL.map(|r| status(&frame, r))),
+        "config" => Body::Config(Provider::ALL.map(|r| status(&frame, r))),
         "error" => {
             return Some(Reply {
                 id,
-                region: None,
+                provider: None,
                 body: Body::Error,
             });
         }
-        _ if region.is_none() => return None,
+        _ if provider.is_none() => return None,
         "cloud:oauth:pending" => {
-            challenge(&mut frame, region?, now).map_or(Body::Invalid, Body::Challenge)
+            challenge(&mut frame, provider?, now).map_or(Body::Invalid, Body::Challenge)
         }
         "cloud:oauth:complete" => Body::Complete,
         "cloud:oauth:disconnected" => Body::Disconnected,
@@ -136,5 +154,5 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         "cloud:oauth:error" | "cloud:oauth:disconnect:error" => Body::Error,
         _ => return None,
     };
-    Some(Reply { id, region, body })
+    Some(Reply { id, provider, body })
 }

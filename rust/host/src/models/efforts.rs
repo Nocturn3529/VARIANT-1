@@ -32,6 +32,15 @@ pub(super) fn lookup(provider: &str, model: &str) -> Efforts {
             }
             ("anthropic", "claude-haiku-5-5") => (OFF_EXTENDED, Some("medium"), false, None),
             ("anthropic", "claude-opus-5-5") => (EXTENDED, Some("medium"), false, None),
+            (super::builtin::CODEX, model) if model.starts_with("gpt-5.6") => {
+                (EXTENDED, Some("max"), false, None)
+            }
+            (super::builtin::CODEX, _) => (
+                &["low", "medium", "high", "xhigh"],
+                Some("xhigh"),
+                false,
+                None,
+            ),
             ("openai", "gpt-5.1") => (&["none", "low", "medium", "high"], None, false, None),
             ("openai", "gpt-5.2" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-5.5") => (
                 &["none", "low", "medium", "high", "xhigh"],

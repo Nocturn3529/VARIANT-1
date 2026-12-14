@@ -1,5 +1,5 @@
 use super::*;
-use crate::accounts::{Accounts, Action, Region, Stage, Status};
+use crate::accounts::{Accounts, Action, Provider, Stage, Status};
 use std::time::Instant;
 
 fn status_text(status: Option<Status>) -> (&'static str, Color32) {
@@ -21,18 +21,18 @@ fn rows(
 ) -> Option<Value> {
     ui.weak("These accounts are shared by chats in this profile.");
     let mut disabled = false;
-    for region in Region::ALL {
-        let status = panel.status(region);
+    for provider in Provider::ALL {
+        let status = panel.status(provider);
         let (label, color) = status_text(status);
         ui.add_space(5.);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(region.label());
+            ui.strong(provider.label());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.colored_label(color, label);
             });
         });
-        ui.small(region.domain());
+        ui.small(provider.domain());
         if let Some(status) = status.filter(|s| s.available) {
             ui.horizontal_wrapped(|ui| {
                 let connect = ui.button(if status.stored {
@@ -40,15 +40,15 @@ fn rows(
                 } else {
                     "Connect…"
                 });
-                manager.watch(region.label(), &connect);
+                manager.watch(provider.label(), &connect);
                 if connect.clicked() {
-                    panel.review(region, Action::Connect, now);
+                    panel.review(provider, Action::Connect, now);
                 }
                 if status.stored {
                     let disconnect = ui.button("Disconnect…");
-                    manager.watch(&format!("Disconnect {}", region.label()), &disconnect);
+                    manager.watch(&format!("Disconnect {}", provider.label()), &disconnect);
                     if disconnect.clicked() {
-                        panel.review(region, Action::Disconnect, now);
+                        panel.review(provider, Action::Disconnect, now);
                     }
                 }
             });
@@ -93,22 +93,26 @@ fn actions(
             }
         }
         Stage::Review(review) => {
-            let region = review.region;
+            let provider = review.provider;
             let disconnect = review.action == Action::Disconnect;
             let title = if disconnect {
                 "Disconnect"
             } else {
                 "Connect to"
             };
-            ui.strong(format!("{title} {}?", region.label()));
-            ui.small(region.domain());
+            ui.strong(format!("{title} {}?", provider.label()));
+            ui.small(provider.domain());
             ui.add_space(6.);
             if disconnect {
                 ui.label("This removes the saved sign-in from this profile. All chats using this account will need to sign in again.");
             } else {
-                ui.label("Request a device code from MiniMax. Use the address and code in your browser to save the sign-in for all chats in this profile.");
-                if panel.status(region).is_some_and(|s| s.stored) {
-                    ui.label("Signing in will replace the saved account for this region.");
+                if provider == Provider::Codex {
+                    ui.label("Request a code from OpenAI to sign in with ChatGPT. This sign-in is shared by chats in this profile. Your Codex CLI sign-in stays separate.");
+                } else {
+                    ui.label("Request a device code from MiniMax. Use the address and code in your browser to save the sign-in for all chats in this profile.");
+                }
+                if panel.status(provider).is_some_and(|s| s.stored) {
+                    ui.label("Signing in will replace the saved account for this provider.");
                 }
             }
             ui.add_space(10.);
@@ -144,7 +148,7 @@ fn actions(
             deadline,
             ..
         } => {
-            ui.strong(review.region.label());
+            ui.strong(review.provider.label());
             if review.action == Action::Disconnect {
                 ui.weak("Disconnecting account…");
                 return None;

@@ -360,7 +360,7 @@ async fn checked_exchange_seals_tokens_and_refresh_preserves_the_login_only_in_t
     .await;
     let pending = Pending {
         account: Account::open(WORLD, &key).unwrap(),
-        grant: request_at(WORLD, server.address).await.unwrap(),
+        grant: super::super::Grant::UserCode(request_at(WORLD, server.address).await.unwrap()),
     };
     assert_eq!(pending.verification().0, WORLD_URI);
     let row = pending.poll().await.unwrap().finish(WORLD).unwrap();

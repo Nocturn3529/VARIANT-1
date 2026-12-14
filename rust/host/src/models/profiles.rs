@@ -137,10 +137,20 @@ pub(super) fn prepare(
             let has_images = history
                 .iter()
                 .any(|row| row["content"][0]["type"] == "input_image");
-            let mut payload =
-                json!({"model":model,"stream":true,"max_output_tokens":options.max_tokens});
+            let codex = profile.builtin == Some(super::builtin::CODEX);
+            let mut payload = json!({"model":model,"stream":true});
+            if codex {
+                let cache = profile
+                    .headers
+                    .get("session_id")
+                    .and_then(|key| key.to_str().ok())
+                    .ok_or(ResponseError::Configuration)?;
+                payload["prompt_cache_key"] = json!(cache);
+            } else {
+                payload["max_output_tokens"] = json!(options.max_tokens);
+            }
             payload["input"] = Value::Array(history);
-            if has_images {
+            if codex || has_images {
                 payload["store"] = json!(false);
             }
             if !system.is_empty() {
@@ -148,6 +158,9 @@ pub(super) fn prepare(
             }
             if options.ipython {
                 payload["tool_choice"] = json!("auto");
+                if codex {
+                    payload["parallel_tool_calls"] = json!(true);
+                }
             } else if options.json_mode {
                 payload["text"] = json!({"format":{"type":"json_object"}});
             }

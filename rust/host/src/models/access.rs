@@ -436,14 +436,19 @@ impl ModelAccess {
             return Err(CredentialError::StaleLease);
         }
         let mut profile = if let Some(base) = ChatProfile::subscription_base(provider) {
-            if profile.builtin != Some(provider)
-                || profile.endpoint() != super::Endpoint::Anthropic
-                || profile.url() != format!("{base}/v1/messages")
-            {
+            let valid = if provider == super::builtin::CODEX {
+                profile.endpoint() == super::Endpoint::Responses
+                    && profile.url() == super::builtin::CODEX_RESPONSES
+            } else {
+                profile.endpoint() == super::Endpoint::Anthropic
+                    && profile.url() == format!("{base}/v1/messages")
+            };
+            if profile.builtin != Some(provider) || !valid {
                 return Err(CredentialError::InvalidDestination);
             }
+            let profile = profile.with_chat_cache(chat).map_err(|_| INVALID)?;
             let (authenticated, lease) =
-                self.subscription_access(settings, provider, at, |key| profile.with_api_key(key))?;
+                self.subscription_access(settings, provider, at, profile)?;
             grant.subscription = Some(lease);
             authenticated
         } else {

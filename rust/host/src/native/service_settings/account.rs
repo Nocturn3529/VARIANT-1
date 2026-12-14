@@ -3,6 +3,7 @@ use super::{
     ensure, field, json, request_id, send, Arc, Context, Native, Peer, Result, Value, FAILED,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+use variant1_host::credentials::subscription;
 use variant1_host::models::{ChatProfile, Discovery, ModelAccess, ModelCatalog};
 
 fn connection(state: &str, detail: &str) -> Value {
@@ -50,18 +51,26 @@ fn provider_id(msg: &Value) -> String {
         return value.to_owned();
     }
     ChatProfile::builtin_providers()
-        .chain([
-            "hermes",
-            "ollama",
-            "lmstudio",
-            "openai-codex",
-            "google-antigravity",
-            "minimax-oauth",
-            "minimax-oauth-cn",
-        ])
+        .chain(ChatProfile::subscription_providers())
+        .chain(["hermes", "ollama", "lmstudio", "google-antigravity"])
         .find(|name| name.eq_ignore_ascii_case(value))
         .unwrap_or("")
         .to_owned()
+}
+
+fn listing_owner(settings: &Value, provider: &str) -> Option<String> {
+    let cloud = &settings["cloud"];
+    let row = &cloud["oauth"][provider];
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if !subscription::editable(cloud, provider)
+        || !subscription::active(provider, row, at)
+        || cloud["provider_options"][provider]
+            .get("discover_models")
+            .is_some_and(|v| v != true)
+    {
+        return None;
+    }
+    subscription::principal(provider, row)
 }
 
 impl Native {
@@ -121,12 +130,25 @@ impl Native {
         provider: String,
         out: tokio::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
-        if ChatProfile::subscription_base(&provider).is_some() {
+        let owner = if ChatProfile::subscription_base(&provider).is_some() {
+            let Some(owner) = self
+                .catalog
+                .inspect_cloud(|settings| Ok(listing_owner(settings, &provider)))?
+            else {
+                return Ok(unchecked());
+            };
             self.refresh_account(&provider).await?;
-        }
+            Some(owner)
+        } else {
+            None
+        };
         let host = self.clone();
         let (request, check) = tokio::task::spawn_blocking(move || {
             host.catalog.inspect_cloud(|settings| {
+                ensure!(
+                    owner.is_none() || listing_owner(settings, &provider) == owner,
+                    FAILED
+                );
                 let request = host.prepare_account_check(settings, &provider)?;
                 Ok((request, host.catalog.begin_probe(&provider)?))
             })
