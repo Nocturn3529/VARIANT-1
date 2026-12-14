@@ -9,6 +9,7 @@ fn deck(plugins: bool) -> Deck {
     deck.plugin_review = plugins;
     deck.service_key_review = true;
     deck.web_search_choices = true;
+    deck.usage_summary = true;
     deck
 }
 

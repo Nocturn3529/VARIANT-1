@@ -73,6 +73,7 @@ impl Native {
             },
             _ => bail!("unsupported operation"),
         };
+        ensure!(!self.trial || read, "scope");
         ensure!(
             msg.as_object().is_some_and(|o| o.keys().all(|key| matches!(
                 key.as_str(),

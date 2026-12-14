@@ -160,6 +160,7 @@ struct Peer {
     search_review: Option<web::ChoiceReview>,
     prewarm_review: Option<inference::PrewarmReview>,
     plugin_review: Option<extensions::PluginReview>,
+    searxng_review: Option<searxng::Review>,
     kernel_release_review: Option<kernel_release::Review>,
     key_review: Option<service_settings::KeyReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -289,6 +290,7 @@ impl Native {
                 installed_worker.is_some(),
                 &catalog,
                 credentials.services.as_deref(),
+                trial,
             )?;
             let kernels = KernelManager::open(kernel)?;
             let context = variant1_runtime::context::SessionContext::open(
@@ -641,6 +643,7 @@ impl Native {
             search_review: None,
             prewarm_review: None,
             plugin_review: None,
+            searxng_review: None,
             kernel_release_review: None,
             key_review: None,
             pairing_review: None,
@@ -676,6 +679,8 @@ impl Native {
                 "service_key_review":peer.pinned.is_none(),
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
                 "plugin_review":peer.pinned.is_none() && !self.trial,
+                "searxng_review":peer.pinned.is_none() && !self.trial,
+                "usage_summary":peer.pinned.is_none(),
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
@@ -767,6 +772,7 @@ impl Native {
             peer.search_review = None;
             peer.prewarm_review = None;
             peer.plugin_review = None;
+            peer.searxng_review = None;
             peer.kernel_release_review = None;
             peer.key_review = None;
             peer.grok_review = None;
@@ -994,6 +1000,9 @@ impl Native {
             )
             .await;
         }
+        if kind == "model:usage:summary" {
+            return self.usage_summary(peer, msg).await;
+        }
         if matches!(
             kind,
             "model:request_manifests" | "model:usage" | "cloud:usage"
@@ -1211,6 +1220,7 @@ impl Native {
                         self.reviews.enabled(peer, review::Channel::Desktop),
                     )
                     .await?;
+                reply["searxng_review"] = (peer.pinned.is_none() && !self.trial).into();
                 reply["chat_id"] = peer.viewed.clone().into();
                 reply["request_id"] = request.into();
                 send(out, reply).await

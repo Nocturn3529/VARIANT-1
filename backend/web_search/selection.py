@@ -71,7 +71,27 @@ async def reviewed_key(router: Any, provider: str, access: str) -> str:
     return credential.secret
 
 
-def may_start(cfg: dict) -> bool:
+def matches_local_endpoint(cfg: dict, base_url: str) -> bool:
+    block = cfg.get("searxng")
+    if not isinstance(block, dict):
+        return False
+    url = block.get("base_url", base_url)
+    if not isinstance(url, str) or url.removesuffix("/") != base_url:
+        return False
+    try:
+        target = httpx.URL(base_url)
+    except (httpx.InvalidURL, ValueError):
+        return False
+    return (target.scheme == "http" and target.host in {"127.0.0.1", "::1", "localhost"}
+            and target.path == "/" and not target.userinfo and not target.query and not target.fragment)
+
+
+def may_start(cfg: dict, base_url: str) -> bool:
+    if not matches_local_endpoint(cfg, base_url):
+        return False
+    block = cfg["searxng"]
+    if block.get("managed", True) is not True or block.get("autostart") is not True:
+        return False
     if "native_choice" not in cfg:
         return True
     reviewed_access(cfg, "searxng")

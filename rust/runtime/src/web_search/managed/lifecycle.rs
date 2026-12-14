@@ -44,7 +44,7 @@ fn healthy(client: &Client, cfg: &Config) -> bool {
 }
 
 impl Inner {
-    fn runtime(&self, key: &Key) -> Result<&Runtime> {
+    pub(super) fn runtime(&self, key: &Key) -> Result<&Runtime> {
         self.runtimes
             .iter()
             .find(|r| r.kind == key.kind)
@@ -107,11 +107,20 @@ impl Inner {
         }
     }
 
-    pub(super) fn start(&self, cfg: &Config, live: &mut Live, cancel: &Cancellation) -> Result<()> {
+    pub(super) fn start(
+        &self,
+        cfg: &Config,
+        live: &mut Live,
+        cancel: &Cancellation,
+        review: Option<&Control>,
+    ) -> Result<()> {
         ensure!(
             cfg.managed && cfg.local.is_some(),
             "Enable managed SearXNG on a local HTTP loopback endpoint to start a container."
         );
+        if let Some(review) = review {
+            ensure!(review.record == self.profile.record()?, PROOF);
+        }
         self.probe(cfg, live, cancel)?;
         if live.ready {
             return Ok(());
@@ -121,6 +130,7 @@ impl Inner {
             None => self.profile.lock()?,
         };
         let previous = self.profile.record()?;
+        ensure!(review.is_none_or(|r| r.record == previous), PROOF);
         let runtime = match &previous {
             Some(key) => self.runtime(key)?,
             None => self.runtimes.first().context(NO_RUNTIME)?,
@@ -156,6 +166,7 @@ impl Inner {
                     Ok(())
                 })
         } else {
+            ensure!(self.profile.record()?.is_none(), PROOF);
             self.profile.run(runtime, cfg, &image, &token, cancel)
         };
         let Some(key) = self.profile.record()? else {

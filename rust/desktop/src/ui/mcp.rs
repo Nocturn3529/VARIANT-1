@@ -66,6 +66,7 @@ impl Server {
 }
 
 pub(super) struct Panel {
+    trial: bool,
     owner: String,
     epoch: u64,
     project: String,
@@ -75,6 +76,17 @@ pub(super) struct Panel {
     check: Option<Check>,
     status: &'static str,
     uncertain: bool,
+}
+
+pub(super) fn trial_blocked(msg: &Value) -> bool {
+    match msg["type"].as_str() {
+        Some("mcp-v2:catalog") => false,
+        Some("mcp-v2:server") => {
+            !matches!(msg["action"].as_str(), Some("list" | "status" | "preview"))
+        }
+        Some(kind) => kind.starts_with("mcp-v2:"),
+        None => false,
+    }
 }
 
 fn project(deck: &Deck) -> Option<&str> {
@@ -93,11 +105,12 @@ fn idle(deck: &Deck) -> bool {
 }
 
 impl Panel {
-    pub(super) fn open(deck: &Deck) -> Option<Self> {
+    pub(super) fn open(deck: &Deck, trial: bool) -> Option<Self> {
         if !deck.ready() {
             return None;
         }
         Some(Self {
+            trial,
             owner: deck.active.clone(),
             epoch: deck.epoch,
             project: project(deck)?.into(),
@@ -167,7 +180,7 @@ impl Panel {
         if action == Action::List {
             return Some(self.issue(action, String::new(), now));
         }
-        if !idle(deck) || self.uncertain {
+        if self.trial || !idle(deck) || self.uncertain {
             return None;
         }
         let server = self.form.server.clone();
@@ -204,6 +217,10 @@ impl Panel {
         None
     }
     fn confirm(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        if self.trial {
+            self.check = None;
+            return None;
+        }
         if !self.tick(deck, now) || !idle(deck) || self.pending.is_some() || self.uncertain {
             return None;
         }
@@ -276,7 +293,7 @@ impl Panel {
                 self.uncertain = false;
                 ""
             }
-            Action::Preview if idle(deck) && self.form.server == req.server => {
+            Action::Preview if !self.trial && idle(deck) && self.form.server == req.server => {
                 let Ok(plan) = self.form.plan() else {
                     self.fail(BAD);
                     return;

@@ -176,6 +176,11 @@ impl Panel {
             ui.strong("MCP servers");
             ui.add(Label::new(RichText::new(deck.title()).weak()).truncate());
         });
+        if self.trial {
+            self.check = None;
+            ui.weak("Trial profile · Read only");
+            ui.label("Refresh to view saved servers. Open a regular profile to change connections or use tools.");
+        }
         if let Some(check) = &mut self.check {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
             let (cancel, accept) = review(ui, check, m);
@@ -208,6 +213,13 @@ impl Panel {
                 ui.weak("No configured servers.");
             }
             for entry in entries {
+                if self.trial {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(&entry.id);
+                        ui.weak(entry.state);
+                    });
+                    continue;
+                }
                 ui.horizontal(|ui| {
                     ui.weak(entry.state);
                     if ui
@@ -227,6 +239,9 @@ impl Panel {
                     }
                 });
             }
+        }
+        if self.trial {
+            return None;
         }
         ui.separator();
         let active = idle(deck) && !self.uncertain;

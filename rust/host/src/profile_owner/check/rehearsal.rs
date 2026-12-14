@@ -13,6 +13,8 @@ use variant1_runtime::{
 
 pub(super) fn failure(key: &str) -> &'static str {
     match key {
+        "extensions" => "extension_upgrade_failed",
+        "context" => "context_upgrade_failed",
         "conversations" => "conversation_upgrade_failed",
         "astb" => "session_upgrade_failed",
         "work" => "work_upgrade_failed",
@@ -61,6 +63,24 @@ pub(super) fn verify(
     );
     let mut recovery = None;
     let queries: &[(&str, &str)] = match key {
+        "extensions" => {
+            super::extensions::rehearse(source, &mut copy)?;
+            &[]
+        }
+        "context" => {
+            variant1_runtime::context::migrate_schema(&mut copy)?;
+            super::context::check_views(source, &copy)?;
+            &[
+                (
+                    "context_text",
+                    "text_key,search_text,search_folded FROM context_text ORDER BY text_key",
+                ),
+                (
+                    "context_tombstone",
+                    "* FROM context_tombstone ORDER BY chat_id",
+                ),
+            ]
+        }
         "messaging" => {
             variant1_host::gateway::migrate_schema(&mut copy)?;
             super::deliveries::check_replies(source, &copy)?;

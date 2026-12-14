@@ -37,7 +37,7 @@ fn pick<'a>(value: &'a Value, fallback: &'a Value) -> &'a str {
         .unwrap_or_default()
 }
 
-fn incomplete(graph: &Value) -> bool {
+pub(super) fn incomplete(graph: &Value) -> bool {
     let saved = &graph["main"]["loop"];
     let status = graph["status"].as_str().unwrap_or_default();
     if graph["output"]["transcript_committed"] != true

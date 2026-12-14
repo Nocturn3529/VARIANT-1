@@ -37,7 +37,7 @@ fn safe(meta: &Metadata) -> bool {
     !meta.is_symlink()
 }
 
-fn same_file(held: &File, path: &Path) -> Result<bool> {
+pub(crate) fn same_file(held: &File, path: &Path) -> Result<bool> {
     let file = held.metadata()?;
     let entry = fs::symlink_metadata(path)?;
     if !file.is_file() || !entry.is_file() || !safe(&file) || !safe(&entry) {

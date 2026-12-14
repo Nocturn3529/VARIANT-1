@@ -68,3 +68,27 @@ def test_extension_catalog_rechecks_aliases_before_reopening(tmp_path):
     assert service.list_packages() == []
     with closing(sqlite3.connect(catalog)) as db:
         assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
+
+
+def test_catalog_closes_every_connection_even_with_a_retained_reference(tmp_path, monkeypatch):
+    service = create_extension_package_service(str(tmp_path / "data"))
+    opened = []
+    original = service._connect
+
+    def track():
+        conn = original()
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(service, "_connect", track)
+    assert service.list_packages() == []
+    with pytest.raises(RuntimeError, match="cancel write"):
+        with service._transaction() as conn:
+            conn.execute("INSERT INTO extension_catalog_pointer_v2 VALUES(1,'uncommitted',1)")
+            raise RuntimeError("cancel write")
+    assert len(opened) == 2
+    for db in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+    with closing(original()) as db:
+        assert db.execute("SELECT * FROM extension_catalog_pointer_v2").fetchall() == []

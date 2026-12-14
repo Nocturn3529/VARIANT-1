@@ -1,5 +1,6 @@
 import {useEffect, useMemo, useRef, useState, type FormEvent} from "react";
 import {
+  listenSearxng,
   notifyAgentTools,
   refreshAgentTools,
   sendAgentTools,
@@ -7,6 +8,8 @@ import {
 } from "./agentToolsStore";
 import type {WebSearchProvider, WebSearchProviderInfo} from "./types";
 import {Button} from "./ui/Button";
+import {ConfirmDialog} from "./ui/ConfirmDialog";
+import {createSearxngControls, localService, type Status} from "./searxngControls";
 import {Switch} from "./ui/Switch";
 import {useSaveRecovery} from "./state/useSaveRecovery";
 
@@ -131,6 +134,23 @@ function SearxngEditor() {
     : !state.searxngManaged || state.searxngReady ? "External endpoint" : "Configured for managed startup";
   const [baseUrl, setBaseUrl] = useState(state.searxngBaseUrl);
   useEffect(() => setBaseUrl(state.searxngBaseUrl), [state.searxngBaseUrl]);
+  const [status, setStatus] = useState<Status>({busy: false});
+  const controls = useMemo(() => createSearxngControls(
+    state.searxngBaseUrl, sendAgentTools, setStatus, refreshAgentTools,
+  ), [state.searxngBaseUrl]);
+  useEffect(() => {
+    setStatus({busy: false});
+    const release = listenSearxng(controls.ingest);
+    return () => {
+      release();
+      controls.dispose();
+    };
+  }, [controls]);
+  const canAct = state.connected && state.searxngReview && !status.busy &&
+    localService(baseUrl) && baseUrl === state.searxngBaseUrl;
+  const selected = state.webSearchProvider === "searxng";
+  const review = canAct && status.review;
+  const action = review && ({start: "Start", stop: "Stop", check: "Check"} as const)[review.action];
 
   function save(event: FormEvent) {
     event.preventDefault();
@@ -144,26 +164,42 @@ function SearxngEditor() {
     <div className="search-provider-section__heading">
       <span><strong>SearXNG server</strong><small>
         {state.searxngReady
-          ? `Running at ${state.searxngBaseUrl}`
+          ? `Last reached at ${state.searxngBaseUrl}`
           : state.searxngDockerAvailable
             ? "Use an existing URL or let VARIANT-1 manage a container."
             : "Enter an existing SearXNG URL. No container runtime was detected."}
       </small></span>
-      <em>{state.searxngRunning ? "Running" : state.searxngReady ? "Reachable" : "Stopped"} · {ownership}</em>
+      <em>Last status · {state.searxngRunning ? "Running" : state.searxngReady ? "Reachable" : "Unconfirmed"} · {ownership}</em>
     </div>
     <form className="search-provider-credential" onSubmit={save}>
-      <input aria-label="SearXNG base URL" value={baseUrl}
+      <input aria-label="SearXNG base URL" value={baseUrl} disabled={status.busy}
         onChange={event => setBaseUrl(event.target.value)} spellCheck={false}/>
-      <Button type="submit" tone="quiet">Save</Button>
-      <Button tone="quiet" disabled={!state.searxngDockerAvailable || !state.searxngManaged || state.searxngRunning}
-        onClick={() => sendAgentTools({type: "searxng:start", request_id: crypto.randomUUID()})}>Start</Button>
-      <Button tone="quiet" disabled={!state.searxngManaged || !state.searxngRunning || !state.searxngOwned}
-        onClick={() => sendAgentTools({type: "searxng:stop", request_id: crypto.randomUUID()})}>Stop</Button>
+      <Button type="submit" tone="quiet" disabled={!state.connected || status.busy}>Save</Button>
     </form>
+    <div className="search-provider-credential">
+      <Button tone="quiet" disabled={!canAct || !selected}
+        onClick={() => controls.review("check")}>Check</Button>
+      <Button tone="quiet" disabled={!canAct || !selected || !state.searxngDockerAvailable ||
+        !state.searxngManaged || state.searxngRunning || state.searxngReady}
+        onClick={() => controls.review("start")}>Start</Button>
+      <Button tone="quiet" disabled={!canAct || !state.searxngManaged || !state.searxngRunning || !state.searxngOwned}
+        onClick={() => controls.review("stop")}>Stop</Button>
+      {status.busy && <span role="status">Waiting for SearXNG…</span>}
+    </div>
+    {status.error && <p className="runtime-error" role="alert">{status.error}</p>}
+    {review && <ConfirmDialog title={action + " SearXNG?"} confirmLabel={action || "Confirm"}
+      message={action + " the service at " + review.base + "."}
+      detail={review.action === "check"
+        ? "Read the local /config endpoint and inspect any managed container. No search query will be sent."
+        : review.action === "start"
+          ? "Check /config and use " + review.runtime + " to start " + review.container + " from the preinstalled image " + review.image + ". This may write local settings. No image will be downloaded."
+          : "Stop the verified " + review.runtime + " container " + review.container + " for " + review.image + ". Its startup preference will stay unchanged."}
+      onCancel={() => controls.decide(review, false)}
+      onConfirm={() => controls.decide(review, true)}/>}
     {state.searxngError ? <p className="runtime-error" role="alert">{state.searxngError}</p> : null}
     <div className="search-provider-toggle">
       <span><strong>Start managed server with VARIANT-1</strong><small>Uses the configured container runtime.</small></span>
-      <Switch checked={state.searxngAutostart} disabled={!state.searxngManaged}
+      <Switch checked={state.searxngAutostart} disabled={!state.searxngManaged || status.busy}
         aria-label="Auto-start SearXNG"
         onChange={value => sendAgentTools({
           type: "web_search:set", request_id: crypto.randomUUID(), searxng: {autostart: value},

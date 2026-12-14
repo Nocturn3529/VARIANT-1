@@ -29,15 +29,15 @@ fn load(dir: &Path) -> Result<(Option<Vec<u8>>, Value)> {
         use std::os::unix::fs::OpenOptionsExt;
         open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = open.open(path)?;
+    let file = open.open(&path)?;
     let meta = file.metadata()?;
     ensure!(
-        meta.is_file() && meta.len() <= MAX_BYTES,
+        meta.len() <= MAX_BYTES && crate::profile_owner::same_file(&file, &path)?,
         "invalid usage file"
     );
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_BYTES, "usage file too large");
+    ensure!(bytes.len() as u64 == meta.len(), "usage file changed");
     let mut value = parse_payload(&bytes)?;
     ensure!(
         value.is_object()
@@ -66,6 +66,10 @@ fn save(dir: &Path, before: Option<Vec<u8>>, data: &Value) -> Result<()> {
     );
     file.as_file().sync_all()?;
     ensure!(load(dir)?.0 == before, "usage changed externally");
+    ensure!(
+        crate::profile_owner::same_file(file.as_file(), file.path())?,
+        "usage staging file changed"
+    );
     file.persist(dir.join("cloud_usage.json"))?;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;

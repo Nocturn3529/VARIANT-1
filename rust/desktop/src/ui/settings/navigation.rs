@@ -7,6 +7,8 @@ pub(super) enum Page {
     General,
     Guide,
     Diagnostics,
+    Usage,
+    External,
     Accounts,
     Local,
     Server,
@@ -27,7 +29,13 @@ pub(super) enum Page {
 const GROUPS: &[(&str, &[Page])] = &[
     (
         "Workspace",
-        &[Page::General, Page::Guide, Page::Diagnostics],
+        &[
+            Page::General,
+            Page::Guide,
+            Page::External,
+            Page::Usage,
+            Page::Diagnostics,
+        ],
     ),
     (
         "Models",
@@ -62,6 +70,8 @@ impl Page {
             Self::General => "General",
             Self::Guide => "Get started",
             Self::Diagnostics => "Diagnostics",
+            Self::Usage => "Usage",
+            Self::External => "External context",
             Self::Accounts => "Accounts",
             Self::Local => "Local models",
             Self::Server => "Existing server",
@@ -101,8 +111,18 @@ impl Page {
                 deck.web_search_choices && deck.epoch > 0 && deck.switching.is_none()
             }
             Self::ServiceKeys => deck.service_key_review && deck.ready(),
+            Self::Usage => {
+                deck.usage_summary
+                    && deck.ready()
+                    && deck.current().is_some_and(|chat| !chat.history_unavailable)
+            }
             Self::Plugins => deck.plugin_review && deck.ready(),
-            Self::Voice | Self::Mcp | Self::Peers | Self::Server | Self::Routing => deck.ready(),
+            Self::Voice
+            | Self::Mcp
+            | Self::Peers
+            | Self::Server
+            | Self::Routing
+            | Self::External => deck.ready(),
             Self::Accounts | Self::Local | Self::Recipes | Self::Messaging | Self::Diagnostics => {
                 deck.epoch > 0
             }
@@ -118,6 +138,12 @@ impl Settings {
         }
         if self.diagnostics.is_some() {
             return Page::Diagnostics;
+        }
+        if self.external.is_some() {
+            return Page::External;
+        }
+        if self.usage.is_some() {
+            return Page::Usage;
         }
         if self.search.is_some() {
             return Page::WebSearch;
@@ -171,10 +197,8 @@ pub(super) fn sections(
     let compact = bounds.width() < 650. || bounds.height() < 364.;
     let show_keys = native && owned && deck.service_key_review;
     let dense = !compact && native && owned;
-    let height = if dense && deck.plugin_review {
-        22.
-    } else if dense {
-        24.
+    let height = if dense {
+        22. - u8::from(deck.plugin_review) as f32 - u8::from(deck.usage_summary) as f32
     } else {
         27.
     };
@@ -202,7 +226,8 @@ pub(super) fn sections(
                     continue;
                 }
                 if (page == Page::ServiceKeys && !show_keys)
-                    || (page == Page::Routing && !owned)
+                    || (page == Page::Usage && (!owned || !deck.usage_summary))
+                    || (matches!(page, Page::Routing | Page::External) && !owned)
                     || (page == Page::Plugins && (!owned || !deck.plugin_review))
                 {
                     continue;

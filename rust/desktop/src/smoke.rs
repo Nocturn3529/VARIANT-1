@@ -14,6 +14,7 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock;
 mod endpoints;
+mod external;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod foundry;
@@ -826,7 +827,9 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
-            if env::var("VARIANT1_NATIVE_PLUGIN_REVIEW").as_deref() == Ok("1") {
+            if env::var("VARIANT1_NATIVE_EXTERNAL_CONTEXT").as_deref() == Ok("1") {
+                self.external_context(app, ctx);
+            } else if env::var("VARIANT1_NATIVE_PLUGIN_REVIEW").as_deref() == Ok("1") {
                 self.plugin_review(app, ctx);
             } else if env::var("VARIANT1_NATIVE_REMOVAL").as_deref() == Ok("1") {
                 self.removal(app, ctx);

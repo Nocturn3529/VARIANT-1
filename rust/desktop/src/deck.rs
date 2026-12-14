@@ -453,9 +453,13 @@ pub struct Deck {
     pub notice: String,
     pub epoch: u64,
     pub(crate) web_search_choices: bool,
+    pub(crate) searxng_review: bool,
+    pub(crate) usage_summary: bool,
     pub(crate) service_key_review: bool,
     pub(crate) prewarm_review: bool,
     pub(crate) plugin_review: bool,
+    pub(crate) kernel_release_review: bool,
+    pub(crate) release_worker: Option<(String, u64, u64)>,
     client: String,
     origin: String,
     catalog_request: Option<(String, Instant)>,
@@ -522,6 +526,7 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        self.release_worker = None;
         self.suggestions.clear();
         self.agents.clear();
         self.history.clear();
@@ -549,9 +554,13 @@ impl Deck {
         self.suggestions.clear();
         self.agents.clear();
         self.web_search_choices = false;
+        self.searxng_review = false;
+        self.usage_summary = false;
         self.service_key_review = false;
         self.prewarm_review = false;
         self.plugin_review = false;
+        self.kernel_release_review = false;
+        self.release_worker = None;
         self.history.clear();
         self.recovery.reset();
         self.library.offline();
@@ -584,6 +593,10 @@ impl Deck {
         self.inventory_request = None;
         self.workers.clear();
     }
+    #[cfg(feature = "smoke")]
+    pub(crate) fn checking_inventory(&self) -> bool {
+        self.inventory_request.is_some()
+    }
     pub fn inventory(&mut self) -> Option<Value> {
         if self.epoch == 0 {
             return None;
@@ -603,6 +616,7 @@ impl Deck {
         let key = nonce();
         self.recovery.reset();
         self.suggestions.clear();
+        self.release_worker = None;
         self.agents.clear();
         self.history.invalidate();
         self.switching = Some((key.clone(), Instant::now()));
@@ -635,6 +649,7 @@ impl Deck {
         };
         self.history.invalidate();
         self.suggestions.clear();
+        self.release_worker = None;
         chat.pending = Some(PendingTurn {
             chips: files.items().iter().map(|f| f.chip.clone()).collect(),
             files,
@@ -903,6 +918,7 @@ impl Deck {
                     .is_some_and(|key| msg["request_id"] == *key) =>
             {
                 self.inventory_request = None;
+                self.release_worker = crate::continuity::release_candidate(self, &msg);
                 self.workers = list(&msg["items"])
                     .filter_map(|item| {
                         let owner = item["chat_id"].as_str()?;

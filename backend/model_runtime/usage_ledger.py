@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
-import os
+from pathlib import Path
 import time
 from datetime import datetime, timezone
 
 from core_invariants import sqlite_session_connection
+from execution_hosts.storage_ownership import check_database
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens", "reasoning_tokens",
     "cached_input_tokens", "cache_write_input_tokens", "tool_prompt_tokens",
@@ -40,8 +41,7 @@ def _usage(value):
 
 class ModelUsageLedger:
     def __init__(self, path):
-        self.path = os.path.abspath(path)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.path = str(check_database(Path(path).absolute()))
         with self._connect() as conn:
             conn.execute('PRAGMA journal_mode=WAL')
             conn.execute('PRAGMA synchronous=FULL')
@@ -70,8 +70,16 @@ class ModelUsageLedger:
 
     @contextmanager
     def _connect(self):
-        conn = sqlite_session_connection(self.path, autocommit=False)
+        conn = sqlite_session_connection(str(check_database(Path(self.path))), autocommit=False)
         try:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            if conn.execute("PRAGMA user_version").fetchone()[0] != 0 or not conn.execute("""
+                SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+                   AND (NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table')
+                       OR EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main'
+                           AND name='model_usage_request' AND type='table'))
+            """).fetchone()[0]:
+                raise ValueError("Unrecognized usage ledger")
             with conn:
                 yield conn
         finally:

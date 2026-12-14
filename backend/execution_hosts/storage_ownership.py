@@ -16,7 +16,7 @@ def _check_directory(path: Path) -> None:
         raise ValueError("Unsafe storage directory")
 
 
-def _directory(path: Path) -> Path:
+def _directory(path: Path, *, create: bool = True) -> Path:
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError("Host storage requires an absolute path without traversal")
     if sys.platform == "darwin" and path.parts[1:2] in (("tmp",), ("var",), ("etc",)):
@@ -26,8 +26,9 @@ def _directory(path: Path) -> Path:
         if os.name == "nt" and (":" in part or part.endswith((" ", "."))):
             raise ValueError("Invalid storage directory")
         cursor /= part
-        with suppress(FileExistsError):
-            cursor.mkdir(mode=0o700)
+        if create:
+            with suppress(FileExistsError):
+                cursor.mkdir(mode=0o700)
         _check_directory(cursor)
     return path
 
@@ -43,13 +44,20 @@ def _regular(path: Path) -> os.stat_result | None:
     return info
 
 
+def check_storage_file(path: Path, *, create_parent: bool = False) -> tuple[Path, os.stat_result | None]:
+    if (not path.name or path.name == ".."
+            or os.name == "nt" and (":" in path.name or path.name.endswith((" ", ".")))):
+        raise ValueError("Invalid storage filename")
+    path = _directory(path.parent, create=create_parent) / path.name
+    return path, _regular(path)
+
+
 def check_database(path: Path) -> Path:
     suffixes = ("-wal", "-shm", "-journal")
     if (not path.name or path.name.lower().endswith((*suffixes, ".owner.lock"))
             or os.name == "nt" and (":" in path.name or path.name.endswith((" ", ".")))):
         raise ValueError("Invalid database filename")
-    path = _directory(path.parent) / path.name
-    main = _regular(path)
+    path, main = check_storage_file(path, create_parent=True)
     for suffix in suffixes:
         if _regular(Path(str(path) + suffix)) is not None and main is None:
             raise ValueError("Orphaned SQLite sidecar")

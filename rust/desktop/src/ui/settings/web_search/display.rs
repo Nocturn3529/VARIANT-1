@@ -99,6 +99,9 @@ impl Panel {
         manager: &mut sidebar::Manager,
         now: Instant,
     ) -> Option<Value> {
+        if self.service.is_some() {
+            return self.show_service(ui, now);
+        }
         self.tick(now);
         if let Some(p) = &self.pending {
             ui.weak(if p.selection.is_some() {
@@ -138,6 +141,9 @@ impl Panel {
             .inner;
         if refresh {
             return self.refresh(now);
+        }
+        if self.service_available && ui.small_button("SearXNG status").clicked() {
+            return self.open_service(now);
         }
         if let Some(note) = self.notice {
             ui.label(note);

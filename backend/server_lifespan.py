@@ -172,7 +172,7 @@ async def start_optional_services(h: Any) -> None:
             provider = provider_name(cfg or {})
             searx = (cfg or {}).get("searxng") if isinstance((cfg or {}).get("searxng"), dict) else {}
             mgr.configure(searx)
-            if provider == "searxng" and may_start(cfg):
+            if provider == "searxng" and may_start(cfg, mgr.base_url):
                 await mgr.ensure_started_if_autostart()
                 print(
                     f"[variant1-backend] searxng "

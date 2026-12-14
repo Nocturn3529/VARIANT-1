@@ -151,15 +151,43 @@ impl Smoke {
                 app.post(request);
                 ""
             }
-            9 if app.deck.workers.contains_key(&self.first) => {
+            9 if app.deck.workers.contains_key(&self.first) && !app.deck.checking_inventory() => {
                 let (pid, generation) = app.deck.workers[&self.first];
                 assert_eq!(generation, c.outcome.as_ref().unwrap().generation);
                 assert_eq!(app.deck.workers.len(), 1);
+                assert_eq!(c.reviewable_worker(&app.deck), Some((pid, generation)));
                 fs::write(self.output.join("checkpoint-worker.json"), pid.to_string()).unwrap();
                 self.snapshot(ctx, "checkpoint-result");
                 ""
             }
-            10 if self.output.join("checkpoint-result.png").exists() => {
+            10 if self.output.join("checkpoint-result.png").exists() => "Review Python close",
+            11 if c.release_preview().is_some() => {
+                if !self.capture_ready() {
+                    return;
+                }
+                let preview = c.release_preview().unwrap();
+                assert_eq!(
+                    (preview.pid, preview.generation),
+                    app.deck.workers[&self.first]
+                );
+                assert_eq!(preview.generation, 3);
+                assert!(!c.writing());
+                self.snapshot(ctx, "python-close-review");
+                ""
+            }
+            12 if self.output.join("python-close-review.png").exists() => "Cancel Python close",
+            13 if c.release_preview().is_none() && !c.waiting() => {
+                assert!(c.note.starts_with("Python stays open."));
+                let request = app.deck.inventory();
+                app.post(request);
+                ""
+            }
+            14 if !app.deck.checking_inventory() => {
+                let pid = fs::read_to_string(self.output.join("checkpoint-worker.json"))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert_eq!(c.reviewable_worker(&app.deck), Some((pid, 3)));
                 fs::write(self.output.join("ready"), b"reviewed").unwrap();
                 self.step = 22;
                 return;

@@ -5,6 +5,8 @@ mod snapshots;
 mod store;
 mod view;
 
+pub use store::migrate_schema;
+
 use crate::{
     artifacts::{files::Directory, ArtifactStore},
     bridge::Cancellation,

@@ -43,6 +43,7 @@ test('turn controls and notebook workers require distinct evidence', () => {
 test('settings runs check the requested panel, local activity and every review screen', () => {
   for (const [name, flag, captures, first] of [
     ['local-models', 'localModels', 6, 'startup-review.png'],
+    ['external-context', 'externalContext', 4, 'context-entry.png'],
     ['plugin-review', 'pluginReview', 4, 'plugin-install.png'],
     ['model-library', 'modelLibrary', 4, 'hub-review.png'],
     ['model-removal', 'modelRemoval', 2, 'removal-review.png'],
@@ -69,6 +70,20 @@ test('settings runs check the requested panel, local activity and every review s
       assert.throws(() => verifyRun(source, name, false, false));
       assert.deepEqual(verifyRun({...source, captures: 9}, name, false, false),
         [...expected, 'speech-key-review.png', 'service-key-review.png'].sort());
+    }
+  }
+});
+
+test('a reviewed checkpoint keeps the same notebook and records the close review', () => {
+  for (const bundled of [false, true]) {
+    const reply = {...setup, bundled, getStarted: false, checkpointRestore: true, chats: 1,
+      turns: 2, workers: 1, webPages: 0, captures: 4};
+    assert.deepEqual(verifyRun(reply, 'checkpoint-restore', bundled, false), [
+      'checkpoint-result.png', 'checkpoint-review.png', 'checkpoint.png', 'python-close-review.png',
+    ]);
+    for (const change of [{workers: 0}, {workers: 2}, {chats: 2}, {turns: 1}, {captures: 3},
+      {externalContext: true}, {checkpointRestore: false}]) {
+      assert.throws(() => verifyRun({...reply, ...change}, 'checkpoint-restore', bundled, false));
     }
   }
 });

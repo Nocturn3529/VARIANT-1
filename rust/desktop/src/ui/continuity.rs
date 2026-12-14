@@ -1,4 +1,5 @@
 use super::*;
+mod release;
 use crate::{
     continuity::{Change, Setting},
     tool_catalog::idle,
@@ -95,6 +96,7 @@ impl Desktop {
             self.post(Some(command));
         }
         if self.continuity.waiting()
+            || self.continuity.release_preview().is_some()
             || self.continuity.reviewing().is_some()
             || self.continuity.preview().is_some()
             || self
@@ -108,6 +110,10 @@ impl Desktop {
     }
 
     pub(super) fn continuity_panel(&mut self, ui: &mut Ui) {
+        if self.release_panel(ui) {
+            return;
+        }
+        let mut request_inventory = false;
         let controller = &mut self.continuity;
         let ready = controller.active(&self.deck) && idle(&self.deck);
         ui.horizontal_wrapped(|ui| {
@@ -119,8 +125,16 @@ impl Desktop {
             self.manager.watch("Refresh Python", &refresh);
             if refresh.clicked() {
                 controller.refresh();
+                if self.deck.kernel_release_review && !self.trial_profile && !self.pinned {
+                    request_inventory = true;
+                }
             }
         });
+        if request_inventory {
+            let cmd = self.deck.inventory();
+            self.post(cmd);
+            return;
+        }
         if let Some(result) = &controller.outcome {
             ui.strong(format!("Restored Python session {}", result.generation));
             ui.label(format!(

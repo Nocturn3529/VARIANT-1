@@ -23,13 +23,15 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import sys
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
+from . import container_runtime, container_spec
+from .container_record import SearxngError, record
 from process_tree import (
     attach_process_and_reap,
     dispose_process_tree,
@@ -47,17 +49,8 @@ CONTAINER_PORT = 8080
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
-class SearxngError(RuntimeError):
-    """Managed SearXNG is unavailable or failed to start."""
-
-
 def find_container_runtime() -> str | None:
-    """Return path to docker or podman, preferring docker."""
-    for name in ("docker", "podman"):
-        path = shutil.which(name)
-        if path:
-            return path
-    return None
+    return container_runtime.Inventory().path()
 
 
 def parse_base_url(base_url: str, *, default_host: str = DEFAULT_HOST,
@@ -97,10 +90,7 @@ def ensure_settings_dir(
     bundled_settings: str | None = None,
 ) -> str:
     """Write settings.yml if missing. Returns the directory to mount at /etc/searxng."""
-    dest = os.path.join(config_dir, "searxng")
-    os.makedirs(dest, exist_ok=True)
-    path = os.path.join(dest, "settings.yml")
-    if not os.path.isfile(path):
+    def seed() -> str:
         body = ""
         if bundled_settings and os.path.isfile(bundled_settings):
             try:
@@ -115,9 +105,9 @@ def ensure_settings_dir(
                 "variant1-dev-replace-on-first-run",
                 secret_key or secrets.token_hex(16),
             )
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(body)
-    return dest
+        return body
+
+    return container_spec.settings(config_dir, seed)
 
 
 class SearxngServer:
@@ -152,13 +142,18 @@ class SearxngServer:
         self.last_error = ""
         self._owned = False
         self._owner_runtime = ""
+        self._managed_key: tuple[str, str] | None = None
+        self._launch_token: str | None = None
+        self.owner_id = ""
         self._container_running = False
-        self._runtime: str | None = None
-        self._start_lock: asyncio.Lock | None = None
+        self._runtimes: container_runtime.Inventory | None = None
+        self._start_lock = asyncio.Lock()
+        self.control_revision = 0
         self._autostart_task: asyncio.Task | None = None
         profile = os.path.normcase(os.path.realpath(self.data_dir or self.app_root or "."))
         self._profile_label = hashlib.sha256(os.fsencode(profile)).hexdigest()
         self._cid_dir = Path(profile) / "data" / "searxng"
+        self.config_dir = os.path.join(profile, "config")
 
     @property
     def base_url(self) -> str:
@@ -170,8 +165,17 @@ class SearxngServer:
     def _uses_local_managed_endpoint(self) -> bool:
         return urlparse(self.base_url).hostname in _LOCAL_HOSTS
 
+    def check_edit(self, changes: dict | None) -> None:
+        if self._start_lock.locked():
+            raise SearxngError("Wait for the current SearXNG action to finish.")
+        if (changes and (self._owned or self._container_running)
+                and set(changes) & {"base_url", "host", "port", "container_name", "docker_image", "managed"}):
+            raise SearxngError("Stop the managed SearXNG container before changing its settings.")
+
     def configure(self, cfg: dict | None) -> bool:
         """Refresh settings from tools.json without dropping live process state."""
+        self.check_edit(None)
+        self.control_revision += 1
         c = dict(cfg or {}) if isinstance(cfg, dict) else {}
         if "base_url" in c:
             self._configured_url = str(c["base_url"] or "").strip().rstrip("/")
@@ -217,8 +221,9 @@ class SearxngServer:
                 pass
         address_changed = (host, port) != (self.host, self.port)
         name_changed = bool(c.get("container_name") and str(c["container_name"]).strip() != self.container_name)
+        self.check_edit(None)
         if (address_changed or name_changed) and (self._owned or self._container_running):
-            await self.stop(force=True)
+            raise SearxngError("Stop the managed SearXNG container before changing its settings.")
         self.ready = False if address_changed or name_changed else self.ready
         if address_changed:
             self._container_running = False
@@ -228,11 +233,13 @@ class SearxngServer:
         if not self.managed or not self._uses_local_managed_endpoint():
             self._owned = self._container_running = False
 
-    def runtime_path(self) -> str | None:
-        if self._runtime and os.path.isfile(self._runtime):
-            return self._runtime
-        self._runtime = find_container_runtime()
-        return self._runtime
+    def runtime_path(self, kind: str | None = None) -> str | None:
+        if self._runtimes is None:
+            self._runtimes = container_runtime.Inventory()
+        return self._runtimes.path(kind)
+
+    def recorded(self) -> tuple[str, str] | None:
+        return record(self._cid_dir) if self.managed and self._uses_local_managed_endpoint() else None
 
     def docker_available(self) -> bool:
         return bool(self.runtime_path())
@@ -258,21 +265,30 @@ class SearxngServer:
         runtime = runtime or self.runtime_path()
         if not runtime:
             raise SearxngError(
-                "Docker/Podman not found on PATH. Install Docker Desktop to run "
+                "No supported local container runtime found. Install Docker Desktop to run "
                 "the bundled SearXNG, or set web_search.searxng.base_url to an "
                 "external instance."
             )
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                runtime,
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                creationflags=_NO_WINDOW,
-                start_new_session=os.name != "nt",
-            )
-        except FileNotFoundError as e:
-            raise SearxngError(f"could not launch container runtime: {e}") from e
+        with TemporaryDirectory(prefix="variant1-search-") as private:
+            try:
+                kind = Path(runtime).stem.lower()
+                if self.runtime_path(kind) != runtime:
+                    raise SearxngError("Local container runtime changed. Restart before continuing.")
+                command, env = container_runtime.command(runtime, private, self._runtimes.endpoint)
+                proc = await asyncio.create_subprocess_exec(
+                    *command, *args,
+                    cwd=private, env=env, stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=_NO_WINDOW,
+                    start_new_session=os.name != "nt",
+                )
+            except (OSError, ValueError) as e:
+                raise SearxngError("Could not launch a local container runtime.") from e
+            return await self._finish_cli(proc, timeout)
+
+    @staticmethod
+    async def _finish_cli(proc, timeout: float) -> tuple[int, str, str]:
         owner = await attach_process_and_reap(None, proc)
         try:
             out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -286,7 +302,7 @@ class SearxngServer:
                 except Exception:
                     pass
             await settle_process(proc, timeout_s=5.0)
-            raise SearxngError(f"container command timed out: docker {' '.join(args[:3])}") from e
+            raise SearxngError("The local container command timed out.") from e
         finally:
             if owner is not None:
                 dispose_process_tree(owner, terminate=proc.returncode is None)
@@ -306,67 +322,70 @@ class SearxngServer:
             item, = json.loads(out)
             cid = item.get("Id") or item.get("ID")
             running = item["State"]["Running"]
-            if not isinstance(cid, str) or not re.fullmatch("[0-9a-f]{64}", cid) or not isinstance(running, bool):
+            if (not isinstance(cid, str) or not re.fullmatch("[0-9a-f]{64}", cid)
+                    or item.get("ID", cid) != cid or item.get("Id", cid) != cid or not isinstance(running, bool)):
                 raise ValueError
             return {"id": cid, "name": str(item.get("Name") or "").lstrip("/"), "running": running,
-                    "labels": item["Config"].get("Labels") or {}}
+                    "labels": item["Config"].get("Labels") or {}, "image": item.get("Image"),
+                    "host": item.get("HostConfig"), "mounts": item.get("Mounts")}
         except (KeyError, ValueError, TypeError, AttributeError) as exc:
             raise SearxngError("The container runtime returned incomplete identity information.") from exc
 
-    async def _owned_containers(self, *, forget_missing: bool = False):
+    async def _owned_containers(self):
         owners = []
-        if self.managed and self._uses_local_managed_endpoint():
-            for kind in ("docker", "podman"):
-                path = self._cid_dir / (kind + ".cid")
-                try:
-                    with path.open(encoding="ascii") as stream:
-                        cid = stream.read(80).strip()
-                except FileNotFoundError:
-                    continue
-                if not re.fullmatch("[0-9a-f]{64}", cid):
-                    raise SearxngError("The managed container ID could not be verified.")
-                runtime = shutil.which(kind)
-                if not runtime:
-                    raise SearxngError(f"The recorded {kind} runtime is unavailable.")
-                info = await self._inspect(runtime, cid)
-                if info is None:
-                    if forget_missing and path.read_text(encoding="ascii").strip() == cid:
-                        path.unlink()
-                    continue
+        previous = self.recorded()
+        if self._managed_key is not None and previous != self._managed_key:
+            raise SearxngError("The managed container record changed. Check the original profile.")
+        if previous is not None:
+            kind, cid = previous
+            path = self._cid_dir / (kind + ".cid")
+            runtime = self.runtime_path(kind)
+            if not runtime:
+                raise SearxngError(f"The recorded {kind} runtime is unavailable.")
+            info = await self._inspect(runtime, cid)
+            if self.recorded() != previous or self.runtime_path(kind) != runtime:
+                raise SearxngError("Container ownership or runtime changed during inspection.")
+            if info is not None:
                 labels = info["labels"]
+                if self._launch_token is not None and labels.get("com.variant1.launch") != self._launch_token:
+                    raise SearxngError("The managed container launch could not be verified.")
                 if (info["id"] == cid and labels.get("com.variant1.managed") == "searxng"
                         and labels.get("com.variant1.profile") == self._profile_label):
                     owners.append((runtime, path, info))
         self._owned = self._container_running = any(info["running"] for _, _, info in owners)
         self._owner_runtime = next((os.path.basename(runtime) for runtime, _, info in owners if info["running"]), "")
+        self.owner_id = next((info["id"] for _, _, info in owners if info["running"]), "")
         return owners
 
-    async def _wait_healthy(self, timeout_s: float) -> bool:
-        deadline = asyncio.get_event_loop().time() + timeout_s
-        url = f"{self.base_url}/search"
-        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-            while asyncio.get_event_loop().time() < deadline:
+    async def _wait_healthy(self, timeout_s: float, *, once: bool = False) -> bool:
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        url = f"{self.base_url}/config"
+        async with httpx.AsyncClient(timeout=2.0, trust_env=False, follow_redirects=False) as client:
+            while asyncio.get_running_loop().time() < deadline:
                 try:
-                    r = await client.get(
-                        url,
-                        params={"q": "variant1-health", "format": "json"},
-                        headers={"Accept": "application/json"},
-                    )
-                    payload = r.json() if r.status_code == 200 else None
-                    if (
-                        r.status_code == 200
-                        and isinstance(payload, dict)
-                        and isinstance(payload.get("results"), list)
-                    ):
-                        return True
-                except Exception:
+                    async with client.stream("GET", url, headers={"Accept": "application/json"}) as reply:
+                        if reply.status_code == 200:
+                            data = bytearray()
+                            async for chunk in reply.aiter_bytes(chunk_size=65536):
+                                if len(data) + len(chunk) > 1 << 20:
+                                    return False
+                                data.extend(chunk)
+                            payload = json.loads(data)
+                            if (isinstance(payload, dict) and isinstance(payload.get("engines"), list)
+                                    and (isinstance(payload.get("categories"), list)
+                                         or isinstance(payload.get("version"), str)
+                                         or isinstance(payload.get("instance_name"), str))):
+                                return True
+                except (ValueError, OSError, httpx.HTTPError):
                     pass
+                if once:
+                    return False
                 await asyncio.sleep(0.5)
         return False
 
     async def probe(self) -> bool:
         """Reachability and permission to manage a container are independent."""
-        self.ready = await self._wait_healthy(2.5)
+        self.ready = await self._wait_healthy(2.5, once=True)
         try:
             await self._owned_containers()
             self.last_error = ""
@@ -376,24 +395,25 @@ class SearxngServer:
         return self.ready
 
     def _settings_mount_dir(self) -> str:
-        config_dir = os.path.join(self.data_dir, "config") if self.data_dir else ""
-        if not config_dir:
-            config_dir = os.path.join(self.app_root or ".", "config")
         bundled = ""
         if self.app_root:
             bundled = os.path.join(self.app_root, "config", "searxng", "settings.yml")
-        return ensure_settings_dir(config_dir, bundled_settings=bundled or None)
+        return ensure_settings_dir(self.config_dir, bundled_settings=bundled or None)
 
     async def start(self, *, ready_timeout_s: float = 90.0, force: bool = False) -> None:
         """Start or attach to SearXNG. force=True ignores autostart=false (manual Start)."""
-        if self._start_lock is None:
-            self._start_lock = asyncio.Lock()
         async with self._start_lock:
+            self.control_revision += 1
             await self._start_unlocked(ready_timeout_s=ready_timeout_s, force=force)
 
-    async def _start_unlocked(self, *, ready_timeout_s: float, force: bool) -> None:
+    async def _start_unlocked(self, *, ready_timeout_s: float, force: bool, verify=None) -> None:
+        if self._launch_token is not None:
+            raise SearxngError("A previous container launch is unconfirmed. Check the original profile.")
         self.last_error = ""
-        if await self._wait_healthy(2.0):
+        healthy = await self._wait_healthy(2.0)
+        if verify is not None:
+            verify()
+        if healthy:
             self.ready = True
             try:
                 await self._owned_containers()
@@ -407,18 +427,30 @@ class SearxngServer:
         if not force and not self.autostart:
             raise SearxngError("autostart disabled; use Settings to start SearXNG")
 
-        owners = await self._owned_containers(forget_missing=True)
-        current = next((entry for entry in owners if entry[2]["name"] == self.container_name), None)
-        if current is not None:
-            runtime, _, info = current
-            if not info["running"]:
-                code, _, err = await self._run_cli(["start", info["id"]], runtime=runtime, timeout=60)
+        previous = self.recorded()
+        runtime = self.runtime_path(previous[0]) if previous else self.runtime_path()
+        if not runtime:
+            raise SearxngError("Docker/Podman not found. Start an external instance or install a runtime.")
+        image = await container_spec.installed_image(self, runtime)
+        if self.recorded() != previous or self._managed_key not in (None, previous):
+            raise SearxngError("The managed container record changed.")
+        if verify is not None:
+            verify()
+        if previous:
+            owners = await self._owned_containers()
+            if not owners:
+                raise SearxngError("The existing container ownership record is not verified.")
+            _, _, info = owners[0]
+            container_spec.validate(self, info, image)
+            key = previous
+            started = not info["running"]
+            if started:
+                if verify is not None:
+                    verify()
+                code, _, _ = await self._run_cli(["start", info["id"]], runtime=runtime, timeout=60)
                 if code:
-                    raise SearxngError(err or "Could not start the owned SearXNG container.")
+                    raise SearxngError("Could not start the owned SearXNG container.")
         else:
-            runtime = self.runtime_path()
-            if not runtime:
-                raise SearxngError("Docker/Podman not found. Start an external instance or install a runtime.")
             if await self._inspect(runtime, self.container_name) is not None:
                 raise SearxngError("The configured container name is in use without a matching ownership record.")
             if not tcp_port_is_free(self.host, self.port):
@@ -426,49 +458,62 @@ class SearxngServer:
             kind = Path(runtime).stem.lower()
             if kind not in {"docker", "podman"}:
                 raise SearxngError("Unsupported managed container runtime.")
+            if verify is not None:
+                verify()
             self._cid_dir.mkdir(parents=True, exist_ok=True)
             cidfile = self._cid_dir / (kind + ".cid")
-            for _, path, prior in owners:
-                if path == cidfile and not prior["running"] and path.read_text().strip() == prior["id"]:
-                    path.unlink()
-            if cidfile.exists():
+            if self.recorded() is not None:
                 raise SearxngError("An existing container ownership record must be reconciled before starting another.")
+            token = secrets.token_hex(16)
             args = [
-                "run", "-d", "--cidfile", str(cidfile), "--name", self.container_name,
+                "run", "-d", "--pull=never", "--cidfile", str(cidfile), "--name", self.container_name,
                 "--label", "com.variant1.managed=searxng", "--label", "com.variant1.profile=" + self._profile_label,
-                "-p", f"127.0.0.1:{self.port}:{CONTAINER_PORT}",
-                "-v", f"{os.path.abspath(self._settings_mount_dir())}:/etc/searxng:rw",
-                "-e", f"SEARXNG_BASE_URL={self.base_url}/", "--restart", "no", self.docker_image,
+                "--label", "com.variant1.launch=" + token,
+                "-p", f"{'[::1]' if self.host == '::1' else '127.0.0.1'}:{self.port}:{CONTAINER_PORT}",
+                "--mount", f"type=bind,source={self._settings_mount_dir()},target=/etc/searxng,readonly",
+                "-e", f"SEARXNG_BASE_URL={self.base_url}/", "--restart", "no", image,
             ]
+            if verify is not None:
+                verify()
+            self._launch_token = token
             try:
-                code, _, err = await self._run_cli(args, runtime=runtime, timeout=180)
-                if code:
-                    raise SearxngError(err or "Could not create the managed SearXNG container.")
+                code, out, _ = await self._run_cli(args, runtime=runtime, timeout=60 if verify else 180)
             except SearxngError:
-                actual = await self._owned_containers()
-                if not any(path == cidfile and info["running"] for _, path, info in actual):
-                    raise
-            else:
-                actual = await self._owned_containers()
-                if not any(path == cidfile and info["name"] == self.container_name for _, path, info in actual):
-                    raise SearxngError("Container creation finished without a verified ownership record.")
+                code, out = 1, ""
+            actual = await self._owned_containers()
+            created = next((info for _, path, info in actual
+                            if path == cidfile and info["name"] == self.container_name), None)
+            if (not created or (code and not created["running"])
+                    or (not code and out and out != created["id"])):
+                raise SearxngError("Container creation finished without a verified ownership record.")
+            key = (kind, created["id"])
+            self._launch_token = None
+            started = True
+        self._managed_key = key
         if not await self._wait_healthy(ready_timeout_s):
-            await self._stop_owned()
+            if started:
+                await self._stop_owned()
             raise SearxngError(f"SearXNG did not become healthy at {self.base_url}")
-        await self._owned_containers()
+        current = await self._owned_containers()
+        if not current or self.owner_id != key[1]:
+            raise SearxngError("Could not verify the running SearXNG container.")
+        container_spec.validate(self, current[0][2], image)
         self.ready = True
 
-    async def _stop_owned(self) -> bool:
+    async def _stop_owned(self, verify=None) -> bool:
         stopped = False
         for runtime, _, info in await self._owned_containers():
             if not info["running"]:
                 continue
+            if verify is not None:
+                verify()
             code, _, _ = await self._run_cli(["stop", info["id"]], runtime=runtime, timeout=45)
             remaining = await self._inspect(runtime, info["id"])
             if remaining is not None and remaining["running"]:
                 raise SearxngError(f"The owned SearXNG container is still running (stop status {code}).")
             stopped = True
         self._owned = self._container_running = False
+        self._managed_key = None
         return stopped
 
     async def stop(self, *, force: bool = False) -> None:
@@ -478,21 +523,25 @@ class SearxngServer:
             self._autostart_task = None
             retry_task.cancel()
             await asyncio.gather(retry_task, return_exceptions=True)
-        if self._start_lock is None:
-            self._start_lock = asyncio.Lock()
         async with self._start_lock:
+            self.control_revision += 1
             if await self._stop_owned():
                 self.ready = False
 
-    async def _autostart_retry_loop(self) -> None:
+    async def _autostart_retry_loop(self, revision: int) -> None:
         delay = 3.0
         try:
             while self.managed and self.autostart and not self.ready:
                 await asyncio.sleep(delay)
                 try:
-                    await self.start(force=False)
+                    async with self._start_lock:
+                        if self.control_revision != revision or self.ready:
+                            return
+                        await self._start_unlocked(ready_timeout_s=90, force=False)
                 except Exception as exc:
                     self.last_error = str(exc)
+                    if self._launch_token is not None:
+                        return
                     delay = min(30.0, delay * 1.7)
                     continue
                 return
@@ -501,15 +550,16 @@ class SearxngServer:
                 self._autostart_task = None
 
     def _schedule_autostart_retry(self) -> None:
+        if self._launch_token is not None:
+            return
         if self._autostart_task is None or self._autostart_task.done():
             self._autostart_task = asyncio.create_task(
-                self._autostart_retry_loop(), name="searxng-autostart-retry"
+                self._autostart_retry_loop(self.control_revision), name="searxng-autostart-retry"
             )
 
     async def ensure_started_if_autostart(self) -> None:
         """Lifecycle hook: start when autostart+managed, never raise to kill boot."""
         if not self.managed or not self.autostart or not self._uses_local_managed_endpoint():
-            await self.probe()
             return
         try:
             await self.start(force=False)

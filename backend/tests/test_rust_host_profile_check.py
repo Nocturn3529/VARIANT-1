@@ -281,7 +281,7 @@ def test_trial_catches_migrations_that_record_counts_cannot(tmp_path, provider, 
     report = check(tmp_path)
     assert "verified_upgrades" not in report
     assert set(report["stores"]) == {
-        "conversations", "work", "astb", "cells", "tools", "execution", "coding", "catalog",
+        "conversations", "work", "astb", "cells", "tools", "execution", "coding", "catalog", "context", "extensions",
     }
     assert check(tmp_path, upgrade=True, blocked=True)["reason"] == reason
     assert not provider.calls

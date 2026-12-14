@@ -1,4 +1,5 @@
 mod diagnostics;
+mod external;
 mod messaging;
 mod navigation;
 mod peers;
@@ -7,6 +8,7 @@ mod routing;
 mod server;
 mod service_keys;
 mod setup;
+mod usage;
 mod web_search;
 use super::*;
 use navigation::Page;
@@ -19,6 +21,8 @@ pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
     diagnostics: Option<Box<diagnostics::Panel>>,
+    external: Option<Box<external::Panel>>,
+    usage: Option<Box<usage::Panel>>,
     search: Option<Box<web_search::Panel>>,
     service_keys: Option<Box<service_keys::Panel>>,
     routing: Option<Box<routing::Panel>>,
@@ -201,6 +205,8 @@ impl Settings {
     }
 
     pub(super) fn disconnect(&mut self) {
+        self.external = None;
+        self.usage = None;
         self.routing = None;
         self.plugins = None;
         self.search = None;
@@ -226,6 +232,18 @@ impl Settings {
     }
 
     pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if value["type"] == "model:usage:summary" {
+            if let Some(panel) = &mut self.usage {
+                panel.receive(value, Instant::now());
+            }
+            return true;
+        }
+        if value["type"] == "external-context:result" {
+            if let Some(panel) = self.external.as_mut() {
+                panel.receive(value, Instant::now());
+            }
+            return true;
+        }
         if matches!(
             value["type"].as_str(),
             Some("extension-v2:accepted" | "extension-v2:rejected")
@@ -256,7 +274,10 @@ impl Settings {
             }
             return true;
         }
-        if value["type"] == "web_search:choices" {
+        if matches!(
+            value["type"].as_str(),
+            Some("web_search:choices" | "searxng:status")
+        ) {
             if let Some(panel) = self.search.as_mut() {
                 panel.receive(value, Instant::now());
             }
@@ -292,9 +313,11 @@ impl Settings {
     pub(super) fn failed(&mut self, value: &Value) -> bool {
         if self.voice.as_mut().is_some_and(|p| p.failed(value))
             || self.diagnostics.as_mut().is_some_and(|p| p.failed(value))
+            || self.usage.as_mut().is_some_and(|p| p.failed(value))
             || self.search.as_mut().is_some_and(|p| p.failed(value))
             || self.service_keys.as_mut().is_some_and(|p| p.failed(value))
             || self.routing.as_mut().is_some_and(|p| p.failed(value))
+            || self.external.as_mut().is_some_and(|p| p.failed(value))
             || self.plugins.as_mut().is_some_and(|p| p.failed(value))
             || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
@@ -473,6 +496,22 @@ impl Desktop {
         let now = Instant::now();
         match page {
             Page::General => (),
+            Page::Usage => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, cmd) = usage::Panel::open(&self.deck, now)?;
+                self.settings.usage = Some(Box::new(panel));
+                return Some(cmd);
+            }
+            Page::External => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, cmd) = external::Panel::open(&self.deck, now)?;
+                self.settings.external = Some(Box::new(panel));
+                return Some(cmd);
+            }
             Page::Guide => self.settings.guide = true,
             Page::Plugins => {
                 if self.pinned || self.trial_profile || self.windows.contains(&self.deck.active) {
@@ -514,7 +553,7 @@ impl Desktop {
             }
             Page::Accounts => self.settings.accounts = true,
             Page::Control => self.settings.control = Some(Control::default()),
-            Page::Mcp => self.settings.mcp = mcp::Panel::open(&self.deck),
+            Page::Mcp => self.settings.mcp = mcp::Panel::open(&self.deck, self.trial_profile),
             Page::Server => {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
@@ -584,6 +623,16 @@ impl Desktop {
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
+        }
+        if self.settings.usage.as_ref().is_some_and(|p| {
+            self.pinned || self.windows.contains(&self.deck.active) || !p.current(&self.deck)
+        }) {
+            self.settings.usage = None;
+        }
+        if self.settings.external.as_ref().is_some_and(|p| {
+            self.pinned || self.windows.contains(&self.deck.active) || !p.current(&self.deck)
+        }) {
+            self.settings.external = None;
         }
         if self.settings.plugins.as_ref().is_some_and(|p| {
             self.pinned
@@ -677,6 +726,8 @@ impl Desktop {
                             self.settings.search.as_ref().map(|p| p.serial),
                             self.settings.service_keys.as_ref().map(|p| p.serial),
                             self.settings.plugins.as_ref().map(|p| p.serial),
+                            self.settings.external.as_ref().map(|p| p.serial),
+                            self.settings.usage.as_ref().map(|p| p.days),
                         ),
                         self.settings.peers.as_ref().map(|panel| panel.serial),
                         self.server.as_ref().map(|panel| panel.reviewing()),
@@ -707,10 +758,20 @@ impl Desktop {
                             }
                         } else if let Some(panel) = self.settings.diagnostics.as_mut() {
                             checks = panel.draw(ui, self.deck.epoch, &mut self.manager);
+                        } else if let Some(panel) = self.settings.usage.as_mut() {
+                            command = panel.draw(ui, Instant::now());
                         } else if let Some(panel) = self.settings.search.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
                         } else if let Some(panel) = self.settings.service_keys.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
+                        } else if let Some(panel) = self.settings.external.as_mut() {
+                            command = panel.draw(
+                                ui,
+                                &self.deck,
+                                self.trial_profile,
+                                &mut self.manager,
+                                Instant::now(),
+                            );
                         } else if let Some(panel) = self.settings.plugins.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
                         } else if let Some(panel) = self.settings.routing.as_mut() {

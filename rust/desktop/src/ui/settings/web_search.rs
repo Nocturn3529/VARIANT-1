@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::time::Duration;
 
 mod display;
+mod searxng;
 #[cfg(test)]
 mod tests;
 
@@ -118,6 +119,8 @@ struct Pending {
 pub(super) struct Panel {
     epoch: u64,
     viewer: String,
+    service_available: bool,
+    service: Option<Box<searxng::Service>>,
     active: Option<usize>,
     list: Option<List>,
     chosen: Option<usize>,
@@ -134,6 +137,8 @@ impl Panel {
         let mut panel = Self {
             epoch: deck.epoch,
             viewer: deck.active.clone(),
+            service_available: deck.searxng_review,
+            service: None,
             active: None,
             list: None,
             chosen: None,
@@ -146,10 +151,14 @@ impl Panel {
     }
 
     pub(super) fn current(&self, deck: &Deck) -> bool {
-        Page::WebSearch.enabled(deck) && self.epoch == deck.epoch && self.viewer == deck.active
+        Page::WebSearch.enabled(deck)
+            && self.epoch == deck.epoch
+            && self.viewer == deck.active
+            && self.service_available == deck.searxng_review
     }
 
     fn invalidate(&mut self, notice: &'static str) {
+        self.service = None;
         self.pending = None;
         self.chosen = None;
         self.active = None;
@@ -174,7 +183,7 @@ impl Panel {
     }
 
     fn refresh(&mut self, now: Instant) -> Option<Value> {
-        if self.pending.is_some() || self.chosen.is_some() {
+        if self.service.is_some() || self.pending.is_some() || self.chosen.is_some() {
             return None;
         }
         Some(json!({"type":"web_search:choices:get","request_id":self.begin(now,None)}))
@@ -224,6 +233,9 @@ impl Panel {
     }
 
     pub(super) fn failed(&mut self, msg: &Value) -> bool {
+        if let Some(service) = &mut self.service {
+            return service.failed(msg);
+        }
         if self
             .pending
             .as_ref()
@@ -236,6 +248,12 @@ impl Panel {
     }
 
     pub(super) fn receive(&mut self, msg: &Value, now: Instant) {
+        if let Some(service) = &mut self.service {
+            if service.receive(msg, now) {
+                self.serial += 1;
+            }
+            return;
+        }
         self.tick(now);
         if !self
             .pending

@@ -72,11 +72,15 @@ class FakeRuntime:
         self.rows = {}
         self.calls = []
         self.fail_stop = False
+        self.image_id = "sha256:" + "d" * 64
 
     async def run(self, args, *, runtime, timeout):
         assert runtime == self.path
         self.calls.append(list(args))
         command = args[0]
+        if command == "image":
+            assert args[1:3] == ["inspect", "--"]
+            return 0, json.dumps([{"Id": self.image_id}]), ""
         if command == "container":
             key = args[-1]
             row = next((r for r in self.rows.values() if key in (r["Id"], r["Name"].lstrip("/"))), None)
@@ -84,8 +88,16 @@ class FakeRuntime:
         if command == "run":
             cid = "a" * 64
             labels = dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "--label")
-            self.rows[cid] = {"Id": cid, "Name": "/" + args[args.index("--name") + 1],
-                              "Config": {"Labels": labels}, "State": {"Running": True}}
+            host, port, target = args[args.index("-p") + 1].rsplit(":", 2)
+            mount = args[args.index("--mount") + 1]
+            source = mount.split("source=")[1].split(",")[0]
+            self.rows[cid] = {
+                "Id": cid, "Name": "/" + args[args.index("--name") + 1],
+                "Config": {"Labels": labels}, "State": {"Running": True}, "Image": args[-1],
+                "HostConfig": {"Privileged": False, "NetworkMode": "default",
+                               "PortBindings": {target + "/tcp": [{"HostIp": host.strip("[]"), "HostPort": port}]}},
+                "Mounts": [{"Type": "bind", "Source": source, "Destination": "/etc/searxng"}],
+            }
             Path(args[args.index("--cidfile") + 1]).write_text(cid, encoding="ascii")
             return 0, cid, ""
         assert command in {"stop", "start"} and args[1] in self.rows
@@ -94,8 +106,17 @@ class FakeRuntime:
         self.rows[args[1]]["State"]["Running"] = command == "start"
         return 0, "", ""
 
+    def install(self, monkeypatch):
+        path = Path(self.path)
+        if not path.exists():
+            path.write_bytes(b"inert")
+            path.chmod(0o700)
+        monkeypatch.setattr(sx.container_runtime, "_candidates", lambda: [self.kind])
+        monkeypatch.setattr(sx.container_runtime, "_paths", lambda name: [self.path] if name == self.kind else [])
+        monkeypatch.setattr(sx.container_runtime, "docker_endpoint", lambda: "unix:///fixture/docker.sock")
+
     def use(self, manager, monkeypatch):
-        monkeypatch.setattr(sx.shutil, "which", lambda name: self.path if name == self.kind else None)
+        self.install(monkeypatch)
         monkeypatch.setattr(manager, "_run_cli", self.run)
         monkeypatch.setattr(sx, "tcp_port_is_free", lambda *args: True)
 
@@ -176,7 +197,7 @@ def test_packaged_entry_cleanup_verifies_profile_runtime_and_id(tmp_path, monkey
     fake = FakeRuntime(kind, tmp_path)
     fake.rows[cid] = {"Id":cid, "Name":"/not-the-default", "State":{"Running":True},
         "Config":{"Labels":{"com.variant1.managed":"searxng","com.variant1.profile":mgr._profile_label}}}
-    monkeypatch.setattr(sx.shutil, "which", lambda name: fake.path if name == kind else None)
+    fake.install(monkeypatch)
     async def run(self, args, **kwargs):
         return await fake.run(args, **kwargs)
     monkeypatch.setattr(sx.SearxngServer, "_run_cli", run)
@@ -196,7 +217,7 @@ def test_packaged_entry_cleanup_verifies_profile_runtime_and_id(tmp_path, monkey
 async def test_start_requires_managed_autostart_or_manual_start(tmp_path, monkeypatch):
     mgr = sx.SearxngServer({}, data_dir=str(tmp_path))
     monkeypatch.setattr(mgr, "_wait_healthy", AsyncMock(return_value=False))
-    monkeypatch.setattr(sx.shutil, "which", lambda _: None)
+    monkeypatch.setattr(sx.container_runtime, "_paths", lambda _: [])
     with pytest.raises(sx.SearxngError, match="autostart disabled"):
         await mgr.start()
     with pytest.raises(sx.SearxngError, match="Docker/Podman not found"):

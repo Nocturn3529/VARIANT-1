@@ -1,5 +1,7 @@
+mod release;
 mod restore;
 use crate::{deck::Deck, tool_catalog::idle};
+pub(crate) use release::release_candidate;
 pub(crate) use restore::Preview;
 use restore::{Candidate, Restore};
 use serde_json::{Value, json};
@@ -217,6 +219,7 @@ pub struct Continuity {
     write: Option<Write>,
     review: Option<(Change, Instant)>,
     restore: Restore,
+    release: Option<release::Release>,
     pub outcome: Option<restore::Outcome>,
     reload: bool,
     pub policy: Option<Policy>,
@@ -225,15 +228,21 @@ pub struct Continuity {
 
 impl Continuity {
     pub fn waiting(&self) -> bool {
-        self.read.is_some() || self.write.is_some() || self.restore.request().is_some()
+        self.read.is_some()
+            || self.write.is_some()
+            || self.restore.request().is_some()
+            || self.release_waiting()
     }
     pub fn writing(&self) -> bool {
-        self.write.is_some() || self.restoring()
+        self.write.is_some() || self.restoring() || self.closing_worker()
     }
     pub fn reviewing(&self) -> Option<Change> {
         self.review.map(|p| p.0)
     }
     pub fn cancel(&mut self) {
+        if self.release_preview().is_some() {
+            self.release = None;
+        }
         self.review = None;
         if self.preview().is_some() {
             self.restore = Restore::Idle;
@@ -244,6 +253,7 @@ impl Continuity {
     }
 
     fn invalidate(&mut self, note: &'static str) {
+        self.release = None;
         self.review = None;
         self.read = None;
         self.write = None;
@@ -259,7 +269,9 @@ impl Continuity {
             if self.writing()
                 && let Some(chat) = deck.chats.get_mut(&self.owner)
             {
-                chat.notice = if self.restoring() {
+                chat.notice = if self.closing_worker() {
+                    release::UNCERTAIN
+                } else if self.restoring() {
                     restore::UNKNOWN
                 } else {
                     UNCERTAIN
@@ -274,7 +286,9 @@ impl Continuity {
             self.owner = deck.active.clone();
             self.reload = true;
         }
-        if let Some(note) = self.restore.timeout(now) {
+        if let Some(note) = self.release_issue(deck, now) {
+            self.invalidate(note);
+        } else if let Some(note) = self.restore.timeout(now) {
             self.invalidate(note);
         } else if self.write.as_ref().is_some_and(|w| now >= w.until) {
             self.invalidate(UNCERTAIN);
@@ -326,6 +340,7 @@ impl Continuity {
 
     fn allowed(&self, deck: &Deck, change: Change, now: Instant) -> bool {
         self.active(deck)
+            && self.release.is_none()
             && idle(deck)
             && !self.waiting()
             && self.preview().is_none()
@@ -384,6 +399,9 @@ impl Continuity {
     }
 
     pub fn failed(&mut self, message: &Value) -> bool {
+        if self.release_failed(message) {
+            return true;
+        }
         if !message["request_id"]
             .as_str()
             .is_some_and(|s| self.matches(s))
@@ -414,7 +432,11 @@ impl Continuity {
                     .or_else(|| self.read.as_ref().and_then(|r| r.generation))
                 && generation(&self.owner, &message["runtime"]) != Some(current)
             {
-                self.invalidate(INVALID);
+                self.invalidate(if self.closing_worker() {
+                    release::UNCERTAIN
+                } else {
+                    INVALID
+                });
             }
             return false;
         }

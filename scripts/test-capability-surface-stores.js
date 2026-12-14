@@ -183,3 +183,80 @@ assert.equal(platform.getPlatformState().config.inference_platform.install_jobs[
 assert.equal(platform.getPlatformState().config.inference_platform.install_jobs[0].progress,100);
 assert.equal(platformCommands.length,1,'job list projects its payload directly');
 console.log('Install jobs: direct progress/list projection and single terminal refresh passed');
+
+{
+  const agentTools = loadStore('agentToolsStore.ts');
+  const service = loadStore('searxngControls.ts');
+  const base = 'http://127.0.0.1:9981';
+  assert.ok(service.localService(base) && service.localService('http://[::1]:80'));
+  for (const invalid of ['http://fixture.invalid', 'http://127.0.0.1:0', 'http://localhost:70000',
+    base + '/search', base + '?x', 'http://abc@127.0.0.1', base + '\n']) {
+    assert.equal(service.localService(invalid), false);
+  }
+  const commands = [];
+  agentTools.setAgentToolsContext({send: request => { commands.push(request); return true; }});
+  agentTools.setAgentToolsConnection('connected');
+  agentTools.refreshAgentTools();
+  assert.deepEqual(commands.splice(0), [{type: 'tools:get'}]);
+  let state = {};
+  const panel = service.createSearxngControls(base, agentTools.sendAgentTools,
+    next => { state = next; }, agentTools.refreshAgentTools);
+  const release = agentTools.listenSearxng(panel.ingest);
+  const receive = msg => agentTools.ingestAgentTools({type: 'searxng:status', ...msg});
+  function request(action, extra = {}) {
+    panel.review(action);
+    const read = commands.pop();
+    assert.equal(read.type, 'searxng:status');
+    assert.equal(read.expected_base_url, base);
+    assert.equal(read.review, action);
+    assert.ok(read.request_id && !('approved' in read));
+    return {operation: 'review', request_id: read.request_id, action, ok: true, base_url: base,
+      ready: false, owned: action === 'stop', running: action === 'stop', managed: true,
+      docker_available: true, runtime: 'docker', container_name: 'search', docker_image: 'local/search:dev',
+      review_id: 'e'.repeat(64), expires_in_ms: 120000, allowed_actions: [action], ...extra};
+  }
+  for (const action of ['check', 'start', 'stop']) {
+    const response = request(action);
+    receive({...response, request_id: 'another'});
+    assert.ok(state.busy && !state.review);
+    receive(response);
+    const review = state.review;
+    assert.equal(review.action, action);
+    assert.equal(commands.length, 0);
+    const approved = action !== 'stop';
+    panel.decide(review, approved);
+    panel.decide(review, !approved);
+    assert.equal(commands.length, 1);
+    const decision = commands.pop();
+    assert.notEqual(decision.request_id, response.request_id);
+    assert.deepEqual(decision, {
+      type: 'searxng:' + (action === 'check' ? 'status' : action), request_id: decision.request_id,
+      expected_base_url: base, review_id: response.review_id, approved,
+    });
+    receive({...response, operation: 'decision', request_id: decision.request_id, approved});
+    assert.deepEqual(commands.splice(0), approved ? [{type: 'tools:get'}] : []);
+    assert.ok(!state.busy && !state.error && !state.review);
+  }
+  for (const bad of [{base_url: 'http://localhost'}, {review_id: 'bad'}, {allowed_actions: ['check']},
+    {expires_in_ms: 0}, {runtime: 'other'}, {docker_image: '-changed'}, {container_name: 'x\n'},
+    {action: 'stop'}, {operation: 'decision'}, {ok: false}]) {
+    receive(request('start', bad));
+    assert.ok(state.error && !state.review && !state.busy);
+  }
+  receive(request('start'));
+  const replaced = state.review;
+  agentTools.ingestAgentTools({type: 'tools', searxng_review: true, web_search: {searxng: {base_url: base}}});
+  panel.decide(replaced, true);
+  receive(request('check'));
+  const disconnected = state.review;
+  agentTools.setAgentToolsConnection('offline');
+  panel.decide(disconnected, true);
+  agentTools.setAgentToolsConnection('connected');
+  receive(request('check'));
+  const hidden = state.review;
+  panel.dispose();
+  release();
+  panel.decide(hidden, true);
+  assert.deepEqual(commands, []);
+  console.log('SearXNG passive reads, reviewed decisions and stale controls passed');
+}

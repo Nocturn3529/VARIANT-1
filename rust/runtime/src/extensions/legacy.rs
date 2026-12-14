@@ -218,6 +218,15 @@ fn validate_archive(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn has_sources(db: &Connection) -> Result<bool> {
+    for table in LEGACY {
+        if exists(db, table)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn retire(db: &Connection) -> Result<()> {
     validate_archive(db)?;
     let mut tables = Vec::new();

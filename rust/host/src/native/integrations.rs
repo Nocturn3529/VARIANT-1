@@ -3,11 +3,13 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
+use variant1_runtime::bridge::InvokeFuture;
 use variant1_runtime::broker::{ToolRegistry, ToolRuntime};
 use variant1_runtime::connectors::Connectors;
 use variant1_runtime::extensions::{Extensions, PluginWorkers};
 
 pub(super) struct Integrations {
+    trial: bool,
     pub(super) extensions: Extensions,
     pub(super) plugins: PluginWorkers,
     pub(super) connectors: Connectors,
@@ -23,6 +25,7 @@ impl Integrations {
         packaged: bool,
         catalog: &Catalog,
         service_key: Option<&Path>,
+        trial: bool,
     ) -> Result<Self> {
         let root = profile.join("data");
         let extensions = Extensions::open(&root, version, vec![profile.join("config/plugins")])?;
@@ -54,6 +57,7 @@ impl Integrations {
         );
         let search = Web::open(profile, catalog, service_key)?;
         Ok(Self {
+            trial,
             extensions,
             plugins,
             connectors,
@@ -64,7 +68,15 @@ impl Integrations {
 
     pub(super) fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
         self.extensions.skills().register(registry)?;
-        self.connectors.register(registry)?;
+        if self.trial {
+            let blocked = |_, _| -> InvokeFuture {
+                Box::pin(async { anyhow::bail!("Connectors are unavailable in a trial profile.") })
+            };
+            registry.register(variant1_runtime::connectors::descriptor(), blocked)?;
+            registry.register_handles("connectors", blocked, |_| false)?;
+        } else {
+            self.connectors.register(registry)?;
+        }
         self.search.register(registry)
     }
 
@@ -80,8 +92,12 @@ impl Integrations {
         let owner = chat.to_owned();
         let search = self.search.clone();
         let runtime = tools.clone();
+        let trial = self.trial;
         tokio::task::spawn_blocking(move || {
             let mut disabled = json!({});
+            if trial {
+                disabled["connectors"] = json!("trial_profile");
+            }
             if !browser {
                 disabled["browser"] = json!("no_browser");
             }

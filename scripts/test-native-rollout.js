@@ -16,6 +16,13 @@ const scenarios = [
 ];
 const conversation = ['welcome', 'models', 'conversation'];
 const settings = {
+  'checkpoint-restore': {
+    field: 'checkpointRestore', turns: 2, workers: 1,
+    images: ['checkpoint', 'checkpoint-review', 'checkpoint-result', 'python-close-review'],
+  },
+  'external-context': {
+    field: 'externalContext', images: ['context-capture', 'context-read', 'context-search', 'context-entry'],
+  },
   'local-models': {
     field: 'localModels', chat: true,
     images: [...conversation, 'local-models', 'startup-review', 'load-model'],
@@ -99,11 +106,11 @@ function verifyRun(result, scenario, bundled, abrupt) {
     assert.equal(result[field] ?? false, scenario === name);
   }
   if (Object.hasOwn(settings, scenario)) {
-    const {images, source = [], chat} = settings[scenario];
+    const {images, source = [], chat, turns = chat ? 2 : 0, workers = 0} = settings[scenario];
     assert.equal(result.chats, chat ? 2 : 1);
-    assert.equal(result.turns, chat ? 2 : 0);
+    assert.equal(result.turns, turns);
     assert.equal(result.webPages, 0);
-    assert.equal(result.workers, 0);
+    assert.equal(result.workers, workers);
     const expected = [...images, ...(bundled ? [] : source)].map(name => name + '.png').sort();
     assert.equal(result.captures, expected.length);
     return expected;

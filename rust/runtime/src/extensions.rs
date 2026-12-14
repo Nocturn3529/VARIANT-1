@@ -53,10 +53,7 @@ impl Extensions {
         let root = Directory::open(&data_root.as_ref().join("extensions"), true)?.path;
         let mut db = catalog::connect(&root, true)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute_batch(include_str!("extensions/schema.sql"))?;
-        legacy::retire(&tx)?;
-        tx.commit()?;
+        Self::migrate_schema(&mut db)?;
         Ok(Self {
             root,
             version,
@@ -65,6 +62,18 @@ impl Extensions {
             plugin_sources,
             scan_errors: Arc::default(),
         })
+    }
+
+    pub fn migrate_schema(db: &mut rusqlite::Connection) -> Result<()> {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("extensions/schema.sql"))?;
+        legacy::retire(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn has_legacy_sources(db: &rusqlite::Connection) -> Result<bool> {
+        legacy::has_sources(db)
     }
 
     pub fn skills(&self) -> Skills {

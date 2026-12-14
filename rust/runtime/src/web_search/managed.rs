@@ -8,6 +8,7 @@ use std::time::Duration;
 
 mod cleanup;
 mod config;
+mod control;
 mod lifecycle;
 mod profile;
 mod runtime;
@@ -16,6 +17,7 @@ mod tests;
 
 pub use cleanup::cleanup_after_exit;
 use config::Config;
+pub use control::Control;
 use profile::{Key, Lease, Profile};
 use runtime::Runtime;
 
@@ -61,6 +63,7 @@ struct State {
     active: Option<Cancellation>,
     closed: bool,
     epoch: u64,
+    revision: u64,
 }
 
 #[derive(Default, Clone)]
@@ -134,6 +137,7 @@ impl ManagedSearxng {
             active: None,
             closed: false,
             epoch: 0,
+            revision: 0,
         };
         Ok(Self(Arc::new(Inner {
             profile: Profile::new(profile)?,
@@ -171,6 +175,7 @@ impl ManagedSearxng {
             BUSY
         );
         let published = publish()?;
+        state.revision = state.revision.wrapping_add(1);
         if cfg != state.cfg {
             state.epoch = state.epoch.wrapping_add(1);
             if !same {
@@ -183,25 +188,25 @@ impl ManagedSearxng {
     }
 
     pub async fn start(&self, manual: bool) -> Result<Value> {
-        self.dispatch(Action::Start(manual)).await
+        self.dispatch(Action::Start(manual), None).await
     }
     pub async fn probe(&self) -> Result<Value> {
-        self.dispatch(Action::Probe).await
+        self.dispatch(Action::Probe, None).await
     }
     pub async fn stop(&self) -> Result<Value> {
-        self.dispatch(Action::Stop).await
+        self.dispatch(Action::Stop, None).await
     }
     pub async fn shutdown(&self) -> Result<()> {
-        self.dispatch(Action::Shutdown).await.map(drop)
+        self.dispatch(Action::Shutdown, None).await.map(drop)
     }
 
-    async fn dispatch(&self, action: Action) -> Result<Value> {
+    async fn dispatch(&self, action: Action, review: Option<Control>) -> Result<Value> {
         let inner = self.0.clone();
         let stopping = matches!(action, Action::Stop | Action::Shutdown);
         let epoch = {
             let mut state = inner.state();
             ensure!(!state.closed || action == Action::Shutdown, CLOSED);
-            if stopping {
+            if stopping && review.is_none() {
                 state.closed = action == Action::Shutdown;
                 state.epoch = state.epoch.wrapping_add(1);
                 if let Some(active) = &state.active {
@@ -210,7 +215,11 @@ impl ManagedSearxng {
             }
             state.epoch
         };
-        let gate = inner.gate.clone().lock_owned().await;
+        let gate = if review.is_some() {
+            inner.gate.clone().try_lock_owned().context(BUSY)?
+        } else {
+            inner.gate.clone().lock_owned().await
+        };
         let signal = Cancellation::default();
         let (cfg, mut live) = {
             let mut state = inner.state();
@@ -222,6 +231,13 @@ impl ManagedSearxng {
             if action == Action::Start(false) && !state.cfg.can_autostart() {
                 return Ok(inner.status(&state));
             }
+            if let Some(reviewed) = &review {
+                ensure!(state.revision == reviewed.revision, CANCELLED);
+                if stopping {
+                    state.epoch = state.epoch.wrapping_add(1);
+                }
+            }
+            state.revision = state.revision.wrapping_add(1);
             state.active = Some(signal.clone());
             (state.cfg.clone(), state.live.clone())
         };
@@ -229,7 +245,7 @@ impl ManagedSearxng {
         let result = tokio::task::spawn_blocking(move || {
             let _gate = gate;
             let outcome = match action {
-                Action::Start(_) => inner.start(&cfg, &mut live, &signal),
+                Action::Start(_) => inner.start(&cfg, &mut live, &signal, review.as_ref()),
                 Action::Probe
                     if !cfg.selected && live.running.is_none() && live.launched.is_none() =>
                 {
@@ -250,7 +266,13 @@ impl ManagedSearxng {
                 .map(ToString::to_string)
                 .unwrap_or_default();
             outcome
-                .map(|_| inner.status(&state))
+                .map(|_| {
+                    if review.is_some() {
+                        inner.controls(&state)
+                    } else {
+                        inner.status(&state)
+                    }
+                })
                 .map_err(|_| anyhow::anyhow!(state.error.clone()))
         })
         .await

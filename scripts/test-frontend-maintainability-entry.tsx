@@ -324,13 +324,39 @@ async function testInterruptedForms() {
   assert.equal(webKey.value,"fixture-search");assert.equal(button(host,"Save").disabled,false);
   assert.deepEqual(sent.slice(before).map(row=>row.type),["tools:get"],"a missing receipt on an open socket only refreshes");
 
-  await act(async()=>ingestAgentTools({type:"tools",web_search:{provider:"searxng",providers:[{id:"searxng",name:"SearXNG"}]}}));
-  await act(async()=>ingestAgentTools({type:"searxng:status",ready:true,managed:false,owned:false,runtime:"docker"}));
+  const base="http://127.0.0.1:9888";
+  const engine=(managed:boolean)=>ingestAgentTools({type:"tools",searxng_review:true,
+    web_search:{provider:"searxng",providers:[{id:"searxng",name:"SearXNG",active:true,available:true,auth:"endpoint"}],
+      searxng:{base_url:base,ready:true,managed,running:managed,owned:managed,
+        docker_available:true,runtime:managed?"podman.exe":"docker"}}});
+  before=sent.length;
+  await act(async()=>engine(false));
   assert.match(host.textContent!,/Reachable · External endpoint/);
   assert.equal(button(host,"Stop").disabled,true);
   await act(async()=>ingestAgentTools({type:"searxng:status",ready:true,running:true,managed:true,owned:true,runtime:"podman.exe"}));
+  assert.match(host.textContent!,/Reachable · External endpoint/);
+  assert.equal(button(host,"Stop").disabled,true,"unsolicited status cannot authorize a stop");
+  await act(async()=>engine(true));
   assert.match(host.textContent!,/Running · Managed by VARIANT-1 · Podman/);
   assert.equal(button(host,"Stop").disabled,false);
+  assert.equal(sent.length,before);
+  await click(host,"Stop");
+  const request=sent[before];
+  assert.ok(request.request_id);
+  assert.deepEqual(sent.slice(before),[{type:"searxng:status",review:"stop",expected_base_url:base,
+    request_id:request.request_id}]);
+  const stopReview={type:"searxng:status",operation:"review",action:"stop",ok:true,base_url:base,ready:true,
+    managed:true,running:true,owned:true,docker_available:true,runtime:"podman",container_name:"search",
+    docker_image:"local/search:dev",review_id:"e".repeat(64),expires_in_ms:120000,allowed_actions:["stop"]};
+  await act(async()=>ingestAgentTools({...stopReview,request_id:"wrong"}));
+  assert.doesNotMatch(document.body.textContent!,/Stop SearXNG\?/);
+  await act(async()=>ingestAgentTools({...stopReview,request_id:request.request_id}));
+  assert.match(document.body.textContent!,/Stop SearXNG\?/);
+  await click(document.body,"Cancel");
+  assert.equal(sent.length,before+2);
+  assert.deepEqual(sent[before+1],{type:"searxng:stop",approved:false,review_id:stopReview.review_id,
+    request_id:sent[before+1].request_id,expected_base_url:base});
+  assert.ok(sent[before+1].request_id && sent[before+1].request_id!==request.request_id);
 
   await act(async()=>{ingest({type:"config",custom_endpoints:[]});root.render(<CustomEndpointsPanel/>);});
   await change(field(host,"Name"),"Example");await change(field(host,"Endpoint URL"),"https://example.test/v1");

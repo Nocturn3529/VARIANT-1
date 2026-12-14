@@ -37,7 +37,7 @@ fn accepted(msg: &Value, result: Value) -> Value {
     "chat_id":msg["chat_id"],"request_id":msg["request_id"],"result":result})
 }
 fn preview(d: &Deck, now: Instant) -> (Panel, Value) {
-    let mut p = Panel::open(d).unwrap();
+    let mut p = Panel::open(d, false).unwrap();
     p.form = form();
     let req = p.prepare(d, Action::Preview, now).unwrap();
     assert_eq!(req["type"], "mcp-v2:server");
@@ -255,4 +255,104 @@ fn credential_values_do_not_appear_in_paint_or_reopen() {
         panic!()
     };
     assert!(plan.secrets.iter().all(|s| s.value.is_empty()));
+}
+
+#[test]
+fn trial_allows_only_passive_mcp_messages() {
+    for action in ["list", "status", "preview"] {
+        assert!(!trial_blocked(
+            &json!({"type":"mcp-v2:server","action":action})
+        ));
+    }
+    assert!(!trial_blocked(&json!({"type":"mcp-v2:catalog"})));
+    assert!(!trial_blocked(&json!({"type":"chat:session:get"})));
+    for action in [
+        "connect",
+        "remove",
+        "disconnect",
+        "reconnect",
+        "create",
+        "edit",
+        "",
+    ] {
+        assert!(trial_blocked(
+            &json!({"type":"mcp-v2:server","action":action})
+        ));
+    }
+    assert!(trial_blocked(&json!({"type":"mcp-v2:server"})));
+    assert!(trial_blocked(
+        &json!({"type":"mcp-v2:invoke","action":"preview"})
+    ));
+    assert!(trial_blocked(&json!({"type":"mcp-v2:future"})));
+}
+
+#[test]
+fn trial_lists_saved_servers_only_on_request_without_connection_forms() {
+    let d = active();
+    let now = Instant::now();
+    let mut p = Panel::open(&d, true).unwrap();
+    assert!(p.entries.is_none() && p.check.is_none() && p.pending.is_none());
+    let list = p.prepare(&d, Action::List, now).unwrap();
+    assert_eq!(
+        list,
+        json!({"type":"mcp-v2:server","action":"list","chat_id":"one","request_id":list["request_id"]})
+    );
+    p.receive(
+        &d,
+        &accepted(
+            &list,
+            json!([{"server_id":"sample","status":"disconnected"}]),
+        ),
+        now,
+    );
+    assert!(p.pending.is_none());
+    p.form = form();
+    for action in [
+        Action::Preview,
+        Action::Connect,
+        Action::Disconnect,
+        Action::Remove,
+    ] {
+        assert!(p.prepare(&d, action, now).is_none());
+        assert!(p.check.is_none() && p.pending.is_none());
+    }
+    let mut output = Context::default().run_ui(Default::default(), |ui| {
+        assert!(p.draw(ui, &d, &mut sidebar::Manager::default()).is_none());
+    });
+    output.textures_delta.clear();
+    let labels = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for expected in [
+        "Trial profile · Read only",
+        "Refresh servers",
+        "sample",
+        "Disconnected",
+    ] {
+        assert!(labels.contains(&expected), "{expected}");
+    }
+    for forbidden in [
+        "Server ID",
+        "Review connection",
+        "Add credential",
+        "Disconnect…",
+        "Remove…",
+    ] {
+        assert!(!labels.contains(&forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn a_pending_connection_review_cannot_be_used_in_trial() {
+    let d = active();
+    let now = Instant::now();
+    let (mut panel, _) = preview(&d, now);
+    panel.trial = true;
+    assert!(panel.confirm(&d, now).is_none());
+    assert!(panel.check.is_none() && panel.pending.is_none());
 }

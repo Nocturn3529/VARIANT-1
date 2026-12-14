@@ -1,30 +1,11 @@
 use super::*;
-use crate::artifacts::files::regular_or_missing;
-use rusqlite::OpenFlags;
+use crate::execution_store::paths;
 
 impl Service {
     pub(super) fn connection(&self) -> Result<Connection> {
         let directory = Directory::open(&self.root, false)?;
-        let name = "session-context.sqlite3";
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let path = directory.path.join(format!("{name}{suffix}"));
-            if regular_or_missing(&path)? {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    ensure!(
-                        path.symlink_metadata()?.nlink() == 1,
-                        "shared context database file"
-                    );
-                }
-            }
-        }
-        let db = Connection::open_with_flags(
-            directory.path.join(name),
-            OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_READ_WRITE,
-        )?;
+        let path = paths::database(&directory.path.join("session-context.sqlite3"))?;
+        let db = paths::connect(&path, true)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE;")?;
         Ok(db)
@@ -32,30 +13,7 @@ impl Service {
 
     pub(super) fn initialize(&self) -> Result<()> {
         let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(include_str!("base.sql"))?;
-        for (table, name, kind) in [
-            ("context_text", "text_id", "INTEGER"),
-            ("context_view", "source_chat_id", "TEXT NOT NULL DEFAULT ''"),
-            ("context_view", "child_id", "TEXT NOT NULL DEFAULT ''"),
-        ] {
-            let present: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
-                [table, name],
-                |r| r.get(0),
-            )?;
-            if !present {
-                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
-            }
-        }
-        tx.execute_batch(include_str!("schema.sql"))?;
-        tx.execute_batch("WITH missing AS MATERIALIZED (
-          SELECT text_key,COALESCE((SELECT max(text_id) FROM context_text),0)+row_number() OVER (ORDER BY text_key) AS id
-          FROM context_text WHERE text_id IS NULL)
-          UPDATE context_text SET text_id=missing.id FROM missing WHERE context_text.text_key=missing.text_key;")?;
-        migrate(&tx)?;
-        tx.commit()?;
-        Ok(())
+        migrate_schema(&mut db)
     }
 
     pub(super) fn load_view(&self, chat: &str, key: &str) -> Result<View> {
@@ -107,6 +65,33 @@ impl Service {
         tx.commit()?;
         Ok(())
     }
+}
+
+pub fn migrate_schema(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("base.sql"))?;
+    for (table, name, kind) in [
+        ("context_text", "text_id", "INTEGER"),
+        ("context_view", "source_chat_id", "TEXT NOT NULL DEFAULT ''"),
+        ("context_view", "child_id", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let present: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+            [table, name],
+            |r| r.get(0),
+        )?;
+        if !present {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
+        }
+    }
+    tx.execute_batch(include_str!("schema.sql"))?;
+    tx.execute_batch("WITH missing AS MATERIALIZED (
+      SELECT text_key,COALESCE((SELECT max(text_id) FROM context_text),0)+row_number() OVER (ORDER BY text_key) AS id
+      FROM context_text WHERE text_id IS NULL)
+      UPDATE context_text SET text_id=missing.id FROM missing WHERE context_text.text_key=missing.text_key;")?;
+    migrate(&tx)?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(super) fn prepare(db: &Connection) -> Result<()> {

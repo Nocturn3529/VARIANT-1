@@ -199,6 +199,37 @@ impl Desktop {
         if self.pinned && !windows::allowed(&self.deck.active, &value) {
             return;
         }
+        if self.trial_profile && mcp::trial_blocked(&value) {
+            self.settings.failed(&value);
+            return;
+        }
+        if value["type"] == "model:usage:summary"
+            && (!self.deck.usage_summary
+                || !self.deck.ready()
+                || value["session_id"] != self.deck.active
+                || self.pinned
+                || self.windows.contains(&self.deck.active))
+        {
+            self.settings.failed(&value);
+            return;
+        }
+        if matches!(
+            value["type"].as_str(),
+            Some("searxng:status" | "searxng:start" | "searxng:stop")
+        ) {
+            if !self.deck.searxng_review
+                || self.trial_profile
+                || self.pinned
+                || self.windows.contains(&self.deck.active)
+            {
+                self.settings.failed(&value);
+                return;
+            }
+            #[cfg(feature = "smoke")]
+            if std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1") {
+                assert_ne!(value["approved"], true);
+            }
+        }
         #[cfg(feature = "smoke")]
         if value["type"] == "web_search:choices:select"
             && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
@@ -281,6 +312,27 @@ impl Desktop {
             assert_eq!(value["item"]["package_id"], "local.skill-demo");
         }
         #[cfg(feature = "smoke")]
+        if value["type"] == "external-context:request"
+            && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+        {
+            assert_eq!(
+                std::env::var("VARIANT1_NATIVE_EXTERNAL_CONTEXT").as_deref(),
+                Ok("1")
+            );
+            assert_eq!(value["chat_id"], self.deck.active);
+            assert!(value.get("child_id").is_none());
+            assert!(matches!(
+                value["operation"].as_str(),
+                Some("views" | "capture" | "status" | "read" | "search" | "expand")
+            ));
+        }
+        #[cfg(feature = "smoke")]
+        if value["type"] == "kernel:release:confirm"
+            && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+        {
+            assert_eq!(value["approved"], false);
+        }
+        #[cfg(feature = "smoke")]
         if value["type"] == "local:prewarm:confirm"
             && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
         {
@@ -324,6 +376,8 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "mcp-v2:server"
+                    | "external-context:request"
+                    | "model:usage:summary"
                     | "extension-v2:confirm"
                     | "extension-v2:sources"
                     | "extension-v2:install-reviewed"
@@ -333,11 +387,16 @@ impl Desktop {
                     | "service-keys:set"
                     | "service-keys:clear"
                     | "web_search:choices:select"
+                    | "searxng:status"
+                    | "searxng:start"
+                    | "searxng:stop"
                     | "local-models:review"
                     | "local-models:confirm"
                     | "voice:transcribe"
                     | "speech:credential:save"
                     | "kernel:continuity:set"
+                    | "kernel:release:confirm"
+                    | "kernel:release:review"
                     | "kernel:capsule:inspect"
                     | "kernel:capsule:restore"
                     | "terminal:write"
@@ -499,9 +558,12 @@ impl Desktop {
                     chat_windows,
                     managed_capture: _managed,
                     web_search_choices,
+                    searxng_review,
+                    usage_summary,
                     service_key_review,
                     prewarm_review,
                     plugin_review,
+                    kernel_release_review,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
@@ -510,9 +572,12 @@ impl Desktop {
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
                     self.deck.web_search_choices = web_search_choices;
+                    self.deck.searxng_review = searxng_review && !trial_profile;
+                    self.deck.usage_summary = usage_summary;
                     self.deck.service_key_review = service_key_review;
                     self.deck.prewarm_review = prewarm_review;
                     self.deck.plugin_review = plugin_review;
+                    self.deck.kernel_release_review = kernel_release_review;
                     self.post(Some(cmd));
                     if self.config.runtime == Runtime::Native {
                         #[cfg(target_os = "macos")]
@@ -699,6 +764,22 @@ impl Desktop {
                         .console
                         .receive(&self.deck, &value, std::time::Instant::now())
                     {
+                        continue;
+                    }
+                    if matches!(
+                        value["type"].as_str(),
+                        Some("kernel:release:reviewed" | "kernel:release:confirmed")
+                    ) {
+                        self.continuity.receive_release(
+                            &mut self.deck,
+                            &value,
+                            std::time::Instant::now(),
+                        );
+                        for path in ["/review/review_id", "/result/review_id"] {
+                            if let Some(Value::String(id)) = value.pointer_mut(path) {
+                                zeroize::Zeroize::zeroize(id);
+                            }
+                        }
                         continue;
                     }
                     if value["type"] == "kernel:accepted"
@@ -1038,6 +1119,11 @@ impl Desktop {
                 self.deck.recovery.cancel();
             } else if self.console.confirming() {
                 self.console.cancel();
+            } else if self.continuity.release_preview().is_some() {
+                let command =
+                    self.continuity
+                        .decide_release(&self.deck, false, std::time::Instant::now());
+                self.post(command);
             } else if self.continuity.reviewing().is_some() || self.continuity.preview().is_some() {
                 self.continuity.cancel();
             } else if self.tools.confirming() {

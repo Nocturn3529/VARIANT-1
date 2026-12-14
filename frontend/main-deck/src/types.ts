@@ -237,6 +237,7 @@ export type AgentToolsState = {
   variant1SearchCacheHit: boolean;
   variant1SearchError: string;
   variant1EngineHealth: Record<string, string>;
+  searxngReview: boolean;
   searxngBaseUrl: string;
   searxngAutostart: boolean;
   searxngManaged: boolean;

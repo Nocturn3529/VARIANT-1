@@ -126,6 +126,21 @@ struct Evidence {
 }
 
 fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option<Evidence>> {
+    checkpoint(db, owner, thread, Boundary::Reply)
+}
+
+#[derive(Clone, Copy)]
+enum Boundary {
+    Reply,
+    Interrupted,
+}
+
+fn checkpoint(
+    db: &Connection,
+    owner: &SessionHead,
+    thread: &str,
+    boundary: Boundary,
+) -> Result<Option<Evidence>> {
     let limit = state_limit()?;
     let mut statement = db.prepare(
         "SELECT t.run_id,t.source,t.chat_id,t.status,t.model,t.updated_at,
@@ -135,7 +150,7 @@ fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option
          AND s.seq=t.head_seq AND s.snapshot_id=t.head_snapshot_id AND s.run_id=t.run_id
          WHERE t.thread_id=? AND s.updated_at=t.updated_at AND s.snapshot_id<>''
          AND s.codec_version='json.zlib.v1' AND s.privacy_revision=1
-         AND s.next_node IN ('main_finalize','finalize','end')
+         AND (? OR s.next_node IN ('main_finalize','finalize','end'))
          AND length(CAST(s.completed_node AS BLOB))<=64 AND length(CAST(s.payload_sha256 AS BLOB))=64
          AND typeof(s.state_blob)='blob' AND length(s.state_blob)<=?
          AND (s.seq=1 AND s.parent_snapshot_id='' OR s.seq>1 AND EXISTS(
@@ -143,7 +158,11 @@ fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option
              AND p.snapshot_id=s.parent_snapshot_id))
          AND NOT EXISTS(SELECT 1 FROM agent_snapshots n WHERE n.thread_id=s.thread_id AND n.seq>s.seq)"
     )?;
-    let mut rows = statement.query(params![thread, limit + limit / 1000 + 1024])?;
+    let mut rows = statement.query(params![
+        thread,
+        matches!(boundary, Boundary::Interrupted),
+        limit + limit / 1000 + 1024
+    ])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
@@ -177,7 +196,10 @@ fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option
             .chars()
             .take(500)
             .eq(row.get_ref("model")?.as_str()?.chars())
-        || !terminal(&graph)
+        || match boundary {
+            Boundary::Reply => !terminal(&graph),
+            Boundary::Interrupted => terminal(&graph) || !mutation::incomplete(&graph),
+        }
     {
         return Ok(None);
     }
@@ -235,6 +257,14 @@ fn uncommitted(db: &Connection, owner: &SessionHead, run: &str, updated: f64) ->
 
 impl SessionStore {
     pub fn legacy_commit_pending(&self, sid: &str) -> Result<bool> {
+        self.legacy_pending(sid, Boundary::Reply)
+    }
+
+    pub fn legacy_resume_pending(&self, sid: &str) -> Result<bool> {
+        self.legacy_pending(sid, Boundary::Interrupted)
+    }
+
+    fn legacy_pending(&self, sid: &str, boundary: Boundary) -> Result<bool> {
         if sid.is_empty()
             || sid != trimmed(sid)
             || sid.starts_with("worker:")
@@ -256,7 +286,7 @@ impl SessionStore {
                 let Ok(owner) = resolve(snapshot.db, sid) else {
                     return Ok(false);
                 };
-                let Some(saved) = evidence(db, &owner, &thread)? else {
+                let Some(saved) = checkpoint(db, &owner, &thread, boundary)? else {
                     return Ok(false);
                 };
                 if self.gateway_owned(snapshot.db, &owner)?

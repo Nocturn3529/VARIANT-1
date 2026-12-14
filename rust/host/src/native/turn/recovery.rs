@@ -4,6 +4,13 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+pub(super) fn resume_phrase(text: &str) -> bool {
+    static RESUME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:(?:please|pls|plz|hey|ok|okay)\s+)?(?:task:resume|(?:resume|continue)(?:\s+(?:the\s+)?(?:previous\s+)?task)?)\s*[.!?]*$").unwrap()
+    });
+    RESUME.is_match(text.trim())
+}
+
 pub(super) fn guard(
     native: &Native,
     store: &variant1_host::sessions::SessionStore,

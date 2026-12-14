@@ -27,6 +27,18 @@ Opening the guide uses the current chat’s model information. It does not sign 
 
 Open **Settings → Workspace → Diagnostics** in the main window and choose **Run checks**. The profile and model runtime reports list findings and suggested fixes. The checks read local settings without contacting providers, starting services or changing the profile. After making a change, choose **Run checks** again to update the reports.
 
+## Check usage
+
+Open **Settings → Workspace → Usage** in the main window to read this profile’s totals for today in UTC. Select **7 days** or **30 days** for a longer range through today. **Refresh** reads the report again. Only reported tokens count toward totals. A partial cost includes known prices only. Warnings about unconfirmed totals or ledger failures apply across the profile since launch.
+
+The recent list shows this chat’s requests among the last 32 held in memory across all chats since launch. It is independent of the date range and clears on restart. Opening Usage does not contact a provider.
+
+## Inspect saved context for this chat
+
+In the main window, open **Settings → Workspace → External context** to list this chat’s saved views. Choose **Capture view…** and review what will be saved before choosing **Save view**. The view keeps retained chat messages, Python cells and snapshot metadata in this profile. A trial saves to the trial copy. **Capture latest…** saves a separate view and keeps the earlier one intact.
+
+Open a view to see its counts. Choose **Read entries** to browse in capture order, or filter by kind and choose **Search view**. Search covers retained text and snapshot metadata. For a cell, inspect source, result, text or output separately. **Next text** continues long entries. These controls send no prompt and run no commands. If a save is unconfirmed, reload the list to check whether it succeeded.
+
 ## Read a long chat
 
 Choose **Earlier messages** above the conversation to view the preceding page in the main or detached chat window. The range shows where you are in the conversation. **Back to latest** returns to the newest messages. Reading older messages leaves the draft and model context unchanged.
@@ -128,6 +140,10 @@ Use **Refresh list** after an update. Details are unavailable during cleanup. Th
 Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
 
 If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
+
+### Close an idle Python process
+
+In the main window of a regular profile, open **Context → Python** for an idle chat. Use **Refresh** to check the process. Choose **Review close…** to verify its process ID, generation and history sequence. **Back** leaves Python running. **Close Python** stops the process, including background work. You may lose in-memory state even if checkpoints are enabled. The next Python call starts a new process. If closing is unconfirmed, refresh to check the current process.
 
 ### Restore a checkpoint after changing tool catalogs
 
@@ -312,6 +328,8 @@ Changing the selected web provider’s key cancels ongoing searches. A provider 
 
 In the main window, open **Settings → Tools → Web search**. Choose **Review…** to check where searches will go, whether they use a saved key and whether managed SearXNG can start on a regular launch. Confirm **Use provider** or choose **Disable…** and confirm **Disable web search**. Either change applies to all chats and cancels searches in progress. Opening or refreshing this panel makes no search requests. Refresh after two minutes or if another window changes the settings.
 
+On a regular native profile, choose **SearXNG status** to read the last known state. **Refresh cached status** leaves the server untouched. Review each local action separately. **Check service** reads `/config` and may inspect a saved container. **Start service** can write private settings, start the app’s container or run the displayed local image, then read `/config`. It never pulls an image. Searches can contact external providers. **Stop service** is limited to a verified app container and can interrupt searches in other chats. These actions leave the provider and startup preferences unchanged.
+
 ## Review messaging access
 
 In the main window, open **Settings → Tools → Messaging** to read the profile’s gateway status. **Pending** lists requests, **Paired** lists approved users, and **Policy** summarizes each platform’s allow rules and conversation limits. Opening this page starts no adapters and sends no messages.
@@ -334,7 +352,7 @@ To inspect local packages, choose **Inspect folder**. Only direct folders in `co
 
 ## Connect an MCP server
 
-In the native host, open **Settings → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat.
+In the native host, open **Settings → Tools → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat. In a trial profile, this list is read-only. Use a regular profile to connect, change or remove servers and call their tools.
 
 1. Give the server a unique ID. Choose **Local** for an executable and enter its absolute path with one argument per line. **HTTP** and **SSE** use an HTTPS URL. A loopback IP address can use HTTP.
 2. Use **Add credential** to name each environment variable or HTTP header. Choose a header prefix if needed. Keep secrets out of the ID, URL and arguments. Those details are part of the saved configuration.
@@ -404,7 +422,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
 | `--messaging` | Check a disabled gateway with sample users, review each pairing action without saving, and verify unchanged settings after relaunch. |
 | `--peers` | Read the current inbox, open another fixture chat’s history from Directory, return to the list, check an inactive bridge and reopen the inbox after relaunch. No preference writes or outgoing messages. |
-| `--checkpoint-restore` | Save a Python checkpoint in a disposable chat, update its tool catalog and verify that the next command is blocked. Cancel one review, restore once from a fresh review, verify the new worker and reopen the chat. The loopback provider and a local marker detect repeated calls. |
+| `--checkpoint-restore` | Save a Python checkpoint in a disposable chat, update its tool catalog and verify that the next command is blocked. Cancel one review, restore once from a fresh review, review closing the new worker, choose Back and verify that its process ID is unchanged before reopening the chat. The loopback provider and a local marker detect repeated calls. |
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
@@ -430,6 +448,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--history-pages` | Open a disposable 1,201-message chat, view and close an indexed match beyond 6,000 characters, continue to the first page and return to the latest page. Verify detached paging and that the draft survives docking without a model request. |
 | `--plugin-review` | Open an inert installed plugin and inspect a local fixture folder. Decline both reviews and compare package records after each exit. |
+| `--external-context` | Review and cancel a capture, then save one view of two synthetic messages. Read, search and expand an entry, reopen the same view after restart and verify the stored transcript. |
 | `--get-started` | Open the guide from an empty chat, review model setup options and explicitly run both Diagnostics reports. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
 | `--trial-profile` | Use a temporary profile and check the trial banner, paused schedules and Diagnostics. Verify that rejected paths leave the test directories unchanged. Set `VARIANT1_RUST_HOST_MODE=native-trial` for a source run. With `--bundled`, the harness passes the trial path to the executable. |
 | `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |

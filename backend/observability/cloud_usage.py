@@ -14,11 +14,11 @@ import calendar
 from datetime import datetime, timedelta, timezone
 import json
 import math
-import os
 import threading
 import time
 
 from llm_usage import normalize_manifest_usage
+from observability.usage_snapshot import UsageSnapshot
 
 
 STANDARD_PRICING = {
@@ -185,6 +185,7 @@ def _rounded_percentile(values, quantile):
 class CloudUsageTelemetry:
     def __init__(self, path=None, *, wall_clock=time.time):
         self.path = path
+        self._storage = None
         self._clock = wall_clock
         self._lock = threading.Lock()
         self._state = {"version": 3, "days": {}, "limits": {}}
@@ -249,8 +250,8 @@ class CloudUsageTelemetry:
         with self._lock:
             day = self._state["days"].setdefault(day_key, {"providers": {}, "hours": {}})
             day.setdefault("hours", {})
-            row = day["providers"].setdefault(provider, self._empty_row())
-            model_row = row["models"].setdefault(model, self._empty_model())
+            row = day.setdefault("providers", {}).setdefault(provider, self._empty_row())
+            model_row = row.setdefault("models", {}).setdefault(model, self._empty_model())
             if runtime_id:
                 model_row["runtime_id"] = str(runtime_id)
                 row["last_runtime_id"] = str(runtime_id)
@@ -331,8 +332,8 @@ class CloudUsageTelemetry:
         with self._lock:
             day = self._state["days"].setdefault(day_key, {"providers": {}, "hours": {}})
             day.setdefault("hours", {})
-            row = day["providers"].setdefault(provider, self._empty_row())
-            model_row = row["models"].setdefault(model, self._empty_model())
+            row = day.setdefault("providers", {}).setdefault(provider, self._empty_row())
+            model_row = row.setdefault("models", {}).setdefault(model, self._empty_model())
             if runtime_id:
                 model_row["runtime_id"] = str(runtime_id)
                 row["last_runtime_id"] = str(runtime_id)
@@ -855,24 +856,19 @@ class CloudUsageTelemetry:
         if not self.path:
             return
         try:
-            with open(self.path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            if isinstance(data, dict):
-                self._state = {"version": 3, "days": data.get("days", {}),
-                               "limits": data.get("limits", {})}
-        except Exception:
+            self._storage = UsageSnapshot(
+                self.path, provider=self._empty_row(), model=self._empty_model(), hour=self._empty_hour()
+            )
+            self._state = self._storage.data
+        except (OSError, ValueError, RecursionError, OverflowError):
             pass
 
     def _save_locked(self):
-        if not self.path:
+        if self._storage is None:
             return
         try:
-            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-            temporary = self.path + ".tmp"
-            with open(temporary, "w", encoding="utf-8") as handle:
-                json.dump(self._state, handle, indent=2)
-            os.replace(temporary, self.path)
-        except Exception:
+            self._storage.save()
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             pass
 
     def _prune(self, now):
@@ -880,8 +876,13 @@ class CloudUsageTelemetry:
         kept = {}
         for key, value in self._state.get("days", {}).items():
             try:
-                timestamp = datetime.fromisoformat(key).replace(tzinfo=timezone.utc).timestamp()
-            except (TypeError, ValueError):
+                date = datetime.fromisoformat(key)
+                if date.date().isoformat() != key:
+                    kept[key] = value
+                    continue
+                timestamp = date.replace(tzinfo=timezone.utc).timestamp()
+            except (TypeError, ValueError, OverflowError, OSError):
+                kept[key] = value
                 continue
             if timestamp >= cutoff:
                 kept[key] = value

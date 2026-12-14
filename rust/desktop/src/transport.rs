@@ -21,9 +21,12 @@ pub enum Event {
         chat_windows: bool,
         managed_capture: bool,
         web_search_choices: bool,
+        searxng_review: bool,
+        usage_summary: bool,
         service_key_review: bool,
         prewarm_review: bool,
         plugin_review: bool,
+        kernel_release_review: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -63,6 +66,13 @@ impl Drop for Outbound {
             for field in ["value", "expected_setup_guard"] {
                 if let Some(Value::String(s)) = self.0.get_mut(field) {
                     s.zeroize();
+                }
+            }
+        }
+        if self.0["type"] == "external-context:request" {
+            for key in ["query", "after"] {
+                if let Some(Value::String(value)) = self.0.get_mut(key) {
+                    value.zeroize();
                 }
             }
         }
@@ -199,6 +209,11 @@ fn setup_fields(item: &Value, review: bool) -> bool {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
+        "external-context:result" | "kernel:release:reviewed" | "kernel:release:confirmed"
+            if runtime != Runtime::Native =>
+        {
+            return None;
+        }
         "extension-v2:accepted" | "extension-v2:rejected"
             if runtime != Runtime::Native
                 && matches!(
@@ -360,7 +375,11 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                 )
             });
         }
-        "web_search:choices" | "service-keys:result" if runtime != Runtime::Native => return None,
+        "web_search:choices" | "service-keys:result" | "searxng:status" | "model:usage:summary"
+            if runtime != Runtime::Native =>
+        {
+            return None;
+        }
         "service-keys:result"
             if frame.get("key").is_some()
                 || frame.get("items").is_some_and(|items| {
@@ -569,6 +588,11 @@ impl Link {
                                     ),
                                     trial_profile: trial_profile(config.runtime, &frame),
                                     prewarm_review: offers_prewarm(config.runtime, &frame),
+                                    kernel_release_review: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "kernel_release_review",
+                                    ),
                                     plugin_review: regular_offer(
                                         config.runtime,
                                         &frame,
@@ -578,6 +602,16 @@ impl Link {
                                         config.runtime,
                                         &frame,
                                         "service_key_review",
+                                    ),
+                                    searxng_review: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "searxng_review",
+                                    ),
+                                    usage_summary: main_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "usage_summary",
                                     ),
                                     web_search_choices: offers_search_settings(
                                         config.runtime,
@@ -726,6 +760,56 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn usage_is_scoped_to_an_advertised_native_main_including_trials() {
+        let mut hello =
+            json!({"type":"hello","view_role":"main","ready":true,"usage_summary":true});
+        let supports = |h: &Value| main_offer(Runtime::Native, h, "usage_summary");
+        assert!(supports(&hello));
+        hello["trial_profile"] = json!(true);
+        assert!(supports(&hello));
+        for (field, value) in [
+            ("usage_summary", json!(1)),
+            ("view_role", json!("detached_chat")),
+            ("ready", json!(false)),
+        ] {
+            let mut bad = hello.clone();
+            bad[field] = value;
+            assert!(!supports(&bad));
+        }
+        let msg = json!({"type":"model:usage:summary"});
+        assert_eq!(
+            desktop_frame(Runtime::Native, msg.clone()),
+            Some(msg.clone())
+        );
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!main_offer(runtime, &hello, "usage_summary"));
+            assert!(desktop_frame(runtime, msg.clone()).is_none());
+        }
+    }
+
+    #[test]
+    fn searxng_requires_a_regular_native_main_window() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+            "service_runtime":"native","trial_profile":false,"searxng_review":true});
+        assert!(regular_offer(Runtime::Native, &hello, "searxng_review"));
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!regular_offer(runtime, &hello, "searxng_review"));
+            assert!(desktop_frame(runtime, json!({"type":"searxng:status"})).is_none());
+        }
+        for (key, value) in [
+            ("searxng_review", json!("true")),
+            ("view_role", json!("detached_chat")),
+            ("trial_profile", json!(true)),
+            ("trial_profile", Value::Null),
+            ("ready", json!(false)),
+        ] {
+            let mut other = hello.clone();
+            other[key] = value;
+            assert!(!regular_offer(Runtime::Native, &other, "searxng_review"));
+        }
     }
 
     #[test]

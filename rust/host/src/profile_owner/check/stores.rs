@@ -317,6 +317,8 @@ impl Check {
     }
 
     pub(super) fn stores(&mut self, data: &Directory) -> Result<()> {
+        self.context_inventory(data)?;
+        self.extension_inventory(data)?;
         for (scope, key, filename, error, probe) in [
             (
                 "conversations",

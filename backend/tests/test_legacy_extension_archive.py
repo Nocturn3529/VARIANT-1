@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import sqlite3
 from pathlib import Path
@@ -29,7 +30,7 @@ def mixed(tmp_path):
     packages.pin("peer", "demo.skill")
     packages.dev_mount(str(old), chat_id="old-mount")
     packages.dev_mount(str(new), chat_id="peer-mount")
-    with sqlite3.connect(packages.path) as db:
+    with closing(sqlite3.connect(packages.path)) as db, db:
         db.executescript("""
             CREATE TABLE extension_skill_source(skill_key TEXT PRIMARY KEY, package_id TEXT, package_digest TEXT);
             CREATE TABLE extension_skill_usage(skill_key TEXT REFERENCES extension_skill_source(skill_key));

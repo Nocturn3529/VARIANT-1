@@ -2,6 +2,7 @@ mod cloud;
 mod ledger;
 mod manifest;
 mod snapshot;
+mod summary;
 
 use super::field;
 use anyhow::{ensure, Context, Result};
@@ -70,6 +71,15 @@ fn regular(path: &Path) -> Result<bool> {
         use std::os::unix::fs::MetadataExt;
         ensure!(meta.nlink() == 1, "shared usage file");
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(meta.file_attributes() & 0x400 == 0, "linked usage file");
+        ensure!(
+            crate::profile_owner::same_file(&std::fs::File::open(path)?, path)?,
+            "shared usage file"
+        );
+    }
     Ok(true)
 }
 
@@ -90,6 +100,7 @@ struct State {
     items: VecDeque<Value>,
     totals: Value,
     failures: u64,
+    unconfirmed_aggregates: u64,
 }
 
 impl State {
@@ -228,6 +239,7 @@ impl Telemetry {
             config: Arc::new(Mutex::new(root.join("config"))),
             state: Arc::new(Mutex::new(State {
                 failures: u64::from(ledger.is_none()),
+                unconfirmed_aggregates: 0,
                 ledger,
                 items: VecDeque::with_capacity(32),
                 totals: manifest::totals(),
@@ -337,6 +349,7 @@ impl Telemetry {
         let _ = tokio::task::spawn_blocking(move || {
             let id = field(&completed, "manifest_id");
             if let Ok(mut state) = record.state.lock() {
+                state.unconfirmed_aggregates = state.unconfirmed_aggregates.saturating_add(1);
                 if let (Some(ledger), Some(ordinal)) = (&mut state.ledger, record.ordinal) {
                     if ledger
                         .patch(ordinal, id, &counts, Some((outcome, duration, &identity)))
@@ -356,10 +369,13 @@ impl Telemetry {
                     manifest::count(&mut state.totals, &counts);
                 }
             }
-            if let Ok(dir) = config.lock() {
-                if cloud::record(&dir, &completed, &observed, metrics.as_ref()).is_err() {
-                    eprintln!("[op] level=warn source=usage event=aggregate_unavailable");
-                }
+            let written = config.lock().is_ok_and(|dir| {
+                cloud::record(&dir, &completed, &observed, metrics.as_ref()).is_ok()
+            });
+            if !written {
+                eprintln!("[op] level=warn source=usage event=aggregate_unavailable");
+            } else if let Ok(mut state) = record.state.lock() {
+                state.unconfirmed_aggregates = state.unconfirmed_aggregates.saturating_sub(1);
             }
         })
         .await;

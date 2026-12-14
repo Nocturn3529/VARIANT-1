@@ -287,6 +287,22 @@ impl Admission {
             attachments: msg["attachments"].clone(),
             references: msg["references"].clone(),
         };
+        if super::recovery::resume_phrase(&input.text) {
+            let sid = chat.clone();
+            if self
+                .native
+                .db(move |s| s.legacy_resume_pending(&sid))
+                .await
+                .unwrap_or(true)
+            {
+                let mut reply = self.event("chat:rejected");
+                reply["request_id"] = msg["request_id"].clone();
+                reply["error"] = "legacy_resume_requires_python".into();
+                reply["text"] = "Open this chat in the previous app to review the interrupted task. To start new work here, describe it in a new message.".into();
+                let _ = send(&self.out, reply).await;
+                return;
+            }
+        }
         let result = self
             .native
             .record(move |ledger| {

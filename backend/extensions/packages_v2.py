@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import hashlib
 import inspect
 import json
@@ -122,7 +123,7 @@ class ExtensionPackageService:
         self.variant1_version = str(variant1_version)
         self.environment_builder = environment_builder or build_extension_environment
         self._lock = threading.RLock()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute("PRAGMA journal_mode=WAL"); conn.execute("PRAGMA synchronous=FULL")
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS extension_package_v2(
@@ -152,6 +153,11 @@ class ExtensionPackageService:
               package_id TEXT NOT NULL, package_digest TEXT NOT NULL, payload_json TEXT NOT NULL,
               created_at REAL NOT NULL);
             """)
+
+    @contextmanager
+    def _transaction(self):
+        with closing(self._connect()) as conn, conn:
+            yield conn
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(check_database(Path(self.path)), timeout=15.0)
@@ -258,7 +264,7 @@ class ExtensionPackageService:
         legacy = ("extension_skill_source", "extension_skill_usage", "extension_skill_proposal",
                   "extension_app_source", "extension_app_state")
         try:
-            with self._lock, self._connect() as conn:
+            with self._lock, self._transaction() as conn:
                 conn.execute("PRAGMA trusted_schema=OFF")
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute("BEGIN IMMEDIATE")
@@ -469,7 +475,7 @@ class ExtensionPackageService:
         files, digest = source_manifest(source_root)
         contributions = self._validate_contributions(source_root, manifest)
         self._check_cancelled(cancellation_requested)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             self._check_retired_revision(conn, digest)
             prior = conn.execute("SELECT * FROM extension_package_v2 WHERE package_id=? AND version=?",
                                  (manifest.package_id, manifest.version)).fetchone()
@@ -536,7 +542,7 @@ class ExtensionPackageService:
         finally:
             shutil.rmtree(staged, ignore_errors=True)
         now = time.time()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._check_cancelled(cancellation_requested)
             self._check_retired_revision(conn, digest)
@@ -610,7 +616,7 @@ class ExtensionPackageService:
     ) -> dict[str, Any]:
         """Activate one already-materialized immutable package revision."""
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if reviewed is not None:
                 if version or digest:
@@ -670,7 +676,7 @@ class ExtensionPackageService:
     ) -> bool:
         """Deactivate a package while retaining every immutable revision."""
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if reviewed is not None:
                 if preserve_pins:
@@ -763,7 +769,7 @@ class ExtensionPackageService:
         self, package_id: str, *, version: str = "",
         cancellation_requested: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._check_cancelled(cancellation_requested)
             active = conn.execute("SELECT * FROM extension_activation_v2 WHERE package_id=?", (package_id,)).fetchone()
@@ -780,7 +786,7 @@ class ExtensionPackageService:
         return self.inspect(package_id, digest=digest)
 
     def pin(self, chat_id: str, package_id: str, *, version: str = "") -> dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             if version:
                 row = conn.execute("SELECT package_digest FROM extension_package_v2 WHERE package_id=? AND version=?", (package_id, version)).fetchone()
             else:
@@ -793,7 +799,7 @@ class ExtensionPackageService:
     def dev_mount(self, path: str, *, chat_id: str) -> dict[str, Any]:
         root = Path(path).resolve(); manifest = load_extension_manifest(root); self._compatible(manifest)
         _files, digest = source_manifest(root); self._validate_contributions(root, manifest)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             self._check_retired_revision(conn, digest)
             conn.execute("INSERT INTO extension_dev_mount_v2 VALUES (?,?,?,?,?,?) ON CONFLICT(chat_id,package_id) DO UPDATE SET source_path=excluded.source_path,source_digest=excluded.source_digest,manifest_json=excluded.manifest_json,mounted_at=excluded.mounted_at", (chat_id, manifest.package_id, str(root), digest, _stable(manifest.to_dict()), time.time()))
         return {"schema": "variant1.extension-dev-mount.v1", "chat_id": chat_id,
@@ -805,7 +811,7 @@ class ExtensionPackageService:
         cancellation_requested: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         self._check_cancelled(cancellation_requested)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             row = conn.execute(
                 "SELECT source_path,source_digest FROM extension_dev_mount_v2 "
                 "WHERE chat_id=? AND package_id=?", (chat_id, package_id),
@@ -818,13 +824,13 @@ class ExtensionPackageService:
             str(row["source_path"]), activate=True,
             cancellation_requested=cancellation_requested,
         )
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             conn.execute("DELETE FROM extension_dev_mount_v2 WHERE chat_id=? AND package_id=?",
                          (chat_id, package_id))
         return installed
 
     def inspect(self, package_id: str, *, version: str = "", digest: str = "") -> dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             if digest: row = conn.execute("SELECT * FROM extension_package_v2 WHERE package_id=? AND package_digest=?", (package_id, digest)).fetchone()
             elif version: row = conn.execute("SELECT * FROM extension_package_v2 WHERE package_id=? AND version=?", (package_id, version)).fetchone()
             else: row = conn.execute(
@@ -840,7 +846,7 @@ class ExtensionPackageService:
         return {"schema": "variant1.extension-package.v2", "package_id": row["package_id"], "name": row["name"], "version": row["version"], "package_digest": row["package_digest"], "status": row["status"], "active": bool(active and active["package_digest"] == row["package_digest"]), "catalog_revision": str(pointer["catalog_revision"] if pointer else ""), "manifest": json.loads(row["manifest_json"]), "source_path": row["source_path"], "environment_path": row["environment_path"], "worker": json.loads(row["worker_json"]), "contributions": [{"kind": item["kind"], "id": item["contribution_id"], "descriptor": json.loads(item["descriptor_json"]), "descriptor_digest": item["descriptor_digest"]} for item in contributions], "immutable": True}
 
     def list_contributions(self, package_id: str, *, chat_id: str = "") -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             dev = conn.execute(
                 "SELECT * FROM extension_dev_mount_v2 WHERE chat_id=? AND package_id=?",
                 (chat_id, package_id),
@@ -866,7 +872,7 @@ class ExtensionPackageService:
     ) -> list[dict[str, Any]]:
         """Return one pinned-or-active contribution set from the SQL catalog."""
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             params: list[Any] = []
             if chat_id:
                 selected = (
@@ -913,7 +919,7 @@ class ExtensionPackageService:
         } for row in rows]
 
     def review_plugins(self, items: list[dict]) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             activation_review.attach(conn, items)
 
     def list_packages(
@@ -929,7 +935,7 @@ class ExtensionPackageService:
                 params.extend([needle, needle])
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
             params.append(cap)
-            with self._lock, self._connect() as conn:
+            with self._lock, self._transaction() as conn:
                 rows = conn.execute(
                     "SELECT p.*,a.package_digest AS active_digest,a.catalog_revision "
                     "FROM extension_activation_v2 a JOIN extension_package_v2 p "
@@ -955,7 +961,7 @@ class ExtensionPackageService:
             needle = f"%{str(query).casefold()}%"
             params.extend([needle, needle])
         params.append(cap)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             rows = conn.execute(
                 "WITH ranked AS (SELECT p.*,ROW_NUMBER() OVER (PARTITION BY package_id "
                 "ORDER BY installed_at DESC,version DESC) AS position "
@@ -1000,7 +1006,7 @@ class ExtensionPackageService:
             params.extend([like, like, like, like])
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         params.append(cap)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             selected = conn.execute(
                 "SELECT p.package_id,p.name,p.version,p.package_digest,"
                 "a.catalog_revision,p.manifest_json,p.installed_at "
@@ -1038,7 +1044,7 @@ class ExtensionPackageService:
                    if item["id"] == contribution_id and item["kind"] == "skills"]
         if len(matches) != 1: raise LookupError("unknown skill contribution")
         digest = matches[0]["package_digest"]
-        with self._lock, self._connect() as conn:
+        with self._lock, self._transaction() as conn:
             if str(digest).startswith("dev:"):
                 row = conn.execute("SELECT source_path FROM extension_dev_mount_v2 WHERE chat_id=? AND package_id=?", (chat_id, package_id)).fetchone()
             else:

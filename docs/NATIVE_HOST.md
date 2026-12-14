@@ -61,7 +61,11 @@ If you already have the host executable, run it directly.
 variant1-host --check-profile "/absolute/path/to/profile-copy"
 ```
 
-The command takes existing desktop, host, settings, work, messaging, kernel, execution and coding locks. Close the desktop even if its host has already stopped. It reads local configuration and checks nine database locations for conversations, work, sessions, cells, tool receipts, tool catalogs, agent snapshots, execution and coding. The snapshot counts cover saved threads, checkpoints and unfinished runs. The report omits checkpoint contents. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
+The command takes existing desktop, host, settings, work, messaging, kernel, execution and coding locks. Close the desktop even if its host has already stopped. It reads local configuration and checks the databases for conversations, work, sessions, cells, tool receipts, tool catalogs, agent snapshots, execution, coding, external context and extensions. The snapshot counts cover saved threads, checkpoints and unfinished runs. The report omits checkpoint contents. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
+
+`stores.context` counts saved context views and any sources that still need conversion to the stream index. The upgrade rehearsal checks the saved views and searchable text on a temporary copy. It verifies that each older source still resolves to the same record in its view. It reports counts only.
+
+`stores.extensions` counts installed package versions, active choices, chat pins and development mounts. With `review_active_plugins`, review these settings before opening the profile. A development mount may refer to code outside the copy. The check leaves the source folders alone and runs no plugin code. With `archive_legacy_plugins`, the upgrade rehearsal tests the native archive step on a temporary copy. The counts describe the original catalog.
 
 `stores.catalog` counts chat mounts, saved catalog layouts and custom tool drafts, versions and receipts when present. With `--verify-upgrade`, the host checks each stored layout against its release ID and compares catalog and authoring records before and after migration on a temporary copy. `preserve_custom_tools` means the profile contains saved work that a later **Context → Tools → Update catalog** can remove for the selected chat. Keep the original profile. The check does not activate tools or establish compatibility with the current release.
 
@@ -414,18 +418,21 @@ Python cells, history search, detached chats, turn controls and credential
 review. Each scenario relaunches once after a normal quit and once after a
 forced exit in separate profiles. Credential review uses a simulated store.
 
-Add `--settings` to either command to run 56 cases in total. The runner uses
+Add `--settings` to either command to run 64 cases in total. The runner uses
 `rustc` to build a local model simulator for the startup preference review.
 It previews plugin installation and activation with an inert fixture, cancels
 both, reviews a model download and declines removal of a generated model.
-Other checks inspect search choices, messaging permissions and the speech and
+It restores a saved notebook checkpoint, cancels a request to close Python
+and verifies that the original worker is still running. A separate fixture saves
+a context view, reads it back, searches the view and expands one entry without
+starting a notebook. Other checks inspect search choices, messaging permissions and the speech and
 service key panels. The fixtures use simulated services and disposable profiles.
 The source build also opens the empty key forms and cancels them. The moved
 app keeps credential access off. The runner verifies the named screenshots
 and checks the number of local chat turns and worker launches for each case.
 
 The output contains one record and a screenshot folder per successful run.
-Only a complete run writes `checks.json`, after all 28 or 56 cases, decoding and
+Only a complete run writes `checks.json`, after all 28 or 64 cases, decoding and
 hashing every screenshot, verifying the moved application again and removing
 the temporary package. On a failure, keep the partial results and use a new
 directory for a repeat. These checks leave platform signing, actual key
@@ -617,6 +624,27 @@ An interactive cloud turn can show explicitly public provider summaries when bot
 
 ### Model usage
 
+A main window with `usage_summary` can request `model:usage:summary` for the
+current `session_id`. Include a fresh `request_id` and set `days` to 1, 7 or
+30. Display the matching reply only on that connection and in the same chat.
+The profile totals cover the inclusive UTC dates shown. They count recorded
+local and cloud attempts, including failures and cancellations. A partial cost
+excludes unpriced requests. An unavailable cost has no amount. A missing
+ledger or unconfirmed aggregate update deserves review before relying on
+these numbers. A failed read leaves the totals unknown.
+
+Both hosts keep request metadata in `data/model-usage.sqlite3` and aggregate
+counts in `config/cloud_usage.json`. Keep these files private to the profile.
+Neither host follows linked accounting files. If the Python host encounters
+an unsupported aggregate or a newer write after it opened the profile, it
+keeps the on-disk totals intact. Its in-memory counts may then differ from
+the saved totals. Stop both hosts and preserve the profile before investigating.
+
+Recent attempts show the current chat's entries among the last 32 requests
+held in memory across the host. This list starts empty on restart and is
+independent of the date range. The summary omits account names, prompts,
+outputs, model identifiers and image content.
+
 The main window can request `model:usage` and `cloud:usage`. For a single request, use `model:request_manifests` with the exact `manifest_id` and owning `session_id`. Without a filter, the host returns the most recent 32 entries in memory. A detached chat sees only its own entries. The manifest records request metadata, timings and reported token counts. It excludes prompt text, images, tool values, endpoint URLs and headers. A failed usage write never causes a second provider call.
 
 ### Opt-in services
@@ -625,7 +653,7 @@ Leave the following selections unset when running the offline suite.
 
 - `VARIANT1_RUST_SERVICE_CREDENTIALS` selects an absolute private key file for speech, web search and messaging. Model access has its own selector. A new speech key is bound to its configured endpoint. A changed destination or stale key invalidates the request. An out-of-process credential change can require a restart to refresh the status display.
 - Automatic speech requires `auto_tts` to be enabled at submission and still enabled when the interactive reply settles. Only the initiating live window can receive the audio. Changing chats, stopping, disconnecting or starting a new turn revokes pending output. Reconnection, child runs, queued resumes and automatic goal continuations do not trigger playback.
-- The main window can change the search provider with `web_search:set`. Use `web_search:credential:set` and `web_search:credential:clear` for dedicated search keys. Include a fresh `request_id` with each change. Changing the provider or clearing its key cancels searches using the old settings. Use `searxng:status` for local readiness. Start and Stop require explicit requests. Automatic startup also requires an enabled SearXNG provider with a managed loopback endpoint and autostart enabled. The manager leaves external instances running.
+- The main window can change the search provider with `web_search:set`. Use `web_search:credential:set` and `web_search:credential:clear` for dedicated search keys. Include a fresh `request_id` with each change. Changing the provider or clearing its key cancels searches using the old settings. A bare `searxng:status` returns cached information. A regular main window can request a fresh check. Trial profiles cannot probe, start or stop a search service. Automatic startup also requires an enabled SearXNG provider with a managed loopback endpoint and autostart enabled. The manager leaves external instances running.
 - On a main connection that advertises `web_search_choices`, send `web_search:choices:get` to review each provider's destination and whether it uses a saved key. This read never makes a search or probes an endpoint. Send `web_search:choices:select` with a fresh request ID, the review ID, the selected provider and `confirmed: true`. The review expires after two minutes and any attempt consumes it. Changing settings, refreshing the list or leaving the chat invalidates the review. A change applies across chats and cancels active searches. It does not start a managed server.
 - On native restart, a reviewed selection must still match the provider, network origin and managed startup settings. If they changed, search stays off until you review a provider. Saving a key leaves an anonymous selection anonymous. Removing a required key blocks the search. To change the access mode, disable search and review the provider again.
 - After a switch back to Python, disabled search stays off. A reviewed anonymous provider ignores inherited API keys. A reviewed saved-key choice requires a dedicated web credential at its configured destination. If the credential is missing or the destination changed, check the saved account and select the provider again. An explicit provider selection in Python restores its usual credential lookup rules. Search API requests with credentials do not follow redirects.
@@ -640,6 +668,23 @@ Leave the following selections unset when running the offline suite.
 - An installed messaging plugin requires the same messaging and credential switches plus an enabled adapter and a grant in `VARIANT1_RUST_MESSAGING_PLUGINS`. Supply a JSON array of up to 16 objects, each specifying `adapter`, `package_id`, `package_digest` and `contribution_id`. A plugin runs installed code. Review the package and the account before granting access. A package update needs a new matching grant.
 - A coding check requires a matching visible review and a recipe already registered by the host. No recipes are registered by default. A cancelled or unconfirmed recipe stops the batch.
 - `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
+
+### Review a local search service
+
+On a regular main connection advertising `searxng_review`, request
+`searxng:status` with a fresh `request_id` and `passive: true` to see the
+saved address and controls. A request ID alone on an older client can probe
+the local service. Only ask for a live check after operator approval.
+
+1. Send `searxng:status` with `review` set to `check`, `start` or `stop`, the
+   exact `expected_base_url` and a new request ID. Inspect the returned action
+   and destination. A review lasts up to two minutes.
+2. Use the matching `searxng:status`, `searxng:start` or `searxng:stop` with
+   that address, the returned `review_id`, a different request ID and an
+   explicit `approved` boolean. Declining discards the review.
+3. Match the status receipt to the original connection, action and request.
+   Another service request or a change of chat invalidates a pending review.
+   If the result is unclear, inspect the service again before deciding what to do.
 
 ### Reviewing speech and dictation
 
@@ -672,6 +717,10 @@ Approval covers one action. A decline, a two-minute timeout, leaving the chat, l
 The socket tests disable the driver. Synthetic driver tests cover positive dispatch and lost replies without screen or keyboard access. Real-device behavior remains unverified.
 
 ### Direct MCP controls
+
+A trial can inspect saved server entries and preview a specification. It blocks
+connection changes, probes and calls, including connector operations requested
+by notebook code. A saved entry alone never authorizes a connection in a trial.
 
 Only the authenticated main window can issue these requests. Include the viewed `chat_id` and `request_id`. Inspect the exact command, destination and inputs before approving a server or a call. A stdio server runs local code.
 
@@ -773,7 +822,42 @@ Read `tools:get` for the viewed chat. For a native catalog on the current releas
 - Peer inbox reads and sends are scoped to the requesting chat. Receiving a note does not start a model turn. Scheduled and manual automations and child assignments use separate headless runtimes. Children inherit a pinned route and workspace, cannot spawn grandchildren and cannot interact with a desktop. Use a fresh explicit restart to rerun a child. Manual automation requests have durable receipts so a reconnect can check the job without another send.
 - Extension installation and promotion validate the source before activation. The native scheduler owns `extension.package.native.v2` jobs. The desktop sees the existing package operation name. Let jobs finish before switching hosts because each scheduler processes its own package jobs.
 
+### Interrupted work when changing hosts
+
+If the previous Python host stopped after a complete chat answer was settled,
+**Review reply → Finish saving** can save the original pair of messages.
+It requires the same chat head, original input, complete reply, matching
+receipts and a fresh review. It does not run the model or any tool again.
+If the records disagree or a tool outcome is uncertain, keep the profile
+intact and inspect the receipts in the previous app.
+
+An interrupted model call or unfinished tool step remains with the previous
+host. A request such as `continue` or `resume the previous task` in that chat
+cannot start a replacement call. Stop the native host and reopen the previous
+app to review the interrupted task. If you choose to submit different work in
+the same chat, a newer saved reply supersedes recovery of the older run there.
+
 ### Interactive turns and context
+
+To inspect evidence in the current chat, send `external-context:request` with
+the current `chat_id`, a fresh `request_id` and the chosen `operation`. Match
+all three on `external-context:result` from the same connection. Discard late
+results after changing chats. For the chat's own records, omit `child_id` and
+check that each `source_chat_id` matches the chat.
+
+- `views` lists saved views, newest first. Pass its opaque `next_cursor` as
+  `after` for another page. `status` returns counts for one `view_id`.
+- `capture` saves a new view of the currently retained records. `refresh`
+  takes a `view_id` and saves another view. Both persist in the profile,
+  including a trial copy. Check the saved list after a lost reply.
+- `read` and `search` take a `view_id`, an optional `kind` of `message`,
+  `cell` or `snapshot`, and a numeric `after` starting at zero. Use the
+  returned cursor for later pages of the same query. Search accepts up to
+  1,000 characters. It covers retained text and snapshot metadata.
+- `expand` takes a `view_id`, a `source_id` from that view and an `offset`
+  in Unicode characters. Use `next_offset` for the next portion. For a
+  Python cell, `part` selects `source`, `result`, `text` or `output`.
+  Looking up a saved cell does not launch a kernel or rerun code.
 
 The model receives a compact JSON result for each completed Python cell. This includes the chat, execution and generation identifiers, status, execution count and output text. Errors, artifact references and termination requests accompany the result when present. Shortened output includes truncation details and the available evidence reference. Full records, including runtime metadata and namespace changes, stay in local kernel history. A failed history write sets `history_available` to false in the reply. Category-only selections keep their own response format.
 

@@ -243,10 +243,15 @@ assert.match(agentToolsStore, /searxng:status/);
 assert.doesNotMatch(agentToolsSettings, /type: "web_search:set",[^}]*provider: "searxng"/);
 assert.equal((agentToolsSettings.match(/type: "web_search:set", request_id: crypto\.randomUUID\(\)/g) || []).length, 3,
   'Provider, endpoint and autostart edits each need a fresh request ID');
-for (const operation of ['start', 'stop']) {
-  assert.ok(agentToolsSettings.includes(`type: "searxng:${operation}", request_id: crypto.randomUUID()`),
-    'SearXNG ' + operation + ' should carry its own request ID');
+const searxngControls = read('frontend/main-deck/src/searxngControls.ts');
+for (const operation of ['check', 'start', 'stop']) {
+  assert.ok(agentToolsSettings.includes('controls.review("' + operation + '")'));
+  assert.ok(searxngControls.includes('type: "searxng:status", review: action'));
 }
+assert.doesNotMatch(agentToolsSettings, /sendAgentTools\(\{type: "searxng:/);
+assert.match(agentToolsSettings, /preinstalled image[\s\S]*controls\.decide\(review, false\)[\s\S]*controls\.decide\(review, true\)/);
+assert.match(searxngControls, /expected_base_url: base, request_id: next.request/);
+assert.match(searxngControls, /review_id: row.id/);
 assert.match(messagingSettings, /<PlatformDetail key=\{selected\.id\}/);
 assert.match(pluginsStore, /activation_review: review/);
 assert.match(pluginsStore, /payload\.package_id !== review\.package_id[\s\S]*payload\.active !== enabled[\s\S]*refreshPlugins\(\)/,

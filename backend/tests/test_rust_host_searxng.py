@@ -63,12 +63,13 @@ def test_explicit_local_probe_tracks_enabled_origin_and_preserves_foreign_servic
         chat = native_session(ws)
         assert not status(ws)["ready"] and not requests
         command(ws, "set", "enable", provider="searxng")
-        assert not requests
+        assert not status(ws)["ready"] and not requests
         live = status(ws, request="probe")
         assert live["base_url"] == url and live["ready"] and not live["managed"]
         assert not live["owned"] and not live["running"]
         assert requests == [("/config", None)]
         assert tools(ws)["web_search"]["searxng"]["ready"]
+        assert status(ws)["ready"] and requests == [("/config", None)]
         with host.ws(f"&view_role=detached_chat&view_chat_id={chat}") as detached:
             frame(detached, "hello")
             for action in ("start", "stop", "status"):
@@ -80,7 +81,7 @@ def test_explicit_local_probe_tracks_enabled_origin_and_preserves_foreign_servic
         assert status(ws, "start", "unmanaged")["error"]
         assert not status(ws, "stop", "leave")["owned"]
         assert requests == [("/config", None)]
-        assert status(ws)["ready"]
+        assert status(ws, request="probe-again")["ready"]
         assert len(requests) == 2
         host.shutdown()
     assert len(requests) == 2
@@ -105,3 +106,25 @@ def test_non_root_and_stale_targets_never_fall_back_to_loopback_root(tmp_path, e
         assert not status(ws, "stop", "stop-allowed")["owned"]
         assert not requests
         host.shutdown()
+
+
+def test_trial_settings_never_contact_saved_service_or_operate_a_container(tmp_path, endpoint):
+    url, requests, path = endpoint
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        command(ws, "set", "enable", provider="searxng")
+        assert not requests
+        host.shutdown()
+    saved = path.read_bytes()
+    with running(tmp_path, mode="native-trial") as host, host.ws() as ws:
+        native_session(ws)
+        assert tools(ws)["web_search"]["searxng"]["base_url"] == url
+        for request in (None, "copied"):
+            cached = status(ws, request=request)
+            assert cached["base_url"] == url and not cached["ready"]
+            assert not requests
+        for action in ("stop", "start"):
+            assert status(ws, action, "trial-" + action)["error"]
+        host.shutdown()
+    assert path.read_bytes() == saved and not requests
+    assert not (tmp_path / "data/searxng/docker.cid").exists()

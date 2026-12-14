@@ -240,9 +240,12 @@ impl Window {
                     chat_windows: false,
                     managed_capture: false,
                     web_search_choices: false,
+                    searxng_review: false,
+                    usage_summary: false,
                     service_key_review: false,
                     prewarm_review: false,
                     plugin_review: false,
+                    kernel_release_review: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;

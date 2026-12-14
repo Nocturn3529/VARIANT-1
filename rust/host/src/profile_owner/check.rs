@@ -1,6 +1,8 @@
 mod browser;
+mod context;
 pub(super) mod copy;
 mod deliveries;
+mod extensions;
 mod history;
 mod receipts;
 mod rehearsal;
