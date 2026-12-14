@@ -130,7 +130,7 @@ pub(super) async fn launch(
     }
     let mut params = json!({"userDataDir":profile.data,"headless":options["headed"]==false,
         "args":args,"selectorEngines":[],"timeout":milliseconds(options,"command_timeout_s"),
-        "acceptDownloads":"deny"});
+        "acceptDownloads":if wire.downloads_enabled() && options["mode"]=="managed" {"accept"}else{"deny"}});
     if options["allow_private_urls"] == false || local_only {
         params["serviceWorkers"] = json!("block");
     }

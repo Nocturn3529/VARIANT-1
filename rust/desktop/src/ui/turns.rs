@@ -120,7 +120,20 @@ impl Desktop {
                 {
                     continue;
                 }
-                let hit = ui.selectable_label(self.inspector_tab == tab, label);
+                let selected = self.inspector_tab == tab;
+                let hit = if self.details_detached() {
+                    let hit = ui.add(Button::selectable(selected, label).corner_radius(1.));
+                    if selected {
+                        ui.painter().hline(
+                            hit.rect.x_range(),
+                            hit.rect.bottom(),
+                            (1.5, Color32::from_rgb(139, 177, 203)),
+                        );
+                    }
+                    hit
+                } else {
+                    ui.selectable_label(selected, label)
+                };
                 self.manager.watch(&format!("{label} tab"), &hit);
                 if hit.clicked() {
                     self.inspector_tab = tab
@@ -132,8 +145,10 @@ impl Desktop {
 
     pub(super) fn turn_panel(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
-        ui.add(Label::new(RichText::new(self.deck.title()).strong()).truncate());
-        ui.add_space(8.);
+        if !self.details_detached() {
+            ui.add(Label::new(RichText::new(self.deck.title()).strong()).truncate());
+            ui.add_space(8.);
+        }
         if self.inspector_tab == Tab::Python {
             return self.continuity_panel(ui);
         }

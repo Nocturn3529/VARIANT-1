@@ -219,17 +219,25 @@ def test_rehearsal_uses_a_separate_copy_and_cannot_claim_the_stale_backup_matche
         assert migrated["id"] == chat
         assert [(m["role"], m["text"]) for m in migrated["messages"]] == transcript
         assert check(root, copy=copy, stable=False, blocked=True)["reason"] == "copy_unavailable"
+        assert check(root, history=copy, stable=False, blocked=True)["reason"] == "history_unavailable"
         review(ws, chat, 1)
         assert len(provider.calls) == 1
         send_once(ws, chat, "second", "saved on the trial copy Ω")
     assert snapshot(root) == original
     assert check(root, copy=copy, blocked=True)["reason"] == "copy_unverified"
     assert check(root, copy=copy, upgrade=True, blocked=True)["reason"] == "copy_unverified"
+    compared = check(root, history=copy, upgrade=True)
+    assert "verified_copy" not in compared
+    assert compared["verified_history"]["extended_branches"] == 1
+    assert compared["verified_history"]["branches"] == 1
+    assert compared["verified_history"]["turns"] == rehearsal["stores"]["conversations"]["turns"]
+    assert check(copy, history=root, blocked=True)["reason"] == "history_unverified"
     assert "astb" in check(copy, upgrade=True)["verified_upgrades"]
     with open_profile(copy, "adapter", monkeypatch) as (ws, reopened):
         assert reopened["id"] == chat
         assert [(m["role"], m["text"]) for m in reopened["messages"]] == transcript
         submit(ws, chat, "second", "conflicting admission")
         assert frame(ws, "chat:rejected", ticket_id="second")["error"] == "submission_ticket_conflict"
+    assert check(root, history=copy)["verified_history"] == compared["verified_history"]
     assert snapshot(root) == original
     assert len(provider.calls) == 2

@@ -1,5 +1,6 @@
 mod browser;
 pub(super) mod copy;
+mod history;
 mod rehearsal;
 mod stores;
 
@@ -68,6 +69,8 @@ impl Entry {
 #[derive(Default)]
 struct Check {
     verify_upgrade: bool,
+    compare_history: bool,
+    history: Option<rusqlite::Connection>,
     entries: Vec<Entry>,
     locks: Vec<FileLock>,
     warnings: Vec<&'static str>,
@@ -308,19 +311,34 @@ impl Check {
     fn inspect(&mut self, root: &Path, key: Option<&Path>, backup: Option<&Path>) -> Result<Value> {
         let mut report = self.run(root, key)?;
         if let Some(path) = backup {
-            self.step = "copy_unavailable";
+            self.step = if self.compare_history {
+                "history_unavailable"
+            } else {
+                "copy_unavailable"
+            };
+            if self.compare_history {
+                copy::separate(root, path)?;
+            }
             let mut other = Check {
                 verify_upgrade: self.verify_upgrade,
+                compare_history: self.compare_history,
                 ..Check::default()
             };
             if let Err(e) = other.run(path, None) {
-                if other.step == "coding_worktree_location_conflict" {
+                if !self.compare_history && other.step == "coding_worktree_location_conflict" {
                     self.step = "copy_worktree_location_conflict";
                 }
                 return Err(e);
             }
-            self.step = "copy_unverified";
-            report["verified_copy"] = copy::verify(root, path)?;
+            if self.compare_history {
+                let before = self.history.as_ref().context("missing original history")?;
+                let after = other.history.as_ref().context("missing trial history")?;
+                self.step = "history_unverified";
+                report["verified_history"] = history::compare(before, after)?;
+            } else {
+                self.step = "copy_unverified";
+                report["verified_copy"] = copy::verify(root, path)?;
+            }
             self.step = "profile_changed";
             self.recheck()?;
             other.recheck()?;
@@ -348,7 +366,11 @@ pub(super) fn command(args: &[OsString]) -> i32 {
             return 2;
         };
         let value = Path::new(value);
-        if flag == "--verify-copy" && backup.is_none() && value.is_absolute() {
+        if (flag == "--verify-copy" || flag == "--verify-history")
+            && backup.is_none()
+            && value.is_absolute()
+        {
+            check.compare_history = flag == "--verify-history";
             backup = Some(value);
         } else if flag == "--verify-model-key" && key.is_none() {
             #[cfg(unix)]

@@ -15,8 +15,7 @@ impl Change {
 
 impl Desktop {
     pub(super) fn tick_tools(&mut self, ctx: &Context) {
-        let visible = self.inspector
-            && self.dock.visible(Pane::Details)
+        let visible = self.details_visible()
             && self.inspector_tab == turns::Tab::Tools
             && self.config.runtime == Runtime::Native
             && self.deck.supports_turn_controls()

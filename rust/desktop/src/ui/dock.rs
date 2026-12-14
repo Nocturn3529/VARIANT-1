@@ -1,4 +1,5 @@
 mod tiles;
+mod window;
 use super::*;
 use tiles::{HEADER, Plan, Tiles};
 
@@ -52,6 +53,7 @@ pub(super) struct Dock {
     drag: Option<Drag>,
     visible: Vec<(Pane, Rect)>,
     preview: Option<Rect>,
+    detached: Option<window::Detached>,
 }
 
 impl Dock {
@@ -155,7 +157,7 @@ impl Desktop {
         if self.console.open {
             panes.push(Pane::Terminal);
         }
-        if self.inspector {
+        if self.inspector && self.dock.detached.is_none() {
             panes.push(Pane::Details);
         }
         panes
@@ -166,7 +168,7 @@ impl Desktop {
             || self.files_open()
             || self.changes_open()
             || self.console.open
-            || self.inspector
+            || (self.inspector && self.dock.detached.is_none())
     }
 
     pub(super) fn changes_open(&self) -> bool {
@@ -291,6 +293,17 @@ impl Desktop {
             self.manager.watch(pane.close(), &close);
             close.clicked()
         };
+        if pane == Pane::Details && self.can_detach_details(ui.ctx()) {
+            let button =
+                Rect::from_center_size(handle.right_center() - vec2(14., 0.), Vec2::splat(25.));
+            handle.max.x -= 29.;
+            let action = tool(ui, "Detach details", button, Icon::Detach, false);
+            self.manager.watch("Detach details", &action);
+            if action.clicked() {
+                self.dock.detach_details(&self.deck.active, self.deck.epoch);
+                ui.ctx().request_repaint();
+            }
+        }
         let drag = ui.interact(
             handle,
             Id::unique(("dock grip", pane, &self.deck.active)),
@@ -397,6 +410,9 @@ impl Desktop {
             }
             if let Some(owner) = owner.as_deref() {
                 let (start, close) = self.pane_bar(ui, pane, outer, can_drag, owner);
+                if pane == Pane::Details && self.dock.detached.is_some() {
+                    continue;
+                }
                 if start {
                     self.dock.focus = pane;
                     self.dock.drag = Some(Drag {

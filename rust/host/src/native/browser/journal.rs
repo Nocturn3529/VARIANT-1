@@ -1,3 +1,4 @@
+mod history;
 #[cfg(test)]
 mod tests;
 
@@ -130,6 +131,10 @@ struct Record {
     created: u64,
     updated: u64,
     interrupted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    downloads: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment_epoch: Option<u64>,
 }
 
 impl Record {
@@ -140,6 +145,8 @@ impl Record {
             State::Failed
         };
         self.updated = now();
+        self.downloads = None;
+        self.attachment_epoch = None;
         self.interrupted = true;
     }
 
@@ -434,59 +441,6 @@ impl Journal {
             replay,
         })
     }
-
-    fn history(&self, scope: &Scope, args: &Value) -> Result<Value> {
-        let events = match field(args, "kind") {
-            "events" => true,
-            "operations" => false,
-            "traces" | "downloads" => bail!("This browser does not support that history yet."),
-            _ => bail!("Choose events or operations for browser history."),
-        };
-        let limit = args
-            .get("limit")
-            .map_or(Some(100), Value::as_u64)
-            .context("Invalid browser history limit.")?
-            .clamp(1, 1000);
-        let after = args
-            .get("after_sequence")
-            .map_or(Some(0), Value::as_u64)
-            .filter(|n| *n <= i64::MAX as u64)
-            .context("Invalid browser history cursor.")?;
-        let filter = args
-            .get("operation_id")
-            .map_or(Some(""), Value::as_str)
-            .filter(|id| {
-                id.is_empty()
-                    || id
-                        .strip_prefix("browserop_")
-                        .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            })
-            .context("Invalid browser operation ID.")?;
-        let condition = if events {
-            "e.audience=?1 AND e.seq>?2 AND (?3='' OR o.id=?3) ORDER BY e.seq LIMIT ?4"
-        } else {
-            "o.audience=?1 AND (?3='' OR o.id=?3) ORDER BY o.seq DESC LIMIT ?4"
-        };
-        let db = self.db()?;
-        Self::check(&db, &scope.chat)?;
-        let mut stmt = db.prepare(&format!("{ROWS} WHERE {condition}"))?;
-        let mut rows = stmt.query(params![scope.audience, after, filter, limit])?;
-        let mut values = Vec::new();
-        while let Some(row) = rows.next()? {
-            let record = self.record(row)?;
-            ensure!(
-                record.chat == scope.chat && record.audience == scope.audience,
-                INVALID
-            );
-            let sequence = if events {
-                Some(row.get::<_, u64>(6)?)
-            } else {
-                None
-            };
-            values.push(record.project(&scope.session, &scope.chat_id, sequence));
-        }
-        Ok(Value::Array(values))
-    }
 }
 
 struct Scope {
@@ -604,8 +558,14 @@ impl Request<'_> {
         self.check_journal_owner()?;
         let scope = self.journal_scope()?;
         let journal = self.browser.journal.clone().context(INVALID)?;
-        let args = args.clone();
-        let value = spawn_blocking(move || journal.history(&scope, &args)).await??;
+        let query = args.clone();
+        let value = spawn_blocking(move || journal.history(&scope, &query)).await??;
+        let value = if args["kind"] == "downloads" {
+            let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
+            self.read_downloads(value, limit).await?
+        } else {
+            value
+        };
         self.check_journal_selection().await?;
         Ok(value)
     }
@@ -660,6 +620,8 @@ impl Request<'_> {
             created: stamp,
             updated: stamp,
             interrupted: false,
+            downloads: None,
+            attachment_epoch: None,
         };
         let op = spawn_blocking(move || journal.admit(record)).await??;
         self.check_journal_selection().await?;
@@ -676,6 +638,31 @@ pub(super) struct Operation {
 }
 
 impl Operation {
+    pub(super) fn target(&self) -> &str {
+        &self.record.target
+    }
+
+    pub(super) fn accept_downloads(&mut self, manifest: String, epoch: Option<u64>) -> Result<()> {
+        ensure!(
+            !self.replay
+                && self.record.downloads.is_none()
+                && self.record.modifying
+                && matches!(
+                    self.record.action.as_str(),
+                    "new_page" | "navigate" | "click" | "keys"
+                )
+                && epoch != Some(0),
+            INVALID
+        );
+        self.record.downloads = Some(manifest);
+        self.record.attachment_epoch = epoch;
+        Ok(())
+    }
+
+    pub(super) fn download_manifest(&self) -> Option<&str> {
+        self.record.downloads.as_deref()
+    }
+
     pub(super) fn id(&self) -> &str {
         &self.record.id
     }
@@ -715,6 +702,10 @@ impl Operation {
         };
         let settled = spawn_blocking(move || {
             self.record.state = state;
+            if state != State::Committed {
+                self.record.downloads = None;
+                self.record.attachment_epoch = None;
+            }
             self.record.updated = now();
             self.journal.finish(&self.record)
         })

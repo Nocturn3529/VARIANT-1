@@ -102,6 +102,10 @@ fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()
     validate_inspection(&root, std::slice::from_ref(&path))?;
     validate_inspection(
         &root,
+        &[path.clone(), "--verify-history".into(), copy.clone()],
+    )?;
+    validate_inspection(
+        &root,
         &[
             path.clone(),
             "--verify-copy".into(),
@@ -114,6 +118,14 @@ fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()
     for invalid in [
         vec![],
         vec![path.clone(), "--verify-copy".into()],
+        vec![path.clone(), "--verify-history".into()],
+        vec![
+            path.clone(),
+            "--verify-history".into(),
+            copy.clone(),
+            "--verify-copy".into(),
+            copy.clone(),
+        ],
         vec![path.clone(), "--verify-model-key".into(), "raw".into()],
         vec![
             path.clone(),

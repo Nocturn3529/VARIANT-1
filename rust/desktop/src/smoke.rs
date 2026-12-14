@@ -8,6 +8,7 @@ mod changes;
 mod commands;
 mod console;
 mod continuity;
+mod details_window;
 #[cfg(target_os = "macos")]
 mod dictation;
 #[cfg(target_os = "macos")]
@@ -73,6 +74,7 @@ pub struct Smoke {
     capture_started: Option<Instant>,
     #[cfg(target_os = "macos")]
     browser_settings_ready: Option<Instant>,
+    details_id: Option<eframe::egui::ViewportId>,
     mcp_port: Option<u16>,
     deadline: Option<Instant>,
 }
@@ -807,6 +809,11 @@ impl Smoke {
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
             self.setup(app, ctx);
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_DETAILS_WINDOW").as_deref() == Ok("1")
+            && self.details_window(app, ctx)
+        {
             return;
         }
         if env::var("VARIANT1_NATIVE_WINDOWS").as_deref() == Ok("1") && self.chat_windows(app, ctx)

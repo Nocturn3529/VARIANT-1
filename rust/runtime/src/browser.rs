@@ -13,8 +13,9 @@ mod transport;
 
 use anyhow::Result;
 pub use cloud::CredentialLookup;
-pub use core::BrowserRuntime;
 use core::Config;
+pub use core::{BrowserRuntime, ToolReply};
+pub use protocol::BrowserDownload;
 use serde_json::Value;
 pub use transport::PlaywrightLayout;
 

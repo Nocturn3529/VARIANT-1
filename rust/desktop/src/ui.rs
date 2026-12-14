@@ -1136,6 +1136,9 @@ impl Desktop {
     }
 
     fn toggle_details(&mut self) {
+        if self.focus_details_window() {
+            return;
+        }
         self.inspector_tab = turns::Tab::Details;
         self.toggle_pane(Pane::Details);
     }
@@ -1170,7 +1173,9 @@ impl Desktop {
 
     fn session_details(&mut self, detail: &mut Ui) {
         detail.add_space(6.);
-        detail.heading(self.deck.title());
+        if !self.details_detached() {
+            detail.heading(self.deck.title());
+        }
         if let Some(item) = self.deck.sessions.iter().find(|s| s.id == self.deck.active)
             && !item.project.is_empty()
         {
@@ -1642,7 +1647,8 @@ impl Desktop {
                 });
             self.manager.watch("Context", &meter);
             if meter.clicked() {
-                if self.dock.visible(Pane::Details) && self.inspector_tab != turns::Tab::Details {
+                if self.details_visible() && self.inspector_tab != turns::Tab::Details {
+                    self.focus_details_window();
                     self.inspector_tab = turns::Tab::Details;
                 } else {
                     self.toggle_details();
@@ -1810,6 +1816,7 @@ impl eframe::App for Desktop {
             if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_DICTATION").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_WINDOWS").is_some()
+                || std::env::var_os("VARIANT1_NATIVE_DETAILS_WINDOW").is_some()
             {
                 input.focused = true;
             }
@@ -1830,6 +1837,7 @@ impl eframe::App for Desktop {
             self.dock.focus = Pane::Browser;
             self.list_only = false;
         }
+        self.check_details_window(&ctx);
         self.attachments.poll(&mut self.deck);
         self.keyboard(&ctx, r.width());
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
@@ -1910,6 +1918,7 @@ impl eframe::App for Desktop {
         self.review_patch(&ctx);
         self.review_computer(&ctx);
         self.show_windows(&ctx);
+        self.show_details_window(&ctx, reviewing || quitting);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(self, &ctx);

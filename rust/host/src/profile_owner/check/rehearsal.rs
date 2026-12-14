@@ -41,7 +41,10 @@ fn unchanged(source: &Connection, upgraded: &Connection, query: &str) -> Result<
     Ok(())
 }
 
-pub(super) fn verify(source: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
+pub(super) fn verify(
+    source: &Connection,
+    key: &str,
+) -> Result<(Option<serde_json::Value>, Connection)> {
     let mut copy = Connection::open_with_flags(
         "",
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -247,5 +250,5 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<Option<serde_json
         !copy.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "broken references"
     );
-    Ok(recovery)
+    Ok((recovery, copy))
 }

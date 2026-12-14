@@ -128,8 +128,9 @@ pub(super) fn validate(command: &Value) -> Result<()> {
     Ok(())
 }
 
-fn refused(code: &str) -> Value {
+fn refused(code: &str) -> super::ToolReply {
     json!({"ok":false,"phase":"admission","code":code,"error":"Browser command was not admitted."})
+        .into()
 }
 
 pub(super) struct Owner {
@@ -278,6 +279,7 @@ impl Owner {
             let _ = first.result.send(Ok(refused("PROFILE_UNAVAILABLE")));
             return true;
         };
+        session.wire.collect_downloads(first.collect);
         let mut next = Some(first);
         let mut opening = true;
         loop {
@@ -312,8 +314,11 @@ impl Owner {
                 };
                 if !ready {
                     self.publish("connection_failed");
-                    let _=work.result.send(Ok(json!({"ok":false,"code":"CONNECTION_FAILED",
-                        "phase":"connection","error":"Browser connection could not be confirmed."})));
+                    let _ = work
+                        .result
+                        .send(Ok(json!({"ok":false,"code":"CONNECTION_FAILED",
+                        "phase":"connection","error":"Browser connection could not be confirmed."})
+                        .into()));
                     break;
                 }
                 self.publish("ready");
@@ -329,6 +334,7 @@ impl Owner {
                     .max(work.command["timeout_ms"].as_u64().unwrap_or_default())
                     + 2000,
             );
+            session.wire.prepare_downloads(work.collect);
             let reply = tokio::select! {
                 biased;
                 _=self.stop.cancelled()=>None,
@@ -338,8 +344,11 @@ impl Owner {
             };
             let Some(value) = reply else {
                 self.publish("connection_failed");
-                let _=work.result.send(Ok(json!({"ok":false,"phase":"action","code":"UNCONFIRMED",
-                    "error":"Browser command outcome unknown. Inspect the page before continuing."})));
+                let _ =
+                    work.result
+                        .send(Ok(json!({"ok":false,"phase":"action","code":"UNCONFIRMED",
+                    "error":"Browser command outcome unknown. Inspect the page before continuing."})
+                        .into()));
                 break;
             };
             self.publish(if session.tabs.login_required() {
@@ -348,7 +357,13 @@ impl Owner {
                 "ready"
             });
             drop(work.permit);
-            let _ = work.result.send(Ok(value));
+            let downloads = session
+                .wire
+                .take_downloads(&self.chat, field(&work.command, "tab_id"));
+            let _ = work.result.send(Ok(super::ToolReply {
+                result: value,
+                downloads,
+            }));
         }
         self.publish("connection_failed");
         session.close().await.is_ok()

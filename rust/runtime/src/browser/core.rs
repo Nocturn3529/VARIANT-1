@@ -29,11 +29,27 @@ struct Registry {
     slots: HashMap<String, Arc<Slot>>,
 }
 
+#[derive(Default)]
+pub struct ToolReply {
+    pub result: Value,
+    pub downloads: Vec<super::BrowserDownload>,
+}
+
+impl From<Value> for ToolReply {
+    fn from(result: Value) -> Self {
+        Self {
+            result,
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) struct Work {
+    pub collect: bool,
     pub command: Value,
     pub scope: Value,
     pub cancel: Cancellation,
-    pub result: oneshot::Sender<Result<Value>>,
+    pub result: oneshot::Sender<Result<ToolReply>>,
     pub permit: OwnedSemaphorePermit,
 }
 
@@ -252,6 +268,30 @@ impl BrowserRuntime {
         scope: Value,
         cancel: Cancellation,
     ) -> Result<Value> {
+        Ok(self
+            .dispatch(command, selection, scope, cancel, false)
+            .await?
+            .result)
+    }
+
+    pub async fn execute_tool(
+        &self,
+        command: Value,
+        selection: Value,
+        scope: Value,
+        cancel: Cancellation,
+    ) -> Result<ToolReply> {
+        self.dispatch(command, selection, scope, cancel, true).await
+    }
+
+    async fn dispatch(
+        &self,
+        command: Value,
+        selection: Value,
+        scope: Value,
+        cancel: Cancellation,
+        collect: bool,
+    ) -> Result<ToolReply> {
         let chat = field(&command, "owner_chat_id");
         let scope = crate::execution_store::normalize_scope(&scope)?;
         ensure!(
@@ -296,7 +336,7 @@ impl BrowserRuntime {
             ensure!(!table.closed, "Browser runtime has shut down.");
             if !table.slots.contains_key(chat) {
                 if matches!(action, "cleanup_run" | "tabs" | "inspect_tabs") {
-                    return Ok(json!({"ok":true,"tabs":[]}));
+                    return Ok(json!({"ok":true,"tabs":[]}).into());
                 }
                 ensure!(action == "new_page", "Stale browser reference.");
                 ensure!(table.slots.len() < 64, "Browser session limit reached.");
@@ -323,6 +363,7 @@ impl BrowserRuntime {
         let (result, rx) = oneshot::channel();
         ensure!(
             send.try_send(Work {
+                collect,
                 scope,
                 command,
                 cancel,

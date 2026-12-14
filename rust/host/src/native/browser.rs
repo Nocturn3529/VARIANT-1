@@ -1,5 +1,6 @@
 mod capture;
 mod controls;
+mod downloads;
 mod elements;
 mod external;
 mod journal;
@@ -66,6 +67,7 @@ struct Request<'a> {
     binding: Option<external::Binding>,
     selection: Value,
     controls: controls::Controls,
+    downloads: Mutex<Vec<variant1_runtime::browser::BrowserDownload>>,
 }
 
 impl Browser {
@@ -153,6 +155,7 @@ impl Browser {
         };
         Request {
             selection: snapshot,
+            downloads: Mutex::default(),
             controls,
             browser: self,
             call: &call,

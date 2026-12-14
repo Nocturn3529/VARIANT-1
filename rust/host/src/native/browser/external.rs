@@ -218,7 +218,7 @@ impl Request<'_> {
         let action = field(&command, "action").to_owned();
         let reply = external
             .runtime
-            .execute_scoped(
+            .execute_tool(
                 command,
                 grant.selection.clone(),
                 self.call.owner["scope"].clone(),
@@ -228,13 +228,29 @@ impl Request<'_> {
         let current =
             self.browser.inside.lock().unwrap().epoch == self.epoch && !self.cancel.is_cancelled();
         if current {
-            if let Ok(value) = reply {
+            if let Ok(reply) = reply {
+                let value = reply.result;
                 if input {
                     if let Some(reason) = super::elements::refusal(&action, &value) {
                         anyhow::bail!(reason);
                     }
                 }
                 if value["ok"] == true {
+                    if !reply.downloads.is_empty() {
+                        let mut files = self.downloads.lock().unwrap();
+                        if !files.is_empty()
+                            || !self.approved_managed()
+                            || !matches!(
+                                action.as_str(),
+                                "new_page" | "navigate" | "click" | "keys"
+                            )
+                        {
+                            return Err(unknown_effect(
+                                "Browser download scope changed. Do not retry the action.",
+                            ));
+                        }
+                        *files = reply.downloads;
+                    }
                     return Ok(value);
                 }
             }

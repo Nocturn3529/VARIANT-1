@@ -26,9 +26,10 @@ def snapshot(profile):
     }
 
 
-def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrade=False):
+def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrade=False, history=None):
     before = snapshot(profile) if stable else None
-    copied = snapshot(copy) if stable and copy is not None else None
+    target = copy if copy is not None else history
+    copied = snapshot(target) if stable and target is not None else None
     args = [BINARY, "--check-profile", str(profile)]
     if upgrade:
         args.append("--verify-upgrade")
@@ -36,6 +37,8 @@ def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrad
         args.extend(["--verify-model-key", str(verify)])
     if copy is not None:
         args.extend(["--verify-copy", str(copy)])
+    if history is not None:
+        args.extend(["--verify-history", str(history)])
     run = subprocess.run(
         args, cwd=profile.parent,
         capture_output=True, timeout=15, text=True,
@@ -43,8 +46,8 @@ def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrad
     )
     if stable:
         assert snapshot(profile) == before
-        if copy is not None:
-            assert snapshot(copy) == copied
+        if target is not None:
+            assert snapshot(target) == copied
     assert run.stderr == ""
     assert run.returncode == int(blocked), run.stdout
     assert str(profile) not in run.stdout and "private-sentinel" not in run.stdout

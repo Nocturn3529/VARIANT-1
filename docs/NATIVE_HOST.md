@@ -124,6 +124,20 @@ To check whether the old model credentials can be opened, explicitly add `--veri
 
 `model_key_check` reports `verified` if every stored token opens and `no_saved_tokens` when no tokens were available to test. A missing key, unreadable token or unsafe file blocks verification. A successful check still requires a separate review of credential access.
 
+### Compare chat history after a trial
+
+Keep the original profile unchanged. After using the trial copy, quit both apps and run the following command. Put the original first and the trial second.
+
+```sh
+cargo native --check-profile "/absolute/path/to/original" --verify-history "/absolute/path/to/trial"
+```
+
+The host opens temporary copies of the two conversation databases. It checks that every previously live branch still belongs to the same chat, its old head remains reachable and the saved nodes, edges and turn records are unchanged. New chats and new turns are allowed. The `verified_history` field reports counts, including how many branches advanced. A successful check prints no conversation text or identifiers.
+
+If the check reports `history_unavailable`, confirm that the directories are separate, both apps are closed and both profiles contain readable conversations. For `history_unverified`, keep both profiles and inspect the differences. Rewinding or deleting a branch can cause this result even if the change was intentional. Never overwrite a newer profile with its earlier backup.
+
+Use `--verify-copy` before a trial for file equality. Use `--verify-history` after a trial for conversation continuity. The latter does not compare external files, credentials, projects, job or tool receipts, or mutable chat settings. You can combine either option with `--verify-upgrade` to check the other supported stores.
+
 ## Stage a private native application with Cargo
 
 From the checkout, use a trusted [frozen CPython worker](NATIVE_WORKER.md) for this platform and version. Keep `variant1-worker.json` and the entire `_internal` directory beside the worker executable. Choose a new absolute output path under an existing private directory. On macOS the name must end in `.app`.

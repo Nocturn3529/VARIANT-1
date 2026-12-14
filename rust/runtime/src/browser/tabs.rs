@@ -235,13 +235,17 @@ impl Tabs {
             "new_page" | "navigate" => {
                 let frame = page.frame.clone();
                 tab.observed.clear(wire).await?;
-                wire.call(
-                    &frame,
-                    "goto",
-                    json!({"url":cmd["url"],"waitUntil":"domcontentloaded",
+                if wire
+                    .navigate(
+                        &tab.page,
+                        &frame,
+                        json!({"url":cmd["url"],"waitUntil":"domcontentloaded",
                     "timeout":milliseconds(&self.options,"navigation_timeout_s")}),
-                )
-                .await?;
+                    )
+                    .await?
+                {
+                    value["attachment"] = true.into();
+                }
             }
             "back" | "forward" | "reload" => {
                 tab.observed.clear(wire).await?;

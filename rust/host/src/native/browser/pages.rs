@@ -221,16 +221,25 @@ impl Request<'_> {
     }
 
     fn session(&self, current: Option<&str>) -> Value {
+        let mut methods = SESSION.clone();
+        if self.approved_managed() {
+            if let Some(history) = methods
+                .as_array_mut()
+                .and_then(|items| items.iter_mut().find(|item| item["name"] == "history"))
+            {
+                history["description"]="Read events, operations or downloads. Filter downloads by the initiating operation_id before acting again. Completed rows include an artifact handle.".into();
+            }
+        }
         self.handle(
             "session",
             &self.session_id(),
             json!({"profile_id":if self.binding.is_some(){"external"}else{"builtin"},"adapter_kind":self.kind(),
             "owner_chat_id":self.call.chat_id,"current_target_id":current,"state":"ready"}),
-            &SESSION,
+            &methods,
         )
     }
 
-    fn approved_managed(&self) -> bool {
+    pub(super) fn approved_managed(&self) -> bool {
         self.kind() == "managed"
             && self.selection["selection"]["mode"] == "managed"
             && self.selection["selection_source"] == "chat"
@@ -379,8 +388,9 @@ impl Request<'_> {
         };
         command["tab_id"] = json!(id);
         let modifying = !matches!(name, "read" | "screenshot" | "wait");
-        let operation = self.reserve(name, args, &id, &rows, modifying).await?;
-        if let Some(previous) = operation.replay()? {
+        let mut operation = self.reserve(name, args, &id, &rows, modifying).await?;
+        if let Some(mut previous) = operation.replay()? {
+            self.replay_downloads(&operation, &mut previous).await?;
             return Ok(previous);
         }
         if self.binding.is_none() {
@@ -401,7 +411,7 @@ impl Request<'_> {
                 self.forget_elements(&id);
             }
             let result = result?;
-            let view = self
+            let mut view = self
                 .confirm(
                     name,
                     &id,
@@ -411,6 +421,11 @@ impl Request<'_> {
                     follow_read,
                 )
                 .await;
+            if let Ok(row) = &mut view {
+                if let Err(error) = self.commit_downloads(&mut operation, &id, row).await {
+                    view = Err(error);
+                }
+            }
             if modifying && view.is_err() {
                 self.forget_elements(&id);
                 return Err(variant1_runtime::broker::unknown_effect(
@@ -533,8 +548,9 @@ impl Request<'_> {
                 );
             }
         }
+        let attachment = self.approved_managed() && result["attachment"] == true;
         let observation = name == "read" || follow_read.is_some();
-        if let Some(mut command) = follow_read {
+        if let Some(mut command) = follow_read.filter(|_| !attachment) {
             command["tab_id"] = id.into();
             result = self.command(command).await?;
             let current = confirmed(&result)?;
@@ -562,6 +578,15 @@ impl Request<'_> {
                     .find(|r| tab_id(r) == id)
                     .context("missing browser tab")?;
                 self.capture(&mut result, prior, &row, &mut view).await?;
+            }
+            _ if attachment => {
+                view["document_state"] = "attachment".into();
+                view["observation_status"] = "unavailable".into();
+                if observation {
+                    view["schema"] = "variant1.browser-observation-result.v1".into();
+                    view["text"] = "".into();
+                    view["elements"] = json!([]);
+                }
             }
             _ if observation => {
                 let max_chars = args["max_chars"].as_u64().unwrap_or(200000) as usize;
@@ -592,7 +617,7 @@ impl Request<'_> {
         }
         view["action"] = name.into();
         snapshot::project(self, name, &mut view)?;
-        if args["include_html"] == true {
+        if args["include_html"] == true && !attachment {
             html::attach(self, &mut result, &mut view).await?;
         }
         self.project_control(name, args, &result, &mut view)?;
@@ -600,7 +625,7 @@ impl Request<'_> {
             view["navigated"] = true.into();
             view["result"]["navigated"] = true.into();
         }
-        if args["include_screenshot"] == true {
+        if args["include_screenshot"] == true && !attachment {
             self.attach_capture(&mut view).await;
         }
         Ok(view)

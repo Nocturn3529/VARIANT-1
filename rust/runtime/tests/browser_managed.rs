@@ -485,3 +485,60 @@ async fn exercise(app: &Path, installed: bool) -> Result<()> {
     result?;
     close
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium"]
+async fn managed_downloads_stream_only_from_the_active_document() -> Result<()> {
+    const BODY: &str = r#"<!doctype html><meta charset=UTF-8><title>Local</title>
+        <a download="data.bin" id="file">Download</a>
+        <script>
+        const bytes=new Uint8Array(1240123).fill(49);
+        file.href=URL.createObjectURL(new Blob([bytes]));
+        </script>"#;
+    let app = std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
+        .context("Explicit Chromium fixture required")?;
+    let dir = tempfile::tempdir()?;
+    let rt = runtime(Path::new(&app), dir.path())?;
+    let store = variant1_runtime::artifacts::ArtifactStore::open(dir.path().join("output"))?;
+    let url = page(BODY).await?;
+    let invoke = |body| {
+        rt.execute_tool(
+            command("chat", body),
+            choice(),
+            json!({"chat_id":"chat"}),
+            Cancellation::default(),
+        )
+    };
+    let opened = invoke(json!({"action":"new_page","url":url})).await?;
+    assert_eq!(opened.result["ok"], true);
+    assert!(opened.downloads.is_empty());
+    for attempt in 0..2 {
+        let read = invoke(json!({"action":"read"})).await?;
+        assert!(read.downloads.is_empty());
+        let view = read.result;
+        let reply = invoke(
+            json!({"action":"click","document_epoch":view["state"]["document_epoch"],
+            "target":entry(&view,"Download")?}),
+        )
+        .await?;
+        assert_eq!(reply.result["ok"], true, "{}", reply.result);
+        assert_eq!(reply.downloads.len(), 1);
+        let file = reply.downloads.into_iter().next().unwrap();
+        if attempt == 0 {
+            assert!(file.publish(&store, "other", "url:work").is_err());
+            continue;
+        }
+        let data = file.publish(&store, "chat", "url:work")?;
+        assert_eq!(data["suggested_filename"], "data.bin");
+        assert_eq!(data["bytes"], 1_240_123);
+        assert_eq!(data["state"], "completed");
+        let artifact = data["artifact_ref"].as_str().unwrap();
+        assert_eq!(
+            store.read_bytes_scoped(artifact, "chat")?,
+            vec![49; 1_240_123]
+        );
+        assert!(store.read_bytes_scoped(artifact, "other").is_err());
+    }
+    rt.shutdown().await?;
+    Ok(())
+}

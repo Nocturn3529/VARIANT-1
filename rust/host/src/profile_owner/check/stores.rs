@@ -335,9 +335,14 @@ impl Check {
             if report.get("active_automations").is_some() {
                 self.warnings.push("startup_automation_jobs");
             }
-            if self.verify_upgrade {
+            let retain_history = self.compare_history && key == "conversations";
+            if self.verify_upgrade || retain_history {
                 self.step = super::rehearsal::failure(key);
-                if let Some(preview) = super::rehearsal::verify(&db, key)? {
+                let (preview, copy) = super::rehearsal::verify(&db, key)?;
+                if retain_history {
+                    self.history = Some(copy);
+                }
+                if let Some(preview) = preview {
                     if ["unknown_effect_jobs", "recovered_operations"]
                         .iter()
                         .any(|key| preview[key].as_u64().is_some_and(|n| n != 0))

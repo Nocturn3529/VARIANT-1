@@ -1,3 +1,6 @@
+mod downloads;
+pub use downloads::BrowserDownload;
+
 use super::{field, settings, transport::Driver};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -229,6 +232,7 @@ pub(super) struct Wire {
     attached: bool,
     managed: bool,
     assigned: HashSet<String>,
+    downloads: downloads::Downloads,
 }
 
 impl Wire {
@@ -244,6 +248,7 @@ impl Wire {
             attached: selection["mode"] == "cdp",
             managed: selection["mode"] == "managed",
             assigned: HashSet::new(),
+            downloads: Default::default(),
         }
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
@@ -354,8 +359,13 @@ impl Wire {
         let sender = msg["guid"].as_str().context(INVALID)?;
         let params = &msg["params"];
         match msg["method"].as_str().context(INVALID)? {
-            "__create__" => self.events.register(sender, params, self.intercept)?,
+            "__create__" => {
+                self.events.register(sender, params, self.intercept)?;
+                self.track_artifact(sender, params)?;
+            }
+            "download" if self.downloads_enabled() => self.download(sender, params).await?,
             "__dispose__" | "close" => {
+                self.forget_artifact(sender);
                 self.assigned.remove(sender);
                 self.events.disposed(sender)
             }
@@ -443,8 +453,13 @@ impl Wire {
         method: &str,
         params: Value,
     ) -> Result<bool> {
+        if matches!(method, "click" | "press") {
+            self.begin_downloads(page, epoch);
+        }
         let reply = self.reply(element, method, params).await?;
         if reply.get("error").is_none() {
+            self.finish_downloads(std::time::Duration::from_millis(60))
+                .await?;
             return Ok(true);
         }
         ensure!(
@@ -452,6 +467,10 @@ impl Wire {
                 && action_timeout(&reply)
                 && self.owns_document(page, epoch)
                 && self.element(element),
+            INVALID
+        );
+        ensure!(
+            !self.finish_downloads(std::time::Duration::ZERO).await?,
             INVALID
         );
         let frame = self.page(page).context(INVALID)?.frame.clone();

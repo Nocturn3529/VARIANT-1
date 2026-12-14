@@ -413,6 +413,18 @@ impl ArtifactStore {
             false,
         )?;
         let file = parent.read(source.file_name().context("missing artifact filename")?)?;
+        self.put_open_file(file, media_type, kind, scope, max_bytes)
+    }
+
+    pub(crate) fn put_open_file(
+        &self,
+        file: File,
+        media_type: &str,
+        kind: &str,
+        scope: &str,
+        max_bytes: u64,
+    ) -> Result<String> {
+        self.check_target(scope)?;
         ensure!(
             file.metadata()?.len() <= max_bytes,
             "artifact file exceeds {max_bytes} bytes"

@@ -56,11 +56,17 @@ Drag a heading to a side edge to place the panel in a column, or to the top or b
 
 When space runs out, use the tabs to switch panels. Widening the window restores the arrangement. The native desktop starts with the chat alone on the next launch.
 
+### Open Details in its own window
+
+In the native app, open **Conversation details** and click **Detach details** beside the close button. The current tab moves to the window. Use **Conversation details** again to bring that same window forward. The main chat keeps its draft and remains the only owner of the conversation.
+
+Choose **Dock details**, close the window or press **Cmd+W** on macOS to return the panel. It returns to its old position if the rest of the layout is unchanged. Switching chats, detaching the chat or losing the host connection returns Details to the main window.
+
 ### Open a chat in its own window
 
 On a native host that supports chat windows, choose **Detach chat** on the top bar while a chat is idle. The chat, draft and unsent attachments move together. Selecting that conversation again brings its existing window forward. You can open another chat in the main window or detach a different conversation.
 
-Use **Dock chat** or close the chat window when idle to return it. If a reply is running, let it finish or stop it first. Dock the chat to change models, use dictation or manage turn controls. The workspace panels stay in the main window.
+Use **Dock chat** or close the chat window when idle to return it. If a reply is running, let it finish or stop it first. Dock the chat to change models, use dictation or manage turn controls. Detaching a chat brings its Details panel back to the main window.
 
 If ownership is uncertain, choose **Check status**. A connection loss returns unsent text and attachments to the main window when possible. Check the conversation before sending anything again. The app never automatically resends a message or reopens detached windows after a restart. Unsent drafts live in memory until you quit.
 
@@ -344,6 +350,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--get-started` | Open the guide from an empty chat, visit Accounts and Local models, then open the picker. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
+| `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
@@ -513,7 +520,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and detached panel layouts, agent control of desktop apps, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and additional detached panels, agent control of desktop apps, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

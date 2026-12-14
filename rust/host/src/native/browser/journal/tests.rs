@@ -30,6 +30,8 @@ fn sample(journal: &Journal, scope: &Scope, key: &str, modifying: bool) -> Resul
         created: now(),
         updated: now(),
         interrupted: false,
+        downloads: None,
+        attachment_epoch: None,
     })
 }
 
@@ -324,5 +326,69 @@ fn no_profile_file_or_sidecar_may_redirect_the_journal() -> Result<()> {
         assert!(Journal::open(root.path()).is_err());
         assert_eq!(fs::read(outside)?, b"untouched");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_committed_downloads_can_be_read_or_reattached_after_restart() -> Result<()> {
+    let root = tempdir()?;
+    let journal = Journal::open(root.path())?;
+    let scope = owner(&journal, "actor")?;
+    let make = |name| {
+        let mut request = sample(&journal, &scope, name, true)?;
+        request.action = "navigate".into();
+        journal.admit(request)
+    };
+    let mut read = journal.admit(sample(&journal, &scope, "read", false)?)?;
+    assert!(read.accept_downloads("read".into(), Some(21)).is_err());
+    drop(read);
+    let mut cancelled = make("cancelled")?;
+    cancelled.accept_downloads("never-published".into(), Some(21))?;
+    drop(cancelled);
+    let mut failed = make("failed")?;
+    failed.accept_downloads("unknown".into(), Some(21))?;
+    assert!(failed.settle(Err(unknown_effect(UNCERTAIN))).await.is_err());
+    let query = json!({"kind":"downloads"});
+    assert_eq!(journal.history(&scope, &query)?, json!([]));
+    let mut completed = make("done")?;
+    let id = completed.id().to_owned();
+    let target = completed.target().to_owned();
+    let reference = format!("artifact://sha256/{}", "c".repeat(64));
+    assert!(completed
+        .accept_downloads(reference.clone(), Some(0))
+        .is_err());
+    completed.accept_downloads(reference.clone(), Some(21))?;
+    assert!(completed
+        .accept_downloads("other".into(), Some(21))
+        .is_err());
+    completed.settle(Ok(json!({}))).await?;
+    drop(journal);
+
+    let journal = Journal::open(root.path())?;
+    let other = owner(&journal, "other")?;
+    assert_eq!(journal.history(&other, &query)?, json!([]));
+    for document in [("foreign", 21), (target.as_str(), 22)] {
+        assert_eq!(journal.query(&scope, &query, Some(document))?, json!([]));
+    }
+    let saved = journal.query(&scope, &query, Some((&target, 21)))?;
+    assert_eq!(
+        saved,
+        json!([{"operation_id":id, "target_id":target, "manifest":reference}])
+    );
+    let mut request = sample(&journal, &scope, "done", true)?;
+    request.action = "navigate".into();
+    let mut replay = journal.admit(request)?;
+    assert_eq!(replay.download_manifest(), Some(reference.as_str()));
+    assert!(replay.accept_downloads("other".into(), Some(21)).is_err());
+    assert!(!replay.replay()?.unwrap().to_string().contains(&reference));
+    assert!(!journal
+        .history(&scope, &json!({"kind":"operations"}))?
+        .to_string()
+        .contains(&reference));
+    journal.db()?.execute(
+        "UPDATE operations SET proof=zeroblob(32) WHERE id=?1",
+        [&id],
+    )?;
+    assert!(journal.history(&scope, &query).is_err());
     Ok(())
 }

@@ -11,13 +11,14 @@ use std::{
 };
 
 const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory]
-cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy] [--verify-model-key KEY]
+cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-profile /absolute/profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
 Build both native components offline and start the source desktop.
 --check verifies the source worker and both builds without opening a window or profile.
 --check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
 --verify-upgrade tests the native schema migrations on temporary SQLite copies.
+--verify-history compares saved conversations after a trial and allows new turns.
 --copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
 --stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
 --managed-browser includes the pinned Playwright and Chromium files already installed in this checkout.
@@ -104,7 +105,7 @@ fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
         let Some(value) = options.next() else {
             bail!(USAGE)
         };
-        if flag == "--verify-copy" && !copy {
+        if (flag == "--verify-copy" || flag == "--verify-history") && !copy {
             check_profile(root, Path::new(value))?;
             copy = true;
         } else if flag == "--verify-model-key" && !key {

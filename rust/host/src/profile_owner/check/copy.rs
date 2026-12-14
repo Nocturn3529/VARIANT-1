@@ -135,13 +135,18 @@ fn open(root: &Path, name: &Path, stamp: &Stamp) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn verify(original: &Path, backup: &Path) -> Result<Value> {
+pub(super) fn separate(original: &Path, backup: &Path) -> Result<(PathBuf, PathBuf)> {
     let source = Directory::open(original, false)?.path.canonicalize()?;
     let target = Directory::open(backup, false)?.path.canonicalize()?;
     ensure!(
         !source.starts_with(&target) && !target.starts_with(&source),
         "overlapping roots"
     );
+    Ok((source, target))
+}
+
+pub(super) fn verify(original: &Path, backup: &Path) -> Result<Value> {
+    let (source, target) = separate(original, backup)?;
     let first = scan(&source)?;
     let second = scan(&target)?;
     ensure!(first.keys().eq(second.keys()), "different inventory");

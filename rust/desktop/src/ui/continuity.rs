@@ -74,8 +74,7 @@ impl Desktop {
     pub(super) fn tick_continuity(&mut self, ctx: &Context) {
         let visible = !self.pinned
             && !self.windows.contains(&self.deck.active)
-            && self.inspector
-            && self.dock.visible(Pane::Details)
+            && self.details_visible()
             && self.inspector_tab == turns::Tab::Python
             && self.config.runtime == Runtime::Native
             && self.deck.supports_turn_controls()
