@@ -143,7 +143,7 @@ Use `--verify-copy` before a trial for file equality. Use `--verify-history` aft
 From the checkout, use a trusted [frozen CPython worker](NATIVE_WORKER.md) for this platform and version. Keep `variant1-worker.json` and the entire `_internal` directory beside the worker executable. Choose a new absolute output path under an existing private directory. On macOS the name must end in `.app`.
 
 ```sh
-cargo native --stage "/absolute/path/to/VARIANT-1.app" --worker "/absolute/path/to/bin/variant1-worker"
+cargo native --stage "/absolute/path/to/VARIANT-1.app" --worker "/absolute/path/to/bin/variant1-worker" > "/absolute/path/to/stage.json"
 ```
 
 Cargo builds the release host and the bundled desktop offline using their lockfiles. The host checks the worker manifest, copies the executables, runtime and required resources into a temporary directory, and verifies the copy before publishing it. An occupied output path stops the operation. No application, profile or service starts during staging.
@@ -155,6 +155,18 @@ To include a trusted local desktop driver, append `--desktop-driver`. This optio
 Keep the `variant1.installation-stage.v1` JSON report with the build records. Compare all digests, including `managed_browser_sha256` and `desktop_driver_sha256` when selected, with trusted inputs and repeat the installation check after moving the application. Distribution signing, updates and OS permissions are separate steps.
 
 ## Inspect a staged installation
+
+Keep the original staging report outside the app in a trusted location. After moving the app, verify it before first launch from the same trusted source revision that built it.
+
+```sh
+cargo native --verify-installation "/absolute/path/to/moved/VARIANT-1.app" --record "/absolute/path/to/stage.json"
+```
+
+The checkout builds a local verifier. It reads the staged files without starting any program from the app or opening a user profile. On Linux and Windows, pass the installation directory containing `bin`. On macOS, pass the `.app` directory. A successful `variant1.installation-verification.v1` report has `status` set to `ok`.
+
+The verifier compares the original component digests and `tree_sha256`, which covers relative names, entry types, file contents and link targets. Even adding a file changes the result. Permissions and extended attributes are outside the digest. Keep the app closed during verification. Use a fresh staging report if the old one predates the tree digest. This comparison depends on a trustworthy original record and does not authenticate the publisher.
+
+### Inspect components from a trusted app
 
 Use the host inside the [staged native app](NATIVE_DESKTOP.md#stage-a-private-native-build). Run this from outside the installation before opening a profile. On macOS the host is under `Contents/Resources/bin`. On Linux and Windows it is under `bin`.
 

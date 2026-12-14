@@ -14,6 +14,7 @@ const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute
 cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-profile /absolute/profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
+cargo native --verify-installation /absolute/application --record /absolute/staging-report.json
 Build both native components offline and start the source desktop.
 --check verifies the source worker and both builds without opening a window or profile.
 --check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
@@ -21,6 +22,7 @@ Build both native components offline and start the source desktop.
 --verify-history compares saved conversations after a trial and allows new turns.
 --copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
 --stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
+--verify-installation compares a stopped bundle with a trusted staging report without running the bundle.
 --managed-browser includes the pinned Playwright and Chromium files already installed in this checkout.
 --desktop-driver includes the pinned driver from bin/cua-driver without running it.";
 
@@ -118,6 +120,17 @@ fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
             bail!(USAGE);
         }
     }
+    Ok(())
+}
+
+fn validate_installation(args: &[OsString]) -> Result<()> {
+    let [app, flag, report] = args else {
+        bail!(USAGE)
+    };
+    ensure!(
+        flag == "--record" && Path::new(app).is_absolute() && Path::new(report).is_absolute(),
+        USAGE
+    );
     Ok(())
 }
 
@@ -236,12 +249,13 @@ fn main() -> Result<ExitCode> {
     if argv.first().is_some_and(|flag| flag == "--stage") {
         return stage(&root, &argv[1..]);
     }
-    if argv
-        .first()
-        .is_some_and(|flag| flag == "--check-profile" || flag == "--copy-profile")
-    {
+    if argv.first().is_some_and(|flag| {
+        flag == "--check-profile" || flag == "--copy-profile" || flag == "--verify-installation"
+    }) {
         if argv[0] == "--check-profile" {
             validate_inspection(&root, &argv[1..])?;
+        } else if argv[0] == "--verify-installation" {
+            validate_installation(&argv[1..])?;
         } else {
             validate_copy(&root, &argv[1..])?;
         }

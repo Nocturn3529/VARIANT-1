@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use variant1_runtime::artifacts::files::Directory;
 
-const FORMAT: &str = "variant1.installation-stage.v1";
+pub(super) const FORMAT: &str = "variant1.installation-stage.v1";
 const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 fn source(path: &Path) -> Result<PathBuf> {
@@ -194,6 +194,8 @@ fn stage(
             && report["desktop_driver_sha256"].as_str() == expected_driver.as_deref(),
         "payload changed during staging"
     );
+    *step = "inventory_unverified";
+    report["tree_sha256"] = manifest::Contents::installation_digest(staging.path())?.into();
     *step = "publication_failed";
     variant1_workbench_files::rename(staging.path(), &dest)?;
     let _ = staging.keep();

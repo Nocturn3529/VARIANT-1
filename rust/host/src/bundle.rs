@@ -2,6 +2,7 @@ mod desktop_driver;
 pub(crate) mod inspection;
 mod managed;
 mod manifest;
+pub(crate) mod record;
 pub(crate) mod stage;
 
 use anyhow::{ensure, Context, Result};

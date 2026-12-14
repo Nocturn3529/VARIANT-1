@@ -88,6 +88,24 @@ fn transfer_requires_two_explicit_paths_and_a_new_destination() -> Result<()> {
 }
 
 #[test]
+fn installation_verification_requires_two_explicit_absolute_paths() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let app = base.path().join("Moved app").into_os_string();
+    let report = base.path().join("stage.json").into_os_string();
+    validate_installation(&[app.clone(), "--record".into(), report.clone()])?;
+    for invalid in [
+        vec![],
+        vec![app.clone(), "--record".into()],
+        vec![app.clone(), "--out".into(), report.clone()],
+        vec![app.clone(), "--record".into(), "relative.json".into()],
+        vec!["relative".into(), "--record".into(), report],
+    ] {
+        assert!(validate_installation(&invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()> {
     let base = tempfile::tempdir()?;
     let root = base.path().canonicalize()?.join("checkout");

@@ -120,11 +120,38 @@ pub(super) struct Contents {
     pub bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+struct Limits {
+    bytes: u64,
+    entries: usize,
+    depth: usize,
+}
+
 impl Contents {
     pub(super) fn scan(root: &Path) -> Result<Self> {
+        Self::scan_with(
+            root,
+            Limits {
+                bytes: MAX_RUNTIME,
+                entries: MAX_ENTRIES,
+                depth: 64,
+            },
+        )
+    }
+
+    pub(super) fn installation_digest(root: &Path) -> Result<String> {
+        let limits = Limits {
+            bytes: 8 * MAX_RUNTIME,
+            entries: 8 * MAX_ENTRIES,
+            depth: 80,
+        };
+        Ok(Self::scan_with(root, limits)?.digest())
+    }
+
+    fn scan_with(root: &Path, limits: Limits) -> Result<Self> {
         let dir = Directory::open(root, false)?;
         let mut contents = Self::default();
-        contents.visit(&dir, &dir.path, 0, None, &mut [0; 65536])?;
+        contents.visit(&dir, &dir.path, 0, limits, &mut [0; 65536])?;
         Ok(contents)
     }
 
@@ -133,10 +160,10 @@ impl Contents {
         dir: &Directory,
         root: &Path,
         depth: usize,
-        expected: Option<&Manifest>,
+        limits: Limits,
         buffer: &mut [u8],
     ) -> Result<()> {
-        ensure!(depth <= 64, "excessive worker directory depth");
+        ensure!(depth <= limits.depth, "excessive directory depth");
         for item in fs::read_dir(&dir.path)? {
             let item = item?;
             let path = item.path();
@@ -150,7 +177,7 @@ impl Contents {
             ensure!(
                 !relative.contains('\\')
                     && relative.len() <= 4096
-                    && self.rows.len() < expected.map_or(MAX_ENTRIES, |m| m.entries),
+                    && self.rows.len() < limits.entries,
                 "unexpected worker runtime entry"
             );
             let meta = fs::symlink_metadata(&path)?;
@@ -168,7 +195,7 @@ impl Contents {
                 (b'd', String::new())
             } else {
                 ensure!(meta.is_file(), "unsupported worker entry");
-                let remaining = expected.map_or(MAX_RUNTIME, |m| m.bytes) - self.bytes;
+                let remaining = limits.bytes - self.bytes;
                 let (hash, size) = hash_file(dir.read(&name)?, remaining, buffer)?;
                 self.bytes += size;
                 (b'f', hash)
@@ -178,7 +205,7 @@ impl Contents {
                 "duplicate worker path"
             );
             if meta.is_dir() {
-                self.visit(&dir.child(&name, false)?, root, depth + 1, expected, buffer)?;
+                self.visit(&dir.child(&name, false)?, root, depth + 1, limits, buffer)?;
             }
         }
         Ok(())
@@ -218,7 +245,12 @@ pub(super) fn inventory(bin: &Path, worker: &Path, version: &str) -> Result<(Ver
     );
     let runtime = bin.child("_internal", false)?;
     let mut got = Contents::default();
-    got.visit(&runtime, &runtime.path, 0, Some(&expected), &mut buffer)
+    let limits = Limits {
+        bytes: expected.bytes,
+        entries: expected.entries,
+        depth: 64,
+    };
+    got.visit(&runtime, &runtime.path, 0, limits, &mut buffer)
         .context("invalid installed worker runtime")?;
     ensure!(
         expected.entries == got.rows.len()
