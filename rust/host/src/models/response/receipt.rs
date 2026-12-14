@@ -4,6 +4,31 @@ use tokio::sync::watch;
 
 pub(in crate::models) type Receipt = watch::Sender<Value>;
 
+pub(super) fn timings(receipt: &Receipt, timings: &Value) {
+    if !timings.is_object() {
+        return;
+    }
+    receipt.send_modify(|observed| {
+        for key in [
+            "prompt_n",
+            "cache_n",
+            "predicted_n",
+            "prompt_ms",
+            "predicted_ms",
+            "predicted_per_second",
+            "predicted_per_token_ms",
+            "prompt_per_second",
+        ] {
+            if timings[key]
+                .as_f64()
+                .is_some_and(|n| (0.0..=1e12).contains(&n))
+            {
+                observed["timings"][key] = timings[key].clone();
+            }
+        }
+    });
+}
+
 fn metric(headers: &HeaderMap, name: &str) -> Option<u64> {
     let value = headers.get(name)?.to_str().ok()?;
     value.trim().replace(',', "").parse().ok()
@@ -121,6 +146,23 @@ pub(in crate::models) fn observe(receipt: &Receipt, source: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_timings_copy_only_valid_numeric_counters() {
+        let (tx, rx) = watch::channel(json!({"identity":{"model":"existing"}}));
+        timings(
+            &tx,
+            &json!({"prompt_n":3,"prompt_ms":2.5,"predicted_per_second":5.25,
+            "cache_n":-2,"predicted_ms":1e30,"predicted_n":"secret","prompt":"private",
+            "extra":{"api_key":"hidden"}}),
+        );
+        timings(&tx, &json!({"prompt_n":false,"cache_n":1}));
+        assert_eq!(
+            *rx.borrow(),
+            json!({"identity":{"model":"existing"},"timings":{
+            "prompt_n":3,"prompt_ms":2.5,"predicted_per_second":5.25,"cache_n":1}})
+        );
+    }
 
     #[test]
     fn receipt_filters_metadata_before_publication() {

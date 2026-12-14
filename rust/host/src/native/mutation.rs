@@ -72,6 +72,11 @@ impl Native {
         } else {
             qualify()
         };
+        let identity = sid.to_owned();
+        let budget = self
+            .record(move |ledger| ledger.budget_state(&identity))
+            .await
+            .unwrap_or_else(|_| json!({"budget_blocker":"runtime_unavailable"}));
         let runtime = self.kernels.status(sid).unwrap_or_default();
         let active = self.active.lock().unwrap();
         let turn = active.get(sid).filter(|r| !r.ticket.is_empty());
@@ -90,6 +95,8 @@ impl Native {
         json!({"chat_id":sid,"kernel":runtime,"busy":turn.is_some(),"active_run_id":turn.map(|r|&r.id),
             "pause_state":pause["state"].as_str().unwrap_or("idle"),"pause_revision":pause["pause_revision"].as_u64().unwrap_or_default(),
             "active_admission_id":turn.map(|r|&r.admission),"action_surface":"trusted-local.v1",
+            "continuation_state":budget["continuation_state"],"budget_blocker":budget["budget_blocker"],
+            "budget_limits":budget["budget_limits"],"budget_used":budget["budget_used"],
             "mutation_toggle_available":reason.is_none(),"mutation_toggle_locked":!available,
             "mutation_toggle_reason":reason.unwrap_or_default(),
             "mutation_enabled":authority["write_enabled"]==true,

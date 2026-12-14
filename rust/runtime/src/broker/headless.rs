@@ -150,6 +150,29 @@ impl ToolRuntime {
             "graph_revision":"worker.ipython.v2","provider_tool_schema_revision":"ipython.portable.v6",
             "restricted":true,"mutation_enabled":false,"legacy":legacy
         });
+        let catalog = if source == "child" {
+            let previous = self.0.child.as_ref().unwrap_or(&self.0.headless);
+            let context = match self.0.receipts.child_context(chat)? {
+                Some(enabled) => enabled,
+                None => {
+                    matches!(access, WorkerAccess::Assign(Some(_)))
+                        && legacy.is_none()
+                        && self.0.child_context.is_some()
+                        && previous.peek(chat)?["exists"] == false
+                }
+            };
+            if context {
+                profile["child_context"] = true.into();
+                self.0
+                    .child_context
+                    .as_ref()
+                    .context("child context unavailable")?
+            } else {
+                previous
+            }
+        } else {
+            &self.0.headless
+        };
         let inspected = if matches!(access, WorkerAccess::Inspect) {
             let Some(owner) =
                 self.0
@@ -161,11 +184,6 @@ impl ToolRuntime {
             Some(owner)
         } else {
             None
-        };
-        let catalog = if source == "child" {
-            self.0.child.as_ref().unwrap_or(&self.0.headless)
-        } else {
-            &self.0.headless
         };
         let status = catalog.peek(chat)?;
         ensure!(
@@ -194,6 +212,7 @@ impl ToolRuntime {
             self.worker_parent(&owner)?;
         }
         profile.as_object_mut().unwrap().remove("legacy");
+        profile.as_object_mut().unwrap().remove("child_context");
         profile["schema"] = "variant1.astb.worker-surface.v1".into();
         profile["parent_chat_id"] = if owner.is_empty() {
             Value::Null

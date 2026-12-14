@@ -432,25 +432,37 @@ fn deleting_chat_cancels_pending_admission_and_disallows_future_effects() -> Res
     Ok(())
 }
 
-#[test]
-fn http_health_check_observes_the_configured_status_without_following_redirects() -> Result<()> {
+fn http_health_probe(statuses: Value, response: &'static [u8]) -> Result<Value> {
     let rt = Runtime::open()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
     let mut args = rt.args("sleep");
     args["health_check"] =
-        json!({"kind":"http","url":format!("http://{address}/health"),"statuses":[302]});
+        json!({"kind":"http","url":format!("http://{address}/health"),"statuses":statuses});
     rt.service.start_process(&owner(), &args, || false)?;
     let server = thread::spawn(move || -> io::Result<()> {
-        let (mut stream, _) = listener.accept()?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let mut buf = [0; 2048];
-        let n = stream.read(&mut buf)?;
-        assert!(std::str::from_utf8(&buf[..n])
-            .unwrap()
-            .starts_with("GET /health "));
-        stream
-            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /unused\r\nContent-Length: 0\r\n\r\n")?;
+        let mut buf = [0; 4096];
+        let mut n = 0;
+        while !buf[..n].ends_with(b"\r\n\r\n") {
+            let bytes = stream.read(&mut buf[n..])?;
+            assert!(bytes > 0);
+            n += bytes;
+        }
+        assert!(buf[..n].starts_with(b"GET /health "));
+        stream.write_all(response)?;
         Ok(())
     });
     let alive = rt.call(
@@ -458,9 +470,148 @@ fn http_health_check_observes_the_configured_status_without_following_redirects(
         "wait",
         json!({"condition":"healthy","timeout":0}),
     )?;
+    server.join().unwrap()?;
+    rt.service.shutdown()?;
+    Ok(alive)
+}
+
+#[test]
+fn http_health_check_observes_the_configured_status_without_following_redirects() -> Result<()> {
+    let alive = http_health_probe(
+        json!([302]),
+        b"HTTP/1.1 302 Found\r\nLocation: /unused\r\nContent-Length: 0\r\n\r\n",
+    )?;
     assert_eq!(alive["state"], "healthy");
     assert_eq!(alive["health"]["http_status"], 302);
-    server.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn http_health_check_normalizes_decimal_strings_without_broadening_the_list() -> Result<()> {
+    let response = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let matched = http_health_probe(json!([" 204 ", 503]), response)?;
+    assert_eq!(
+        matched["recipe"]["health_check"]["statuses"],
+        json!([204, 503])
+    );
+    assert_eq!(matched["state"], "healthy");
+    assert_eq!(matched["health"]["http_status"], 204);
+    let rejected = http_health_probe(json!(["503"]), response)?;
+    assert_eq!(rejected["state"], "running");
+    assert_eq!(rejected["health"]["http_status"], 204);
+    assert_eq!(rejected["health"]["status"], "unhealthy");
+    assert_eq!(http_health_probe(json!([]), response)?["state"], "healthy");
+    Ok(())
+}
+
+#[test]
+fn malformed_health_checks_never_reserve_or_start_a_process() -> Result<()> {
+    let rt = Runtime::open()?;
+    let mut args = rt.args("report");
+    let url = "http://127.0.0.1:1/health";
+    let mut invalid = vec![
+        json!({"kind":"http"}),
+        json!({"kind":"http","url":"file:///health"}),
+        json!({"kind":"http","url":"http://127.0.0.1:0/"}),
+        json!({"kind":"http","url":url,"request_timeout_s":"invalid"}),
+        json!({"kind":"tcp"}),
+        json!({"kind":"process","port":"1"}),
+        json!({"kind":"tcp","port":"1","statuses":[204]}),
+        json!({"kind":"other"}),
+        json!({"statuses":[204]}),
+    ];
+    for statuses in [
+        json!(503),
+        json!("503"),
+        json!(null),
+        json!(false),
+        json!({}),
+        json!([204, "503.0"]),
+        json!([true]),
+        json!([null]),
+        json!([204.5]),
+        json!([99]),
+        json!(["600"]),
+        json!([""]),
+        json!(["-1"]),
+    ] {
+        invalid.push(json!({"kind":"http","url":url,"statuses":statuses}));
+    }
+    for port in [
+        json!(0),
+        json!("65536"),
+        json!(-1),
+        json!("2.5"),
+        json!(22.5),
+        json!(true),
+        json!([80]),
+    ] {
+        invalid.push(json!({"kind":"tcp","port":port}));
+    }
+    for check in invalid {
+        args["health_check"] = check;
+        assert!(
+            rt.service.start_process(&owner(), &args, || false).is_err(),
+            "accepted invalid check: {}",
+            args["health_check"]
+        );
+    }
+    assert!(rt
+        .service
+        .store()
+        .list_for_chat("process", "chat", 1)?
+        .is_empty());
+    assert!(!rt.root.path().join("attempts").exists());
+    rt.service.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn stored_health_checks_are_revalidated_without_rewriting_or_relaunching() -> Result<()> {
+    let rt = Runtime::open()?;
+    let store = rt.service.store();
+    let mut recipe = rt.args("report");
+    recipe["health_check"] = json!({"kind":"tcp","port":65535});
+    let prior = store.reserve_process("p", &owner(), &recipe, "previous-instance")?;
+    let mut saved = prior.record["recipe"].clone();
+    let db = rusqlite::Connection::open(rt.root.path().join("execution.sqlite3"))?;
+    let replace = |value: &Value| -> Result<()> {
+        assert_eq!(
+            db.execute(
+                "UPDATE execution_process SET recipe_json=? WHERE process_id='p'",
+                [value.to_string()]
+            )?,
+            1
+        );
+        Ok(())
+    };
+    saved["health_check"]["port"] = " 65535 ".into();
+    replace(&saved)?;
+    assert!(
+        !store
+            .reserve_process("p", &owner(), &recipe, "rust-host")?
+            .fresh
+    );
+    for check in [
+        json!({"kind":"tcp","port":0}),
+        json!({"kind":"http","url":"http://127.0.0.1:1/","statuses":503}),
+    ] {
+        saved["health_check"] = check;
+        replace(&saved)?;
+        assert!(store.get("process", "p", None).is_err());
+        assert!(rt
+            .service
+            .start_process(&owner(), &recipe, || false)
+            .is_err());
+        let retained: String = db.query_row(
+            "SELECT recipe_json FROM execution_process WHERE process_id='p'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, saved.to_string());
+    }
+    assert!(!rt.root.path().join("attempts").exists());
+    replace(&prior.record["recipe"])?;
     rt.service.shutdown()?;
     Ok(())
 }
@@ -602,8 +753,12 @@ fn one_shot_tcp_health_probe_uses_the_current_owned_process() -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let mut args = rt.args("sleep");
     args["health_check"] =
-        json!({"kind":"tcp","host":"127.0.0.1","port":listener.local_addr()?.port()});
-    rt.service.start_process(&owner(), &args, || false)?;
+        json!({"kind":"tcp","host":"127.0.0.1","port":listener.local_addr()?.port().to_string()});
+    let started = rt.service.start_process(&owner(), &args, || false)?;
+    assert_eq!(
+        started["recipe"]["health_check"]["port"],
+        listener.local_addr()?.port()
+    );
     let checked = rt.call(
         "process",
         "wait",

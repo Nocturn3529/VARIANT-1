@@ -10,6 +10,7 @@ mod benchmark;
 mod doctor;
 mod hardware;
 mod http;
+pub(super) use http::history;
 mod install;
 mod inventory;
 mod launch;
@@ -34,7 +35,7 @@ pub(super) struct Inference {
 impl Inference {
     pub(super) async fn stop(&self) {
         self.benchmarks.stop().await;
-        self.gateway.stop().await;
+        self.gateway.stop();
     }
 
     pub(super) fn new(profile: &Path) -> Self {
@@ -42,7 +43,7 @@ impl Inference {
             profile: profile.to_owned(),
             work: WorkReader::from_profile(profile),
             slots: Arc::new(Semaphore::new(2)),
-            gateway: http::Gateway::open(profile),
+            gateway: http::Gateway::open(),
             hardware: hardware::Sampler::default(),
             writer: management::Writer::default(),
             reports: probe::Reports::default(),
@@ -125,6 +126,7 @@ impl Inference {
         };
         let profile = self.profile.clone();
         let kind = kind.to_owned();
+        let local = telemetry.local.clone();
         let benchmarks = self.benchmarks.results.clone();
         let (mut page, _permit) = tokio::task::spawn_blocking(move || -> Result<_> {
             let profile = profile.canonicalize()?;
@@ -145,7 +147,7 @@ impl Inference {
                         "chat_path":"/v1/chat/completions","follows_active_runtime":configured}})
                 }
                 "inference:operations" => {
-                    let mut page = operations::snapshot(&profile, &engine)?;
+                    let mut page = operations::snapshot(&profile, local.snapshot(&engine))?;
                     page["runtime"] = inventory::process();
                     page["install_jobs"] = jobs;
                     let mut results = benchmarks.snapshot(&profile)?;
@@ -212,6 +214,37 @@ fn install_job(job: &Value) -> Value {
 }
 
 impl Native {
+    pub(super) fn start_local_telemetry(self: &Arc<Self>) {
+        let owner = Arc::downgrade(self);
+        let mut changes = self.telemetry.local.changes();
+        let mut stopping = self.stopping.subscribe();
+        tokio::spawn(async move {
+            while !*stopping.borrow() {
+                tokio::select! {
+                    _ = stopping.changed() => break,
+                    result = changes.changed() => if result.is_err(){break}
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                changes.borrow_and_update();
+                let Some(host) = owner.upgrade() else { break };
+                let targets = host
+                    .listeners
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|l| l.pinned.is_none() && l.local_telemetry)
+                    .map(|l| l.out.clone())
+                    .collect::<Vec<_>>();
+                if !targets.is_empty() {
+                    let frame = host.telemetry.local.snapshot(&host.catalog.local.status());
+                    for out in targets {
+                        let _ = out.try_send(frame.clone());
+                    }
+                }
+            }
+        });
+    }
+
     pub(super) async fn inference_request(
         self: &Arc<Self>,
         peer: &Peer,
@@ -241,7 +274,12 @@ impl Native {
                 | "inference:node:remove"
                 | "inference:node:recipe:import" => return self.change_inventory(peer, msg).await,
                 "hardware:telemetry" => self.hardware_telemetry().await?,
-                "inference:telemetry" => operations::telemetry(&self.catalog.local.status())?,
+                "inference:telemetry" => {
+                    if let Some(listener) = self.listeners.lock().unwrap().get_mut(&peer.id) {
+                        listener.local_telemetry = true;
+                    }
+                    self.telemetry.local.snapshot(&self.catalog.local.status())
+                }
                 "inference:platform:get"
                 | "inference:doctor"
                 | "inference:operations"

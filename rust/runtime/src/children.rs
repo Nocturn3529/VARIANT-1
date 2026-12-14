@@ -17,6 +17,7 @@ use tokio::{
 };
 
 pub use inspection::revision;
+pub use outcomes::authorize_context;
 pub use state::{apply, complete};
 pub const JOB_KIND: &str = "child.execute.v1";
 pub type ChildWork = Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;

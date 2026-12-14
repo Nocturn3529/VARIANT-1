@@ -81,6 +81,8 @@ out={"runtime":repo.get_runtime(chat).to_dict(),"hash":canonical_digest(payload)
      "queue":repo.queue_snapshot(chat),"legacy":observe("legacy"),"active":observe("legacyBusy"),
      "python":observe("py"),"native":observe("native"),"calls":repo.outer_tool_results(chat,"pyrun",["pya"])}
 if sys.argv[2]=="read":
+    delta = registry.record_run_usage(chat, "native_run", {"llm_calls":1, "total_tokens":322, "cost_usd":1e-8, "wall_time_s":1.25})
+    assert delta.to_dict() == out["runtime"]
     assert repo.get_ticket("native").submission_fingerprint==canonical_digest({"text":"native test"})
     record=repo.get_outer_tool_call(chat,"native_run","c")
     assert record["request_fingerprint"]==request_fingerprint("ipython",args)
@@ -138,7 +140,14 @@ fn python_to_native_and_back_preserves_identity_unresolved_calls_and_receipts() 
     )?;
     drop(ledger);
     let after = fixture(dir.path(), "read")?;
-    assert_eq!(after["runtime"], before["runtime"]);
+    let mut expected = before["runtime"].clone();
+    expected["budget_used"] = serde_json::from_str(
+        r#"{"tokens":322.0,"provider_calls":1.0,"cost_usd":1e-08,"wall_time_s":1.25}"#,
+    )?;
+    expected["version"] = (expected["version"].as_u64().unwrap() + 2).into();
+    assert!(after["runtime"]["updated_at"].as_f64() >= expected["updated_at"].as_f64());
+    expected["updated_at"] = after["runtime"]["updated_at"].clone();
+    assert_eq!(after["runtime"], expected);
     assert_eq!(after["python"], before["python"]);
     assert_eq!(after["active"], before["active"]);
     assert_eq!(
@@ -171,7 +180,8 @@ fn native_turn(ledger: &Ledger) -> Result<()> {
         CHAT,
         run,
         adm,
-        &json!({"run_id":run,"settled":true,"settled_at":86.25,"status":"ok"}),
+        &json!({"run_id":run,"settled":true,"settled_at":86.25,"status":"ok",
+            "llm_calls":1,"total_tokens":322,"cost_usd":1e-8,"wall_time_s":1.25}),
         "native answer",
     )?;
     Ok(())

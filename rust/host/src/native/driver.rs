@@ -207,7 +207,8 @@ impl ModelCall<'_> {
         let mut summary =
             summary::PublicSummary::new(self.chat, route, &request.payload, totals.attempts + 1);
         let mut usage = variant1_runtime::goals::GoalRequestUsage::default();
-        let result = if *self.cancel.borrow() {
+        let attempted = !*self.cancel.borrow();
+        let result = if !attempted {
             Err(ResponseError::Cancelled)
         } else {
             totals.attempts += 1;
@@ -232,12 +233,17 @@ impl ModelCall<'_> {
             .as_ref()
             .map(|turn| turn.usage)
             .unwrap_or_else(|_| record.partial_usage());
-        totals.add(&measured);
         let frame = self
             .native
             .telemetry
             .finish(record, &measured, outcome)
             .await;
+        if attempted {
+            let cost = frame["usage"]["cost_usd"]
+                .as_f64()
+                .or_else(|| (route["provider"] == "local").then_some(0.0));
+            totals.add(&measured, cost);
+        }
         if self.chat.is_some() && outcome.succeeded() {
             self.native.usage.lock().unwrap().insert(
                 self.sid.to_owned(),
@@ -418,7 +424,12 @@ impl<'a> Driver<'a> {
         send(&chat.out, note).await
     }
 
-    async fn run_tool(&self, call: &ToolCall, execution: &str, route: &Value) -> Result<Value> {
+    async fn run_tool(
+        &self,
+        call: &ToolCall,
+        execution: &str,
+        route: &Value,
+    ) -> Result<(Value, Option<String>)> {
         let category = call
             .args
             .get("category")
@@ -438,11 +449,12 @@ impl<'a> Driver<'a> {
         };
         if code.trim().is_empty() {
             let chat = self.sid.to_owned();
-            return tokio::task::spawn_blocking(move || match assignment {
+            let selection = tokio::task::spawn_blocking(move || match assignment {
                 None => tools.select(&chat, &category),
                 Some((source, key)) => tools.select_worker(&chat, &category, source, &key),
             })
-            .await?;
+            .await??;
+            return Ok((selection, None));
         }
         let (cwd, mut namespace) = match self.surface {
             Surface::Chat(admission) => {
@@ -513,7 +525,11 @@ impl<'a> Driver<'a> {
         };
         let (result, _) = tokio::join!(cell, progress);
         eprintln!("[op] level=info source=kernel event=kernel:execution_result");
-        Ok(result?.to_dict())
+        let result = result?;
+        Ok((
+            result.to_dict(),
+            result.conclusion(self.sid, execution).map(str::to_owned),
+        ))
     }
 
     async fn execute(
@@ -521,7 +537,7 @@ impl<'a> Driver<'a> {
         call: &ToolCall,
         steps: &mut Vec<Value>,
         route: &Value,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<String>)> {
         let execution = secret()?;
         let images = self.chat().map(|chat| chat.images());
         if let Some(images) = images {
@@ -554,7 +570,10 @@ impl<'a> Driver<'a> {
             None
         };
         let started = Instant::now();
-        let result = self.run_tool(call, &execution, route).await;
+        let (result, conclusion) = match self.run_tool(call, &execution, route).await {
+            Ok((result, conclusion)) => (Ok(result), conclusion),
+            Err(error) => (Err(error), None),
+        };
         let image = images.and_then(|slot| slot.take(&execution));
         let mut status = match &result {
             Ok(value) if value["schema"] == "variant1.astb.mount-selection.v1" => "ok",
@@ -589,7 +608,7 @@ impl<'a> Driver<'a> {
             .await?;
         if let Err(error) = &result {
             if error.to_string() == "select build, explore or operate" {
-                return Ok(call.result_message(&json!({"status":"error","error":{"code":"unknown_category","message":"Select build, explore or operate."}}).to_string()));
+                return Ok((call.result_message(&json!({"status":"error","error":{"code":"unknown_category","message":"Select build, explore or operate."}}).to_string()), None));
             }
         }
         let value = result?;
@@ -598,8 +617,10 @@ impl<'a> Driver<'a> {
             "worker did not complete"
         );
         let observation = observation::for_model(value);
-        call.result_with_attachments(&serde_json::to_string(&observation)?, image.as_slice())
-            .context("invalid tool observation")
+        let message = call
+            .result_with_attachments(&serde_json::to_string(&observation)?, image.as_slice())
+            .context("invalid tool observation")?;
+        Ok((message, conclusion))
     }
 
     async fn child_messages(&self, history: &mut Vec<Value>) -> Result<Vec<Value>> {
@@ -669,39 +690,57 @@ impl<'a> Driver<'a> {
                         .await?;
                 }
             }
-            if response.disposition == Disposition::Stop && !response.text.trim().is_empty() {
-                if let Some(chat) = self.chat() {
-                    chat.boundary().await?;
-                    if chat
-                        .deliver(history, Some(response.assistant_message()))
-                        .await?
-                    {
-                        continue;
-                    }
-                }
-                if matches!(self.surface, Surface::Worker(Worker { job: Some(_), .. })) {
+            let (text, assistant, concluded) =
+                if response.disposition == Disposition::Stop && !response.text.trim().is_empty() {
+                    let assistant = response.assistant_message();
+                    (response.text, assistant, false)
+                } else {
+                    ensure!(
+                        response.disposition == Disposition::Tools,
+                        "expected tool request"
+                    );
                     history.push(response.assistant_message());
-                    incoming = self.child_messages(history).await?;
-                    if !incoming.is_empty() {
+                    let mut conclusions = Vec::new();
+                    for call in response.executable_calls() {
+                        self.native.catalog.pinned(pin, route, self.sid)?;
+                        if let Some(chat) = self.chat() {
+                            chat.boundary().await?;
+                        }
+                        ensure!(!*self.cancel.borrow(), "request cancelled");
+                        let (message, conclusion) = self.execute(call, steps, route).await?;
+                        history.push(message);
+                        if let Some(text) = conclusion {
+                            conclusions.push(format!("[ipython] {text}"));
+                        }
+                    }
+                    if conclusions.is_empty() || conclusions.len() != response.tool_calls.len() {
+                        incoming = self.child_messages(history).await?;
                         continue;
                     }
+                    self.native.catalog.pinned(pin, route, self.sid)?;
+                    let text = if response.text.trim().is_empty() {
+                        conclusions.join("\n\n")
+                    } else {
+                        response.text
+                    };
+                    let assistant = json!({"role":"assistant","content":text});
+                    (text, assistant, true)
+                };
+            if let Some(chat) = self.chat() {
+                chat.boundary().await?;
+                if chat.deliver(history, Some(assistant)).await? {
+                    continue;
                 }
-                return Ok(response.text);
-            }
-            ensure!(
-                response.disposition == Disposition::Tools,
-                "expected tool request"
-            );
-            history.push(response.assistant_message());
-            for call in response.executable_calls() {
-                self.native.catalog.pinned(pin, route, self.sid)?;
-                if let Some(chat) = self.chat() {
-                    chat.boundary().await?;
+            } else if matches!(self.surface, Surface::Worker(Worker { job: Some(_), .. })) {
+                history.push(assistant);
+                incoming = self.child_messages(history).await?;
+                if !incoming.is_empty() {
+                    continue;
                 }
-                ensure!(!*self.cancel.borrow(), "request cancelled");
-                history.push(self.execute(call, steps, route).await?);
             }
-            incoming = self.child_messages(history).await?;
+            ensure!(!*self.cancel.borrow(), "request cancelled");
+            totals.concluded = concluded;
+            return Ok(text);
         }
         anyhow::bail!("model request limit exceeded")
     }

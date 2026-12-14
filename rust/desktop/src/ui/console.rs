@@ -6,9 +6,7 @@ impl Desktop {
     pub(super) fn tick_console(&mut self, ctx: &Context) {
         let visible = self.console.open
             && self.config.runtime == Runtime::Native
-            && !self.web_open()
-            && !self.files_open()
-            && !self.inspector
+            && self.dock.visible(Pane::Terminal)
             && !self.list_only
             && !self.settings.open
             && !self.tasks.open
@@ -36,14 +34,10 @@ impl Desktop {
         let now = Instant::now();
         let active = console.active(&self.deck);
         let enabled = active && !console.writing() && !console.confirming();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Terminal");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hide = ui.add(Button::new("Hide").frame(false));
-                self.manager.watch("Hide terminal", &hide);
-                if hide.clicked() {
-                    console.open = false;
-                }
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 22.),
+            Layout::right_to_left(Align::Center),
+            |ui| {
                 let refresh = ui.add_enabled(enabled, Button::new("Refresh").frame(false));
                 self.manager.watch("Refresh terminals", &refresh);
                 if refresh.clicked() {
@@ -56,13 +50,12 @@ impl Desktop {
                         command = console.start(&self.deck, now);
                     }
                 }
-            });
-        });
+            },
+        );
         if !active || !console.open {
             ui.weak("Waiting for the current chat…");
             return;
         }
-        ui.add(Label::new(RichText::new(self.deck.title()).weak()).truncate());
         ui.add_space(5.);
         if !console.note.is_empty() {
             ui.colored_label(Color32::LIGHT_YELLOW, console.note);

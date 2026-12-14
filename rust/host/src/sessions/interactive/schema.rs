@@ -5,9 +5,11 @@ use std::{io::ErrorKind, path::Path, time::Duration};
 use variant1_runtime::artifacts::files::Directory;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 8] = [
     "schema_migration",
     "astb_chat_runtime",
+    "astb_budget_event",
+    "astb_budget_charge",
     "astb_input_ticket",
     "astb_input_queue_revision",
     "astb_outer_tool_call",
@@ -41,7 +43,7 @@ fn layout(db: &Connection, name: &str) -> Result<Vec<String>> {
 fn triggers(db: &Connection) -> Result<Vec<String>> {
     let mut stmt = db.prepare(
         "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name IN
-         ('astb_chat_runtime','astb_input_ticket','astb_input_queue_revision','astb_outer_tool_call','astb_run_settlement','schema_migration')
+         ('astb_chat_runtime','astb_budget_event','astb_budget_charge','astb_input_ticket','astb_input_queue_revision','astb_outer_tool_call','astb_run_settlement','schema_migration')
          ORDER BY name",
     )?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -91,6 +93,12 @@ fn install(db: &mut Connection) -> Result<()> {
         )?,
         "missing settlement identity constraint"
     );
+    tx.execute(
+        "INSERT OR IGNORE INTO astb_budget_charge(chat_id,run_id,usage_json,event_id,created_at)
+         SELECT chat_id,run_id,usage_json,event_id,created_at FROM astb_budget_event
+         WHERE run_id<>'' ORDER BY created_at,event_id",
+        [],
+    )?;
     tx.commit()?;
     Ok(())
 }

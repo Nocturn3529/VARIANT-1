@@ -52,6 +52,11 @@ pub fn is_unknown_effect(error: &anyhow::Error) -> bool {
     error.is::<UnknownEffect>()
 }
 
+struct ReceiptMetadata {
+    value: Value,
+    terminate: bool,
+}
+
 #[derive(Clone)]
 pub struct ToolCall {
     pub alias: String,
@@ -65,16 +70,39 @@ pub struct ToolCall {
     pub dispatch: Value,
     pub workspace_revision: u64,
     pub workspace_root_ids: Value,
-    metadata: Arc<OnceLock<Value>>,
+    metadata: Arc<OnceLock<ReceiptMetadata>>,
     route: Option<mutations::Route>,
     overlay_revision: u64,
 }
 
 impl ToolCall {
     pub fn set_receipt_metadata(&self, metadata: Value) -> Result<()> {
+        self.set_metadata(metadata, false)
+    }
+
+    pub(crate) fn conclude_connector(&self, projection: &str, observation: String) -> Result<()> {
+        ensure!(
+            self.alias == "remote_handle_dispatch"
+                && self.args["handle"]["service"] == "connectors"
+                && self.args["method"] == "invoke"
+                && self.args["arguments"]["conclude"] == true
+                && !observation.is_empty()
+                && observation.chars().count() <= 4000,
+            "invalid connector conclusion"
+        );
+        self.set_metadata(
+            json!({"projection":projection,"concluded":true,"terminal_observation":observation}),
+            true,
+        )
+    }
+
+    fn set_metadata(&self, metadata: Value, terminate: bool) -> Result<()> {
         ensure!(metadata.is_object(), "expected receipt metadata object");
         self.metadata
-            .set(metadata)
+            .set(ReceiptMetadata {
+                value: metadata,
+                terminate,
+            })
             .map_err(|_| anyhow::anyhow!("receipt metadata was already assigned"))
     }
 }
@@ -168,6 +196,7 @@ struct Host {
     catalog: Catalog,
     headless: Catalog,
     child: Option<Catalog>,
+    child_context: Option<Catalog>,
     mutations: Option<mutations::Engine>,
     registry: ToolRegistry,
     receipts: Receipts,
@@ -273,9 +302,25 @@ impl ToolRuntime {
             .cloned()
             .collect();
         let headless = Catalog::for_worker(&astb, restricted.clone())?;
+        let mut child_context = None;
         let child = if registry.session_methods.values().any(|method| method.child) {
             session::extend(&mut restricted, &registry, true)?;
-            Some(Catalog::for_worker(&astb, restricted)?)
+            let previous = Catalog::for_worker(&astb, restricted.clone())?;
+            if registry.session_methods.contains_key("context")
+                && registry.remote.contains_key("context")
+            {
+                let session = restricted
+                    .iter_mut()
+                    .find(|d| d["alias"] == "session")
+                    .context("missing child session")?;
+                session["methods"].as_array_mut().context("missing child session methods")?.push(
+                    json!({"name":"context","signature":"context(view_id='')","effect_class":"read",
+                        "description":"Capture this child's committed evidence or reopen its frozen view. Use status, read, search, expand and refresh on the handle.",
+                        "params":{"view_id":{"type":"string","default":""}}}),
+                );
+                child_context = Some(Catalog::for_worker(&astb, restricted)?);
+            }
+            Some(previous)
         } else {
             None
         };
@@ -297,6 +342,7 @@ impl ToolRuntime {
             catalog,
             headless,
             child,
+            child_context,
             mutations,
             registry,
             receipts,
@@ -455,6 +501,7 @@ impl ToolRuntime {
             context,
             project_environment,
             mount: Arc::new(Mutex::new(mount)),
+            terminal: Mutex::default(),
             gate: RwLock::new(()),
             limit,
         });
@@ -472,6 +519,7 @@ struct Grant {
     context: ToolCall,
     project_environment: Arc<Value>,
     mount: Arc<Mutex<Mount>>,
+    terminal: Mutex<Option<String>>,
     gate: RwLock<()>,
     limit: fanout::Limit,
 }
@@ -479,6 +527,20 @@ struct Grant {
 struct Invocation(Arc<Grant>);
 
 impl InvokeHandler for Invocation {
+    fn terminal_observation(&self, cell: &CellRequest) -> Option<String> {
+        let owner = &self.0.context;
+        if owner.chat_id != cell.chat_id
+            || owner.run_id != cell.run_id
+            || owner.generation != cell.generation
+            || owner.origin["cell_execution_id"] != cell.execution_id
+            || owner.origin["outer_tool_call_id"] != cell.outer_tool_call_id
+            || self.0.host.closing.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        self.0.terminal.lock().ok()?.clone()
+    }
+
     fn control_candidate(&self, request: &Value) -> bool {
         request["op"] == "invoke"
             && request["ref_id"] == self.0.context.dispatch["ref_id"]
@@ -523,13 +585,17 @@ impl Grant {
         }
         if mount.document["worker"]["restricted"] == true && call.alias == "remote_handle_dispatch"
         {
-            ensure!(
-                matches!(
-                    request["args"]["handle"]["service"].as_str(),
-                    Some("execution" | "artifacts" | "work")
-                ),
-                "handle service unavailable in this worker"
-            );
+            let allowed = match request["args"]["handle"]["service"].as_str() {
+                Some("execution" | "artifacts" | "work") => true,
+                Some("context") => {
+                    mount.document["worker"]["source"] == "child"
+                        && self.host.child_context.as_ref().is_some_and(|catalog| {
+                            call.owner["scope"]["catalog_release_id"] == catalog.release_id()
+                        })
+                }
+                _ => false,
+            };
+            ensure!(allowed, "handle service unavailable in this worker");
         }
         call.dispatch = mount.dispatch.clone();
         call.args = request["args"].clone();
@@ -739,7 +805,7 @@ impl Grant {
             || call.alias == "remote_handle_dispatch"
                 && call.args["handle"]["service"] == "connectors";
         let metadata = call.metadata.clone();
-        let result = self.run(call, cancel).await;
+        let result = self.run(call, cancel.clone()).await;
         let (mut reply, meta) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -766,6 +832,10 @@ impl Grant {
         };
         let host = self.host.clone();
         let outcome = spawn_blocking(move || {
+            let meta = ReceiptMetadata {
+                value: meta,
+                terminate: false,
+            };
             let receipt = host
                 .receipts
                 .settle(&id, &reply, metadata.get().unwrap_or(&meta))?;
@@ -774,7 +844,19 @@ impl Grant {
         })
         .await;
         match outcome {
-            Ok(Ok(reply)) => reply,
+            Ok(Ok(mut reply)) => {
+                if reply["receipt"]["terminate"] == true {
+                    if cancel.is_cancelled() || self.host.closing.load(Ordering::Acquire) {
+                        reply["receipt"]["terminate"] = false.into();
+                    } else {
+                        let mut terminal = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+                        *terminal = reply["receipt"]["result_metadata"]["terminal_observation"]
+                            .as_str()
+                            .map(str::to_owned);
+                    }
+                }
+                reply
+            }
             Ok(Err(e)) => failure("receipt_persistence_failed", e, dangerous),
             Err(e) => failure("receipt_persistence_failed", e, dangerous),
         }

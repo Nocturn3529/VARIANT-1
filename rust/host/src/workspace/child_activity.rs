@@ -109,6 +109,20 @@ fn last_activity(child: &Value, latest: Option<&Value>) -> Option<Value> {
 }
 
 impl WorkService {
+    pub fn authorize_child_context(&self, request: &Value) -> Result<String> {
+        let (reader, _) = self.child_reader()?;
+        let mut db = reader.open_readonly()?;
+        let tx = db.transaction()?;
+        validate_schema(&tx)?;
+        let parent = children::authorize_context(&tx, request)?;
+        available(&tx, &parent)?;
+        available(
+            &tx,
+            request["chat_id"].as_str().context("missing child owner")?,
+        )?;
+        Ok(parent)
+    }
+
     pub fn child_inspection(
         &self,
         tools: &ToolRuntime,

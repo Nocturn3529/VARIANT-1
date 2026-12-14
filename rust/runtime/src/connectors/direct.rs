@@ -1,4 +1,8 @@
-use super::{digest, dispatch::Invocation, err, required, uncertain, MAX_FRAME};
+use super::{
+    digest,
+    dispatch::{effectful, unresolved, Invocation},
+    err, required, MAX_FRAME,
+};
 use crate::mcp_registry::McpRegistry;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -98,7 +102,7 @@ impl DirectCall {
                 ));
             }
             if state != "succeeded" {
-                return Err(uncertain());
+                return Err(unresolved(&self.method));
             }
             ensure!(bytes.len() <= MAX_FRAME, "MCP receipt too large");
             let result: Value = serde_json::from_slice(&bytes)?;
@@ -116,11 +120,27 @@ impl DirectCall {
         tx.execute(
             "INSERT INTO mcp_request_v2(server_id,request_id,generation,capability_revision,
                 kind,name,method,request_fingerprint,effectful,state,result_json,error,created_at,updated_at)
-             VALUES(?,?,?,?,?,?,?,?,1,'dispatched','null','',unixepoch(),unixepoch())",
+             VALUES(?,?,?,?,?,?,?,?,?,'dispatched','null','',unixepoch(),unixepoch())",
             params![self.server,self.request,self.lease["generation"].as_u64().context("missing lease generation")?,
                 self.lease["capability_revision"].as_u64().context("missing lease revision")?,
-                required(&self.lease,"kind")?,required(&self.lease,"name")?,self.method,self.fingerprint])?;
+                required(&self.lease,"kind")?,required(&self.lease,"name")?,self.method,self.fingerprint,effectful(&self.method)])?;
         Ok(None)
+    }
+
+    pub(super) async fn failed(self) -> Result<()> {
+        spawn_blocking(move || {
+            self.registry.write_receipt(None, |db| {
+                let count = db.execute(
+                    "UPDATE mcp_request_v2 SET state=CASE WHEN effectful=1 THEN 'unknown_effect' ELSE 'failed' END,
+                     error='MCP invocation could not be confirmed',updated_at=unixepoch()
+                     WHERE server_id=? AND request_id=? AND request_fingerprint=? AND state='dispatched'",
+                    params![self.server, self.request, self.fingerprint],
+                )?;
+                ensure!(count == 1, "MCP receipt not committed");
+                Ok(())
+            })
+        })
+        .await?
     }
 
     pub(super) async fn settle(self, result: Value) -> Result<Value> {

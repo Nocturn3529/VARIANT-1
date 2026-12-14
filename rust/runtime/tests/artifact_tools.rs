@@ -983,8 +983,7 @@ for render,report in zip(json.loads(Path('renders.json').read_bytes()),json.load
     assert report['validator']=='structural:'+fmt
     assert report['format']==fmt
     assert report['schema']=='variant1.artifact-validation-report.v1'
-    checked={k:v for k,v in metrics.items() if k not in ('expected_text_characters','missing_text_characters')}
-    assert report['metrics']==checked,(fmt,report['metrics'],metrics)
+    assert report['metrics']==metrics,(fmt,report['metrics'],metrics)
     if fmt=='pdf':
         from pypdf import PdfReader
         pages=PdfReader('result.pdf').pages
@@ -1111,6 +1110,17 @@ fn publication_pdf_uses_scoped_previews_and_refuses_lost_unicode() -> Result<()>
     let manifest = read_json(&data.store, &result["result_ref"])?;
     let render = &manifest["renders"][0];
     assert_eq!(manifest["valid"], true);
+    let report = read_json(&data.store, &manifest["validations"][0]["report_ref"])?;
+    let expected = "Hello中文こんにちは안녕하세요再次检查中文Αθήναcaféonetwoxy1image";
+    assert_eq!(
+        report["metrics"]["expected_text_characters"],
+        expected.chars().count()
+    );
+    assert_eq!(report["metrics"]["missing_text_characters"], 0);
+    assert_eq!(report["metrics"]["blank_pages"], 0);
+    assert_eq!(report["metrics"]["pages"], 2);
+    assert_eq!(report["output_ref"], render["output_ref"]);
+    assert_eq!(report["source_ref"], job["artifact_refs"][0]);
     let pdf = data
         .store
         .read_bytes_scoped(render["output_ref"].as_str().unwrap(), "chat")?;
@@ -1135,6 +1145,53 @@ fn publication_pdf_uses_scoped_previews_and_refuses_lost_unicode() -> Result<()>
 }
 
 #[test]
+fn publication_pdf_rejects_old_reports_or_same_size_substitution_before_alias() -> Result<()> {
+    let data = Fixture::new()?;
+    let (db, work) = work_db(data.dir.path())?;
+    let source = json!({"title":"Original","blocks":[{"text":"Keep every glyph."}]});
+    let (tools, doc, job) = publish_fixture(&data, work, &source, &json!(["pdf"]))?;
+    let store = &data.store;
+    let evidence = publication::render(store, &job, &|| false, &|_| Ok(()))?;
+    let staged = read_json(store, &evidence["evidence_ref"])?;
+    let report = read_json(store, &staged["renders"][0]["validation"]["report_ref"])?;
+    let reject = |changed: Value| -> Result<()> {
+        let forged =
+            json!({"evidence_ref":store.put_json(&changed,"artifact_render_evidence","chat")?});
+        let error = finish_publication(&db, store, &job, &forged).unwrap_err();
+        assert!(
+            error.to_string().contains("PDF text verification"),
+            "{error}"
+        );
+        let current = tools.dispatch(&call(&doc, "inspect", json!({})), &|| false)?;
+        assert_eq!(current["aliases"], json!([]));
+        assert_eq!(current["renders"], json!([]));
+        Ok(())
+    };
+    for field in ["expected_text_characters", "missing_text_characters"] {
+        let mut old = report.clone();
+        old["metrics"].as_object_mut().unwrap().remove(field);
+        let mut changed = staged.clone();
+        changed["renders"][0]["validation"]["report_ref"] = store
+            .put_json(&old, "artifact_validation_report", "chat")?
+            .into();
+        reject(changed)?;
+    }
+    let mut changed = staged;
+    let mut bytes = store.read_bytes_scoped(report["output_ref"].as_str().unwrap(), "chat")?;
+    let at = bytes.windows(10).position(|s| s == b"/ToUnicode").unwrap();
+    bytes[at] = b'!';
+    let output = store.put_bytes(&bytes, "application/pdf", "artifact_render_pdf", "chat")?;
+    let digest = output.strip_prefix("artifact://sha256/").unwrap();
+    changed["digests"]["pdf"] = digest.into();
+    changed["renders"][0]["normalized_sha256"] = digest.into();
+    changed["renders"][0]["output_ref"] = output.into();
+    reject(changed)?;
+    let completed = finish_publication(&db, store, &job, &evidence)?;
+    assert_eq!(completed["status"], "succeeded");
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires backend virtual environment and artifact readers"]
 fn publication_binary_exports_open_in_python_readers() -> Result<()> {
     for (spec, formats) in [
@@ -1142,6 +1199,7 @@ fn publication_binary_exports_open_in_python_readers() -> Result<()> {
             json!({"title":"Hello 中文","blocks":[
             {"type":"heading","text":"こんにちは 안녕하세요"},
             {"type":"paragraph","text":"再次检查 中文\nΑθήνα café"},
+            {"type":"bullets","items":["one","two",false,0]},
             {"type":"page_break"},
             {"type":"table","rows":[["x","y"],[0,1]]},
             {"type":"image","data_base64":PNG,"width_in":0.5,"alt":"image"}]}),

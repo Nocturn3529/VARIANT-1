@@ -10,7 +10,7 @@ impl Desktop {
     }
 
     pub(super) fn changes_owner(&self) -> Option<Owner> {
-        if !self.files.open || !self.files.changes.open || !self.deck.ready() {
+        if !self.files.changes.open || !self.deck.ready() {
             return None;
         }
         self.deck
@@ -71,41 +71,22 @@ impl Desktop {
         }
     }
 
-    pub(super) fn files_panel(&mut self, ui: &mut Ui, rect: Rect) {
-        let mut panel = sub(ui, rect.shrink2(vec2(12., 10.)), "files");
+    pub(super) fn files_panel(&mut self, ui: &mut Ui, rect: Rect, review: bool) {
+        let mut panel = sub(
+            ui,
+            rect.shrink2(vec2(12., 10.)),
+            if review { "changes" } else { "files" },
+        );
         let ui = &mut panel;
         let item = self
             .deck
             .sessions
             .iter()
             .find(|item| item.id == self.deck.active && !item.archived);
-        ui.horizontal(|ui| {
-            ui.strong(if self.files.changes.open {
-                "Changes"
-            } else {
-                "Files"
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hide = ui.add(Button::new("Hide").frame(false));
-                self.manager.watch(
-                    if self.files.changes.open {
-                        "Hide changes"
-                    } else {
-                        "Hide files"
-                    },
-                    &hide,
-                );
-                if hide.clicked() {
-                    self.files.open = false;
-                }
-            });
-        });
         let Some(item) = item.filter(|_| self.deck.ready()) else {
             ui.weak("Waiting for the current chat…");
             return;
         };
-        ui.add(Label::new(RichText::new(&item.title).color(PAPER)).truncate())
-            .on_hover_text(&item.title);
         let Some(owner) = Owner::from_chat(item) else {
             ui.add_space(12.);
             ui.weak("Choose a project for this chat to browse its files.");
@@ -129,7 +110,7 @@ impl Desktop {
             });
             ui.disable();
         }
-        if self.files.changes.open {
+        if review {
             ui.push_id(&owner, |ui| {
                 super::changes::show(
                     ui,

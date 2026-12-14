@@ -14,13 +14,21 @@ Use **Goal** beside the send button or in Conversation details to set an objecti
 
 For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
 
+## Arrange the workspace
+
+Open **Project files**, **Review changes**, **Browser**, **Terminal** or **Conversation details** from the top bar where available. Each panel opens once and follows the selected chat. The panel heading shows its chat. Use the × in a heading to hide that panel.
+
+Drag a heading to a side edge to place the panel in a column, or to the top or bottom of another panel to stack them. Drop in the center to swap positions. The white outline shows the resulting bounds. Release outside the workspace or press Escape to cancel. If a move would leave too little space, no outline appears and releasing leaves the layout unchanged.
+
+When space runs out, use the tabs to switch panels. Widening the window restores the arrangement. The native desktop starts with the chat alone on the next launch.
+
 ## Edit project files
 
 On macOS and Linux, open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs and edits, even when two chats share a folder.
 
-Use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. **Hide** leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
+Use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
 
-This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs. The browser and file editor use the same side panel.
+This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs.
 
 ## Review local Git changes
 
@@ -202,6 +210,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
+| `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |

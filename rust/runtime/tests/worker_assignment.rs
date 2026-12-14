@@ -445,9 +445,9 @@ async fn imported_outer_tool_calls_are_never_submitted_as_a_fresh_worker_run() -
     }
     db.execute("INSERT INTO astb_run_settlement(chat_id,admission_id,run_id,receipt_json,final_reply,reply_truncated,settled_at)
         VALUES (?,'complete','settled','{}','',0,10)",[TASK])?;
-    db.execute_batch("CREATE TABLE astb_budget_charge(chat_id TEXT,run_id TEXT);")?;
     db.execute(
-        "INSERT INTO astb_budget_charge VALUES (?,'charged')",
+        "INSERT INTO astb_budget_charge(chat_id,run_id,usage_json,event_id,created_at)
+         VALUES (?,'charged','{}','prior-charge',10)",
         [TASK],
     )?;
     for run in ["settled", "charged"] {

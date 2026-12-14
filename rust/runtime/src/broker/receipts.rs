@@ -1,4 +1,4 @@
-use super::ToolCall;
+use super::{ReceiptMetadata, ToolCall};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -55,6 +55,22 @@ impl Receipts {
                 FROM kernel_tool_admission WHERE id NOT IN (SELECT id FROM kernel_tool_outcome);"
         )?;
         Ok(Self(Mutex::new(connection)))
+    }
+
+    pub(super) fn child_context(&self, chat: &str) -> Result<Option<bool>> {
+        let db = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
+        Ok(db
+            .query_row(
+                "SELECT COALESCE(json_type(p.identity_json,'$.child_context')='true',0)
+             FROM kernel_worker_binding b LEFT JOIN kernel_worker_profile p USING(chat_id)
+             WHERE b.chat_id=?",
+                [chat],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub(super) fn worker_owner(
@@ -175,7 +191,7 @@ impl Receipts {
         Ok(id)
     }
 
-    pub fn settle(&self, id: &str, reply: &Value, metadata: &Value) -> Result<Value> {
+    pub fn settle(&self, id: &str, reply: &Value, metadata: &ReceiptMetadata) -> Result<Value> {
         let failed = reply["ok"] != true;
         let code = reply["error"]["code"].as_str().unwrap_or_default();
         let status = if reply["error"]["may_have_applied"] == true {
@@ -186,13 +202,18 @@ impl Receipts {
             "ok"
         };
         let digest = fingerprint(reply)?;
-        self.0
+        let written = self
+            .0
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?
             .execute(
                 "INSERT INTO kernel_tool_outcome VALUES (?,?,?,?,?,?)",
-                params![id, status, code, digest, metadata.to_string(), now()],
+                params![id, status, code, digest, metadata.value.to_string(), now()],
             )?;
-        Ok(json!({"receipt_id":id,"status":status,"result_metadata":metadata}))
+        ensure!(written == 1, "cannot record capability outcome");
+        Ok(
+            json!({"receipt_id":id,"status":status,"result_metadata":metadata.value,
+            "terminate":status == "ok" && metadata.terminate}),
+        )
     }
 }

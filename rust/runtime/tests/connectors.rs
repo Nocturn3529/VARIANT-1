@@ -64,6 +64,9 @@ for line in sys.stdin:
             "structuredContent":{"result":{"echo":text,"token":token,"next_tool":"follow","literal":{"$variant1_bytes":"literal"}}},
             "isError":text=="error","opaque":5}
     elif method=="prompts/get":
+        if args["arguments"]["who"]=="block":
+            (root/"reading").touch()
+            continue
         result={"messages":[{"role":"user","content":{"text":args["arguments"]["who"]}}]}
     elif method=="resources/read":result={"contents":[{"uri":args["uri"],"text":"content"}]}
     elif method in ("resources/subscribe","resources/unsubscribe"):result={}
@@ -135,6 +138,17 @@ impl Fixture {
     }
 
     async fn in_chat(&self, chat: &str, id: &str, code: &str) -> Result<String> {
+        let result = self.execute(chat, id, code).await?;
+        ensure!(result.status == "ok", "{}", result.to_dict());
+        Ok(result.text)
+    }
+
+    async fn execute(
+        &self,
+        chat: &str,
+        id: &str,
+        code: &str,
+    ) -> Result<variant1_runtime::kernel::CellResult> {
         let mut request = CellRequest {
             chat_id: chat.into(),
             run_id: "run".into(),
@@ -154,8 +168,7 @@ impl Fixture {
             self.manager.execute(request, handler, rx, progress),
         )
         .await??;
-        ensure!(result.status == "ok", "{}", result.to_dict());
-        Ok(result.text)
+        Ok(result)
     }
 
     async fn close(self) -> Result<()> {
@@ -302,10 +315,12 @@ pending=asyncio.ensure_future(echo.invoke.async_(arguments={"text":"block"},requ
 for _ in range(300):
     if pathlib.Path("effects").exists(): break
     await asyncio.sleep(.01)
+assert pathlib.Path("effects").exists()
 assert await echo.cancel.async_(request_id="halt")
 try: await pending
 except Exception as error:
-    assert "cancel" in str(error).lower(),str(error)
+    assert error.code == "unknown_effect",str(error)
+    assert error.receipt["status"] == "unknown_effect",error.receipt
 else: raise AssertionError("Cancelled request succeeded")
 assert not echo.cancel(request_id="halt")
 "#,
@@ -318,7 +333,8 @@ for value,request_id in [("block","halt"),("disappear","lost"),("disappear","los
     current=connectors.search(query="echo")["mcp"][0]
     try: current.invoke(arguments={"text":value},request_id=request_id)
     except Exception as error:
-        assert "unknown" in str(error).lower() or "confirmed" in str(error).lower(),str(error)
+        assert error.code == "unknown_effect",str(error)
+        assert error.receipt["status"] == "unknown_effect",error.receipt
     else: raise AssertionError("Lost request succeeded")
 "#,
     )
@@ -544,3 +560,6 @@ mod control;
 
 #[path = "connectors/preflight.rs"]
 mod preflight;
+
+#[path = "connectors/conclusion.rs"]
+mod conclusion;

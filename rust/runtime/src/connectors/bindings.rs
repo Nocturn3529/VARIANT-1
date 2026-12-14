@@ -163,24 +163,21 @@ impl Connectors {
 }
 
 pub(super) fn conclude(call: &ToolCall, value: &Value, mcp: bool) -> Result<()> {
-    let ok = !mcp || value["is_error"] != true;
     let output = if mcp {
         protocol::result_data(value)
     } else {
         value.clone()
     };
-    let mut text = json!({"ok":ok,"result":output}).to_string();
+    let mut text = json!({"ok":true,"result":output}).to_string();
     if text.chars().count() > 4000 {
-        text=json!({"ok":ok,"result":"Invocation completed. Full result remains in Python and its receipt."}).to_string();
+        text=json!({"ok":true,"result":"Invocation completed. Full result remains in Python and its receipt."}).to_string();
     }
     let projection = if mcp {
         "mcp-result-v2"
     } else {
         "plugin-result-v2"
     };
-    call.set_receipt_metadata(
-        json!({"projection":projection,"concluded":true,"terminal_observation":text}),
-    )
+    call.conclude_connector(projection, text)
 }
 
 pub(super) fn pack(value: &mut Value) {

@@ -31,6 +31,15 @@ const COUNTS: [&str; 11] = [
     "cost_usd",
 ];
 
+use super::inference::history;
+pub(super) fn local_name(s: &str) -> &str {
+    if s.is_empty() {
+        ""
+    } else {
+        manifest::route_name(s, true)
+    }
+}
+
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -113,11 +122,14 @@ impl State {
 
 #[derive(Clone)]
 pub(super) struct Telemetry {
+    pub(super) local: history::History,
+    engine: variant1_host::models::LocalEngine,
     state: Arc<Mutex<State>>,
     config: Arc<Mutex<PathBuf>>,
 }
 
 pub(super) struct Recording {
+    local: Option<history::Receipt>,
     manifest: Value,
     created: Instant,
     ordinal: Option<i64>,
@@ -144,6 +156,9 @@ impl Recording {
     }
 
     pub(super) fn first_token(&mut self) {
+        if let Some(local) = &self.local {
+            local.token();
+        }
         self.first_token_ms
             .get_or_insert_with(|| self.created.elapsed().as_secs_f64() * 1000.);
     }
@@ -153,6 +168,9 @@ impl Recording {
     }
 
     pub(super) fn observe(&mut self, sample: &Usage) {
+        if let Some(local) = &self.local {
+            local.observe(sample, &Value::Null);
+        }
         self.partial = *sample;
         let Some(ordinal) = self.ordinal else { return };
         if self
@@ -187,12 +205,14 @@ impl Recording {
 }
 
 impl Telemetry {
-    pub(super) fn open(profile: &Path) -> Self {
+    pub(super) fn open(profile: &Path, engine: variant1_host::models::LocalEngine) -> Self {
         let root = profile
             .canonicalize()
             .unwrap_or_else(|_| profile.to_owned());
         let ledger = Ledger::open(&root).ok();
         Self {
+            local: history::History::open(&root),
+            engine,
             config: Arc::new(Mutex::new(root.join("config"))),
             state: Arc::new(Mutex::new(State {
                 failures: u64::from(ledger.is_none()),
@@ -204,7 +224,9 @@ impl Telemetry {
     }
 
     pub(super) async fn begin(&self, input: Request<'_>) -> Recording {
-        let frame = manifest::build(&input);
+        let local_model = (input.prepared.endpoint == variant1_host::models::Endpoint::Local)
+            .then(|| self.engine.current());
+        let frame = manifest::build(&input, local_model.as_deref());
         let receipt = input.prepared.response_receipt();
         let split = input.prepared.endpoint == variant1_host::models::Endpoint::Anthropic;
         let pending = frame.clone();
@@ -232,6 +254,16 @@ impl Telemetry {
         .ok()
         .flatten();
         Recording {
+            local: local_model.as_deref().map(|name| {
+                self.local.begin(
+                    name,
+                    if input.source == "compaction" {
+                        "compaction"
+                    } else {
+                        "chat"
+                    },
+                )
+            }),
             manifest: frame,
             created: Instant::now(),
             ordinal,
@@ -247,13 +279,23 @@ impl Telemetry {
 
     pub(super) async fn finish(
         &self,
-        record: Recording,
+        mut record: Recording,
         measured: &Usage,
         disposition: super::driver::Outcome,
     ) -> Value {
         let duration = record.created.elapsed().as_secs_f64();
         let outcome = disposition.status();
         let mut observed = record.receipt.borrow().clone();
+        if let Some(local) = &mut record.local {
+            local.observe(measured, &observed["timings"]);
+            local
+                .finish(match outcome {
+                    "succeeded" => "complete",
+                    "cancelled" => "cancelled",
+                    _ => "error",
+                })
+                .await;
+        }
         if outcome == "failed" && observed["limits"]["health"] == "operational" {
             observed["limits"]["health"] = "error".into();
         }

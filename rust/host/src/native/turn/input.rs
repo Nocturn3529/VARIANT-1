@@ -33,6 +33,8 @@ impl Run {
 
 fn queue_error(err: &anyhow::Error) -> &'static str {
     match err.to_string().as_str() {
+        "paused_budget_exhausted" => "paused_budget_exhausted",
+        "invalid_session_budget" => "invalid_session_budget",
         "stale_queue_revision" => "stale_queue_revision",
         "queue_ticket_not_found" => "queue_ticket_not_found",
         "ticket_not_removable" => "ticket_not_removable",

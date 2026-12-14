@@ -131,6 +131,7 @@ pub struct Native {
 }
 
 struct Listener {
+    local_telemetry: bool,
     pinned: Option<String>,
     viewed: String,
     out: mpsc::Sender<Value>,
@@ -300,6 +301,7 @@ impl Native {
             let coding = coding::Health::capture(coding, &startup);
             tools.set_mutation_allowed(policy.mutation_allowed())?;
             store.active_with_default(&catalog.new_chat_route())?;
+            let telemetry = usage::Telemetry::open(&profile, catalog.local.clone());
             Ok::<_, anyhow::Error>((
                 access,
                 store,
@@ -319,7 +321,7 @@ impl Native {
                 messaging,
                 coding,
                 speech,
-                usage::Telemetry::open(&profile),
+                telemetry,
             ))
         })
         .await??;
@@ -375,6 +377,7 @@ impl Native {
             return Err(error);
         }
         native.start_policy();
+        native.start_local_telemetry();
         native.start_local_prewarm();
         let search = native.integrations.search.clone();
         tokio::spawn(async move {
@@ -436,6 +439,7 @@ impl Native {
         let local = self.catalog.local.shutdown().await;
         let browser = self.browser.external.runtime.shutdown().await;
         self.inference.stop().await;
+        self.telemetry.local.stop().await;
         let kernels = self.kernels.shutdown().await;
         let integrations = self.integrations.shutdown().await;
         let tools = self.tools.clone();
@@ -543,6 +547,7 @@ impl Native {
         self.listeners.lock().unwrap().insert(
             id.clone(),
             Listener {
+                local_telemetry: false,
                 pinned: pinned.clone(),
                 viewed: pinned.clone().unwrap_or_default(),
                 out: out.clone(),

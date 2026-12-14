@@ -2,6 +2,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use variant1_runtime::broker::is_unknown_effect;
 use variant1_runtime::extensions::Extensions;
 
 #[path = "extensions/legacy.rs"]
@@ -493,6 +494,7 @@ async fn worker_loss_retries_reads_once_while_writes_are_fenced_across_restart()
     assert_eq!(read_result["attempt_count"], 2);
     assert_eq!(read_result["result"], "recovered");
     let error = host.invoke("c", &write, &json!({})).await.unwrap_err();
+    assert!(is_unknown_effect(&error));
     assert!(error.to_string().contains("unknown_effect"), "{error}");
     host.shutdown().await;
     drop(host);
@@ -506,13 +508,131 @@ async fn worker_loss_retries_reads_once_while_writes_are_fenced_across_restart()
         host.state()["last_reconciliation"],
         json!({"safe_prepared":1,"unknown_effect":1})
     );
-    assert!(host.invoke("c", &write, &json!({})).await.is_err());
+    let replay = host.invoke("c", &write, &json!({})).await.unwrap_err();
+    assert!(is_unknown_effect(&replay));
+    assert_eq!(replay.to_string(), error.to_string());
     assert_eq!(fs::read_to_string(tmp.path().join("write"))?, "one");
     assert_eq!(
         host.invoke("c", &read, &json!({})).await?["attempt_count"],
         3
     );
     host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_plugin_settlement_keeps_the_dispatch_fence_and_does_not_repeat() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let db = rusqlite::Connection::open(tmp.path().join("extensions/extensions.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TRIGGER block_settlement BEFORE UPDATE OF status ON extension_worker_operation_v2
+         WHEN OLD.status='dispatched' AND NEW.status='unknown_effect'
+         BEGIN SELECT RAISE(ABORT,'synthetic receipt loss'); END;",
+    )?;
+    let marker = tmp.path().join("effect");
+    let write = call("write", json!({"marker":marker}), "write");
+    let error = host.invoke("c", &write, &json!({})).await.unwrap_err();
+    assert!(is_unknown_effect(&error));
+    db.execute_batch("DROP TRIGGER block_settlement;")?;
+    let replay = host.invoke("c", &write, &json!({})).await.unwrap_err();
+    assert!(is_unknown_effect(&replay));
+    let rows = host.operations(10)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], "dispatched");
+    assert_eq!(rows[0]["attempt_count"], 1);
+    let id = rows[0]["operation_id"].as_str().unwrap();
+    assert!(error.to_string().contains(id));
+    assert_eq!(error.to_string(), replay.to_string());
+    assert_eq!(fs::read_to_string(marker)?, "one");
+    host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_plugin_effect_reaches_the_kernel_and_replay_with_the_same_identity() -> Result<()> {
+    use std::{sync::Arc, time::Duration};
+    use variant1_runtime::{
+        broker::{ToolRegistry, ToolRuntime},
+        connectors::Connectors,
+        kernel::{CellRequest, KernelConfig, KernelManager},
+    };
+    let tmp = tempfile::tempdir()?;
+    let Some((service, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let worker = host.clone();
+    let connectors = Connectors::open(tmp.path(), Arc::new(|_| Ok(vec![])))?.with_plugins(
+        Arc::new(move |chat| service.resolved_plugins(chat)),
+        Arc::new(move |call, args, cancel| {
+            let worker = worker.clone();
+            Box::pin(async move { worker.connector(&call, &args, &cancel).await })
+        }),
+    );
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let mut registry = ToolRegistry::default();
+    connectors.register(&mut registry)?;
+    let manager = KernelManager::open(KernelConfig::source(&app, tmp.path(), "plugin")?)?;
+    let tools = ToolRuntime::with_registry(tmp.path(), "plugin", &manager, registry)?;
+    let mut request = CellRequest {
+        chat_id: "chat".into(),
+        run_id: "run".into(),
+        outer_tool_call_id: "outer".into(),
+        execution_id: "plugin-loss".into(),
+        generation: manager.generation("chat")?,
+        cwd: tmp.path().into(),
+        namespace: json!({}),
+        code: r#"
+from pathlib import Path
+plugin, = connectors.search(query="demo")["plugins"]
+for _ in range(2):
+    try:
+        plugin.invoke(contribution_id="demo.write",arguments={"marker":str(Path("effect").resolve())},idempotency_key="one")
+    except Exception as error:
+        assert error.code == "unknown_effect",str(error)
+        assert error.receipt["status"] == "unknown_effect",error.receipt
+        print(str(error))
+    else:
+        raise AssertionError("lost plugin operation returned success")
+try:
+    plugin.invoke(contribution_id="demo.failure",arguments={},idempotency_key="failure")
+except Exception as error:
+    assert error.code != "unknown_effect",str(error)
+    assert error.receipt["status"] == "failed",error.receipt
+else:
+    raise AssertionError("failed handler returned success")
+"#
+        .into(),
+        timeout: Some(Duration::from_secs(15)),
+    };
+    let handler = tools.prepare(&mut request, "operate")?;
+    let (_keep, rx) = tokio::sync::watch::channel(false);
+    let (progress, _events) = tokio::sync::mpsc::channel(32);
+    let result = tokio::time::timeout(
+        Duration::from_secs(25),
+        manager.execute(request, handler, rx, progress),
+    )
+    .await??;
+    connectors.shutdown().await?;
+    host.shutdown().await;
+    manager.shutdown().await?;
+    tools.shutdown()?;
+    assert_eq!(result.status, "ok", "{}", result.to_dict());
+    let operations = host.operations(10)?;
+    assert_eq!(operations.len(), 2);
+    let lost = operations
+        .iter()
+        .find(|row| row["idempotency_key"] == "one")
+        .unwrap();
+    assert_eq!(lost["status"], "unknown_effect");
+    assert_eq!(lost["attempt_count"], 1);
+    let operation_id = lost["operation_id"].as_str().unwrap();
+    assert_eq!(result.text.matches(operation_id).count(), 2);
+    assert_eq!(fs::read_to_string(tmp.path().join("effect"))?, "one");
     Ok(())
 }
 

@@ -60,7 +60,7 @@ impl ToolRegistry {
         let Some(method) = self.session_methods.get(operation) else {
             return Ok(self.handlers.get("session"));
         };
-        if method.child {
+        if method.child || (operation == "context" && call.chat_id.starts_with("childchat_")) {
             ensure!(
                 headless::worker_runtime_id("child", &call.chat_id)? == call.chat_id,
                 "child session required"

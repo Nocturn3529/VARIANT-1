@@ -10,7 +10,7 @@ impl Smoke {
         }
         let view = &app.files.changes;
         if !matches!(self.step, 13 | 32) {
-            assert!(!app.files.open && !view.busy());
+            assert!(!view.open && !view.busy());
             return false;
         }
         if !app.deck.ready() || view.busy() {
@@ -84,7 +84,7 @@ impl Smoke {
                 ""
             }
             (13, 10) if first && !active && patch.is_none() => "Hide changes",
-            (13, 11) | (32, 2) if !app.files.open => return false,
+            (13, 11) | (32, 2) if !view.open => return false,
             _ => return true,
         };
         if !hit.is_empty() {

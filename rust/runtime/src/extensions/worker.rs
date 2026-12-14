@@ -8,7 +8,7 @@ mod tests;
 use super::{catalog, Extensions};
 use crate::artifacts::files::{regular_or_missing, Directory};
 use crate::bridge::Cancellation;
-use crate::broker::ToolCall;
+use crate::broker::{is_unknown_effect, unknown_effect, ToolCall};
 use anyhow::{bail, ensure, Context, Result};
 use contract::{required, Grant, Invocation};
 use process::Worker;
@@ -24,7 +24,7 @@ const MAX_MESSAGE: usize = 4 << 20;
 struct Flight {
     chat: String,
     cancel: watch::Sender<bool>,
-    done: watch::Sender<Option<Result<Value, String>>>,
+    done: watch::Sender<Option<Result<Value>>>,
 }
 impl Flight {
     fn new(chat: &str) -> Self {
@@ -36,8 +36,12 @@ impl Flight {
     }
     async fn result(&self) -> Result<Value> {
         let mut rx = self.done.subscribe();
-        let output = rx.wait_for(|v| v.is_some()).await?.clone().unwrap();
-        output.map_err(anyhow::Error::msg)
+        let output = rx.wait_for(Option::is_some).await?;
+        match output.as_ref().context("missing plugin result")? {
+            Ok(value) => Ok(value.clone()),
+            Err(error) if is_unknown_effect(error) => Err(unknown_effect(error.to_string())),
+            Err(error) => Err(anyhow::Error::msg(error.to_string())),
+        }
     }
 }
 
@@ -294,18 +298,38 @@ impl PluginWorkers {
         request: &Invocation,
         id: &str,
         dispatched: bool,
-        mut error: Value,
+        error: Value,
     ) -> Result<Value> {
-        if request.kind == "messaging_adapters" {
-            ledger::redact(&mut error, &request.arguments);
-        }
         let target = if dispatched && !request.safe() {
             "unknown_effect"
         } else {
             "failed"
         };
+        self.settle(request, id, dispatched, target, error).await
+    }
+
+    async fn settle(
+        &self,
+        request: &Invocation,
+        id: &str,
+        dispatched: bool,
+        target: &'static str,
+        mut payload: Value,
+    ) -> Result<Value> {
+        if request.kind == "messaging_adapters" {
+            ledger::redact(&mut payload, &request.arguments);
+        }
         let previous = if dispatched { "dispatched" } else { "prepared" };
-        let row = self.change(id, previous, target, None, error).await?;
+        let row = self
+            .change(id, previous, target, None, payload)
+            .await
+            .map_err(|err| {
+                if dispatched && !request.safe() {
+                    ledger::uncertain(id)
+                } else {
+                    err
+                }
+            })?;
         ledger::receipt(&row, false)
     }
 
@@ -325,6 +349,9 @@ impl PluginWorkers {
         let row = spawn_blocking(move || ledger::inspect(&ext, &key)).await??;
         if ledger::terminal(&row) {
             return ledger::receipt(&row, true);
+        }
+        if row["status"] == "dispatched" && !request.safe() {
+            return Err(ledger::uncertain(id));
         }
         ensure!(
             row["status"] == "prepared",
@@ -398,17 +425,12 @@ impl PluginWorkers {
             }
             match response {
                 Ok(mut reply) => {
-                    if request.kind == "messaging_adapters" {
-                        ledger::redact(&mut reply["result"], &request.arguments);
-                        ledger::redact(&mut reply["error"], &request.arguments);
-                    }
                     let (status, payload) = if reply["ok"] == true {
                         ("succeeded", reply["result"].take())
                     } else {
                         ("failed", reply["error"].take())
                     };
-                    let row = self.change(id, "dispatched", status, None, payload).await?;
-                    return ledger::receipt(&row, false);
+                    return self.settle(&request, id, true, status, payload).await;
                 }
                 Err(e) => {
                     let error = json!({"code":"PluginWorkerLost","message":e.to_string()});
@@ -476,9 +498,7 @@ impl PluginWorkers {
         );
         if ledger::terminal(&row) {
             let flight = Arc::new(Flight::new(chat));
-            flight
-                .done
-                .send_replace(Some(ledger::receipt(&row, true).map_err(|e| e.to_string())));
+            flight.done.send_replace(Some(ledger::receipt(&row, true)));
             return Ok(Submission {
                 handle,
                 flight,
@@ -501,10 +521,7 @@ impl PluginWorkers {
         let host = self.clone();
         tokio::spawn(async move {
             let _activity = activity;
-            let result = host
-                .execute(request, &id, worker.cancel.subscribe())
-                .await
-                .map_err(|e| e.to_string());
+            let result = host.execute(request, &id, worker.cancel.subscribe()).await;
             {
                 let mut state = host.lock();
                 state.aliases.retain(|_, operation| operation != &id);

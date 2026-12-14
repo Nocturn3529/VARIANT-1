@@ -7,6 +7,8 @@ mod changes;
 mod computer;
 mod console;
 mod continuity;
+mod dock;
+use dock::{Dock, Pane};
 mod engine;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
@@ -51,49 +53,8 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
     p.layout_job(job)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Columns {
-    history: f32,
-    chat: f32,
-    detail: f32,
-}
-
-impl Columns {
-    fn compact(width: f32, panel: bool) -> bool {
-        width < if panel { 920. } else { 700. }
-    }
-
-    fn fit(width: f32, sidebar: bool, show_list: bool, web: bool, inspector: bool) -> Self {
-        let compact = Self::compact(width, web || inspector);
-        if compact && show_list {
-            return Self {
-                history: width,
-                chat: 0.,
-                detail: 0.,
-            };
-        }
-        let history = if !compact && sidebar { 215. } else { 0. };
-        let left = width - history;
-        let detail = if web || inspector {
-            let min = if web { 260. } else { 212. };
-            let preferred = if web { (width * 0.36).max(320.) } else { 310. };
-            if left < min + 330. {
-                left
-            } else {
-                (left - 330.).min(preferred)
-            }
-        } else {
-            0.
-        };
-        Self {
-            history,
-            chat: left - detail,
-            detail,
-        }
-    }
-}
-
 pub struct Desktop {
+    dock: Dock,
     pub deck: Deck,
     link: Option<Link>,
     config: Config,
@@ -154,6 +115,7 @@ impl Desktop {
         desktop_style(ctx);
         Self {
             deck: Deck::default(),
+            dock: Dock::default(),
             link: Some(Link::launch(config.clone(), ctx.clone())),
             #[cfg(target_os = "macos")]
             browser: crate::browser::Browser::new(&config.data),
@@ -293,10 +255,7 @@ impl Desktop {
         }
     }
     fn toggle_list(&mut self, width: f32, search: bool) {
-        if Columns::compact(
-            width,
-            self.web_open() || self.files_open() || self.console.open || self.inspector,
-        ) {
+        if self.compact(width) {
             self.list_only = search || !self.list_only;
         } else {
             self.sidebar = search || !self.sidebar;
@@ -644,6 +603,9 @@ impl Desktop {
         }
 
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.dock.cancel_drag() {
+                return;
+            }
             if self.menu {
                 self.menu = self.models.back()
             } else if self.console.confirming() {
@@ -656,13 +618,8 @@ impl Desktop {
                 self.deck.library.query.clear()
             } else if self.list_only {
                 self.list_only = false
-            } else if self.console.open {
-                self.console.open = false;
-            } else if self.files_open() {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                {
-                    self.files.open = false;
-                }
+            } else if let Some(pane) = self.dock.dismissible() {
+                self.toggle_pane(pane);
             } else if self.deck.current().is_some_and(|c| c.pending.is_some()) {
                 let cmd = self.deck.cancel();
                 self.post(cmd);
@@ -696,10 +653,7 @@ impl Desktop {
             "Toggle conversations",
             button(0.),
             Icon::Sidebar,
-            if Columns::compact(
-                r.width(),
-                self.web_open() || self.files_open() || self.console.open || self.inspector,
-            ) {
+            if self.compact(r.width()) {
                 self.list_only
             } else {
                 self.sidebar
@@ -709,15 +663,15 @@ impl Desktop {
         {
             self.toggle_list(r.width(), false)
         }
-        if tool(
+        let details = tool(
             ui,
             "Conversation details",
             button(1.),
             Icon::Dock,
             self.inspector,
-        )
-        .clicked()
-        {
+        );
+        self.manager.watch("Conversation details", &details);
+        if details.clicked() {
             self.toggle_details();
         }
         if tool(ui, "Search conversations", button(2.), Icon::Search, false).clicked() {
@@ -746,20 +700,7 @@ impl Desktop {
             );
             self.manager.watch("Terminal", &terminal);
             if terminal.clicked() {
-                self.console.open = !self.console.open;
-                self.list_only = false;
-                self.menu = false;
-                if self.console.open {
-                    self.inspector = false;
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    {
-                        self.files.open = false;
-                    }
-                    #[cfg(target_os = "macos")]
-                    {
-                        self.browser.open = false;
-                    }
-                }
+                self.toggle_pane(Pane::Terminal);
             }
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -769,7 +710,7 @@ impl Desktop {
                 "Project files",
                 right(3.),
                 Icon::Folder,
-                self.files.open && !self.files.changes.open,
+                self.files.open,
             );
             self.manager.watch("Project files", &files);
             let changes = tool(
@@ -777,39 +718,21 @@ impl Desktop {
                 "Review changes",
                 right(if cfg!(target_os = "macos") { 5. } else { 4. }),
                 Icon::Changes,
-                self.files.open && self.files.changes.open,
+                self.files.changes.open,
             );
             self.manager.watch("Review changes", &changes);
-            if files.clicked() || changes.clicked() {
-                let review = changes.clicked();
-                self.files.open = !self.files.open || self.files.changes.open != review;
-                self.files.changes.open = self.files.open && review;
-                if self.files.changes.open
-                    && let Some(owner) = self.changes_owner()
-                {
-                    self.files.changes.request(&owner, self.deck.epoch, None);
-                }
-                self.list_only = false;
-                self.menu = false;
-                if self.files.open {
-                    self.console.open = false;
-                    self.inspector = false;
-                    #[cfg(target_os = "macos")]
-                    {
-                        self.browser.open = false;
-                    }
-                }
+            if files.clicked() {
+                self.toggle_pane(Pane::Files);
+            } else if changes.clicked() {
+                self.toggle_pane(Pane::Changes);
             }
         }
         #[cfg(target_os = "macos")]
-        if tool(ui, "Browser", right(2.), Icon::Globe, self.browser.open).clicked() {
-            self.browser.open = !self.browser.open;
-            self.list_only = false;
-            self.menu = false;
-            if self.browser.open {
-                self.console.open = false;
-                self.files.open = false;
-                self.inspector = false;
+        {
+            let browser = tool(ui, "Browser", right(2.), Icon::Globe, self.browser.open);
+            self.manager.watch("Browser", &browser);
+            if browser.clicked() {
+                self.toggle_pane(Pane::Browser);
             }
         }
     }
@@ -948,34 +871,11 @@ impl Desktop {
 
     fn toggle_details(&mut self) {
         self.inspector_tab = turns::Tab::Details;
-        self.inspector = !self.inspector;
-        self.list_only = false;
-        self.menu = false;
-        if self.inspector {
-            self.console.open = false;
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            {
-                self.files.open = false;
-            }
-            #[cfg(target_os = "macos")]
-            {
-                self.browser.open = false;
-            }
-            let request = self.deck.inventory();
-            self.post(request);
-        }
+        self.toggle_pane(Pane::Details);
     }
 
     fn details(&mut self, ui: &mut Ui, r: Rect) {
         let mut detail = sub(ui, r.shrink2(vec2(15., 12.)), "inspector");
-        detail.horizontal(|ui| {
-            ui.strong("Conversation");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Close").clicked() {
-                    self.inspector = false
-                }
-            })
-        });
         self.detail_tabs(&mut detail);
         ScrollArea::vertical()
             .id_salt((
@@ -1397,7 +1297,7 @@ impl Desktop {
                 });
             self.manager.watch("Context", &meter);
             if meter.clicked() {
-                if self.inspector && self.inspector_tab != turns::Tab::Details {
+                if self.dock.visible(Pane::Details) && self.inspector_tab != turns::Tab::Details {
                     self.inspector_tab = turns::Tab::Details;
                 } else {
                     self.toggle_details();
@@ -1558,6 +1458,9 @@ impl eframe::App for Desktop {
     #[cfg(feature = "smoke")]
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut RawInput) {
         if let Some(smoke) = self.smoke.as_mut() {
+            if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some() {
+                input.focused = true;
+            }
             input.events.append(&mut smoke.input);
         }
     }
@@ -1571,9 +1474,7 @@ impl eframe::App for Desktop {
         let r = ui.max_rect();
         #[cfg(target_os = "macos")]
         if self.browser.prepare(&ctx, _frame, &self.deck) {
-            self.console.open = false;
-            self.files.open = false;
-            self.inspector = false;
+            self.dock.focus = Pane::Browser;
             self.list_only = false;
         }
         self.keyboard(&ctx, r.width());
@@ -1586,32 +1487,15 @@ impl eframe::App for Desktop {
             self.menu = false;
             ui.disable();
         }
-        let web = self.web_open();
-        let files = self.files_open();
-        let console = self.console.open;
-        if !Columns::compact(r.width(), web || files || console || self.inspector) {
-            self.list_only = false;
-        }
-        let columns = Columns::fit(
-            r.width(),
-            self.sidebar,
-            self.list_only,
-            web || files || console,
-            self.inspector,
-        );
-        let columns = if columns.chat == 0. && !self.list_only && self.browser_waiting() {
-            Columns::fit(r.width(), self.sidebar, false, false, false)
+        let w = if self.compact(r.width()) {
+            if self.list_only { r.width() } else { 0. }
         } else {
-            columns
+            self.list_only = false;
+            if self.sidebar { 215. } else { 0. }
         };
-        let w = columns.history;
-        let d = columns.detail;
         let top = Rect::from_min_size(r.min, vec2(r.width(), 36.));
         let foot = Rect::from_min_size(r.left_bottom() - vec2(0., 25.), vec2(r.width(), 25.));
-        let mid = Rect::from_min_max(
-            pos2(r.left() + w, top.bottom()),
-            pos2(r.right() - d, foot.top()),
-        );
+        let mid = Rect::from_min_max(pos2(r.left() + w, top.bottom()), foot.right_top());
         ui.painter().rect_filled(r, 0., INK);
         if w > 0. {
             let side = Rect::from_min_max(r.min, mid.left_bottom());
@@ -1620,36 +1504,18 @@ impl eframe::App for Desktop {
             self.history(ui, Rect::from_min_max(top.left_bottom(), side.max));
         }
         self.top(ui, top);
-        if d > 0. {
-            let rect = Rect::from_min_max(mid.right_top(), foot.right_top());
-            ui.painter().rect_filled(rect, 0., PANEL);
-            ui.painter().vline(rect.left(), rect.y_range(), (1., EDGE));
-            if files {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                self.files_panel(ui, rect);
-            } else if console {
-                self.console_panel(ui, rect);
-            } else if !web {
-                self.details(ui, rect);
-            }
-        }
-        if columns.chat > 0. {
-            self.conversation(ui, mid);
-        } else {
-            self.menu = false;
-        }
+        let _browser = self.docked(ui, mid, reviewing || quitting);
         self.footer(ui, foot);
         #[cfg(target_os = "macos")]
         {
-            if web && d > 0. {
-                let bounds = Rect::from_min_max(mid.right_top(), foot.right_top());
+            if let Some(bounds) = _browser {
                 self.browser.panel(
                     ui,
                     _frame,
                     bounds,
                     &self.deck.active,
-                    self.deck.title(),
                     reviewing
+                        || self.dock.dragging()
                         || quitting
                         || self.settings.open
                         || self.tasks.open
@@ -1664,6 +1530,7 @@ impl eframe::App for Desktop {
                 self.post(Some(reply));
             }
         }
+        self.dock.paint_guide(&ctx);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if quitting && !reviewing {
             self.quit_with_drafts(&ctx);
@@ -1686,7 +1553,6 @@ impl eframe::App for Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::Columns;
 
     #[test]
     fn notices_wrap_without_covering_the_dismiss_button() {
@@ -1710,32 +1576,5 @@ mod tests {
         assert_eq!(super::token_count(1_000), "1,000");
         assert_eq!(super::token_count(62_368), "62,368");
         assert_eq!(super::token_count(1_048_576), "1,048,576");
-    }
-
-    #[test]
-    fn panels_never_overlap_or_leave_an_unusable_chat() {
-        for width in [
-            480., 541., 550., 589., 590., 699., 700., 919., 920., 1250., 2560.,
-        ] {
-            for (web, details) in [(true, false), (false, true), (false, false)] {
-                for sidebar in [true, false] {
-                    for list in [true, false] {
-                        let c = Columns::fit(width, sidebar, list, web, details);
-                        assert!((c.history + c.chat + c.detail - width).abs() < 0.01);
-                        assert!(c.chat == 0. || c.chat >= 330.);
-                        if list && Columns::compact(width, web || details) {
-                            assert_eq!(c.history, width);
-                            assert_eq!(c.detail, 0.);
-                        } else if web {
-                            assert!(c.detail >= 260.);
-                        } else if details {
-                            assert!(c.detail >= 212.);
-                        } else {
-                            assert_eq!(c.detail, 0.);
-                        }
-                    }
-                }
-            }
-        }
     }
 }

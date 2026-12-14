@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use variant1_runtime::{
+    bridge::Cancellation,
     broker::{ToolRegistry, ToolRuntime},
     children::{self, JOB_KIND},
+    context::SessionContext,
     execution_store::new_execution_id,
     kernel::{CellRequest, KernelConfig, KernelManager},
 };
@@ -763,6 +765,229 @@ else:
         Ok::<_, anyhow::Error>(())
     }
     .await;
+    manager.shutdown().await?;
+    tools.shutdown()?;
+    trial
+}
+
+#[tokio::test]
+async fn child_context_keeps_prior_grants_and_unmounted_assignments_restricted() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let open = |enable_context: bool| -> Result<(KernelManager, ToolRuntime)> {
+        let manager = KernelManager::open(KernelConfig::packaged(
+            &std::env::current_exe()?,
+            root,
+            "context-fixture",
+        )?)?;
+        let mut registry = ToolRegistry::default();
+        children::register(&mut registry, Arc::new(|_| bail!("unexpected child call")))?;
+        if enable_context {
+            SessionContext::open(
+                &root.join("data"),
+                &manager,
+                Arc::new(|_| bail!("unexpected context call")),
+            )?
+            .register(&mut registry)?;
+        }
+        let tools = ToolRuntime::with_registry(root, "context-fixture", &manager, registry)?;
+        Ok((manager, tools))
+    };
+    let mounted = "childchat_mounted";
+    let pending = "childchat_assigned";
+    let fresh = "childchat_new";
+    let prior = {
+        let (manager, tools) = open(false)?;
+        let release =
+            tools.worker_assignment("child", mounted, Some(PARENT))?["catalog_release_id"].clone();
+        tools.select_worker(mounted, "build", "child", mounted)?;
+        tools.worker_assignment("child", pending, Some(PARENT))?;
+        manager.shutdown().await?;
+        tools.shutdown()?;
+        release
+    };
+    for _ in 0..2 {
+        let (manager, tools) = open(true)?;
+        for chat in [mounted, pending, fresh, "worker:automation:fixture"] {
+            let (source, key, parent) = if chat.starts_with("worker:") {
+                ("automation", "fixture", None)
+            } else {
+                ("child", chat, Some(PARENT))
+            };
+            let owner = tools.worker_assignment(source, key, parent)?;
+            if chat == mounted || chat == pending {
+                assert_eq!(owner["catalog_release_id"], prior);
+            }
+            if chat == fresh {
+                assert_ne!(owner["catalog_release_id"], prior);
+            }
+            assert_eq!(tools.worker_status(source, key)?, Some(owner));
+            let mut request = CellRequest {
+                chat_id: chat.into(),
+                run_id: "run".into(),
+                generation: manager.generation(chat)?,
+                outer_tool_call_id: "outer".into(),
+                execution_id: "cell".into(),
+                cwd: root.to_path_buf(),
+                namespace: json!({}),
+                code: "raise AssertionError('not executed')".into(),
+                timeout: None,
+            };
+            let handler = tools.prepare_worker(&mut request, "", source, key)?;
+            let methods = request.namespace["python_apis"]["session"]["methods"]
+                .as_array()
+                .unwrap();
+            assert_eq!(
+                methods.iter().any(|m| m["operation"] == "report_outcome"),
+                source == "child"
+            );
+            let context = methods.iter().find(|m| m["operation"] == "context");
+            assert_eq!(context.is_some(), chat == fresh);
+            if let Some(context) = context {
+                assert!(context["params"].get("child_id").is_none());
+                continue;
+            }
+            let mut forged = methods[0].clone();
+            forged["op"] = "invoke".into();
+            forged["request_id"] = "nested".into();
+            forged["execution_id"] = "cell".into();
+            forged["outer_tool_call_id"] = "outer".into();
+            forged["generation"] = request.generation.into();
+            forged["args"] = json!({"operation":"context"});
+            let denied = handler.invoke(forged, Cancellation::default()).await?;
+            assert_eq!(denied["error"]["code"], "stale_category_mount", "{denied}");
+        }
+        manager.shutdown().await?;
+        tools.shutdown()?;
+    }
+    let manager = KernelManager::open(KernelConfig::packaged(
+        &std::env::current_exe()?,
+        root,
+        "context-fixture",
+    )?)?;
+    let tools = ToolRuntime::open(root, "context-fixture", &manager)?;
+    assert!(tools
+        .worker_assignment("child", fresh, Some(PARENT))
+        .is_err());
+    manager.shutdown().await?;
+    tools.shutdown()
+}
+
+#[tokio::test]
+async fn child_context_only_reopens_and_reads_its_own_committed_cells() -> Result<()> {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    if !app
+        .join(if cfg!(windows) {
+            "backend/.venv/Scripts/python.exe"
+        } else {
+            "backend/.venv/bin/python"
+        })
+        .is_file()
+    {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let manager = KernelManager::open(KernelConfig::source(&app, root, "context-fixture")?)?;
+    let mut registry = ToolRegistry::default();
+    let work = Work::memory()?;
+    let active = work.clone();
+    children::register(&mut registry, Arc::new(move |req| active.apply(req)))?;
+    let active = work.clone();
+    let snapshot = Arc::new(move |req: &Value| -> Result<Value> {
+        let chat = &req["chat_id"];
+        if chat == PARENT {
+            ensure!(req["surface"] == "kernel" && req["child_id"] == "");
+        } else {
+            ensure!(active.transaction(|db| children::authorize_context(db, req))? == PARENT);
+        }
+        Ok(
+            json!({"chat_id":chat,"source_chat_id":chat,"child_id":"","cursor":null,
+            "items":[],"has_more":false,"next_cursor":0}),
+        )
+    });
+    SessionContext::open(&root.join("data"), &manager, snapshot)?.register(&mut registry)?;
+    let tools = ToolRuntime::with_registry(root, "context-fixture", &manager, registry)?;
+    let begin = |run: &str| -> Result<Value> {
+        let child = work.apply(&submission(PARENT, run))?;
+        let job = work.claim(&child)?;
+        let assignment = work.apply(&json!({"action":"begin","job":job}))?;
+        let chat = child["child_chat_id"].as_str().unwrap();
+        tools.worker_assignment("child", chat, Some(PARENT))?;
+        work.apply(&json!({"action":"bind_run","job":job,"run_id":run}))?;
+        Ok(assignment)
+    };
+    let owner = begin("owner")?;
+    let sibling = begin("sibling")?;
+    let execute = async |assignment: &Value, run: &str, id: &str, code: &str| -> Result<String> {
+        let chat = assignment["child_chat_id"].as_str().unwrap_or(PARENT);
+        let mut ns = json!({});
+        if chat != PARENT {
+            ns["work_scope"] = assignment["work_scope"].clone();
+            ns["work_scope"]["kernel_generation"] = 0.into();
+            ns["work_scope"]["catalog_release_id"] = "".into();
+        }
+        let mut request = CellRequest {
+            chat_id: chat.into(),
+            run_id: run.into(),
+            generation: manager.generation(chat)?,
+            outer_tool_call_id: format!("outer-{id}"),
+            execution_id: id.into(),
+            cwd: root.to_path_buf(),
+            namespace: ns,
+            code: code.into(),
+            timeout: Some(Duration::from_secs(10)),
+        };
+        let handler = if chat == PARENT {
+            tools.prepare(&mut request, "build")?
+        } else {
+            tools.prepare_worker(&mut request, "build", "child", chat)?
+        };
+        let (_keep, cancel) = watch::channel(false);
+        let (tx, _events) = mpsc::channel(32);
+        let result = manager.execute(request, handler, cancel, tx).await?;
+        ensure!(result.status == "ok", "{}", result.to_dict());
+        Ok(result.text.trim().to_owned())
+    };
+    let trial = async {
+        let parent_view = execute(&Value::Null,"parent","p","parent_marker = 1\nprint(session.context().status()['view_id'])").await?;
+        let sibling_view = execute(&sibling,"sibling","s","sibling_marker = 1\nprint(session.context().status()['view_id'])").await?;
+        execute(&owner,"owner","first","own_marker = 'retained λ'\nprint(own_marker)").await?;
+        let code = format!(r#"
+v = session.context()
+frozen = v.status()
+assert frozen['counts'] == dict(cell=1), frozen
+assert frozen['watermarks']['canonical_available'] is False
+assert v.read()['items'][0]['source_id'] == 'cell:first'
+assert v.search(query='own_marker')['items'][0]['source_id'] == 'cell:first'
+assert 'retained λ' in v.expand(source_id='cell:first', part='text')['text']
+for marker in ('parent_marker', 'sibling_marker', 'current_marker'):
+    assert not v.search(query=marker)['items']
+def refused(call):
+    try:
+        call()
+    except Exception:
+        return
+    raise AssertionError('foreign or stale view accepted')
+for other in ('{parent_view}', '{sibling_view}'):
+    refused(lambda: session.context(view_id=other))
+refused(lambda: session.context(child_id='parent'))
+refused(lambda: v.expand(source_id='cell:s'))
+refused(lambda: v.expand(source_id='cell:p'))
+"#);
+        execute(&owner,"owner","current",&code).await?;
+        execute(&owner,"owner","next",r#"
+assert session.context(view_id=frozen['view_id']).status() == frozen
+assert v.refresh().status()['counts']['cell'] == 2
+assert v.status() == frozen
+"#).await?;
+        execute(&owner,"stale","wrong-run","refused(lambda: v.status())\nrefused(session.context)").await?;
+        work.apply(&json!({"action":"cancel","parent_chat_id":PARENT,"child_id":owner["child_id"],"generation":owner["generation"]}))?;
+        execute(&owner,"owner","cancelled","refused(lambda: v.refresh())\nrefused(lambda: v.read())\nrefused(session.context)").await?;
+        Ok::<_,anyhow::Error>(())
+    }.await;
     manager.shutdown().await?;
     tools.shutdown()?;
     trial

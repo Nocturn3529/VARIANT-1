@@ -501,17 +501,22 @@ async fn network_health(http: bool, check: &Value) -> Result<(bool, Value)> {
     let url = check["url"]
         .as_str()
         .context("HTTP health check requires url")?;
+    let statuses = match check.get("statuses") {
+        Some(value) => value
+            .as_array()
+            .context("invalid health check statuses")?
+            .as_slice(),
+        None => &[],
+    };
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let status = client.get(url).send().await?.status().as_u16();
-    let ok = match check["statuses"]
-        .as_array()
-        .filter(|statuses| !statuses.is_empty())
-    {
-        Some(statuses) => statuses.iter().any(|s| s == status),
-        None => (200..400).contains(&status),
+    let ok = if statuses.is_empty() {
+        (200..400).contains(&status)
+    } else {
+        statuses.iter().any(|s| s == status)
     };
     Ok((ok, json!({"url":url,"http_status":status})))
 }

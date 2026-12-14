@@ -18,6 +18,18 @@ pub(super) fn reader(
     Arc::new(move |req| {
         let chat = field(req, "chat_id");
         let child = field(req, "child_id");
+        if req["surface"] == "child_kernel" {
+            let parent = work.authorize_child_context(req)?;
+            ensure!(
+                !store.is_gateway(&parent)?
+                    && req["generation"].as_u64() == Some(kernels.generation(chat)?),
+                "child context owner changed"
+            );
+            return Ok(
+                json!({"chat_id":chat,"source_chat_id":chat,"child_id":"","cursor":null,
+                "items":[],"has_more":false,"next_cursor":0}),
+            );
+        }
         let head = store.head(chat)?;
         ensure!(!store.is_gateway(chat)?, "interactive context required");
         match field(req, "surface") {

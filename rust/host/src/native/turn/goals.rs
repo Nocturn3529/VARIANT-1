@@ -96,6 +96,15 @@ impl Native {
             return send(&peer.out, reply).await;
         }
         let operation = field(msg, "action");
+        if action == "submit" || (action == "control" && matches!(operation, "resume" | "edit")) {
+            let sid = chat.to_owned();
+            let state = self.record(move |ledger| ledger.budget_state(&sid)).await?;
+            if let Some(code) = state["budget_blocker"].as_str() {
+                reply["reason_code"] = code.into();
+                reply["error"] = "Review the session budget before starting a goal.".into();
+                return send(&peer.out, reply).await;
+            }
+        }
         let result=self.goal(json!({"action":action,"chat_id":chat,"request_id":request,
             "operation":operation,"goal_id":msg["goal_id"],"objective":msg["objective"],
             "token_budget":msg["token_budget"],"replace":msg["replace"],"expected_goal_id":msg["expected_goal_id"],
@@ -178,7 +187,8 @@ impl Native {
         let work = self.work.clone();
         let prepared = self
             .db(move |store| {
-                if store.is_gateway(&chat)?
+                if !ledger.budget_state(&chat)?["budget_blocker"].is_null()
+                    || store.is_gateway(&chat)?
                     || store
                         .get_session_metadata(&chat)?
                         .is_none_or(|m| m["archived"] != false)

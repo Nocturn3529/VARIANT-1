@@ -102,6 +102,102 @@ pub(super) fn completion(
         .unwrap_or_else(|| json!({"status":"unreported","basis":null})))
 }
 
+fn active_run(
+    db: &Connection,
+    chat: &str,
+    run: &str,
+    scope: &Value,
+    kernel: &Value,
+    at: f64,
+) -> Result<Value> {
+    let (id,parent,job_scope):(String,String,String) = db.query_row(
+        "SELECT c.child_id,c.parent_chat_id,j.scope_json FROM runtime_child c
+            JOIN runtime_child_run b ON b.child_id=c.child_id AND b.generation=c.generation AND b.job_id=c.job_id
+            JOIN work_job j ON j.job_id=b.job_id AND j.owner_kind='child' AND j.owner_id=c.child_id
+                AND j.chat_id=c.parent_chat_id AND j.lease_epoch=b.lease_epoch AND j.lease_owner=b.lease_owner
+            WHERE c.child_chat_id=? AND c.status='running' AND b.run_id=? AND j.status='running'
+                AND b.lease_epoch>0 AND b.lease_owner<>''
+                AND json_extract(j.input_manifest_json,'$.generation')=c.generation
+                AND json_extract(j.input_manifest_json,'$.child_id')=c.child_id
+                AND j.kind=? AND j.lease_expires_at>? AND j.cancel_requested=0",
+        params![chat,run,JOB_KIND,at],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.context("child run is no longer active")?;
+    let row = read(db, &parent, &id)?;
+    let mut expected = normalize_scope(&row["work_scope"])?;
+    expected["chat_id"] = parent.into();
+    ensure!(
+        normalize_scope(&serde_json::from_str(&job_scope)?)? == expected,
+        "child job scope changed"
+    );
+    expected["chat_id"] = chat.into();
+    let scope = normalize_scope(scope)?;
+    let kernel = kernel
+        .as_u64()
+        .filter(|v| *v > 0)
+        .context("missing kernel generation")?;
+    expected["kernel_generation"] = kernel.into();
+    expected["catalog_release_id"] = scope["catalog_release_id"].clone();
+    ensure!(
+        scope == expected && row["run_id"] == run,
+        "child belongs to another run or workspace"
+    );
+    Ok(row)
+}
+
+pub fn authorize_context(db: &Connection, req: &Value) -> Result<String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let chat = required(req, "chat_id", 240)?;
+    let run = required(req, "run_id", 512)?;
+    let origin = &req["origin"];
+    let scope = &req["scope"];
+    let generation = req["generation"]
+        .as_u64()
+        .context("missing child kernel generation")?
+        .to_string();
+    ensure!(
+        !db.is_autocommit()
+            && req["surface"] == "child_kernel"
+            && crate::broker::worker_runtime_id("child", chat)? == chat
+            && req["child_id"] == ""
+            && req["head"].is_null()
+            && req.get("node_id").is_none()
+            && req["after"] == 0
+            && match req["action"].as_str() {
+                Some("capture") => req.get("source_chat_id").is_none(),
+                Some("authorize") => req["source_chat_id"] == chat,
+                _ => false,
+            },
+        "invalid child context source"
+    );
+    ensure!(
+        origin["chat_id"] == chat
+            && origin["run_id"] == run
+            && origin["kernel_generation"] == generation
+            && scope == &normalize_scope(scope)?
+            && scope["kernel_generation"] == req["generation"]
+            && scope["chat_id"] == chat,
+        "invalid child context owner"
+    );
+    for key in ["outer_tool_call_id", "cell_execution_id", "nested_call_id"] {
+        required(origin, key, 512)?;
+    }
+    required(scope, "catalog_release_id", 512)?;
+    let row = active_run(
+        db,
+        chat,
+        run,
+        scope,
+        &req["generation"],
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64(),
+    )?;
+    let parent = required(&row, "parent_chat_id", 512)?;
+    ensure!(
+        !parent.starts_with("childchat_") && !parent.starts_with("worker:"),
+        "invalid child parent"
+    );
+    Ok(parent.to_owned())
+}
+
 pub(super) fn report(db: &Connection, req: &Value, at: f64) -> Result<Value> {
     let chat = required(req, "child_chat_id", 512)?;
     let run = required(req, "run_id", 512)?;
@@ -124,27 +220,11 @@ pub(super) fn report(db: &Connection, req: &Value, at: f64) -> Result<Value> {
                     && s.chars().count() <= 2000))),
         "invalid evidence references"
     );
-    let (id,parent,generation):(String,String,u64) = db.query_row(
-        "SELECT c.child_id,c.parent_chat_id,c.generation FROM runtime_child c
-            JOIN runtime_child_run b ON b.child_id=c.child_id AND b.generation=c.generation AND b.job_id=c.job_id
-            JOIN work_job j ON j.job_id=b.job_id AND j.owner_kind='child' AND j.owner_id=c.child_id
-                AND j.chat_id=c.parent_chat_id AND j.lease_epoch=b.lease_epoch AND j.lease_owner=b.lease_owner
-            WHERE c.child_chat_id=? AND c.status='running' AND b.run_id=? AND j.status='running'
-                AND j.kind=? AND j.lease_expires_at>? AND j.cancel_requested=0",
-        params![chat,run,JOB_KIND,at],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.context("child run is no longer active")?;
-    let row = read(db, &parent, &id)?;
-    let mut expected = normalize_scope(&row["work_scope"])?;
-    let scope = normalize_scope(&req["scope"])?;
-    let kernel = req["kernel_generation"]
+    let row = active_run(db, chat, run, &req["scope"], &req["kernel_generation"], at)?;
+    let id = required(&row, "child_id", 512)?;
+    let generation = row["run_generation"]
         .as_u64()
-        .filter(|v| *v > 0)
-        .context("missing kernel generation")?;
-    expected["kernel_generation"] = kernel.into();
-    expected["catalog_release_id"] = scope["catalog_release_id"].clone();
-    ensure!(
-        scope == expected && row["run_id"] == run,
-        "child report belongs to another run or workspace"
-    );
+        .context("missing child generation")?;
     let prior = &row["outcome"];
     if prior["status"] != "unreported" {
         ensure!(

@@ -16,15 +16,34 @@ enum Receipt<'a> {
     Package(&'a Ledger, String, String),
 }
 
+pub(super) fn effectful(rpc: &str) -> bool {
+    !matches!(rpc, "resources/read" | "prompts/get")
+}
+
+pub(super) fn unresolved(rpc: &str) -> anyhow::Error {
+    if effectful(rpc) {
+        uncertain()
+    } else {
+        err("mcp_request_failed", "MCP request did not complete.")
+    }
+}
+
 impl Receipt<'_> {
-    async fn reserve(&self) -> Result<Option<Value>> {
+    async fn reserve(&self, rpc: &'static str) -> Result<Option<Value>> {
         match self {
             Self::Managed(call) => call.reserve().await,
             Self::Package(ledger, key, fingerprint) => {
-                ledger.reserve(key.clone(), fingerprint.clone()).await
+                ledger.reserve(key.clone(), fingerprint.clone(), rpc).await
             }
         }
     }
+
+    async fn failed(self) {
+        if let Self::Managed(call) = self {
+            let _ = call.failed().await;
+        }
+    }
+
     async fn settle(self, result: Value) -> Result<Value> {
         match self {
             Self::Managed(call) => call.settle(result).await,
@@ -118,7 +137,7 @@ impl Connectors {
         if cancel.is_cancelled() || current.revoked.is_cancelled() || *self.inner.closed.borrow() {
             return Err(cancelled());
         }
-        if let Some(prior) = receipt.reserve().await? {
+        if let Some(prior) = receipt.reserve(rpc).await? {
             return Ok(prior);
         }
         let mut session = guard.take().ok_or_else(stale)?;
@@ -131,22 +150,27 @@ impl Connectors {
         };
         match result {
             Some(Ok(Ok(value))) => {
+                if self.record_subscription(&invocation, rpc).await.is_err() {
+                    session.close().await;
+                    receipt.failed().await;
+                    return Err(uncertain());
+                }
                 *guard = Some(session);
-                self.record_subscription(&invocation, rpc)
-                    .await
-                    .map_err(|_| uncertain())?;
-                receipt.settle(value).await.map_err(|_| uncertain())
+                receipt.settle(value).await.map_err(|_| unresolved(rpc))
             }
             other => {
                 if !matches!(other, Some(Ok(_))) {
                     session.cancel().await;
                 }
                 session.close().await;
-                Err(if other.is_none() && cancel.is_cancelled() {
-                    cancelled()
-                } else {
-                    uncertain()
-                })
+                receipt.failed().await;
+                Err(
+                    if !effectful(rpc) && other.is_none() && cancel.is_cancelled() {
+                        cancelled()
+                    } else {
+                        unresolved(rpc)
+                    },
+                )
             }
         }
     }

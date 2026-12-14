@@ -217,6 +217,100 @@ pub fn normalize_owner(raw: &Value) -> Result<Value> {
     )
 }
 
+fn health_integer(value: &Value, min: u64, max: u64, name: &str) -> Result<u64> {
+    let number = match value {
+        Value::String(s) if s.trim().bytes().all(|b| b.is_ascii_digit()) => s.trim().parse().ok(),
+        v => v.as_u64(),
+    };
+    number
+        .filter(|n| (min..=max).contains(n))
+        .with_context(|| format!("invalid health check {name}"))
+}
+
+fn normalize_health_check(raw: &Value) -> Result<Value> {
+    if raw.is_null() {
+        return Ok(json!({}));
+    }
+    let mut check = raw
+        .as_object()
+        .context("health_check must be an object")?
+        .clone();
+    let kind = match check.get("kind") {
+        None => "process".to_owned(),
+        Some(value) => {
+            let kind = value.as_str().context("invalid health check kind")?;
+            let kind = kind.trim().to_ascii_lowercase();
+            check.insert("kind".into(), json!(kind));
+            kind
+        }
+    };
+    ensure!(
+        matches!(kind.as_str(), "process" | "tcp" | "http"),
+        "unsupported health check kind"
+    );
+    ensure!(
+        kind == "http" || !(check.contains_key("statuses") || check.contains_key("url")),
+        "HTTP health check options require kind http"
+    );
+    ensure!(
+        kind == "tcp" || !(check.contains_key("port") || check.contains_key("host")),
+        "TCP health check options require kind tcp"
+    );
+    if kind == "tcp" {
+        let port = check
+            .get_mut("port")
+            .context("missing TCP health check port")?;
+        *port = health_integer(port, 1, 65535, "port")?.into();
+        if let Some(host) = check.get("host") {
+            ensure!(
+                host.as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')),
+                "invalid TCP health check host"
+            );
+        }
+    } else if kind == "http" {
+        let url = check
+            .get("url")
+            .and_then(Value::as_str)
+            .context("missing HTTP health check URL")?
+            .trim();
+        let parsed = reqwest::Url::parse(url).context("invalid HTTP health check URL")?;
+        ensure!(
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.has_host()
+                && parsed.port() != Some(0)
+                && url
+                    .split_once("://")
+                    .is_some_and(|(_, rest)| !rest.starts_with('/')),
+            "invalid HTTP health check URL"
+        );
+        check.insert("url".into(), json!(url));
+        if let Some(statuses) = check.get_mut("statuses") {
+            for status in statuses
+                .as_array_mut()
+                .context("health check statuses must be an array")?
+            {
+                *status = health_integer(status, 100, 599, "HTTP status")?.into();
+            }
+        }
+    }
+    if let Some(value) = check.get_mut("request_timeout_s") {
+        if let Some(s) = value.as_str() {
+            let n = s
+                .trim()
+                .parse::<f64>()
+                .context("invalid health check timeout")?;
+            ensure!(n.is_finite(), "invalid health check timeout");
+            *value = n.into();
+        }
+        ensure!(
+            value.as_f64().is_some_and(f64::is_finite),
+            "invalid health check timeout"
+        );
+    }
+    Ok(Value::Object(check))
+}
+
 pub fn normalize_recipe(raw: &Value) -> Result<Value> {
     let argv = if let Some(s) = raw["argv"].as_str() {
         json!([s])
@@ -278,12 +372,7 @@ pub fn normalize_recipe(raw: &Value) -> Result<Value> {
             environment[key] = value.into();
         }
     }
-    let check = if raw["health_check"].is_null() {
-        json!({})
-    } else {
-        raw["health_check"].clone()
-    };
-    ensure!(check.is_object(), "health_check must be an object");
+    let check = normalize_health_check(&raw["health_check"])?;
     let shell = if raw["shell"].is_null() {
         false
     } else {

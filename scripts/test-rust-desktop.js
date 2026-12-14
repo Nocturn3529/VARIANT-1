@@ -45,6 +45,7 @@ const {values} = parseArgs({
     'credential-access': {type: 'boolean'},
     'direct-commands': {type: 'boolean'},
     changes: {type: 'boolean'},
+    docking: {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
@@ -812,7 +813,14 @@ rust=os.environ.get("VARIANT1_RUST_HOST")
 if rust:
     assert os.path.samefile(host.exe(),rust)
 server=os.path.realpath("backend/server.py")
-services=[p for p in host.children() if (args:=p.cmdline())[-1:]==["--host-adapter"] and len(args)>=2 and os.path.realpath(args[-2])==server]
+services=[]
+for child in host.children():
+    try:
+        args=child.cmdline()
+    except psutil.NoSuchProcess:
+        continue
+    if len(args)>=2 and args[-1]=="--host-adapter" and os.path.realpath(args[-2])==server:
+        services.append(child)
 assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE")!="native")
 descendants={p.pid:p for p in host.children(recursive=True)}
 frozen=sys.argv[4]
@@ -908,7 +916,7 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'credential-access', 'direct-commands', ...helpers, 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'credential-access', 'direct-commands', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
@@ -1015,14 +1023,14 @@ async function main() {
       await once(probe, 'listening');
       env.VARIANT1_NATIVE_SPEECH = '1';
     }
-    if (values.browser || agentBrowser) {
+    if (values.browser || values.docking || agentBrowser) {
       assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
-    const checkChanges = values.changes ? await require('./test-native-changes-fixture')(out) : null;
+    const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out) : null;
     if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
     if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
     if (values.engine) env.VARIANT1_NATIVE_ENGINE = '1';
@@ -1038,7 +1046,8 @@ async function main() {
         env.VARIANT1_RUST_PROVISION_CREDENTIALS = '1';
       }
     }
-    if (checkChanges) env.VARIANT1_NATIVE_CHANGES = '1';
+    if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
+    if (values.docking) env.VARIANT1_NATIVE_DOCK = '1';
     if (values.terminal) {
       env.VARIANT1_NATIVE_TERMINAL = '1';
       await fs.mkdir(path.join(out, 'Console 東京'));
@@ -1254,7 +1263,7 @@ async function main() {
       if (values.automations)
         assert.deepEqual(automationModels, restore ? [scenarios[0].model] : [],
           'The paused schedule should run only once on explicit request with its saved model');
-      if (values.browser || agentBrowser) {
+      if (values.browser || values.docking || agentBrowser) {
         const expected = agentBrowser
           ? [
               ['/one', false],
@@ -1294,6 +1303,7 @@ async function main() {
           ...(values.lmstudio ? ['helper-review.png'] : []),
           ...(values.foundry ? ['foundry-destination.png', 'foundry-key.png'] : []),
           ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
+          ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
@@ -1387,13 +1397,14 @@ async function main() {
         credentialAccess: !!values['credential-access'],
         directCommands: !!values['direct-commands'],
         changes: !!values.changes,
+        docking: !!values.docking,
         terminal: !!values.terminal,
         continuity: !!values.continuity,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

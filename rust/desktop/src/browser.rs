@@ -15,8 +15,21 @@ use std::{
 use url::Url;
 use wry::{
     NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtMacos,
-    dpi::{PhysicalPosition, PhysicalSize},
+    dpi::{LogicalPosition, LogicalSize},
 };
+
+fn guest_bounds(guest: Rect, zoom: f32) -> wry::Rect {
+    let left = (guest.left() * zoom).ceil();
+    let top = (guest.top() * zoom).ceil();
+    wry::Rect {
+        position: LogicalPosition::new(left, top).into(),
+        size: LogicalSize::new(
+            (guest.right() * zoom).floor() - left,
+            (guest.bottom() * zoom).floor() - top,
+        )
+        .into(),
+    }
+}
 
 type Storage = OnceCell<Retained<WKWebsiteDataStore>>;
 
@@ -280,40 +293,44 @@ impl Browser {
         })
     }
 
+    #[cfg(feature = "smoke")]
+    pub fn assert_guest_bounds(&self, owner: &str, pane: Rect, scale: f32) {
+        let group = &self.groups[owner];
+        let tab = &group.tabs[group.current];
+        assert!(tab.visible);
+        let actual = tab.view.as_ref().unwrap().bounds().unwrap();
+        let expected = tab.bounds.unwrap();
+        let position = actual.position.to_physical::<i32>(scale.into());
+        let size = actual.size.to_physical::<u32>(scale.into());
+        assert_eq!(position, expected.position.to_physical::<i32>(scale.into()));
+        assert_eq!(size, expected.size.to_physical::<u32>(scale.into()));
+        assert!(position.x as f32 >= pane.left() * scale);
+        assert!(position.y as f32 > (pane.top() + 60.) * scale);
+        assert_eq!(
+            position.x + size.width as i32,
+            (pane.right() * scale).floor() as i32
+        );
+        assert_eq!(
+            position.y + size.height as i32,
+            (pane.bottom() * scale).floor() as i32
+        );
+    }
+
     pub fn panel(
         &mut self,
         ui: &mut Ui,
         frame: &eframe::Frame,
         area: Rect,
         owner: &str,
-        name: &str,
         covered: bool,
     ) {
-        if owner.is_empty() || area.width() < 260. || !self.open {
+        if owner.is_empty() || area.width() < 260. || area.height() < 95. || !self.open {
             self.hide();
             return;
         }
-        let p = ui.painter().clone();
-        let header = Rect::from_min_size(area.min, vec2(area.width(), 33.));
-        let right = |n: f32| {
-            Rect::from_center_size(
-                header.right_center() - vec2(17. + n * 30., 0.),
-                Vec2::splat(25.),
-            )
-        };
-        symbol(&p, header.left_center() + vec2(17., 0.), Icon::Globe, MUTED);
-        fit(
-            &p,
-            Rect::from_min_max(header.min + vec2(32., 0.), header.max - vec2(70., 0.)),
-            name,
-            12.,
-            PAPER,
-        );
-        if tool(ui, "Hide browser", right(0.), Icon::Close, false).clicked() {
-            self.open = false;
-            self.hide();
-            return;
-        }
+        let p = ui.painter().with_clip_rect(area);
+        let header = Rect::from_min_size(area.min, vec2(area.width(), 31.));
+        let add = Rect::from_center_size(header.right_center() - vec2(16., 0.), Vec2::splat(25.));
         let group = self
             .groups
             .entry(owner.into())
@@ -322,15 +339,13 @@ impl Browser {
             group.add();
         }
         if group.save_failed {
-            ui.interact(header, Id::unique("save-status"), Sense::hover())
+            let status =
+                Rect::from_center_size(header.right_center() - vec2(35., 0.), Vec2::splat(11.));
+            ui.interact(status, Id::unique("save-status"), Sense::hover())
                 .on_hover_text("Could not save tabs for this chat.");
-            p.circle_filled(
-                header.right_center() - vec2(65., 0.),
-                3.,
-                Color32::LIGHT_RED,
-            );
+            p.circle_filled(status.center(), 3., Color32::LIGHT_RED);
         }
-        if tool(ui, "New browser tab", right(1.), Icon::Plus, false).clicked() {
+        if tool(ui, "New browser tab", add, Icon::Plus, false).clicked() {
             group.add();
         }
         let mut navigate = false;
@@ -344,10 +359,7 @@ impl Browser {
             group.focus = false;
             navigate = true;
         }
-        let tabs = Rect::from_min_size(
-            header.left_bottom() + vec2(4., 0.),
-            vec2(area.width() - 8., 31.),
-        );
+        let tabs = Rect::from_min_size(header.min + vec2(4., 0.), vec2(area.width() - 44., 31.));
         let mut bar = sub(ui, tabs, ("browser-tabs", owner));
         ScrollArea::horizontal()
             .id_salt(("tabs", owner))
@@ -433,19 +445,7 @@ impl Browser {
                 (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || go.clicked();
         });
         let guest = Rect::from_min_max(pos2(area.left() + 1., address.bottom() + 5.), area.max);
-        let scale = ui.ctx().pixels_per_point();
-        let bounds = wry::Rect {
-            position: PhysicalPosition::new(
-                (guest.left() * scale).ceil() as i32,
-                (guest.top() * scale).ceil() as i32,
-            )
-            .into(),
-            size: PhysicalSize::new(
-                (guest.width() * scale).floor() as u32,
-                (guest.height() * scale).floor() as u32,
-            )
-            .into(),
-        };
+        let bounds = guest_bounds(guest, ui.ctx().zoom_factor());
         if navigate {
             group.error.clear();
             if let Some(url) = target(&tab.address) {
@@ -499,6 +499,20 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_view_stays_inside_fractional_panel_edges() {
+        let pane = Rect::from_min_max(pos2(422.375, 104.13), pos2(879.50, 400.5));
+        for zoom in [0.8, 1., 1.125, 1.5] {
+            let bounds = guest_bounds(pane, zoom);
+            let pos = bounds.position.to_logical::<i32>(2.);
+            let size = bounds.size.to_logical::<i32>(2.);
+            assert_eq!(pos.x, (pane.left() * zoom).ceil() as i32);
+            assert_eq!(pos.y, (pane.top() * zoom).ceil() as i32);
+            assert_eq!(pos.x + size.width, (pane.right() * zoom).floor() as i32);
+            assert_eq!(pos.y + size.height, (pane.bottom() * zoom).floor() as i32);
+        }
+    }
+
     #[test]
     fn navigation_policy() {
         for url in [

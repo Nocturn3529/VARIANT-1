@@ -418,7 +418,7 @@ impl Admission {
                 {
                     return Ok(true);
                 }
-                ledger.interrupt(&sid, &run.id, &run.admission)?;
+                ledger.unconfirmed(&sid, &run.id, &run.admission, &proof)?;
                 Ok(false)
             })
             .await

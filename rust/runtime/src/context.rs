@@ -165,12 +165,19 @@ impl Access<'_> {
 
     fn check(&self) -> Result<()> {
         ensure!(!self.cancel.is_cancelled(), "context operation cancelled");
-        ensure!(
-            !self.chat().is_empty()
-                && !self.chat().starts_with("worker:")
-                && !self.chat().starts_with("childchat_"),
-            "context needs an interactive owner"
-        );
+        if self.caller["surface"] == "child_kernel" {
+            ensure!(
+                crate::broker::worker_runtime_id("child", self.chat())? == self.chat(),
+                "invalid child context owner"
+            );
+        } else {
+            ensure!(
+                !self.chat().is_empty()
+                    && !self.chat().starts_with("worker:")
+                    && !self.chat().starts_with("childchat_"),
+                "context needs an interactive owner"
+            );
+        }
         ensure!(
             self.service
                 .manager
@@ -182,6 +189,19 @@ impl Access<'_> {
 
     fn request(&self, action: &str, view: &View, after: usize, node: &str) -> Result<Value> {
         self.check()?;
+        let child = self.caller["surface"] == "child_kernel";
+        if child {
+            ensure!(
+                view.chat == self.chat()
+                    && view.child.is_empty()
+                    && (view.source.is_empty() || view.source == self.chat())
+                    && view.watermarks["canonical"].is_null()
+                    && matches!(action, "capture" | "authorize")
+                    && node.is_empty()
+                    && after == 0,
+                "child context requires this child's committed evidence"
+            );
+        }
         let mut req = self.caller.clone();
         req["action"] = action.into();
         req["child_id"] = view.child.clone().into();
@@ -197,6 +217,14 @@ impl Access<'_> {
         }
         let reply = (self.service.snapshot)(&req)?;
         self.check()?;
+        if child {
+            ensure!(
+                reply["cursor"].is_null()
+                    && reply["items"].as_array().is_some_and(Vec::is_empty)
+                    && reply["has_more"] == false,
+                "unexpected child transcript"
+            );
+        }
         let source = id(&reply, "source_chat_id")?;
         ensure!(
             reply["chat_id"] == view.chat

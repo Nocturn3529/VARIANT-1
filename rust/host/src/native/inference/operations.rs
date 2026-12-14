@@ -4,21 +4,6 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub(super) fn telemetry(engine: &Value) -> Result<Value> {
-    Ok(json!({
-        "type":"inference:telemetry","route":"local","state":"idle","status":"idle","available":false,
-        "active_requests":0,"queue_depth":0,"requests_per_second":0.0,
-        "rolling_window_s":300,"rolling_completed":0,"rolling_failed":0,"rolling_cancelled":0,
-        "rolling_success_pct":0.0,"rolling_output_tokens":0,"rolling_avg_decode_tps":0.0,
-        "rolling_avg_ttft_ms":0.0,"rolling_p95_ttft_ms":0.0,"ts":now()?,
-        "request_id":"","model":field(engine,"model"),"engine_ready":engine["ready"]==true,
-        "runtime_id":"llamacpp","runtime_name":"llama.cpp","runtime_managed":engine["managed"]==true,
-        "runtime_endpoint":"","prompt_tokens":0,"output_tokens":0,"prompt_tps":0.0,
-        "cached_prompt_tokens":0,"processed_prompt_tokens":0,"cache_hit_pct":0.0,
-        "decode_tps":0.0,"ttft_ms":0.0,"tpot_ms":0.0,"generation_time_s":0.0,"time_to_last_token_s":0.0
-    }))
-}
-
 fn recent(row: &Value) -> Value {
     let mut item = inventory::select(
         row,
@@ -208,13 +193,13 @@ fn mix(rows: &[Value], now: f64, key: &str) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn snapshot(profile: &Path, engine: &Value) -> Result<Value> {
+pub(super) fn snapshot(profile: &Path, live: Value) -> Result<Value> {
     let rows = inventory::items(profile, "request_history.json")?;
     let rows = &rows[rows.len().saturating_sub(2000)..];
     let now = now()?;
     let history = rows.iter().rev().take(40).map(recent).collect::<Vec<_>>();
     Ok(
-        json!({"type":"inference:operations","generated_at":now,"live":telemetry(engine)?,
+        json!({"type":"inference:operations","generated_at":now,"live":live,
             "windows":{"5m":window(rows,now,300),"1h":window(rows,now,3600),"24h":window(rows,now,86400)},
             "throughput_series":series(rows,now),"model_mix":mix(rows,now,"model"),"runtime_mix":mix(rows,now,"runtime_id"),
             "recent_requests":history,"events":[],"hardware_series":[],"hardware_available":false,

@@ -20,7 +20,7 @@ fn button(ui: &mut Ui, manager: &mut sidebar::Manager, label: &str, enabled: boo
 
 impl Desktop {
     pub(super) fn open_tab(&mut self, tab: Tab) {
-        if !self.inspector {
+        if !self.inspector || !self.dock.visible(Pane::Details) {
             self.toggle_details()
         }
         self.inspector_tab = tab;

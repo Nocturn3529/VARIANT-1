@@ -93,7 +93,7 @@ fn images(rows: &[Value]) -> usize {
         .sum()
 }
 
-pub(super) fn build(input: &Request<'_>) -> Value {
+pub(super) fn build(input: &Request<'_>, local_model: Option<&str>) -> Value {
     let payload = &input.prepared.payload;
     let local = input.prepared.endpoint == Endpoint::Local;
     let mode = if local { "local" } else { "cloud" };
@@ -107,7 +107,7 @@ pub(super) fn build(input: &Request<'_>) -> Value {
     } else {
         "unknown"
     };
-    let model = route_name(input.profile.model(), local);
+    let model = route_name(local_model.unwrap_or_else(|| input.profile.model()), local);
     let transport = match input.prepared.endpoint {
         Endpoint::Gemini => "gemini",
         Endpoint::Responses => "responses",

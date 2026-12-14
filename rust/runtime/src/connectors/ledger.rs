@@ -1,4 +1,4 @@
-use super::{err, MAX_FRAME};
+use super::{dispatch::unresolved, err, MAX_FRAME};
 use anyhow::{anyhow, ensure, Result};
 use rusqlite::{params, Connection};
 use serde_json::Value;
@@ -74,7 +74,12 @@ impl Ledger {
         .await
     }
 
-    pub(super) async fn reserve(&self, key: String, fingerprint: String) -> Result<Option<Value>> {
+    pub(super) async fn reserve(
+        &self,
+        key: String,
+        fingerprint: String,
+        rpc: &'static str,
+    ) -> Result<Option<Value>> {
         self.with(move |db| {
             if db.execute(
                 "INSERT OR IGNORE INTO calls(key,fingerprint,state) VALUES(?1,?2,'unknown_effect')",
@@ -94,12 +99,7 @@ impl Ledger {
                     "MCP request_id already identifies a different invocation",
                 ));
             }
-            let bytes = result.ok_or_else(|| {
-                err(
-                    "unknown_effect",
-                    "MCP request outcome is unknown. The operation cannot be repeated.",
-                )
-            })?;
+            let bytes = result.ok_or_else(|| unresolved(rpc))?;
             ensure!(bytes.len() <= MAX_FRAME, "invalid MCP receipt");
             let result: Value = serde_json::from_slice(&bytes)?;
             ensure!(result.is_object(),"invalid MCP receipt");

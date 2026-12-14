@@ -1,13 +1,15 @@
+mod live;
+
 use super::{now, Path, Value};
 use anyhow::{ensure, Result};
 use serde_json::json;
 use std::{
     ffi::OsStr,
     io::{ErrorKind, Read, Write},
-    time::Instant,
+    sync::{Arc, Mutex},
 };
-use tokio::sync::{mpsc, oneshot};
-use variant1_host::models::ChatEvent;
+use tokio::sync::{mpsc, oneshot, watch};
+use variant1_host::models::{ChatEvent, Usage};
 use variant1_runtime::artifacts::files::{Directory, Stage};
 
 const HISTORY: &str = "request_history.json";
@@ -65,10 +67,15 @@ struct WriteEntry {
     done: Option<oneshot::Sender<()>>,
 }
 
-pub(super) struct History(mpsc::Sender<WriteEntry>);
+#[derive(Clone)]
+pub(in crate::native) struct History {
+    tx: mpsc::Sender<WriteEntry>,
+    live: Arc<Mutex<live::Live>>,
+    changes: watch::Sender<()>,
+}
 
 impl History {
-    pub(super) fn open(profile: &Path) -> Self {
+    pub(in crate::native) fn open(profile: &Path) -> Self {
         let (tx, mut rx) = mpsc::channel::<WriteEntry>(32);
         let profile = profile.to_owned();
         tokio::spawn(async move {
@@ -86,84 +93,98 @@ impl History {
                 }
             }
         });
-        Self(tx)
-    }
-
-    pub(super) fn begin(&self, model: &str) -> Receipt {
-        Receipt {
-            sink: Some(self.0.clone()),
-            model: model.to_owned(),
-            wall: now().unwrap_or_default(),
-            start: Instant::now(),
-            first: None,
-            chunks: 0,
-            prompt: 0,
-            output: None,
+        Self {
+            tx,
+            live: Default::default(),
+            changes: watch::channel(()).0,
         }
     }
 
-    pub(in crate::native::inference) async fn stop(&self) {
+    fn state(&self) -> std::sync::MutexGuard<'_, live::Live> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(in crate::native) fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub(in crate::native) fn snapshot(&self, engine: &Value) -> Value {
+        self.state().snapshot(engine, now().unwrap_or_default())
+    }
+
+    pub(in crate::native) fn begin(&self, model: &str, source: &'static str) -> Receipt {
+        let key = self.state().begin(model, source, now().unwrap_or_default());
+        self.changes.send_replace(());
+        Receipt {
+            history: self.clone(),
+            key,
+        }
+    }
+
+    pub(in crate::native) async fn stop(&self) {
         let _ = self
-            .0
+            .tx
             .send(WriteEntry {
                 row: None,
                 done: None,
             })
             .await;
-        self.0.closed().await;
+        self.tx.closed().await;
     }
 }
 
-pub(super) struct Receipt {
-    sink: Option<mpsc::Sender<WriteEntry>>,
-    model: String,
-    wall: f64,
-    start: Instant,
-    first: Option<f64>,
-    chunks: u64,
-    prompt: u64,
-    output: Option<u64>,
+pub(in crate::native) struct Receipt {
+    history: History,
+    key: u64,
 }
 
 impl Receipt {
-    pub(super) fn usage(&mut self, usage: &Value) {
-        if let Some(count) = usage["prompt_tokens"].as_u64() {
-            self.prompt = count;
+    fn update(&self, update: impl FnOnce(&mut live::Request)) {
+        if let Some(request) = self.history.state().active.get_mut(&self.key) {
+            update(request);
         }
-        if let Some(count) = usage["completion_tokens"].as_u64() {
-            self.output = Some(count);
-        }
+        self.history.changes.send_replace(());
     }
 
-    pub(super) fn event(&mut self, event: ChatEvent) {
-        self.usage(&event.metadata["usage"]);
+    pub(in crate::native) fn token(&self) {
+        self.update(live::Request::token);
+    }
+
+    pub(in crate::native) fn observe(&self, usage: &Usage, timings: &Value) {
+        self.update(|request| {
+            request.sample.usage(usage);
+            request.sample.timings(timings);
+        });
+    }
+
+    pub(super) fn metadata(&self, metadata: &Value) {
+        let mut usage = Usage::default();
+        usage.merge(&metadata["usage"]);
+        self.observe(&usage, &metadata["timings"]);
+    }
+
+    pub(super) fn event(&self, event: ChatEvent) {
+        self.metadata(&event.metadata);
         if event.delta.is_some_and(|delta| !delta.content.is_empty()) {
-            self.first
-                .get_or_insert_with(|| self.start.elapsed().as_secs_f64());
-            self.chunks += 1;
+            self.token();
         }
     }
 
-    fn row(&self, status: &str) -> Option<Value> {
-        let id = crate::secret().ok()?;
-        let elapsed = self.start.elapsed().as_secs_f64();
-        let first = self.first.unwrap_or(elapsed);
-        let output = self.output.unwrap_or(self.chunks);
-        Some(json!({
-            "request_id":format!("GW-{}",id[..12].to_ascii_uppercase()),
-            "started_at":self.wall,"finished_at":now().ok()?,"status":status,
-            "model":self.model,"runtime_id":"llamacpp","runtime_name":"llama.cpp",
-            "prompt_tokens":self.prompt,"output_tokens":output,"latency_ms":elapsed*1000.0,
-            "ttft_ms":first*1000.0,"source":"gateway",
-            "decode_tps":if first<elapsed{output.saturating_sub(1) as f64/(elapsed-first)}else{0.0},
-            "error":if status=="complete"{""}else{"Request incomplete"}
-        }))
+    fn take(&mut self, status: &'static str) -> Option<Value> {
+        let row = self
+            .history
+            .state()
+            .finish(self.key, status, now().unwrap_or_default())?;
+        self.history.changes.send_replace(());
+        Some(row)
     }
 
-    pub(super) async fn finish(&mut self, status: &str) {
-        if let (Some(tx), Some(row)) = (self.sink.take(), self.row(status)) {
+    pub(in crate::native) async fn finish(&mut self, status: &'static str) {
+        if let Some(row) = self.take(status) {
             let (done, finished) = oneshot::channel();
-            if tx
+            if self
+                .history
+                .tx
                 .send(WriteEntry {
                     row: Some(row),
                     done: Some(done),
@@ -179,13 +200,11 @@ impl Receipt {
 
 impl Drop for Receipt {
     fn drop(&mut self) {
-        if let Some(tx) = self.sink.take() {
-            if let Some(row) = self.row("cancelled") {
-                let _ = tx.try_send(WriteEntry {
-                    row: Some(row),
-                    done: None,
-                });
-            }
+        if let Some(row) = self.take("cancelled") {
+            let _ = self.history.tx.try_send(WriteEntry {
+                row: Some(row),
+                done: None,
+            });
         }
     }
 }

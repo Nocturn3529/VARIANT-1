@@ -1,4 +1,4 @@
-use super::{canonical, now, schema, validate, Ledger};
+use super::{budget, canonical, now, schema, validate, Ledger};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -75,6 +75,11 @@ fn quarantine(
     instance: &str,
 ) -> Result<()> {
     uncertain(db, sid, run)?;
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM astb_input_ticket WHERE chat_id=?1 AND run_id=?2
+        AND json_extract(proof_json,'$.admission_id')=?3 AND json_extract(proof_json,'$.native_ledger')=?4
+        AND state='running' AND transcript_committed_at IS NOT NULL)",[sid,run,admission,instance],|r| r.get::<_,bool>(0))? {
+        budget::hold_unmeasured(db,sid,run)?;
+    }
     db.execute(
         "UPDATE astb_input_ticket SET state=CASE WHEN transcript_committed_at IS NULL
          THEN 'transcript_failed' ELSE 'completed' END,completed_at=?1,updated_at=?1,error='interrupted_before_settlement'
@@ -116,6 +121,23 @@ impl Ledger {
             quarantine(db, sid, run, admission, &self.instance)?;
             self.park_pending(db, sid, "interrupted_before_settlement")
         })
+    }
+
+    pub fn unconfirmed(
+        &self,
+        sid: &str,
+        run: &str,
+        admission: &str,
+        receipt: &Value,
+    ) -> Result<()> {
+        check(sid, run, admission, receipt)?;
+        self.transaction(true, |db| {
+            self.owner(db, sid, run, admission, true)?;
+            budget::charge(db, sid, run, receipt)?;
+            quarantine(db, sid, run, admission, &self.instance)?;
+            self.park_pending(db, sid, "interrupted_before_settlement")
+        })
+        .or_else(|_| self.interrupt(sid, run, admission))
     }
 
     pub fn settle(
@@ -181,6 +203,7 @@ impl Ledger {
                     [sid,run],|r|r.get::<_,bool>(0))?, "unconfirmed_tool_effect");
             }
             uncertain(db, sid, run)?;
+            budget::charge(db,sid,run,receipt)?;
             db.execute(
                 "INSERT INTO astb_run_settlement(chat_id,admission_id,run_id,receipt_json,final_reply,reply_truncated,settled_at)
                  VALUES(?,?,?,?,?,?,?)",

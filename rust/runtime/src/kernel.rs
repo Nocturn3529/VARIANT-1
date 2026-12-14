@@ -35,6 +35,7 @@ use variant1_kernel_supervisor::bridge::canonicalize;
 use worker::Worker;
 
 const PROTOCOL: &str = "variant1.repl-protocol.v1";
+const EXECUTION_CONTROL: &str = "variant1.kernel-execution-control.v1";
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -245,10 +246,22 @@ pub struct CellResult {
     pub text: String,
     pub terminal: Value,
     pub retired: bool,
+    conclusion: Option<String>,
     details: Value,
 }
 
 impl CellResult {
+    pub fn conclusion(&self, chat: &str, execution: &str) -> Option<&str> {
+        self.conclusion.as_deref().filter(|_| {
+            self.chat_id == chat
+                && self.execution_id == execution
+                && self.status == "ok"
+                && !self.retired
+                && self.details["terminate"] == true
+                && self.details["ledger"]["error"].is_null()
+        })
+    }
+
     pub fn to_dict(&self) -> Value {
         let mut document = self.details.clone();
         document["schema"] = json!("variant1.kernel-execution.v1");
@@ -684,10 +697,12 @@ impl KernelManager {
             .get_mut(&request.chat_id)
             .context("missing kernel chat")?
             .interrupt = Some((request.execution_id.clone(), interrupt));
+        let mut conclusion = None;
         let cell = Cell {
             request: &request,
             stop: &mut stop,
             output: &mut output,
+            conclusion: &mut conclusion,
             progress: &progress,
             config,
             dropped: 0,
@@ -715,6 +730,14 @@ impl KernelManager {
             if let Err(e) = worker.close(false, config.shutdown_grace).await {
                 outcome.terminal["cleanup_error"] = json!(e.to_string());
             }
+        }
+        let conclusion = conclusion.filter(|_| {
+            outcome.terminal["status"] == "ok" && !outcome.retired && !stop.requested()
+        });
+        if let Some(observation) = &conclusion {
+            output.push(&json!({"type":"execution_control","content":{
+                "schema":EXECUTION_CONTROL,"terminate":true,"observation":observation
+            }}))?;
         }
         let mut details = output.projection();
         monitor.finish(
@@ -749,6 +772,7 @@ impl KernelManager {
             details,
             terminal: outcome.terminal,
             retired: outcome.retired,
+            conclusion,
             execution_id: request.execution_id,
             chat_id: request.chat_id,
             generation: request.generation,
@@ -757,6 +781,7 @@ impl KernelManager {
         Ok(tokio::task::spawn_blocking(move || {
             if let Err(error) = ledger.settle(admission, &mut result, output.evidence()) {
                 result.details["ledger"]["error"] = json!(error.to_string());
+                result.details["terminate"] = false.into();
             }
             result
         })
@@ -837,6 +862,7 @@ struct Cell<'a> {
     request: &'a CellRequest,
     stop: &'a mut Stop,
     output: &'a mut Output,
+    conclusion: &'a mut Option<String>,
     progress: &'a mpsc::Sender<Value>,
     config: &'a KernelConfig,
     dropped: usize,
@@ -919,7 +945,7 @@ impl Cell<'_> {
         tokio::select! {
             biased;
             _ = self.stop.wait() => bail!("cell cancelled before namespace synchronization"),
-            result = timeout(self.config.boot_timeout,worker.prepare(request,handler)) => {
+            result = timeout(self.config.boot_timeout,worker.prepare(request,handler.clone())) => {
                 result.context("namespace synchronization deadline expired")??;
             }
         }
@@ -970,7 +996,7 @@ impl Cell<'_> {
                 }
                 event=worker.receive() => Some(event?),
             };
-            let Some(event) = event else {
+            let Some(mut event) = event else {
                 let expired = self.intent == Some(Intent::Timeout);
                 let grace = self.config.interrupt_grace;
                 while !worker.finish(id, grace).await {
@@ -1002,6 +1028,18 @@ impl Cell<'_> {
                     self.output.stale();
                 }
                 continue;
+            }
+            if event["type"] == "execution_control" {
+                let control = &event["content"];
+                *self.conclusion = handler.terminal_observation(request).filter(|text| {
+                    control["schema"] == EXECUTION_CONTROL
+                        && control["terminate"] == true
+                        && control["observation"].as_str() == Some(text.as_str())
+                });
+                continue;
+            }
+            if let Some(fields) = event.as_object_mut() {
+                fields.remove("terminate");
             }
             if self.progress.try_send(event.clone()).is_err() {
                 self.dropped += 1;

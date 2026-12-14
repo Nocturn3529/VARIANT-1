@@ -68,6 +68,9 @@ pub trait InvokeHandler: Send + Sync {
     fn control_candidate(&self, _request: &Value) -> bool {
         false
     }
+    fn terminal_observation(&self, _cell: &crate::kernel::CellRequest) -> Option<String> {
+        None
+    }
 }
 
 impl<F, Fut> InvokeHandler for F

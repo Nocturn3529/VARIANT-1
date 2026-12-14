@@ -45,16 +45,26 @@ async fn invoke(ctx: SessionContext, call: ToolCall, cancel: Cancellation) -> Re
                 && !call.run_id.is_empty(),
             "invalid context caller"
         );
+        let child_kernel = call.chat_id.starts_with("childchat_");
+        let surface = if child_kernel {
+            "child_kernel"
+        } else {
+            "kernel"
+        };
         let access = Access {
             service: &ctx.0,
-            caller: json!({"surface":"kernel","chat_id":call.chat_id,"run_id":call.run_id,
+            caller: json!({"surface":surface,"chat_id":call.chat_id,"run_id":call.run_id,
             "generation":call.generation,"origin":call.origin,"scope":call.owner["scope"]}),
             cancel: &cancel,
         };
         access.check()?;
         let args = &call.args;
         if call.alias == "session" && args["operation"] == "context" {
-            fields(args, &["operation", "view_id", "child_id"])?;
+            if child_kernel {
+                fields(args, &["operation", "view_id"])?;
+            } else {
+                fields(args, &["operation", "view_id", "child_id"])?;
+            }
             let child = text(args, "child_id", 512)?;
             let key = text(args, "view_id", 512)?;
             let view = if key.is_empty() {

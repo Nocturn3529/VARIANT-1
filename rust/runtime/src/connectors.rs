@@ -92,6 +92,9 @@ fn err(code: &'static str, message: &'static str) -> anyhow::Error {
 }
 
 pub fn error_code(error: &anyhow::Error) -> &'static str {
+    if crate::broker::is_unknown_effect(error) {
+        return "unknown_effect";
+    }
     error.downcast_ref::<Error>().map_or("tool_error", |e| e.0)
 }
 
@@ -107,8 +110,7 @@ fn cancelled() -> anyhow::Error {
 }
 
 fn uncertain() -> anyhow::Error {
-    err(
-        "unknown_effect",
+    crate::broker::unknown_effect(
         "MCP invocation could not be confirmed. Do not repeat the operation.",
     )
 }
@@ -530,7 +532,7 @@ impl Connectors {
             }
         };
         transport::redact_value(&mut result, &[])?;
-        if terminal {
+        if terminal && !cancel.is_cancelled() && !self.detached() {
             conclude(&call, &result, false)?
         }
         Ok(result)
@@ -639,7 +641,7 @@ impl Connectors {
                 result["next_capability_status"] = json!("refresh_failed");
             }
         }
-        if terminal {
+        if terminal && result["is_error"] != true && !cancel.is_cancelled() && !self.detached() {
             conclude(call, &result, true)?
         }
         Ok(result)

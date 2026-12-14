@@ -1,3 +1,4 @@
+mod budget;
 mod calls;
 mod observation;
 mod pause;
@@ -166,6 +167,7 @@ impl Ledger {
               (run_id=?2 OR initial_admission_id=?3 OR json_extract(proof_json,'$.admission_id')=?3 OR
               (state IN ('running','preparing') AND json_extract(proof_json,'$.native_ledger') IS NOT NULL AND json_extract(proof_json,'$.root')=1)))
               OR EXISTS(SELECT 1 FROM astb_run_settlement WHERE chat_id=?1 AND (run_id=?2 OR admission_id=?3))
+              OR EXISTS(SELECT 1 FROM astb_budget_charge WHERE chat_id=?1 AND run_id=?2)
               OR EXISTS(SELECT 1 FROM astb_outer_tool_call WHERE chat_id=?1 AND run_id=?2)",
             params![sid, run, admission],
             |r| r.get::<_, bool>(0),
@@ -261,6 +263,15 @@ impl Ledger {
             }
             Self::fresh(db, sid, run, admission)?;
             schema::ensure_runtime(db, sid)?;
+            if let Some(code)=budget::blocked(db,sid) {
+                let mut refusal = rejected(sid,msg,"chat:rejected",code);
+                refusal["text"]=if code=="paused_budget_exhausted" {
+                    "This chat is paused at its usage limit. Review the session budget before continuing."
+                } else {
+                    "The saved session budget is unavailable. Review it before continuing."
+                }.into();
+                return Ok(Some(refusal));
+            }
             db.execute(
                 "INSERT INTO astb_input_ticket(ticket_id,chat_id,delivery,text,state,submission_fingerprint,
                  initial_admission_id,run_id,proof_json,created_at,updated_at,selected_at)

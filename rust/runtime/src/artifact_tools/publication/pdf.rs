@@ -1,4 +1,11 @@
 mod embedded;
+mod extract;
+mod validation;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) use validation::check_report;
 
 use super::{
     fonts,
@@ -10,7 +17,7 @@ use embedded::{Font, NAMES};
 use flate2::{write::ZlibEncoder, Compression};
 use image::{ImageReader, Limits};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     io::{Cursor, Write},
@@ -40,7 +47,6 @@ struct Book<'a> {
     content: Content,
     y: f32,
     cancelled: &'a dyn Fn() -> bool,
-    findings: Vec<Value>,
     characters: usize,
     cells: usize,
 }
@@ -71,7 +77,6 @@ impl<'a> Book<'a> {
             content: Content::new(),
             y: HEIGHT - MARGIN,
             cancelled,
-            findings: Vec::new(),
             characters: 0,
             cells: 0,
         }
@@ -93,10 +98,7 @@ impl<'a> Book<'a> {
             .contents(stream)
             .media_box(Rect::new(0.0, 0.0, WIDTH, HEIGHT));
         let mut resources = page.resources();
-        if !self.page_fonts.contains(&true) {
-            self.findings.push(json!({"severity":"warning","code":"pdf_blank_page",
-                "message":"PDF page has no extractable text.","location":{"page":self.pages.len()+1}}));
-        } else {
+        if self.page_fonts.contains(&true) {
             let mut fonts = resources.fonts();
             for (i, used) in self.page_fonts.iter().enumerate() {
                 if *used {
@@ -269,12 +271,16 @@ impl<'a> Book<'a> {
                 true,
             )?,
             "bullets" => {
-                for v in list(&block["items"])?.iter().take(10_000) {
+                let items = list(&block["items"])?;
+                ensure!(items.len() <= 10_000, "PDF bullet count exceeds limit");
+                for v in items {
                     self.paragraph(&format!("- {}", text(v)?), 10.0, false)?;
                 }
             }
             "table" => {
-                for row in list(&block["rows"])?.iter().take(50_000) {
+                let rows = list(&block["rows"])?;
+                ensure!(rows.len() <= 50_000, "PDF row count exceeds limit");
+                for row in rows {
                     let cells = row.as_array().context("PDF table rows must be arrays")?;
                     self.cells += cells.len();
                     ensure!(self.cells <= 500_000, "PDF table exceeds cell limit");
@@ -290,7 +296,7 @@ impl<'a> Book<'a> {
         Ok(())
     }
 
-    fn finish(mut self, metrics: &mut Value) -> Result<(Vec<u8>, Vec<Value>)> {
+    fn finish(mut self) -> Result<Vec<u8>> {
         if self.pages.is_empty() || self.page_fonts.contains(&true) || !self.images.is_empty() {
             self.advance()?;
         }
@@ -305,14 +311,7 @@ impl<'a> Book<'a> {
         }
         let payload = self.pdf.finish();
         ensure!(payload.len() <= MAX_BYTES, "PDF exceeds size limit");
-        metrics["pages"] = self.pages.len().into();
-        metrics["blank_pages"] = self
-            .findings
-            .iter()
-            .filter(|v| v["code"] == "pdf_blank_page")
-            .count()
-            .into();
-        Ok((payload, self.findings))
+        Ok(payload)
     }
 }
 
@@ -330,5 +329,7 @@ pub(super) fn build(
     for block in blocks(spec)? {
         book.block(block)?;
     }
-    book.finish(metrics)
+    let payload = book.finish()?;
+    let findings = validation::validate(&payload, spec, metrics, cancelled)?;
+    Ok((payload, findings))
 }

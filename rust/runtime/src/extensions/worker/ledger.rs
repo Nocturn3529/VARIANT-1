@@ -318,13 +318,22 @@ pub(super) fn terminal(row: &Value) -> bool {
     )
 }
 
+pub(super) fn uncertain(id: &str) -> anyhow::Error {
+    crate::broker::unknown_effect(format!(
+        "unknown_effect ({id}): the plugin operation could not be confirmed. Do not repeat the operation."
+    ))
+}
+
 pub(super) fn receipt(row: &Value, replayed: bool) -> Result<Value> {
     if row["status"] != "succeeded" {
         let status = row["status"].as_str().unwrap_or_default();
+        let id = row["operation_id"].as_str().unwrap_or_default();
+        if status == "unknown_effect" {
+            return Err(uncertain(id));
+        }
         let message = row["error"]["message"]
             .as_str()
             .unwrap_or("plugin invocation failed");
-        let id = row["operation_id"].as_str().unwrap_or_default();
         bail!("{status} ({id}): {message}");
     }
     Ok(

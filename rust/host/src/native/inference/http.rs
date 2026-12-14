@@ -13,27 +13,24 @@ use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{watch, Semaphore};
 use variant1_host::models::{ChatStream, LocalLease};
 
-mod history;
+pub(in crate::native) mod history;
 mod recipes;
-use history::{History, Receipt};
+use history::Receipt;
 
 const MAX_BODY: usize = 64 * 1024 * 1024;
 
 pub(super) struct Gateway {
     slots: Arc<Semaphore>,
-    history: History,
 }
 
 impl Gateway {
-    pub(super) async fn stop(&self) {
+    pub(super) fn stop(&self) {
         self.slots.close();
-        self.history.stop().await;
     }
 
-    pub(super) fn open(profile: &Path) -> Self {
+    pub(super) fn open() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(2)),
-            history: History::open(profile),
         }
     }
 }
@@ -283,7 +280,7 @@ impl Native {
             }
             return (status, [(header::CONTENT_TYPE, "application/json")], data).into_response();
         }
-        let mut receipt = gateway.history.begin(model);
+        let mut receipt = self.telemetry.local.begin(model, "gateway");
         let Ok(response) = client.post(url).json(&body).send().await else {
             receipt.finish("error").await;
             return upstream_error();
@@ -310,7 +307,7 @@ impl Native {
             return upstream_error();
         };
         if let Ok(value) = serde_json::from_slice::<Value>(&data) {
-            receipt.usage(&value["usage"])
+            receipt.metadata(&value)
         }
         receipt
             .finish(if status.is_success() {

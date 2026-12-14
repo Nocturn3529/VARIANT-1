@@ -7,6 +7,8 @@ mod changes;
 mod commands;
 mod console;
 mod continuity;
+#[cfg(target_os = "macos")]
+mod dock;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod foundry;
@@ -35,6 +37,10 @@ pub struct Smoke {
     first: String,
     second: String,
     target: Option<Pos2>,
+    #[cfg(target_os = "macos")]
+    expected_drop: Option<eframe::egui::Rect>,
+    #[cfg(target_os = "macos")]
+    wide_size: Option<eframe::egui::Vec2>,
     answer_step: usize,
     prior_recipe: Option<crate::recipes::Panel>,
     current_recipe_pid: Option<u64>,
@@ -719,6 +725,10 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_ACCOUNTS").as_deref() == Ok("1") && self.accounts(app, ctx) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if env::var("VARIANT1_NATIVE_DOCK").as_deref() == Ok("1") && self.docking(app, ctx) {
             return;
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]

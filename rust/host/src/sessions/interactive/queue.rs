@@ -235,6 +235,9 @@ impl Ledger {
                 "ticket_not_parked"
             );
             Self::fresh(db, sid, run, admission)?;
+            if let Some(code) = super::budget::blocked(db, sid) {
+                anyhow::bail!(code);
+            }
             self.take(db, sid, ticket, run, admission, true)
         })
     }

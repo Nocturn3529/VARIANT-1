@@ -32,6 +32,24 @@ CREATE TABLE IF NOT EXISTS astb_chat_runtime (
     updated_at REAL NOT NULL,
     tombstoned_at REAL
 );
+CREATE TABLE IF NOT EXISTS astb_budget_event (
+    event_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    usage_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    FOREIGN KEY(chat_id) REFERENCES astb_chat_runtime(chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS astb_budget_charge (
+    chat_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    usage_json TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY(chat_id, run_id),
+    FOREIGN KEY(chat_id) REFERENCES astb_chat_runtime(chat_id)
+);
 CREATE TABLE IF NOT EXISTS astb_input_ticket (
     ticket_id TEXT PRIMARY KEY,
     submission_fingerprint TEXT NOT NULL DEFAULT '',

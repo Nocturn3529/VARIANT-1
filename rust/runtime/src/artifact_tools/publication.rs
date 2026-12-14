@@ -367,7 +367,13 @@ pub fn render(
                 "artifact_id":request["artifact_id"],"revision":request["revision"],"render_id":render_id,
                 "format":format,"validator":format!("structural:{format}"),"validator_version":VALIDATOR,
                 "findings":errors,"status":status,"metrics":metrics});
+            if format == "pdf" {
+                validation["source_ref"] = reference.into();
+                validation["output_ref"] = render["output_ref"].clone();
+            }
             let report = store.put_json(&validation, "artifact_validation_report", chat)?;
+            validation.as_object_mut().unwrap().remove("source_ref");
+            validation.as_object_mut().unwrap().remove("output_ref");
             validation.as_object_mut().unwrap().remove("metrics");
             validation.as_object_mut().unwrap().remove("format");
             validation["schema"] = "variant1.artifact-validation.v1".into();
@@ -516,6 +522,9 @@ pub fn complete(
                     .all(|key| report[*key] == check[*key]),
                 "validation report does not match the selected render"
             );
+            if format == "pdf" {
+                pdf::check_report(&report, source, output)?;
+            }
             valid &= matches!(check["status"].as_str(), Some("passed" | "warning"));
         }
     }

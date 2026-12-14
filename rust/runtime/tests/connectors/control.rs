@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use variant1_runtime::{
     bridge::Cancellation,
+    broker::is_unknown_effect,
     connectors::{error_code, Connectors},
     mcp_registry::{spec_digest, McpRegistry},
 };
@@ -270,6 +271,88 @@ async fn lost_effect_stays_fenced_across_reopen_and_legacy_request_ids_are_reser
     )?;
     assert!(!rows.contains("offline-synthetic-text"));
     assert_eq!(f.effects(), "once\ndisappear\n");
+    f.api.shutdown().await
+}
+
+#[tokio::test]
+async fn cancellation_after_dispatch_fences_effects_but_keeps_reads_distinct() -> Result<()> {
+    let Some(f) = Server::open()? else {
+        return Ok(());
+    };
+    f.server("connect").await?;
+    let before = Cancellation::default();
+    before.cancel();
+    let mut early = Server::call(&f.lease("tool").await?, "early", "before");
+    early["chat_id"] = "a".into();
+    early["request_id"] = "early".into();
+    let error = f
+        .api
+        .control("a", f.root.path(), &early, &before)
+        .await
+        .unwrap_err();
+    assert_eq!(error_code(&error), "cancelled");
+    assert!(!is_unknown_effect(&error));
+    assert_eq!(f.effects(), "");
+    for (kind, marker, expected) in [
+        ("tool", "effects", "unknown_effect"),
+        ("prompt", "reading", "failed"),
+    ] {
+        let lease = f.lease(kind).await?;
+        let mut msg = if kind == "tool" {
+            Server::call(&lease, "block", kind)
+        } else {
+            json!({"type":"mcp-v2:invoke","mcp_request_id":kind,"operation":"get_prompt",
+                "lease":lease,"arguments":{"who":"block"}})
+        };
+        msg["chat_id"] = "a".into();
+        msg["request_id"] = "socket".into();
+        let cancel = Cancellation::default();
+        let path = f.root.path().join(marker);
+        let (response, ()) = timeout(Duration::from_secs(12), async {
+            tokio::join!(f.api.control("a", f.root.path(), &msg, &cancel), async {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                }
+                cancel.cancel();
+            })
+        })
+        .await?;
+        let error = response.unwrap_err();
+        let effect = kind == "tool";
+        assert_eq!(is_unknown_effect(&error), effect);
+        assert_eq!(
+            error_code(&error),
+            if effect {
+                "unknown_effect"
+            } else {
+                "cancelled"
+            }
+        );
+        let db = Connection::open(f.api.registry()?.database())?;
+        let row: (String, bool) = db.query_row(
+            "SELECT state,effectful FROM mcp_request_v2 WHERE server_id='test' AND request_id=?",
+            [kind],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(row, (expected.into(), effect));
+        assert!(!db
+            .prepare("SELECT 1 FROM mcp_request_v2 WHERE request_id='before'")?
+            .exists([])?);
+        f.server("reconnect").await?;
+        msg["lease"] = f.lease(kind).await?;
+        fs::remove_file(&path)?;
+        let replay = f.send("a", msg).await.unwrap_err();
+        assert_eq!(is_unknown_effect(&replay), effect);
+        assert_eq!(
+            error_code(&replay),
+            if effect {
+                "unknown_effect"
+            } else {
+                "mcp_request_failed"
+            }
+        );
+        assert!(!path.exists());
+    }
     f.api.shutdown().await
 }
 

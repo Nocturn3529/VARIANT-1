@@ -174,6 +174,7 @@ impl Attempt {
             self.publish(ModelEvent::Usage(self.turn.usage)).await?;
         }
         if self.endpoint == Endpoint::Local {
+            receipt::timings(&self.receipt, &event.metadata["timings"]);
             if let Some(cached) = event.metadata.pointer("/timings/cache_n").and_then(count) {
                 self.turn.usage.cached_tokens.get_or_insert(cached);
             }

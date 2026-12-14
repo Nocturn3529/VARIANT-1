@@ -17,7 +17,6 @@ pub enum Icon {
     Send,
     Dock,
     Pulse,
-    #[cfg(target_os = "macos")]
     Close,
     #[cfg(target_os = "macos")]
     Globe,
@@ -106,7 +105,6 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
             line(0., -6., -5., -1.);
             line(0., -6., 5., -1.)
         }
-        #[cfg(target_os = "macos")]
         Icon::Close => {
             line(-4., -4., 4., 4.);
             line(-4., 4., 4., -4.)
