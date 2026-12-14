@@ -172,6 +172,8 @@ In the main window, open **Settings → Tools → Browser** to check the current
 
 In an idle chat, choose **Use managed browser…** and review **Allow for this chat**. This saves a choice for the current chat only. The agent can visit sites in a separate browser without a visible window. The browser starts on the next browser request with video recording off. You’ll need to approve access again after a disconnect or restart. **Back** leaves the saved choice unchanged.
 
+With approval active, choose **Review managed tabs…** when available. Pick **Preview…** beside a site to see the visible part of its tab. Check the site, chat and image for private information before choosing **Add to draft**. You can cancel or remove the attachment before sending. The model receives the image only when you send the message. A changed tab, chat or approval requires a new review.
+
 To end access earlier, finish the current request and choose **Revoke access…** when available. **Close tabs and revoke** closes this chat’s managed tabs and may discard unsaved page data. The saved choice and other chats stay unchanged. Refresh to check access after an uncertain result.
 
 With the managed browser installed, `--managed-browser` opens the review and chooses **Back** on Windows and Linux. It verifies that approval is still absent after relaunch. The check uses one disposable chat and starts no browser or Python worker.

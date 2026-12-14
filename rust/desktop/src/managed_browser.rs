@@ -199,6 +199,18 @@ impl Panel {
             && self.epoch == deck.epoch
     }
 
+    pub fn preview_revision(&self, deck: &Deck) -> Option<u64> {
+        if self.reviewing || self.waiting.is_some() || !self.idle(deck) {
+            return None;
+        }
+        match self.current {
+            Some(Status::Approved(revision, _)) if (1..1 << 53).contains(&revision) => {
+                Some(revision as u64)
+            }
+            _ => None,
+        }
+    }
+
     fn idle(&self, deck: &Deck) -> bool {
         self.valid(deck)
             && deck

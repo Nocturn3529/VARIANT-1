@@ -19,6 +19,7 @@ from typing import Any
 _LOG = logging.getLogger(__name__)
 
 from capability_broker import current_capability_invocation
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import sqlite_session_connection
 from project_context import ProjectBindingError
 from tools import Tool, ToolError
@@ -189,7 +190,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         *,
         work: Any = None,
     ):
-        self.path = os.path.abspath(database_path)
+        self.path = checked_database_path(os.path.abspath(database_path), create_parent=True)
         self.host = host
         self.artifact_store = artifact_store
         self._lock = threading.RLock()
@@ -448,7 +449,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         return self.work
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_session_connection(self.path, autocommit=False)
+        return sqlite_session_connection(checked_database_path(self.path), autocommit=False)
 
     @staticmethod
     def _clock_revision(conn: sqlite3.Connection) -> int:

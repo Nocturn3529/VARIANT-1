@@ -105,7 +105,6 @@ impl File {
         Self::prepare(name, &bytes).map(|(file, _)| file)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn tab_image(name: &str, bytes: &[u8]) -> Result<(Self, image::DynamicImage)> {
         if bytes.len() > MAX_BYTES || image::guess_format(bytes).ok() != Some(ImageFormat::Png) {
             return Err(FORMAT);

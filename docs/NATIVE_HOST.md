@@ -61,6 +61,11 @@ If you already have the host executable, run it directly.
 variant1-host --check-profile "/absolute/path/to/profile-copy"
 ```
 
+If `data/astb/kernels` exists, it must be a directory inside the
+profile. A file or a redirected directory there blocks the check. A new
+profile can omit this directory. Inspection leaves it absent. Keep the
+profile and its worker directories in place until the host exits.
+
 The command takes existing desktop, host, settings, work, messaging, kernel, execution and coding locks. Close the desktop even if its host has already stopped. It reads local configuration and checks the databases for conversations, work, sessions, cells, tool receipts, tool catalogs, agent snapshots, execution, coding, external context and extensions. The snapshot counts cover saved threads, checkpoints and unfinished runs. The report omits checkpoint contents. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
 
 `stores.context` counts saved context views and any sources that still need conversion to the stream index. The upgrade rehearsal checks the saved views and searchable text on a temporary copy. It verifies that each older source still resolves to the same record in its view. It reports counts only.
@@ -371,6 +376,49 @@ The opt-in bundled desktop sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HO
 
 For an end-to-end test with a real window on macOS, follow the [desktop harness instructions](NATIVE_DESKTOP.md#run-the-local-fixture). The `--capabilities --browser --relaunch` combination checks two chats, execution IDs, interpreter reuse, typed file continuation, an asynchronous command, transcript restoration and isolated WebKit stores. Run `--agent-browser --relaunch` separately to exercise page handles from CPython. Use `--questions --browser --relaunch` to answer or skip an interactive question and check chat ownership. The desktop has its own Cargo workspace.
 
+### Rehearse a return to the Python host
+
+Use trusted local builds of the production desktop with `bundled`, the release
+host and the worker you plan to stage. This check runs without a display. It starts
+the checkout’s `backend/server.py` directly, copies a stopped synthetic Electron
+profile, checks the copy, and runs a native trial with a loopback model. The
+trial runs one CPython cell with a file effect in a temporary directory. After
+a native restart the check returns to Python on the working copy, submits a
+new turn and reopens it. Both hosts must reject duplicate tickets. The
+original data, conversation, receipts and one-time effect are checked again.
+A second copy made just before rollback lets the check compare the two
+completed runs, their budget entries and the trial cell’s session-status
+request and outcome after Python reopens the chat.
+
+Run it from the checkout on each platform. With `WORKER` set as above, use
+
+```sh
+cargo build --locked --offline --release -p variant1-host --bin variant1-host
+cargo build --locked --offline --release --manifest-path rust/desktop/Cargo.toml --features bundled --target-dir target/bundle
+backend/.venv/bin/python -IB scripts/test-native-handoff.py \
+  --host "$PWD/target/release/variant1-host" --worker "$WORKER" \
+  --bundled "$PWD/target/bundle/release/variant1-desktop" --out "$PWD/target/handoff.json"
+```
+
+In Windows PowerShell, run the same two Cargo commands. Set `$worker` to the
+absolute worker executable path and run
+
+```powershell
+backend\.venv\Scripts\python.exe -IB scripts/test-native-handoff.py `
+  --host "$PWD\target\release\variant1-host.exe" --worker "$worker" `
+  --bundled "$PWD\target\bundle\release\variant1-desktop.exe" --out "$PWD\target\handoff.json"
+```
+
+Choose a new filename for `--out`. Keep the printed SHA-256 separately from
+the `variant1.native-handoff.v1` JSON file.
+Check the component digests against your trusted builds. Each layout should
+report three turns, six messages, four loopback requests, five rejected
+duplicates and one cell execution. The relocated test verifies the staged
+application before and after using its host and worker. It also starts the
+production desktop with two conflicting disposable profile paths. The launcher
+must reject them before opening a window or changing either directory.
+The next test covers window interactions.
+
 ### Rehearse a release on a desktop
 
 Run this check on each target platform using a graphical session, a local
@@ -458,6 +506,14 @@ the extended Linux run, use
 node scripts/verify-native-rollout.js --target linux-x86_64 --settings \
   --sha256 "$EXPECTED_SHA256" "/absolute/path/to/desktop-run"
 ```
+
+To check a rollback report alongside these results, add
+`--handoff "/absolute/path/to/handoff.json" --handoff-sha256 "$HANDOFF_SHA256"`
+with the digest recorded on the test machine. The two reports must agree on
+the platform, application version, resources, host, worker and runtime. The
+production desktop must differ from the test launchers. Compare the reported
+production desktop hash to your build record. This also checks both handoff
+results, including the number of calls, cell executions and retained receipts.
 
 The other supported target names are `windows-x86_64` and `macos-aarch64`.
 Omit `--settings` to accept the base set of 28 cases. Add `--managed-browser`
@@ -790,6 +846,7 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 - `browser:state:get` queries this chat’s inventory without creating or showing tabs. A confirmed blank tab is ready. An empty inventory is idle. `browser:settings:get` lists available options and `browser:recordings:get` lists the viewed chat’s saved recordings. The main window may save an external choice for the active chat with `browser:selection:set`, `scope: "chat"`, `confirmed: true` and the current `expected_revision`. The desktop offers a headless managed browser with recording off. The choice persists. Its approval expires on a project change or host restart.
 - For a desktop without embedded tabs, check `hello.managed_browser_only` and register the main connection with `browser:host:register-managed`, schema `variant1.managed-only.v1` and a fresh lowercase UUID in `request_id`. The acknowledgement must report `embedded: false`. This connection receives no embedded tab commands. Only offer the managed option when the settings catalog lists it. A saved choice requires fresh approval after disconnect.
 - Managed-only selection requires the current idle chat, its exact revision and a separate confirmation. Use `mode: "managed"` with `headed: false` and `record_sessions: false`. When `hello.managed_browser_revoke` is true, use `browser:selection:revoke` with the same fields as selection, the current approved revision and a fresh request ID. A successful `browser:selection:revoked` response closes this chat’s managed session and leaves its saved choice intact. Refresh after an uncertain result.
+- On a managed-only connection with `hello.managed_browser_preview`, an explicit `browser:managed:tabs:get` request may list the approved chat’s tabs. Include the exact current `revision` and `schema: "variant1.managed-preview.v1"` with all three requests. Check both on each successful reply. Use `browser:managed:capture` only on the chosen tab, with its proof, origin, document epoch and tab ID. Review the returned PNG before `browser:managed:confirm`. Confirmation requires the new proof and the digest of the reviewed bytes. Each step expires after 30 seconds. A window transfer or an approval change invalidates the review. Confirmation permits a draft attachment. It sends no prompt and performs no model call.
 - Keep the browser preferences database and its SQLite sidecars private to the profile. If a link is detected, stop both applications and inspect the profile copy before making another selection.
 - The host also accepts loopback CDP, a previously provisioned application-owned browser copy with verified scope, and supported cloud services when enabled. These require their own explicit selections. An existing external default grants no access. Cloud service lookup uses fixed provider origins. The local tests use synthetic responses and do not exercise live accounts.
 - A main window registered with `selection_recovery: true` can offer a choice when a browser command is blocked. After saving, read the state again. Require a separate Retry or Cancel with the original `pending_operation_id` in `browser:resolve.operation_id`. The request expires after two minutes or when the owner disconnects or switches chats.

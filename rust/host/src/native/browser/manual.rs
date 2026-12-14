@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const DENY: &str = "managed_capture_unavailable";
+const PREVIEW: &str = "variant1.managed-preview.v1";
 const TTL: Duration = Duration::from_secs(30);
 
 type Workspace = (PathBuf, Value);
@@ -166,12 +167,23 @@ enum Action {
 }
 
 impl Action {
-    fn check(&self, msg: &Value) -> Result<()> {
-        let expected = match self {
-            Self::List => 3,
-            Self::Capture => 8,
-            Self::Confirm => 9,
+    fn check(&self, msg: &Value, managed_only: bool) -> Result<()> {
+        let expected = match (self, managed_only) {
+            (Self::List, false) => 3,
+            (Self::List, true) => 5,
+            (Self::Capture, _) => 8 + usize::from(managed_only),
+            (Self::Confirm, _) => 9 + usize::from(managed_only),
         };
+        if managed_only {
+            ensure!(
+                msg["schema"] == PREVIEW
+                    && msg["type"] == field(msg, "type")
+                    && msg["revision"]
+                        .as_u64()
+                        .is_some_and(|n| (1..(1 << 53)).contains(&n)),
+                DENY
+            );
+        }
         ensure!(
             msg.as_object().is_some_and(|row| row.len() == expected)
                 && msg["request_id"].as_str().is_some_and(request_id),
@@ -228,12 +240,12 @@ impl Native {
             DENY
         );
         let admission = Admission::reserve(self, chat, peer, "")?;
-        let (epoch, old) = {
+        let (epoch, managed_only, old) = {
             let host = &mut *self.browser.inside.lock().unwrap();
-            ensure!(!host.managed_only && owned(host, peer), DENY);
-            (host.epoch, host.capture.take())
+            ensure!(owned(host, peer), DENY);
+            (host.epoch, host.managed_only, host.capture.take())
         };
-        action.check(msg)?;
+        action.check(msg, managed_only)?;
         ensure!(self.interactive_chat(chat).await, DENY);
         let workspace = self.workspace(chat).await?;
         let (info, binding) = self.browser.binding(chat).await?;
@@ -244,6 +256,11 @@ impl Native {
             .as_u64()
             .filter(|n| (1..(1 << 53)).contains(n))
             .context(DENY)?;
+        ensure!(binding.managed_epoch == managed_only.then_some(epoch), DENY);
+        if managed_only {
+            ensure!(msg["revision"] == revision, DENY);
+            reply["schema"] = PREVIEW.into();
+        }
         let mut cmd = json!({"run_id":admission.run.id,"owner_chat_id":chat});
         let mut expires = None;
         let target = match action {
@@ -363,7 +380,7 @@ mod tests {
             ],
             image: Some("pin".to_owned()),
         };
-        Action::Confirm.check(&msg)?;
+        Action::Confirm.check(&msg, false)?;
         let authorized = receipt.target(&msg, true)?;
         assert!(authorized.get("proof").is_none());
         assert!(receipt.target(&msg, false).is_err());

@@ -9,6 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     request_fingerprint,
     sqlite_read_connection,
@@ -51,8 +52,7 @@ class IngressRecord:
 
 class MessagingIngressStore:
     def __init__(self, path: str) -> None:
-        self.path = os.path.abspath(path)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.path = checked_database_path(os.path.abspath(path), create_parent=True)
         self._write_lock = sqlite_writer_lock(self.path)
         with self._write_lock:
             conn = self._connect()
@@ -121,7 +121,7 @@ class MessagingIngressStore:
                 conn.close()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30.0)
+        conn = sqlite3.connect(checked_database_path(self.path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")

@@ -16,7 +16,7 @@ def _check_directory(path: Path) -> None:
         raise ValueError("Unsafe storage directory")
 
 
-def _directory(path: Path, *, create: bool = True) -> Path:
+def check_storage_directory(path: Path, *, create: bool = True) -> Path:
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError("Host storage requires an absolute path without traversal")
     if sys.platform == "darwin" and path.parts[1:2] in (("tmp",), ("var",), ("etc",)):
@@ -48,23 +48,29 @@ def check_storage_file(path: Path, *, create_parent: bool = False) -> tuple[Path
     if (not path.name or path.name == ".."
             or os.name == "nt" and (":" in path.name or path.name.endswith((" ", ".")))):
         raise ValueError("Invalid storage filename")
-    path = _directory(path.parent, create=create_parent) / path.name
+    path = check_storage_directory(path.parent, create=create_parent) / path.name
     return path, _regular(path)
 
 
-def check_database(path: Path) -> Path:
+def check_database(path: Path, *, create_parent: bool = True) -> Path:
     suffixes = ("-wal", "-shm", "-journal")
     if (not path.name or path.name.lower().endswith((*suffixes, ".owner.lock"))
             or os.name == "nt" and (":" in path.name or path.name.endswith((" ", ".")))):
         raise ValueError("Invalid database filename")
-    path, main = check_storage_file(path, create_parent=True)
+    path, main = check_storage_file(path, create_parent=create_parent)
     for suffix in suffixes:
         if _regular(Path(str(path) + suffix)) is not None and main is None:
             raise ValueError("Orphaned SQLite sidecar")
     return path
 
 
-def _lock(path: Path) -> int:
+def checked_database_path(path: str, *, create_parent: bool = False) -> str:
+    if path == ":memory:":
+        return path
+    return str(check_database(Path(path).absolute(), create_parent=create_parent))
+
+
+def lock_storage_file(path: Path) -> int:
     _regular(path)
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags, 0o600)
@@ -121,7 +127,7 @@ def _validate(path: Path, managed: Path | None = None) -> None:
 class StorageOwnership:
     def __init__(self, execution: str, coding: str, managed_root: str):
         databases = (check_database(Path(execution)), check_database(Path(coding)))
-        managed = _directory(Path(managed_root))
+        managed = check_storage_directory(Path(managed_root))
         if databases[0] == databases[1] or any(p.is_relative_to(managed) for p in databases):
             raise ValueError("Execution, coding and managed worktree storage must be separate")
         self.execution, self.coding = map(str, databases)
@@ -130,8 +136,8 @@ class StorageOwnership:
         self._lock = threading.Lock()
         try:
             for path in databases:
-                self._fds.append(_lock(Path(str(path) + ".owner.lock")))
-            self._fds.append(_lock(managed / ".variant1.owner.lock"))
+                self._fds.append(lock_storage_file(Path(str(path) + ".owner.lock")))
+            self._fds.append(lock_storage_file(managed / ".variant1.owner.lock"))
             _validate(databases[0])
             _validate(databases[1], managed)
         except BaseException:

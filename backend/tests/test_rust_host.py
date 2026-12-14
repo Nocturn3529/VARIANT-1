@@ -237,6 +237,12 @@ def test_host_lifetime(tmp_path, cause):
 
 @pytest.fixture
 def provider(tmp_path):
+    with loopback_provider(tmp_path) as state:
+        yield state
+
+
+@contextmanager
+def loopback_provider(tmp_path):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Event, Thread
     from types import SimpleNamespace

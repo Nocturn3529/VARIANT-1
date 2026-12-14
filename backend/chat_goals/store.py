@@ -15,6 +15,7 @@ from core_invariants import (
     sqlite_wal_connection,
     sqlite_writer_lock,
 )
+from execution_hosts.storage_ownership import checked_database_path
 from work_fabric.repository import CHAT_GOAL_MIGRATION_VERSION
 
 STATUSES = ("active", "paused", "blocked", "budget_limited", "usage_limited", "complete")
@@ -121,7 +122,7 @@ class ChatGoalStore:
         self.path = path
         self._clock = clock
         self._lock = sqlite_writer_lock(path)
-        with self._lock, sqlite_read_connection(lambda: sqlite_wal_connection(path)) as conn:
+        with self._lock, sqlite_read_connection(self._connect) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS chat_goal(
@@ -166,15 +167,18 @@ class ChatGoalStore:
                 conn.execute("ALTER TABLE chat_goal ADD COLUMN objective_revision INTEGER NOT NULL DEFAULT 1")
             conn.execute("UPDATE chat_goal SET submitted_objective=objective WHERE submitted_objective=''")
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite_wal_connection(checked_database_path(self.path))
+
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
-        with sqlite_unit_of_work(lambda: sqlite_wal_connection(self.path), self._lock,
+        with sqlite_unit_of_work(self._connect, self._lock,
                                  fault_name="chat_goal.before_commit") as conn:
             yield conn
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
-        with sqlite_read_connection(lambda: sqlite_wal_connection(self.path)) as conn:
+        with sqlite_read_connection(self._connect) as conn:
             yield conn
 
     @staticmethod

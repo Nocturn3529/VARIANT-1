@@ -39,6 +39,7 @@ impl Session {
             stage.poll(ctx, &app.deck.current().ok_or(INVALID)?.files)?;
         }
         ctx.request_repaint_after(Duration::from_millis(200));
+        #[cfg(target_os = "macos")]
         app.browser.hide();
         let modal = Modal::new(Id::unique("managed browser tabs"))
             .frame(
@@ -110,41 +111,78 @@ impl Session {
 
 impl Desktop {
     pub(super) fn can_capture_managed(&self) -> bool {
-        self.attachments.managed_available
-            && self.browser.registered()
+        #[cfg(target_os = "macos")]
+        let registered = self.browser.registered() && self.attachments.tab.is_none();
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let registered = self.deck.managed_browser.ready() && self.deck.history_error().is_none();
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        let registered = false;
+        registered
+            && self.attachments.managed_available
             && !self.pinned
             && !self.windows.contains(&self.deck.active)
             && self.attachments_allowed()
             && !self.dock.dragging()
             && self.dock.visible(Pane::Chat)
-            && self.attachments.tab.is_none()
     }
 
+    #[cfg(target_os = "macos")]
     pub(in crate::ui) fn managed_tab_button(&mut self, ui: &mut Ui) {
-        if !self.can_capture_managed() {
-            return;
+        if self.can_capture_managed() && self.managed_review_button(ui) {
+            ui.close();
+            self.review_managed_tabs(None);
         }
-        let available = self
-            .deck
-            .current()
-            .is_some_and(|c| filename(&c.files).is_some());
+    }
+
+    pub(in crate::ui) fn managed_review_button(&mut self, ui: &mut Ui) -> bool {
+        let available = self.deck.can_attach()
+            && !self.attachments.busy()
+            && self.dock.visible(Pane::Chat)
+            && self
+                .deck
+                .current()
+                .is_some_and(|c| filename(&c.files).is_some());
         let button = ui
             .add_enabled(available, Button::new("Review managed tabs…"))
             .on_hover_text("List web pages already open in this chat’s managed browser.")
-            .on_disabled_hover_text("Remove an attachment to make room.");
+            .on_disabled_hover_text(if self.dock.visible(Pane::Chat) && self.deck.can_attach() {
+                "Remove an attachment to make room."
+            } else {
+                "Open an idle chat that accepts images."
+            });
         self.manager.watch("Review managed tabs", &button);
-        if button.clicked() && self.attachments.managed.is_none() {
-            if let Some(chat) = self.deck.chats.get_mut(&self.deck.active)
-                && matches!(chat.notice.as_str(), FAILED | INVALID | UNAVAILABLE | STALE)
-            {
-                chat.notice.clear()
-            }
-            let (session, command) =
-                Session::open(&self.deck.active, self.deck.epoch, Instant::now());
-            self.attachments.managed = Some(session);
-            ui.close();
-            self.post(Some(command));
+        button.clicked()
+    }
+
+    pub(in crate::ui) fn review_managed_tabs(&mut self, revision: Option<u64>) {
+        if !self.can_capture_managed() || self.attachments.busy() {
+            return;
         }
+        if let Some(chat) = self.deck.chats.get_mut(&self.deck.active)
+            && matches!(chat.notice.as_str(), FAILED | INVALID | UNAVAILABLE | STALE)
+        {
+            chat.notice.clear()
+        }
+        let (session, command) =
+            Session::open(&self.deck.active, self.deck.epoch, Instant::now(), revision);
+        self.attachments.managed = Some(session);
+        self.post(Some(command));
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pub(in crate::ui) fn permits_managed_preview(&self, command: &Value, now: Instant) -> bool {
+        let Some(mut pending) = self
+            .attachments
+            .managed
+            .as_ref()
+            .filter(|s| s.scoped && s.valid(self, now).is_ok())
+            .and_then(|s| s.outgoing())
+        else {
+            return false;
+        };
+        let matches = pending == *command;
+        erase(&mut pending);
+        matches
     }
 
     fn managed_notice(&mut self, session: &Session, error: &'static str) {

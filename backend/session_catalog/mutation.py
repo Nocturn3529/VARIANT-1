@@ -18,6 +18,7 @@ from capability_broker import (
     InvocationContext,
     current_capability_invocation,
 )
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import sqlite_session_connection
 from observability.operational_log import emit as operational_log
 from tool_core import json_safe, unsuccessful_result_error
@@ -117,7 +118,7 @@ class MutationManager:
         child_outcome_available: Callable[[Any], bool] | None = None,
         validate_projection: Callable[[list[dict[str, Any]]], Any] | None = None,
     ) -> None:
-        self.path = os.path.abspath(database_path)
+        self.path = checked_database_path(os.path.abspath(database_path), create_parent=True)
         self.artifact_store = artifact_store
         self.catalog_repository = catalog_repository
         self.runtime_registry = runtime_registry
@@ -143,10 +144,9 @@ class MutationManager:
         self.worker.set_worker_executable(worker_executable)
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_session_connection(self.path)
+        return sqlite_session_connection(checked_database_path(self.path))
 
     def _initialize(self) -> None:
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=FULL")

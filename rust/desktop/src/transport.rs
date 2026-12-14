@@ -144,6 +144,10 @@ fn trial_profile(runtime: Runtime, hello: &Value) -> bool {
 }
 
 fn managed_capture_supported(runtime: Runtime, hello: &Value) -> bool {
+    if cfg!(any(target_os = "windows", target_os = "linux")) {
+        return main_offer(runtime, hello, "managed_browser_only")
+            && hello["managed_browser_preview"] == true;
+    }
     cfg!(target_os = "macos")
         && runtime == Runtime::Native
         && hello["view_role"] == "main"
@@ -902,6 +906,23 @@ mod tests {
 
     #[test]
     fn managed_capture_requires_explicit_main_native_support() {
+        let preview = json!({"type":"hello","ready":true,"view_role":"main",
+            "managed_browser_only":true,"managed_browser_preview":true});
+        assert_eq!(
+            managed_capture_supported(Runtime::Native, &preview),
+            cfg!(any(target_os = "windows", target_os = "linux"))
+        );
+        for (key, value) in [
+            ("view_role", json!("detached_chat")),
+            ("ready", json!(false)),
+            ("managed_browser_only", json!(false)),
+            ("managed_browser_preview", json!("true")),
+        ] {
+            let mut invalid = preview.clone();
+            invalid[key] = value;
+            assert!(!managed_capture_supported(Runtime::Native, &invalid));
+        }
+        assert!(!managed_capture_supported(Runtime::Adapter, &preview));
         let hello = json!({"view_role":"main","managed_tab_capture":true});
         assert_eq!(
             managed_capture_supported(Runtime::Native, &hello),

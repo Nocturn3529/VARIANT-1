@@ -17,9 +17,7 @@ pub(super) struct Picker {
     loading: Option<Batch>,
     #[cfg(target_os = "macos")]
     pub(super) tab: Option<Box<tab_image::Review>>,
-    #[cfg(target_os = "macos")]
     pub(super) managed: Option<Box<tab_image::managed::Session>>,
-    #[cfg(target_os = "macos")]
     pub(super) managed_available: bool,
 }
 
@@ -42,13 +40,10 @@ impl Picker {
 
     pub(super) fn reviewing(&self) -> bool {
         #[cfg(target_os = "macos")]
-        {
-            self.tab.is_some() || self.managed.is_some()
+        if self.tab.is_some() {
+            return true;
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.managed.is_some()
     }
 
     fn begin(&mut self, deck: &Deck) -> Option<Sender<Selected>> {

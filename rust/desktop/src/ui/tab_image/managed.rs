@@ -7,6 +7,7 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 const TTL: Duration = Duration::from_secs(30);
+const SCHEMA: &str = "variant1.managed-preview.v1";
 const UNAVAILABLE: &str =
     "Couldn’t verify this tab. Check the managed browser for this chat, then review again.";
 const STALE: &str = "The managed tab review expired. Review the tabs again.";
@@ -118,6 +119,7 @@ enum Step {
 pub(in crate::ui) struct Session {
     owner: String,
     epoch: u64,
+    scoped: bool,
     revision: u64,
     expires: Instant,
     request: Option<String>,
@@ -125,20 +127,45 @@ pub(in crate::ui) struct Session {
 }
 
 impl Session {
-    fn open(owner: &str, epoch: u64, now: Instant) -> (Box<Self>, Value) {
-        let id = Uuid::new_v4().to_string();
-        let message = json!({"type":"browser:managed:tabs:get","request_id":id,"chat_id":owner});
-        (
-            Box::new(Self {
-                owner: owner.into(),
-                epoch,
-                revision: 0,
-                expires: now + TTL,
-                request: Some(id),
-                step: Step::Listing,
-            }),
-            message,
-        )
+    fn open(owner: &str, epoch: u64, now: Instant, revision: Option<u64>) -> (Box<Self>, Value) {
+        let session = Box::new(Self {
+            owner: owner.into(),
+            epoch,
+            scoped: revision.is_some(),
+            revision: revision.unwrap_or_default(),
+            expires: now + TTL,
+            request: Some(Uuid::new_v4().to_string()),
+            step: Step::Listing,
+        });
+        let message = session.outgoing().expect("New tab inventory request");
+        (session, message)
+    }
+
+    fn outgoing(&self) -> Option<Value> {
+        let id = self.request.as_ref()?;
+        let (kind, tab) = match &self.step {
+            Step::Listing => ("browser:managed:tabs:get", None),
+            Step::Capturing(tab) => ("browser:managed:capture", Some(tab)),
+            Step::Confirming(tab, ..) => ("browser:managed:confirm", Some(tab)),
+            _ => return None,
+        };
+        let mut msg = json!({"type":kind,"request_id":id,"chat_id":self.owner});
+        if self.scoped {
+            msg["schema"] = SCHEMA.into();
+        }
+        if self.scoped || tab.is_some() {
+            msg["revision"] = self.revision.into();
+        }
+        if let Some(tab) = tab {
+            msg["tab_id"] = json!(tab.id);
+            msg["document_epoch"] = tab.epoch.into();
+            msg["origin"] = json!(tab.origin);
+            msg["proof"] = tab.proof.as_str().into();
+        }
+        if let Step::Confirming(_, digest, _) = &self.step {
+            msg["image_sha256"] = json!(digest);
+        }
+        Some(msg)
     }
     fn valid(&self, app: &Desktop, now: Instant) -> Checked<()> {
         if app.deck.active != self.owner
@@ -162,26 +189,17 @@ impl Session {
             return Err(STALE);
         }
         let old = std::mem::replace(&mut self.step, Step::Listing);
-        let (kind, tab, digest_file) = match (old, action) {
+        self.step = match (old, action) {
             (Step::List(mut tabs), Choice::Capture(i)) if i < tabs.len() => {
-                ("browser:managed:capture", tabs.swap_remove(i), None)
+                Step::Capturing(tabs.swap_remove(i))
             }
             (Step::Preview(tab, digest, Stage::Ready { file, .. }), Choice::Add) => {
-                ("browser:managed:confirm", tab, Some((digest, file)))
+                Step::Confirming(tab, digest, file)
             }
             _ => return Err(INVALID),
         };
-        let id = Uuid::new_v4().to_string();
-        let mut message = json!({"type":kind,"request_id":id,"chat_id":self.owner,"revision":self.revision,
-                             "tab_id":tab.id,"document_epoch":tab.epoch,"origin":tab.origin,"proof":tab.proof.as_str()});
-        self.request = Some(id);
-        self.step = if let Some((digest, file)) = digest_file {
-            message["image_sha256"] = json!(digest);
-            Step::Confirming(tab, digest, file)
-        } else {
-            Step::Capturing(tab)
-        };
-        Ok(message)
+        self.request = Some(Uuid::new_v4().to_string());
+        self.outgoing().ok_or(INVALID)
     }
     fn receive(
         &mut self,
@@ -202,11 +220,15 @@ impl Session {
             .as_u64()
             .filter(|n| (1..1 << 53).contains(n))
             .ok_or(INVALID)?;
+        if self.scoped && (msg["schema"] != SCHEMA || revision != self.revision) {
+            return Err(INVALID);
+        }
+        let extra = usize::from(self.scoped);
         let old = std::mem::replace(&mut self.step, Step::Listing);
         match old {
             Step::Listing
                 if msg["type"] == "browser:managed:tabs"
-                    && fields(msg, 7)
+                    && fields(msg, 7 + extra)
                     && msg["expires_in_ms"] == 30000 =>
             {
                 let rows = msg["tabs"]
@@ -226,7 +248,7 @@ impl Session {
             }
             Step::Capturing(mut tab)
                 if msg["type"] == "browser:managed:captured"
-                    && fields(msg, 15)
+                    && fields(msg, 15 + extra)
                     && msg["expires_in_ms"] == 30000
                     && revision == self.revision
                     && tab.matches(msg) =>
@@ -241,7 +263,7 @@ impl Session {
             }
             Step::Confirming(tab, digest, file)
                 if msg["type"] == "browser:managed:confirmed"
-                    && fields(msg, 9)
+                    && fields(msg, 9 + extra)
                     && revision == self.revision
                     && tab.matches(msg)
                     && msg["image_sha256"] == digest =>

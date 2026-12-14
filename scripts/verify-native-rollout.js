@@ -19,6 +19,29 @@ function readRecord(file, limit) {
   return {data, sha256: hash(raw)};
 }
 
+function handoffRecord(options, stage, builds) {
+  const {data, sha256} = readRecord(options.handoff, 16384);
+  if (options['handoff-sha256'] !== undefined) {
+    assert.equal(sha256, options['handoff-sha256'], 'Unexpected handoff digest');
+  }
+  assert.equal(data.schema, 'variant1.native-handoff.v1');
+  assert.equal(data.desktop_check, 'conflicting_profiles_refused', 'Missing production desktop startup check');
+  const desktop = data.staged.desktop_sha256;
+  const tree = data.staged.tree_sha256;
+  assert.match(desktop, /^[0-9a-f]{64}$/);
+  assert.match(tree, /^[0-9a-f]{64}$/);
+  assert.ok(!builds.includes(desktop) && tree !== stage.tree_sha256, 'Expected a distinct production desktop');
+  const expected = {...stage, desktop_sha256: desktop, tree_sha256: tree};
+  delete expected.managed_browser_sha256;
+  assert.deepEqual(data.staged, expected, 'Handoff and desktop builds differ');
+  assert.deepEqual(data.runs, ['source', 'relocated'].map(layout => ({
+    layout, turns: 3, messages: 6, provider_calls: 4, cell_executions: 1, rejected_duplicates: 5,
+    verified_receipts: {budget_charges: 2, budget_events: 2, run_settlements: 2, tool_admissions: 1, tool_outcomes: 1},
+    original_unchanged: true,
+  })), 'Handoff did not preserve the original profile, transcript or receipts');
+  return {sha256, production_desktop_sha256: desktop};
+}
+
 function inspect(folder, options = {}) {
   const out = path.resolve(folder);
   assert.ok(fs.lstatSync(out).isDirectory(), 'Expected the rollout directory');
@@ -54,6 +77,9 @@ function inspect(folder, options = {}) {
   } else {
     assert.equal(stage.managed_browser_sha256, undefined);
   }
+  assert.ok(options.handoff !== undefined || options['handoff-sha256'] === undefined,
+    'Supply --handoff with --handoff-sha256');
+  const handoff = options.handoff === undefined ? null : handoffRecord(options, stage, builds);
   const scenarios = requested(report.settings, report.managed_browser);
   assert.ok(Array.isArray(report.runs));
   assert.equal(report.runs.length, scenarios.length * 4, 'Incomplete run list');
@@ -73,7 +99,9 @@ function inspect(folder, options = {}) {
       }
     }
   }
-  return {report, summary: {target, version: stage.version, runs: index, captures, sha256}};
+  const summary = {target, version: stage.version, runs: index, captures, sha256};
+  if (handoff) summary.handoff = handoff;
+  return {report, summary};
 }
 
 function verify(folder, options) {
@@ -88,6 +116,7 @@ if (require.main === module) {
     options: {
       target: {type: 'string'}, settings: {type: 'boolean'}, sha256: {type: 'string'},
       'managed-browser': {type: 'boolean'},
+      handoff: {type: 'string'}, 'handoff-sha256': {type: 'string'},
     },
   });
   assert.equal(positionals.length, 1, 'Specify one completed rollout directory');

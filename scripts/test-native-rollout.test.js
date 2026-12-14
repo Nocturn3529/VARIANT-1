@@ -166,6 +166,40 @@ test('managed browser evidence is distinct for each desktop implementation', () 
   assert.throws(() => verifyRun({...setup, managedBrowser: true}, 'get-started', true, false, 'macos'));
 });
 
+function checkHandoff(dir, staged, put, digest, inspect) {
+  const production = {...staged, desktop_sha256: digest('production'), tree_sha256: digest('production tree')};
+  const runs = ['source', 'relocated'].map(layout => ({
+    layout, turns: 3, messages: 6, provider_calls: 4, cell_executions: 1, rejected_duplicates: 5,
+    verified_receipts: {run_settlements: 2, budget_events: 2, budget_charges: 2, tool_admissions: 1, tool_outcomes: 1},
+    original_unchanged: true,
+  }));
+  const report = {schema: 'variant1.native-handoff.v1', staged: production, runs,
+    desktop_check: 'conflicting_profiles_refused'};
+  const handoff = path.join(dir, 'handoff.json');
+  put('handoff', report);
+  const sha256 = digest(fs.readFileSync(handoff));
+  assert.deepEqual(inspect(dir, {handoff, 'handoff-sha256': sha256}).summary.handoff,
+    {sha256, production_desktop_sha256: production.desktop_sha256});
+  assert.throws(() => inspect(dir, {'handoff-sha256': sha256}), /Supply --handoff/);
+  assert.throws(() => inspect(dir, {handoff, 'handoff-sha256': digest('stale')}), /digest/);
+  for (const field of ['host_sha256', 'worker_sha256', 'runtime_sha256', 'worker_contract_sha256', 'platform']) {
+    put('handoff', {...report, staged: {...production, [field]: digest('other')}});
+    assert.throws(() => inspect(dir, {handoff}), /builds differ/);
+  }
+  put('handoff', {...report, staged});
+  assert.throws(() => inspect(dir, {handoff}), /distinct production/);
+  put('handoff', {...report, desktop_check: undefined});
+  assert.throws(() => inspect(dir, {handoff}), /desktop startup/);
+  for (const invalid of [
+    [runs[0]], [runs[1], runs[0]], [runs[0], {...runs[1], cell_executions: 2}],
+    [{...runs[0], original_unchanged: false}, runs[1]], [runs[0], {...runs[1], verified_receipts: {}}],
+    [runs[0], {...runs[1], verified_receipts: {...runs[1].verified_receipts, tool_outcomes: 0}}],
+  ]) {
+    put('handoff', {...report, runs: invalid});
+    assert.throws(() => inspect(dir, {handoff}), /preserve/);
+  }
+}
+
 test('a saved report is checked against its stage, ordered runs, individual records and images', t => {
   const {createHash} = require('node:crypto');
   const {inspect} = require('./verify-native-rollout');
@@ -211,6 +245,7 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   const {summary} = inspect(dir, {target: 'linux-x86_64'});
   assert.equal(summary.runs, 28);
   assert.equal(summary.captures, 120);
+  checkHandoff(dir, staged, put, digest, inspect);
   assert.throws(() => inspect(dir, {target: 'windows-x86_64'}), /target mismatch/);
   assert.throws(() => inspect(dir, {sha256: digest('stale')}), /digest/);
   assert.throws(() => inspect(dir, {settings: true}), /Missing settings/);

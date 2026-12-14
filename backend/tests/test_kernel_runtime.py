@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 import builtin_tools
 
 from artifacts.store import ContentAddressedArtifactStore
@@ -659,9 +660,14 @@ async def test_data_runtime_profile_is_enforced_before_model_code(kernel_stack):
         await manager.shutdown()
 
 
-@pytest.fixture
-def kernel_stack(tmp_path):
-    return create_kernel_stack(tmp_path)
+@pytest_asyncio.fixture
+async def kernel_stack(tmp_path):
+    stack = create_kernel_stack(tmp_path)
+    try:
+        yield stack
+    finally:
+        result = await stack[0].shutdown()
+        assert result["ok"], result["failures"]
 
 
 def create_kernel_stack(tmp_path, *, limits=None):

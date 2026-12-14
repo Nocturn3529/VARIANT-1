@@ -15,6 +15,7 @@ import time
 import uuid
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     canonical_json,
     request_fingerprint as canonical_request_fingerprint,
@@ -152,13 +153,12 @@ class WorkRepository:
     def __init__(self, path: str | None = None, *, data_dir: str | None = None) -> None:
         if path and data_dir:
             raise ValueError("pass either path or data_dir, not both")
-        self.path = os.path.abspath(path or default_work_path(data_dir=data_dir))
+        self.path = checked_database_path(os.path.abspath(path or default_work_path(data_dir=data_dir)), create_parent=True)
         self._write_lock = sqlite_writer_lock(self.path)
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_wal_connection(self.path)
+        return sqlite_wal_connection(checked_database_path(self.path))
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:

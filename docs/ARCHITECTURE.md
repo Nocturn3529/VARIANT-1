@@ -6,6 +6,9 @@ and [the host guide](NATIVE_HOST.md#choose-the-host) for the development selecto
 
 ## Desktop and host ownership
 
+The [migration and rollback guide](NATIVE_MIGRATION.md) lists the owner of
+each service, the Python worker roles and the checks for switching hosts.
+
 | Launch | Desktop | Service owner |
 | --- | --- | --- |
 | `npm start` with default settings | Electron and React | The Python server owns the chat loop and local services. |

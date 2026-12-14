@@ -1,3 +1,5 @@
+pub(super) mod scratch;
+
 use super::{digest, random, CellRequest, KernelConfig, Monitor, PROTOCOL};
 use crate::bridge::{BridgeConfig, BridgeServer, Cancellation, InvokeFuture, InvokeHandler};
 use anyhow::{bail, ensure, Context, Result};
@@ -7,11 +9,10 @@ use base64::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tempfile::TempDir;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -38,20 +39,6 @@ impl InvokeHandler for Dispatch {
             None => Box::pin(async { bail!("no admitted cell owns this tool request") }),
         }
     }
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 fn inherited() -> BTreeMap<String, String> {
@@ -257,7 +244,7 @@ pub(super) struct Worker {
     pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
     #[cfg(target_os = "macos")]
     fonts: Option<super::fonts::FontCache>,
-    _directory: TempDir,
+    directory: scratch::Generation,
 }
 
 impl Worker {
@@ -265,6 +252,7 @@ impl Worker {
         config: &KernelConfig,
         req: &CellRequest,
         binding: String,
+        directory: scratch::Generation,
     ) -> Result<(Self, String)> {
         let profile = profile(&config.profile)?;
         let document = namespace(req, &profile)?;
@@ -279,17 +267,9 @@ impl Worker {
         bridge_config.max_in_flight = config.fanout;
         bridge_config.wait_heartbeat = config.bridge_timeout / 3;
         let bridge = BridgeServer::start(bridge_config, dispatch.clone()).await?;
-        let mut scratch = tempfile::Builder::new();
-        scratch.prefix("worker-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            scratch.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let directory = scratch.tempdir_in(config.root.join("kernels"))?;
         let descriptors = directory.path().join("capabilities.json");
         let gate = directory.path().join("parent-owned.gate");
-        write_private(&descriptors, &serde_json::to_vec(&document)?)?;
+        directory.publish("capabilities.json", &serde_json::to_vec(&document)?)?;
         let mut env = worker_environment(config)?;
         for (key, value) in [
             (
@@ -377,11 +357,12 @@ impl Worker {
             cols: 0,
             rows: 0,
         };
+        directory.check()?;
         let limits = config.job_limits;
         let child = Arc::new(
             tokio::task::spawn_blocking(move || Process::spawn_with_limits(spec, limits)).await??,
         );
-        write_private(&gate, token.as_bytes())?;
+        directory.publish("parent-owned.gate", token.as_bytes())?;
         let pid = child.pid();
         let (sender, events) = mpsc::channel(4);
         let diagnostics = Arc::<Mutex<Vec<u8>>>::default();
@@ -425,7 +406,7 @@ impl Worker {
             permit: None,
             #[cfg(target_os = "macos")]
             fonts,
-            _directory: directory,
+            directory,
         };
         Ok((worker, nonce))
     }
@@ -456,6 +437,10 @@ impl Worker {
         self.pid = interpreter;
         self.python_version = version.to_owned();
         Ok(())
+    }
+
+    pub(super) fn check_scratch(&self) -> Result<()> {
+        self.directory.check()
     }
 
     pub fn live(&self) -> bool {

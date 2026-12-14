@@ -17,6 +17,7 @@ import sqlite3
 import time
 from typing import Any, Iterator
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import canonical_json, canonical_json_bytes, sqlite_transaction, sqlite_writer_lock
 from tool_core import json_safe
 
@@ -158,14 +159,13 @@ class KernelCellLedgerStore:
     """SQLite-backed append-only execution ledger with monotonic cursors."""
 
     def __init__(self, path: str) -> None:
-        self.path = os.path.abspath(path)
+        self.path = checked_database_path(os.path.abspath(path), create_parent=True)
         self._lock = sqlite_writer_lock(self.path)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
-            self.path,
+            checked_database_path(self.path),
             timeout=30.0,
             isolation_level=None,
         )

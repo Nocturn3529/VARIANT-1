@@ -233,6 +233,7 @@ impl Check {
             if let Some(astb) = child(data, "astb")? {
                 self.retain(&astb, "kernel-cells.sqlite3.owner.lock")?;
                 self.retain(&astb, "kernels.owner.lock")?;
+                let _ = child(&astb, "kernels")?;
                 self.retain(&astb, "kernel-tool-receipts.sqlite3.owner.lock")?;
             }
             if let Some(execution) = child(data, "execution")? {

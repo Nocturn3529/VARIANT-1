@@ -200,6 +200,10 @@ and worker checks, and the optional model and execution libraries. See
 [Native desktop development](NATIVE_DESKTOP.md) for the separate GUI workspace
 and the two-chat test with a local model fixture.
 
+For a release candidate, follow the [migration checks](NATIVE_MIGRATION.md#evidence-for-a-change-of-default)
+on each target desktop. Keep the rollback results and GUI checks with the
+matching executable hashes.
+
 ## Native desktop tests
 
 Desktop checks run separately:

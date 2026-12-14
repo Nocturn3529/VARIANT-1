@@ -1,0 +1,112 @@
+"""Exercise one upgrade and rollback on each real host layout using synthetic profiles."""
+
+import argparse
+from hashlib import file_digest, sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def executable(value):
+    path = Path(value)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+        raise argparse.ArgumentTypeError("supply an absolute path to an executable file")
+    return path.resolve(strict=True)
+
+
+def check_launcher(home, desktop, expected_hash):
+    with desktop.open("rb") as stream:
+        assert file_digest(stream, "sha256").hexdigest() == expected_hash
+    home.mkdir()
+    trial = home / "Selected trial Ω"
+    configured = home / "Configured profile"
+    trial.mkdir()
+    configured.mkdir()
+    env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "LANG", "LC_ALL") if k in os.environ}
+    for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR"):
+        env[key] = str(home)
+    env["VARIANT1_NATIVE_DATA_DIR"] = str(configured)
+
+    def state():
+        return [(p.stat().st_ino, p.stat().st_mtime_ns, p.stat().st_ctime_ns, list(p.iterdir()))
+                for p in (trial, configured)]
+
+    before = state()
+    result = subprocess.run([desktop, "--trial-profile", trial], env=env, cwd=home, capture_output=True,
+                            stdin=subprocess.DEVNULL, timeout=10)
+    assert result.returncode == 1 and b"Trial profile conflicts with VARIANT1_NATIVE_DATA_DIR" in result.stderr
+    assert state() == before and not (home / "backend.json").exists()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", type=executable, required=True)
+    parser.add_argument("--worker", type=executable, required=True)
+    parser.add_argument("--bundled", type=executable, required=True)
+    parser.add_argument("--out", type=Path)
+    options = parser.parse_args()
+    if not __debug__ or not sys.flags.isolated:
+        parser.error("run with the checkout Python using -IB and assertions enabled")
+    if options.out and (not options.out.parent.is_dir() or os.path.lexists(options.out)):
+        parser.error("choose a new report filename in an existing directory")
+    if len({options.host, options.worker, options.bundled}) != 3:
+        parser.error("provide the three distinct local builds")
+    desktop = options.bundled.read_bytes()
+    if (b"VARIANT1_NATIVE_SETUP" in desktop or b"variant1-host" not in desktop
+            or b"variant1-worker" not in desktop):
+        parser.error("build the desktop with the bundled feature and without smoke")
+    del desktop
+    os.environ["VARIANT1_RUST_HOST"] = str(options.host)
+    os.environ["VARIANT1_RUST_TEST_WORKER"] = str(options.worker)
+    sys.path.insert(0, str(ROOT / "backend"))
+    from tests.test_rust_host_native_stage import digest, stage, verify
+    from tests.test_rust_host_release_handoff import rehearse
+
+    builds = {"host": options.host, "desktop": options.bundled, "worker": options.worker}
+    hashes = {name + "_sha256": digest(path) for name, path in builds.items()}
+    assert len(set(hashes.values())) == 3
+    with TemporaryDirectory(prefix="variant1-handoff-") as temporary:
+        home = Path(temporary).resolve()
+        suffix = ".app" if sys.platform == "darwin" else ""
+        original = home / ("Stage" + suffix)
+        staged = stage(home, options.bundled, options.worker, original)
+        assert staged["status"] == "staged" and staged["desktop_verified"] is True
+        for key, expected in hashes.items():
+            assert staged[key] == expected
+        record = home / "stage.json"
+        record.write_text(json.dumps(staged), encoding="utf-8")
+        moved = original.rename(home / ("Moved Ω" + suffix))
+        expected = {**staged, "schema": "variant1.installation-verification.v1", "status": "ok"}
+        assert verify(home, moved, record) == expected
+        package = moved / "Contents/Resources" if suffix else moved
+        assert not (package / "backend").exists()
+        ui = moved / "Contents/MacOS" if suffix else moved
+        launcher = ui / ("variant1-desktop.exe" if os.name == "nt" else "variant1-desktop")
+        check_launcher(home / "Launch", launcher, hashes["desktop_sha256"])
+        results = []
+        for name, root in (("source", None), ("relocated", package)):
+            working = home / name
+            working.mkdir()
+            results.append(rehearse(working, root))
+        assert verify(home, moved, record) == expected
+        assert hashes == {name + "_sha256": digest(path) for name, path in builds.items()}
+    report = {"schema": "variant1.native-handoff.v1", "staged": staged, "runs": results,
+              "desktop_check": "conflicting_profiles_refused"}
+    raw = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if options.out:
+        with options.out.open("xb") as output:
+            output.write(raw)
+        print(json.dumps({"runs": len(results), "sha256": sha256(raw).hexdigest()}))
+    else:
+        sys.stdout.buffer.write(raw)
+
+
+if __name__ == "__main__":
+    main()

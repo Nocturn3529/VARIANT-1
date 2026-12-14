@@ -1,4 +1,4 @@
-use super::{legacy, CellRequest, CellResult, KernelConfig};
+use super::{legacy, worker::scratch::Scratch, CellRequest, CellResult, KernelConfig};
 use crate::artifacts::{files::Directory, ArtifactStore};
 use crate::execution_store::normalize_scope;
 use crate::identity::birth;
@@ -126,6 +126,7 @@ impl Drop for Ownership {
 pub(super) struct Ledger {
     pub(super) db: Mutex<Connection>,
     pub(super) root: PathBuf,
+    pub(super) scratch: Arc<Scratch>,
     pub(super) checkpoint_enabled: bool,
     pub(super) restore_on_boot: bool,
     pub(super) checkpoint_reasons: Option<Vec<String>>,
@@ -144,11 +145,17 @@ impl Ledger {
         let db_path = base.join("kernel-cells.sqlite3");
         let scratch = base.join("kernels");
         legacy::database(&base, "kernel-cells.sqlite3")?;
-        if scratch.try_exists()? {
-            root.child("kernels", false)?;
-        }
+        let existing = match scratch.symlink_metadata() {
+            Ok(_) => Some(Scratch::pin(root.child("kernels", false)?)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         let owner = Ownership::acquire(&scratch, &db_path, &config.instance_id)?;
-        root.child("kernels", true)?;
+        let scratch = match existing {
+            Some(held) => held,
+            None => Scratch::pin(root.child("kernels", true)?)?,
+        };
+        scratch.check()?;
         let conn = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -167,6 +174,7 @@ impl Ledger {
             checkpoint_reasons: config.checkpoint_reasons.clone(),
             artifacts: Arc::new(ArtifactStore::open(base.join("artifacts"))?),
             root: base,
+            scratch: Arc::new(scratch),
             owner,
         };
         store.recover()?;

@@ -12,11 +12,13 @@ import secrets
 import sys
 import time
 import uuid
+from pathlib import Path
 from weakref import WeakValueDictionary
 from typing import Any, Callable
 
 from capability_broker import CapabilityRef
 from core_invariants import canonical_digest
+from execution_hosts.storage_ownership import check_storage_directory, check_storage_file
 from project_context import current_project_context
 from run_context import current_run_context
 from session_catalog.profiles import is_action_surface
@@ -188,25 +190,28 @@ class KernelRuntimeManager:
             pass
 
     def _sweep_stale_roots(self) -> None:
-        os.makedirs(self.root, exist_ok=True)
-        _restrict_path(self.root, directory=True)
+        root = self._storage_owner.checked_scratch()
+        _restrict_path(str(root), directory=True)
         from file_paths import remove_tree
 
-        for chat in os.scandir(self.root):
+        for chat in os.scandir(root):
             if not chat.is_dir(follow_symlinks=False):
                 self.emit('kernel:scratch_preserved', status='unknown_owner')
                 continue
             try:
-                with os.scandir(chat.path) as entries:
+                with os.scandir(check_storage_directory(Path(chat.path), create=False)) as entries:
                     generations = list(entries)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 self.emit('kernel:scratch_preserved', status='cleanup_unverified', error=str(exc)[:300])
                 continue
             for generation in generations:
                 if not generation.is_dir(follow_symlinks=False):
                     continue
                 try:
-                    with open(os.path.join(generation.path, 'owner.json'), 'rb') as stream:
+                    path, info = check_storage_file(Path(generation.path) / "owner.json")
+                    with path.open("rb") as stream:
+                        if info is None or not os.path.samestat(info, os.fstat(stream.fileno())):
+                            continue
                         raw = stream.read(8193)
                     owner = json.loads(raw) if len(raw) <= 8192 else None
                     dead = (isinstance(owner, dict)
@@ -408,12 +413,10 @@ class KernelRuntimeManager:
                 await existing.close(reason="dead_generation_reaped", hard=True)
                 existing = None
             if existing is not None and not existing._closed:
-                if (
-                    existing.state in {"ready", "busy"}
-                    and self._lease_identity_matches(
-                        existing, identity, workspace_fingerprint
-                    )
-                ):
+                reusable = existing.state in {"ready", "busy"}
+                if reusable:
+                    existing.require_scratch()
+                if reusable and self._lease_identity_matches(existing, identity, workspace_fingerprint):
                     if auto_restore:
                         await self.continuity.maybe_auto_restore(existing)
                     else:
@@ -448,13 +451,16 @@ class KernelRuntimeManager:
                         self._require_kernel_admission()
                         await self._evict_for_capacity()
                         self._require_kernel_admission()
+                        root = self._storage_owner.checked_scratch()
+                        try:
+                            chat_root = str(check_storage_directory(root / _safe_chat_dir(clean)))
+                        except (OSError, ValueError) as exc:
+                            raise KernelUnavailable("Kernel chat directory is unavailable") from exc
+                        _restrict_path(chat_root, directory=True)
                         floor = self.cell_ledger.generation_floor(clean)
                         generation = int(self.registry.advance_kernel_generation(
                             clean, generation_floor=floor,
                         ))
-                        chat_root = os.path.join(self.root, _safe_chat_dir(clean))
-                        os.makedirs(chat_root, exist_ok=True)
-                        _restrict_path(chat_root, directory=True)
                         generation_root = os.path.join(
                             chat_root,
                             f"generation-{generation:08d}-{secrets.token_hex(8)}",
@@ -621,6 +627,7 @@ class KernelRuntimeManager:
             lease.admitted_cells -= 1
 
     async def _execute_admitted(self, lease, admission, code, on_chunk, timeout_s):
+        lease.require_scratch()
         started_at = time.time()
         context = dict(
             execution_id=admission.execution_id, chat_id=admission.chat_id,

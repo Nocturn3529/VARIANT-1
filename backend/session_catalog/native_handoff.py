@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from capability_broker import CapabilityRef
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import canonical_digest, sqlite_session_connection
 from session_runtime.repository import chat_id_value
 
@@ -198,7 +199,7 @@ def require_current(path: str, chat_id: str, conn: sqlite3.Connection | None = N
     if witness is None:
         return ""
     if conn is None:
-        with closing(sqlite_session_connection(path)) as db:
+        with closing(sqlite_session_connection(checked_database_path(path))) as db:
             db.execute("BEGIN")
             witness = _pending(db, chat, witness)
             confirmed = _confirmed(db, chat)
@@ -212,7 +213,7 @@ def require_current(path: str, chat_id: str, conn: sqlite3.Connection | None = N
 
 def grant_epoch(path: str, chat_id: str) -> str:
     chat = chat_id_value(chat_id)
-    with closing(sqlite_session_connection(path)) as db:
+    with closing(sqlite_session_connection(checked_database_path(path))) as db:
         db.execute("BEGIN")
         confirmed = _confirmed(db, chat)
         pending = _pending(db, chat, _peer(path, chat))
@@ -246,7 +247,7 @@ def status(path: str, chat_id: str) -> dict[str, Any]:
     chat = chat_id_value(chat_id)
     witness = _peer(path, chat)
     if witness is not None:
-        with closing(sqlite_session_connection(path)) as conn:
+        with closing(sqlite_session_connection(checked_database_path(path))) as conn:
             conn.execute("BEGIN")
             witness = _pending(conn, chat, witness)
             if witness is not None and _confirmed(conn, chat) != witness:

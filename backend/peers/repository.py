@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from contextlib import closing
 from typing import Any
 
+from execution_hosts.storage_ownership import checked_database_path
 from .delivery import MESSAGE_KINDS, GROK_DELIVERY_MODES, SENDER_EVIDENCE_FIELDS
 
 
@@ -44,13 +45,12 @@ class PeerRepository:
     """One durable message log and external endpoint registry."""
 
     def __init__(self, path: str) -> None:
-        self.path = os.path.abspath(str(path))
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.path = checked_database_path(os.path.abspath(str(path)), create_parent=True)
         self._lock = threading.RLock()
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        conn = sqlite3.connect(checked_database_path(self.path), timeout=30, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=30000")

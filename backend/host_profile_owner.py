@@ -60,9 +60,33 @@ def _check_legacy_owner(astb: Path) -> None:
         _directory(astb)
     except FileNotFoundError:
         return
+    with suppress(FileNotFoundError):
+        _directory(astb / "kernels")
     for name in ("kernel-cells.sqlite3.owner.lock", "kernels.owner.lock"):
         with suppress(FileNotFoundError):
             _release([_lock(astb / name, create=False)])
+
+
+def _check_databases(data: Path) -> None:
+    from chat_sessions.repository import default_conversation_path
+    from execution_hosts.storage_ownership import check_database
+    from work_fabric.repository import default_work_path
+
+    agent = Path(os.environ.get("VARIANT1_AGENT_SNAPSHOT_DIR") or data / "agent")
+    messaging = os.environ.get("VARIANT1_MESSAGING_CONFIG") or data.parent / "config" / "messaging.json"
+    paths = (
+        data / "astb" / "astb.sqlite3",
+        Path(default_conversation_path(data_dir=str(data))),
+        Path(default_work_path(data_dir=str(data))),
+        Path(os.environ.get("VARIANT1_AGENT_SNAPSHOT_DB") or agent / "snapshots.sqlite3"),
+        Path(os.environ.get("VARIANT1_DESKTOP_FABRIC_DB") or data / "desktop" / "desktop-fabric.sqlite3"),
+        Path(os.path.splitext(os.path.abspath(messaging))[0] + ".sqlite3"),
+        data / "astb" / "kernel-cells.sqlite3",
+        data / "astb" / "artifacts" / "artifact-grants.sqlite3",
+    )
+    for path in paths:
+        with suppress(FileNotFoundError):
+            check_database(Path(os.path.abspath(path)), create_parent=False)
 
 
 def acquire(profile: str, *, adapter: bool) -> None:
@@ -81,6 +105,11 @@ def acquire(profile: str, *, adapter: bool) -> None:
     except (OSError, ValueError, RuntimeError):
         _release(held)
         raise SystemExit("An existing backend owns this profile or the profile lock is unavailable.") from None
+    try:
+        _check_databases(data)
+    except (OSError, ValueError, RuntimeError):
+        _release(held)
+        raise SystemExit("A profile database or its recovery files could not be verified.") from None
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=lambda: _release(held, inherited=True))
     atexit.register(_release, held)

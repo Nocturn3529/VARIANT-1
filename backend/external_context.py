@@ -466,7 +466,8 @@ def register_context_router(host):
 
 def retire_fact_memory(database_path: str) -> None:
     """Remove only the explicitly retired tables, never the shared ASTB DB."""
-    conn = sqlite_session_connection(database_path, autocommit=False)
+    path = check_database(Path(database_path).absolute(), create_parent=False)
+    conn = sqlite_session_connection(str(path), autocommit=False)
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")

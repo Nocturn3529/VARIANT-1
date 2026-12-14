@@ -1,5 +1,6 @@
 """Chat-owned child inspection using canonical records, never parent trace merging."""
 import asyncio
+from native_child_history import operator_snapshot
 
 def register(on):
     @on('children:snapshot:get','children:detail:get')
@@ -14,13 +15,16 @@ def register(on):
             detail=msg.get('type')=='children:detail:get'
             child_id=str(msg.get('child_id') or '') if detail else ''
             if detail and not child_id:raise ValueError('child_id is required')
-            snapshot=await asyncio.to_thread(manager.inspection_snapshot,sid,
+            snapshot=await asyncio.to_thread(operator_snapshot,manager,runtime.work.repository,sid,
                 limit=int(msg.get('limit') or 200),child_id=child_id)
             if detail:
                 if not snapshot['children']:raise LookupError('Child is not owned by this chat')
                 child=snapshot['children'][0]
-                activity=await asyncio.to_thread(runtime.work.repository.chat_operation_activity,
-                    child['child_chat_id'],limit=int(msg.get('limit') or 50))
+                if child.get('native_history'):
+                    activity={'items':[],'revision':0,'truncated':False}
+                else:
+                    activity=await asyncio.to_thread(runtime.work.repository.chat_operation_activity,
+                        child['child_chat_id'],limit=int(msg.get('limit') or 50))
                 value={'type':'children:detail','schema':'variant1.child-detail.v1',
                     'revision':snapshot['revision'],'child':child,'activity':activity['items'],
                     'activity_revision':activity['revision'],'truncated':activity['truncated'],

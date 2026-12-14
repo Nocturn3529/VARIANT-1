@@ -264,6 +264,33 @@ fn draw(ctx: &Context, p: &mut Panel, deck: &Deck, at: Option<Pos2>, label: &str
 }
 
 #[test]
+fn tab_review_needs_an_active_grant_for_the_visible_idle_chat() {
+    let now = Instant::now();
+    let mut d = deck();
+    let mut p = panel(&d, now);
+    assert_eq!(p.preview_revision(&d), None);
+    for revision in [0, -1, 1 << 53] {
+        p.current = Some(Status::Approved(revision, "Connected"));
+        assert_eq!(p.preview_revision(&d), None);
+    }
+    p.current = Some(Status::Approved(7, "Connected"));
+    assert_eq!(p.preview_revision(&d), Some(7));
+    p.reviewing = true;
+    assert_eq!(p.preview_revision(&d), None);
+    p.reviewing = false;
+    d.chats.get_mut("chat-a").unwrap().pending = Some(Default::default());
+    assert_eq!(p.preview_revision(&d), None);
+    d.chats.get_mut("chat-a").unwrap().pending = None;
+    d.active = "chat-b".into();
+    assert_eq!(p.preview_revision(&d), None);
+    d.active = "chat-a".into();
+    assert!(p.request(&d, Step::Settings, now).is_some());
+    assert_eq!(p.preview_revision(&d), None);
+    d.offline();
+    assert_eq!(p.preview_revision(&d), None);
+}
+
+#[test]
 fn revoke_requires_an_idle_chat_and_the_exact_current_grant() {
     let now = Instant::now();
     let mut d = deck();

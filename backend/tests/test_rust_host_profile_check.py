@@ -251,6 +251,38 @@ def test_redirected_profile_files_refused(tmp_path, case):
     assert snapshot(target) == before
 
 
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_kernel_scratch_check_is_passive_and_requires_a_directory(tmp_path, upgrade):
+    root = tmp_path / "profile"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "llm_config.json").write_text("{}")
+    scratch = root / "data" / "astb" / "kernels"
+    scratch.parent.mkdir(parents=True)
+    assert check(root, upgrade=upgrade)["status"] == "review"
+    assert not scratch.exists()
+    scratch.mkdir()
+    assert check(root, upgrade=upgrade)["status"] == "review"
+    scratch.rmdir()
+    scratch.write_text("private-sentinel")
+    assert check(root, upgrade=upgrade, blocked=True)["reason"] == "profile_busy_or_unsafe"
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_kernel_scratch_check_refuses_a_redirected_directory(tmp_path, upgrade):
+    root = tmp_path / "profile"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "llm_config.json").write_text("{}")
+    scratch = root / "data" / "astb" / "kernels"
+    scratch.parent.mkdir(parents=True)
+    outside = tmp_path / "foreign"
+    outside.mkdir()
+    (outside / "private-sentinel").write_text("unchanged")
+    before = snapshot(outside)
+    scratch.symlink_to(outside, target_is_directory=True)
+    assert check(root, upgrade=upgrade, blocked=True)["reason"] == "profile_busy_or_unsafe"
+    assert snapshot(outside) == before
+
+
 def database(root, scope="astb", name="astb"):
     path = root / "data" / scope / (name + ".sqlite3")
     path.parent.mkdir(exist_ok=True, parents=True)

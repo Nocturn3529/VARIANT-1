@@ -1,0 +1,160 @@
+"""Prove the production Python startup, Rust trial copy and direct Python rollback."""
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import shutil
+
+import psutil
+import pytest
+from websockets.sync.client import connect
+
+from tests import test_rust_host as host
+from tests.test_rust_host import BINARY, finish, frame, inventory, loopback_provider, submit, worker_reply
+from tests.test_rust_host_electron_profile import desktop, selected
+from tests.test_rust_host_packaged import SUFFIX
+from tests.test_rust_host_profile_check import snapshot
+from tests.test_rust_host_profile_handoff import review
+from tests.test_rust_host_profile_owner import direct
+from tests.test_rust_host_profile_transition import check_chat
+
+
+pytestmark = pytest.mark.skipif(not BINARY, reason="requires a Rust host executable")
+
+
+def current(ws):
+    ws.send('{"type":"chat:sessions"}')
+    sid = frame(ws, "chat:sessions")["active_id"]
+    ws.send(json.dumps({"type": "chat:session:get", "id": sid}))
+    session = frame(ws, "chat:session")["session"]
+    assert session["id"] == sid
+    return session
+
+
+@contextmanager
+def python_chat(profile):
+    with direct(profile):
+        data = json.loads((profile / "python.json").read_bytes())
+        url = f"ws://127.0.0.1:{data['port']}/ws?token={data['token']}"
+        with connect(url, open_timeout=8, close_timeout=2, compression=None, proxy=None,
+                     max_size=16 * 1024**2) as ws:
+            assert frame(ws, "hello", ready=True).get("service_runtime") != "native"
+            yield ws, current(ws)
+
+
+@contextmanager
+def trial_chat(profile, binary, package):
+    with pytest.MonkeyPatch.context() as patch:
+        if package:
+            environment = host.environment
+
+            def installed(path, owner):
+                return {**environment(path, owner), "VARIANT1_RUST_PACKAGED": "1"}
+
+            patch.setattr(host, "environment", installed)
+            patch.setattr(host, "BINARY", str(binary))
+            patch.setattr(host, "ROOT", package)
+        with host.running(profile, mode="native" if package else "native-trial",
+                          packaged_trial=bool(package)) as running:
+            assert running.call("GET", "/health").json()["work"]["scheduler_running"] is False
+            with running.ws() as ws:
+                frame(ws, "hello", service_runtime="native", trial_profile=True)
+                yield ws, current(ws)
+            running.shutdown()
+
+
+def turn(ws, sid, ticket, message):
+    submit(ws, sid, ticket, message)
+    assert finish(ws, sid, ticket) == "Answer from test-A"
+
+
+def reject_duplicates(ws, sid, *tickets):
+    for ticket in tickets:
+        submit(ws, sid, ticket, "different request")
+        frame(ws, "chat:rejected", ticket_id=ticket, error="submission_ticket_conflict")
+    return len(tickets)
+
+
+def rehearse(home, package=None):
+    binary = package / "bin" / ("variant1-host" + SUFFIX) if package else Path(BINARY)
+    source = desktop(home / "Previous profile Ω")
+    trial = home / "Working copy 東京"
+    prior = home / "Before rollback"
+    effect = home / "cell-result"
+    with loopback_provider(home) as provider:
+        shutil.copytree(home / "config", source / "config")
+        prompts = ["Before upgrade Ω"]
+        with python_chat(source) as (ws, session):
+            sid = session["id"]
+            check_chat(session, sid, [])
+            assert not provider.calls
+            turn(ws, sid, "initial", prompts[0])
+        original = snapshot(source)
+        assert selected(binary, source, "check", "--verify-upgrade")["host_locks_verified"]
+        copied = selected(binary, source, "copy", trial)
+        assert not (trial / "Preferences").exists()
+        ready = selected(binary, source, "check", "--verify-copy", trial, "--verify-upgrade")
+        assert ready["verified_copy"] == copied["verified_copy"]
+        with trial_chat(trial, binary, package) as (ws, session):
+            check_chat(session, sid, prompts)
+            review(ws, sid, 1)
+            assert len(provider.calls) == 1
+            provider.tool = {"code": (
+                f"import sys\nassert bool(getattr(sys, 'frozen', False)) is {bool(package)}\n"
+                f"assert session.status()['chat_id'] == {sid!r}\n"
+                f"with open({str(effect)!r}, 'a') as f: f.write('x')\nprint(6 * 7)"
+            )}
+            prompts.append("Run one cell")
+            turn(ws, sid, "trial", prompts[-1])
+            provider.tool = None
+            result = worker_reply(provider)
+            assert result["status"] == "ok" and result["text"].strip() == "42"
+            row, = inventory(ws)
+            worker = psutil.Process(row["pid"])
+            if package:
+                assert Path(worker.exe()).samefile(package / "bin" / ("variant1-worker" + SUFFIX))
+        assert not worker.is_running()
+        assert len(provider.calls) == 3 and effect.read_bytes() == b"x"
+        with trial_chat(trial, binary, package) as (ws, session):
+            check_chat(session, sid, prompts)
+            rejections = reject_duplicates(ws, sid, "initial", "trial")
+            assert not inventory(ws)
+        after = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade")
+        assert after["verified_history"]["extended_branches"] == 1
+        assert after["verified_receipts"]["run_settlements"] == 1
+        assert after["verified_receipts"]["budget_charges"] == 1
+        baseline = selected(binary, trial, "copy", prior)
+        compared = selected(binary, trial, "check", "--verify-copy", prior, "--verify-upgrade")
+        assert baseline["verified_copy"] == compared["verified_copy"]
+        with python_chat(trial) as (ws, session):
+            check_chat(session, sid, prompts)
+            rejections += reject_duplicates(ws, sid, "initial", "trial")
+            assert len(provider.calls) == 3
+            prompts.append("After rollback")
+            turn(ws, sid, "rollback", prompts[-1])
+        with python_chat(trial) as (ws, session):
+            check_chat(session, sid, prompts)
+            rejections += reject_duplicates(ws, sid, "rollback")
+        final = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade")
+        assert final["verified_history"]["extended_branches"] == 1
+        assert final["verified_receipts"] == after["verified_receipts"]
+        rollback = selected(binary, prior, "check", "--verify-history", trial, "--verify-upgrade")
+        assert rollback["verified_history"]["extended_branches"] == 1
+        assert rollback["verified_receipts"] == {
+            "run_settlements": 2, "budget_events": 2, "budget_charges": 2,
+            "tool_admissions": 1, "tool_outcomes": 1,
+        }
+        assert snapshot(source) == original
+        assert len(provider.calls) == 4 and effect.read_bytes() == b"x"
+        assert len(session["messages"]) == 6 and rejections == 5
+        return {
+            "layout": "relocated" if package else "source",
+            "turns": len(prompts), "messages": len(session["messages"]),
+            "provider_calls": len(provider.calls), "cell_executions": effect.stat().st_size,
+            "rejected_duplicates": rejections, "verified_receipts": rollback["verified_receipts"],
+            "original_unchanged": True,
+        }
+
+
+def test_direct_python_to_native_and_back(tmp_path):
+    rehearse(tmp_path)

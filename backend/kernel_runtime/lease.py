@@ -17,8 +17,11 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 import uuid
+
+from execution_hosts.storage_ownership import check_storage_directory, check_storage_file
 
 from capability_broker import CapabilityCall, CapabilityRef, InvocationContext
 from core_invariants import cancellation_is_requested
@@ -328,7 +331,7 @@ def _restrict_path(path: str, *, directory: bool = False) -> None:
 
 def _write_private_json(path: str, value: Any) -> None:
     temporary = path + ".tmp-" + uuid.uuid4().hex
-    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+    with open(temporary, "x", encoding="utf-8", newline="\n") as handle:
         json.dump(value, handle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         handle.flush()
         os.fsync(handle.fileno())
@@ -358,6 +361,7 @@ class KernelLease:
         self.generation = int(generation)
         self.identity = identity
         self.root = os.path.abspath(generation_root)
+        self._scratch_identity: os.stat_result | None = None
         self.workspace_root = os.path.abspath(workspace_root)
         self.workspace_roots = tuple(
             os.path.abspath(str(path))
@@ -890,18 +894,39 @@ class KernelLease:
             await asyncio.shield(self._capability_gate.release(False))
 
 
+    def _owns_scratch(self) -> bool:
+        if self._scratch_identity is None:
+            return False
+        try:
+            directory = check_storage_directory(Path(self.root), create=False)
+            return (directory.parent.parent == self.manager._storage_owner.checked_scratch()
+                    and os.path.samestat(directory.stat(), self._scratch_identity))
+        except (OSError, ValueError, KernelUnavailable):
+            return False
+
+    def require_scratch(self) -> None:
+        if not self._owns_scratch():
+            raise KernelUnavailable("Kernel scratch directory changed")
+
     async def start(self) -> None:
         if self.state == "ready":
             return
         if self.state == "starting":
             raise KernelUnavailable("kernel start was re-entered")
         self.state = "starting"
-        os.makedirs(self.root, exist_ok=False)
-        _restrict_path(self.root, directory=True)
         boot_output: deque[str] = deque(maxlen=_BOOT_OUTPUT_FRAMES)
         try:
+            parent = check_storage_directory(Path(self.root).parent, create=False)
+            if parent.parent != self.manager._storage_owner.checked_scratch():
+                raise KernelUnavailable("Kernel scratch directory changed")
+            scratch = parent / Path(self.root).name
+            scratch.mkdir(mode=0o700)
+            self._scratch_identity = check_storage_directory(scratch, create=False).stat()
+            _restrict_path(self.root, directory=True)
             _write_private_json(os.path.join(self.root, "owner.json"), self.manager._storage_owner.identity)
-            _write_private_json(self.descriptor_file, self._descriptor_document())
+            descriptor = self._descriptor_document()
+            self.require_scratch()
+            _write_private_json(self.descriptor_file, descriptor)
             self._capability_gate = _CapabilityConcurrencyGate(self.manager.fanout_limit(self.chat_id))
             self.bridge = KernelBridgeServer(
                 secret=self.secret,
@@ -1007,8 +1032,9 @@ class KernelLease:
                 job_memory_bytes=self.manager.limits.job_memory_bytes,
                 cpu_percent=self.manager.limits.cpu_percent,
             )
+            self.require_scratch()
             log_path = os.path.join(self.root, "worker.log")
-            log_handle = open(log_path, "ab", buffering=0)
+            log_handle = open(log_path, "xb", buffering=0)
             try:
                 popen_kwargs: dict[str, Any] = {
                     "cwd": self.workspace_root,
@@ -1045,6 +1071,7 @@ class KernelLease:
                 raise KernelUnavailable(
                     "CPython REPL launcher exited before Job assignment"
                 )
+            self.require_scratch()
             with open(self.gate_file, "x", encoding="utf-8", newline="") as handle:
                 handle.write(self._gate_token)
                 handle.flush()
@@ -1130,16 +1157,8 @@ class KernelLease:
             ) from exc
         except BaseException as exc:
             self.state = "unhealthy"
-            worker_detail = ""
+            worker_detail = self._worker_log_tail()
             worker_exit = self.process.poll() if self.process is not None else None
-            with suppress(Exception):
-                with open(
-                    os.path.join(self.root, "worker.log"),
-                    "r",
-                    encoding="utf-8",
-                    errors="replace",
-                ) as handle:
-                    worker_detail = handle.read()[-4000:].strip()
             reported = worker_detail or _boot_output_detail(boot_output)
             await self.close(reason="boot_failed", hard=True)
             if isinstance(exc, KernelUnavailable):
@@ -1230,12 +1249,12 @@ class KernelLease:
 
     def _worker_log_tail(self, limit: int = 4000) -> str:
         try:
-            with open(
-                os.path.join(self.root, "worker.log"),
-                "r",
-                encoding="utf-8",
-                errors="replace",
-            ) as handle:
+            if not self._owns_scratch():
+                return ""
+            path, info = check_storage_file(Path(self.root) / "worker.log")
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                if info is None or not os.path.samestat(info, os.fstat(handle.fileno())):
+                    return ""
                 return handle.read()[-max(1, int(limit)):].strip()
         except Exception:
             return ""
@@ -2105,12 +2124,13 @@ class KernelLease:
         self._admissions.clear()
         self._cell_cancellations.clear()
         self._external_interrupts.clear()
-        for path in (self.gate_file, self.descriptor_file):
+        if self._owns_scratch():
+            for path in (self.gate_file, self.descriptor_file):
+                with suppress(OSError):
+                    os.remove(path)
             with suppress(OSError):
-                os.remove(path)
-        with suppress(OSError):
-            from file_paths import remove_tree
-            remove_tree(self.root)
+                from file_paths import remove_tree
+                remove_tree(self.root)
         self.state = "absent"
         self._closed = True
         self.manager.lease_closed(self.chat_id, self)

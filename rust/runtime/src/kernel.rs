@@ -571,6 +571,7 @@ impl KernelManager {
         if let Some(approval) = approval {
             approval.check()?;
         }
+        ledger.scratch.check()?;
         let permit = self.reserve_capacity().await?;
         self.allow_boot()?;
         ensure!(
@@ -580,12 +581,16 @@ impl KernelManager {
         if let Some(approval) = approval {
             approval.check()?;
         }
+        let directory = ledger.scratch.generation()?;
         ledger.begin_generation(&request.chat_id, request.generation)?;
         let started = Instant::now();
-        let launch = timeout(config.boot_timeout, Worker::start(config, request, binding))
-            .await
-            .context("kernel boot deadline expired")
-            .and_then(|r| r);
+        let launch = timeout(
+            config.boot_timeout,
+            Worker::start(config, request, binding, directory),
+        )
+        .await
+        .context("kernel boot deadline expired")
+        .and_then(|r| r);
         let (mut worker, nonce) = match launch {
             Ok(worker) => worker,
             Err(error) => {
@@ -684,6 +689,8 @@ impl KernelManager {
             );
         }
         ensure!(!stop.requested(), "cell cancelled before admission");
+        let active = slot.as_mut().context("worker absent after boot")?;
+        active.check_scratch()?;
         let (request, admission) = {
             let store = ledger.clone();
             tokio::task::spawn_blocking(move || {
@@ -695,7 +702,6 @@ impl KernelManager {
         let mut output =
             Output::with_limits(ledger.artifacts.clone(), &request.chat_id, config.output);
         let start = Instant::now();
-        let active = slot.as_mut().context("worker absent after boot")?;
         let pid = active.pid;
         let profile = active.profile.clone();
         let monitor = active.monitor.clone();

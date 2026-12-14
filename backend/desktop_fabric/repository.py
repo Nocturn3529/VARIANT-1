@@ -11,6 +11,7 @@ import time
 import uuid
 from typing import Any, Iterable, Iterator, Mapping
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     request_fingerprint,
     sqlite_read_connection,
@@ -91,9 +92,9 @@ class DesktopFabricRepository:
     def __init__(self, path: str | None = None, *, data_dir: str | None = None) -> None:
         if path and data_dir:
             raise ValueError("pass path or data_dir, not both")
-        self.path = os.path.abspath(path or default_desktop_fabric_path(data_dir=data_dir))
+        selected = os.path.abspath(path or default_desktop_fabric_path(data_dir=data_dir))
+        self.path = checked_database_path(selected, create_parent=True)
         self._write_lock = sqlite_writer_lock(self.path)
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         self._initialize()
 
     @staticmethod
@@ -111,7 +112,7 @@ class DesktopFabricRepository:
             raise DesktopScopeMismatch("desktop record is outside the owning WorkScope")
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_wal_connection(self.path)
+        return sqlite_wal_connection(checked_database_path(self.path))
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:

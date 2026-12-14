@@ -6,6 +6,7 @@ import sys
 import time
 
 import httpx
+import psutil
 import pytest
 
 from tests.test_rust_host import BINARY, ROOT, environment, running
@@ -45,7 +46,14 @@ def direct(profile):
         while time.monotonic() < deadline and proc.poll() is None:
             if record.is_file():
                 data = json.loads(record.read_text())
-                assert data["pid"] == proc.pid
+                assert data["instance_id"] == env["VARIANT1_BACKEND_INSTANCE_ID"]
+                assert data["ui_pid"] == os.getpid()
+                server = psutil.Process(data["pid"])
+                if server.pid != proc.pid:
+                    assert os.name == "nt"
+                    assert psutil.Process(proc.pid) in server.parents()
+                    assert args[1] in server.cmdline()
+                assert abs(server.create_time() - data["process_started_at"]) < 0.01
                 break
             time.sleep(.05)
         else:
@@ -108,15 +116,18 @@ def test_crashed_host_does_not_require_deleting_a_stale_lock(tmp_path):
 
 @pytest.mark.parametrize("name", ["kernel-cells.sqlite3.owner.lock", "kernels.owner.lock"])
 def test_pre_upgrade_kernel_owner_blocks_startup_without_changing_evidence(tmp_path, name):
-    from kernel_runtime.ownership import KernelStorageOwnership
-
     astb = tmp_path / "data/astb"
     astb.mkdir(parents=True)
     marker = astb / name
     evidence = b'\0{"instance_id":"prior-host","state":"owned"}'
     marker.write_bytes(evidence)
     with marker.open("r+b") as stream:
-        KernelStorageOwnership._lock(stream)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         for mode in ("native", "adapter", "python"):
             refused(tmp_path, mode)
             assert not (tmp_path / "config/tools.json").exists()

@@ -513,6 +513,7 @@ impl Desktop {
         let permitted = !self.pinned
             && self.config.runtime == Runtime::Native
             && (self.deck.managed_browser.permits(&command, now)
+                || self.permits_managed_preview(&command, now)
                 || (self.settings.open
                     && !self.windows.contains(&self.deck.active)
                     && self
@@ -521,7 +522,9 @@ impl Desktop {
                         .as_ref()
                         .is_some_and(|p| p.permits(&self.deck, &command, now))));
         let receipt = json!({"type":"error","request_id":command["request_id"]});
-        if !permitted || !Link::send(self.link.as_ref(), self.deck.epoch, command) {
+        if (!permitted || !Link::send(self.link.as_ref(), self.deck.epoch, command))
+            && !self.managed_failed(&receipt)
+        {
             self.receive_managed_browser(&receipt);
         }
     }
@@ -757,6 +760,8 @@ impl Desktop {
         let mut close = false;
         let mut next = None;
         let mut pick = false;
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let mut preview = None;
         let mut command = None;
         let mut checks = None;
         let modal = Modal::new(Id::unique("preferences"))
@@ -902,6 +907,12 @@ impl Desktop {
                                     panel.draw(ui, &self.deck, Instant::now(), |name, button| {
                                         self.manager.watch(name, button)
                                     });
+                                if self.attachments.managed_available
+                                    && let Some(revision) = panel.preview_revision(&self.deck)
+                                    && self.managed_review_button(ui)
+                                {
+                                    preview = Some(revision);
+                                }
                             }
                         } else {
                             ui.strong("Appearance");
@@ -940,6 +951,13 @@ impl Desktop {
                 self.post(Some(query));
             }
         } else {
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if let Some(revision) = preview {
+                self.settings.toggle();
+                self.review_managed_tabs(Some(revision));
+                ctx.request_repaint();
+                return;
+            }
             self.post(command);
         }
     }

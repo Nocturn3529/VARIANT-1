@@ -1,9 +1,8 @@
 pub(super) mod managed;
 use super::*;
-use crate::{
-    browser::manual::{Page, PendingImage},
-    deck::attachments::{File, Files, MAX_FILES},
-};
+#[cfg(target_os = "macos")]
+use crate::browser::manual::{Page, PendingImage};
+use crate::deck::attachments::{File, Files, MAX_FILES};
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Instant,
@@ -13,7 +12,9 @@ use zeroize::Zeroizing;
 const INVALID: &str = "The tab or chat changed. Capture the page again.";
 const FAILED: &str =
     "Couldn’t capture this tab. Open a loaded page with a smaller viewport and try again.";
+#[cfg(target_os = "macos")]
 const EXPIRED: &str = "The tab image expired. Capture the page again.";
+#[cfg(target_os = "macos")]
 const LIFETIME: Duration = Duration::from_secs(60);
 
 struct Prepared {
@@ -56,6 +57,7 @@ fn filename(files: &Files) -> Option<String> {
 }
 
 enum Stage {
+    #[cfg(target_os = "macos")]
     Taking(PendingImage),
     Preparing(Receiver<Option<Prepared>>),
     Ready {
@@ -65,6 +67,7 @@ enum Stage {
     },
 }
 
+#[cfg(target_os = "macos")]
 pub(super) struct Review {
     owner: String,
     epoch: u64,
@@ -73,6 +76,7 @@ pub(super) struct Review {
     stage: Stage,
 }
 
+#[cfg(target_os = "macos")]
 impl Review {
     fn validate(&self, app: &Desktop, now: Instant) -> Result<(), &'static str> {
         if self.owner != app.deck.active
@@ -114,12 +118,13 @@ impl Stage {
         Ok(Self::Preparing(rx))
     }
 
-    fn poll(&mut self, ctx: &Context, files: &Files) -> Result<(), &'static str> {
+    fn poll(&mut self, ctx: &Context, _files: &Files) -> Result<(), &'static str> {
         match self {
+            #[cfg(target_os = "macos")]
             Stage::Taking(image) => {
                 if let Some(result) = image.get() {
                     let bytes = Zeroizing::new(result.as_ref().ok_or(FAILED)?.clone());
-                    *self = Self::decoding(ctx, files, bytes, None)?;
+                    *self = Self::decoding(ctx, _files, bytes, None)?;
                 }
             }
             Stage::Preparing(rx) => match rx.try_recv() {
@@ -214,6 +219,7 @@ fn review(
     next
 }
 
+#[cfg(target_os = "macos")]
 impl Desktop {
     fn can_capture_tab(&self) -> bool {
         !self.pinned

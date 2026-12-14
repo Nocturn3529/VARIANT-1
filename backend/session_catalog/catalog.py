@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Any, Iterable
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     canonical_json_bytes as canonical_bytes,
     sqlite_session_connection,
@@ -660,14 +661,13 @@ class CatalogRepository:
     """SQLite pointers and CAS state around immutable catalog artifacts."""
 
     def __init__(self, path: str, artifact_store: Any) -> None:
-        self.path = os.path.abspath(path)
+        self.path = checked_database_path(os.path.abspath(path), create_parent=True)
         self.artifact_store = artifact_store
         self._lock = threading.RLock()
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_session_connection(self.path)
+        return sqlite_session_connection(checked_database_path(self.path))
 
     def require_current(self, chat_id: str, conn: sqlite3.Connection | None = None) -> str:
         from .native_handoff import require_current

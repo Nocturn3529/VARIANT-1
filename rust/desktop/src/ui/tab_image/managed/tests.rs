@@ -4,14 +4,30 @@ use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 fn row() -> Value {
     json!({"tab_id":format!("url:{}","a".repeat(48)),"owner_chat_id":"chat","origin":"https://example.test","document_epoch":9,"proof":"b".repeat(48)})
 }
-fn listed(now: Instant) -> Box<Session> {
-    let (mut session, get) = Session::open("chat", 6, now);
+fn scoped(mut message: Value, bound: bool) -> Value {
+    if bound {
+        message["schema"] = "variant1.managed-preview.v1".into();
+        message["revision"] = 45.into();
+    }
+    message
+}
+
+fn opening(now: Instant, bound: bool) -> (Box<Session>, Value) {
+    let (session, get) = Session::open("chat", 6, now, bound.then_some(45));
     assert_eq!(
         get,
-        json!({"type":"browser:managed:tabs:get","chat_id":"chat","request_id":session.request})
+        scoped(
+            json!({"type":"browser:managed:tabs:get","chat_id":"chat","request_id":session.request}),
+            bound
+        )
     );
     let listing = json!({"type":"browser:managed:tabs","request_id":get["request_id"],"chat_id":"chat","ok":true,
         "expires_in_ms":30000,"revision":45,"tabs":[row()]});
+    (session, scoped(listing, bound))
+}
+
+fn listed(now: Instant, bound: bool) -> Box<Session> {
+    let (mut session, listing) = opening(now, bound);
     assert!(
         session
             .receive(&listing, &Context::default(), &Files::default(), now)
@@ -21,13 +37,16 @@ fn listed(now: Instant) -> Box<Session> {
     session
 }
 
-fn capturing(now: Instant) -> (Box<Session>, Value) {
-    let mut session = listed(now);
+fn capturing(now: Instant, bound: bool) -> (Box<Session>, Value) {
+    let mut session = listed(now, bound);
     let capture = session.command(now, Choice::Capture(0)).unwrap();
     assert_eq!(
         capture,
-        json!({"type":"browser:managed:capture","chat_id":"chat","request_id":session.request,
-        "revision":45,"tab_id":row()["tab_id"],"origin":"https://example.test","document_epoch":9,"proof":row()["proof"]})
+        scoped(
+            json!({"type":"browser:managed:capture","chat_id":"chat","request_id":session.request,
+        "revision":45,"tab_id":row()["tab_id"],"origin":"https://example.test","document_epoch":9,"proof":row()["proof"]}),
+            bound
+        )
     );
     assert!(session.command(now, Choice::Capture(0)).is_err());
     let mut png = vec![];
@@ -38,11 +57,11 @@ fn capturing(now: Instant) -> (Box<Session>, Value) {
         "revision":45,"tab_id":row()["tab_id"],"origin":"https://example.test","document_epoch":9,"proof":"c".repeat(48),
         "expires_in_ms":30000,"image_sha256":sha256(&png),
         "media_type":"image/png","image_width":3,"image_height":2,"data_b64":STANDARD.encode(&png)});
-    (session, reply)
+    (session, scoped(reply, bound))
 }
 
-fn confirming(now: Instant) -> (Box<Session>, Value) {
-    let (mut session, mut reply) = capturing(now);
+fn confirming(now: Instant, bound: bool) -> (Box<Session>, Value) {
+    let (mut session, mut reply) = capturing(now, bound);
     let ctx = Context::default();
     let files = Files::default();
     let digest = reply["image_sha256"].clone();
@@ -68,26 +87,62 @@ fn confirming(now: Instant) -> (Box<Session>, Value) {
     let confirm = session.command(now, Choice::Add).unwrap();
     assert_eq!(
         confirm,
-        json!({"type":"browser:managed:confirm","chat_id":"chat","request_id":session.request,"revision":45,
-        "tab_id":row()["tab_id"],"origin":"https://example.test","document_epoch":9,"proof":"c".repeat(48),"image_sha256":digest})
+        scoped(
+            json!({"type":"browser:managed:confirm","chat_id":"chat","request_id":session.request,"revision":45,
+        "tab_id":row()["tab_id"],"origin":"https://example.test","document_epoch":9,"proof":"c".repeat(48),"image_sha256":digest}),
+            bound
+        )
     );
     assert_ne!(confirm["request_id"], reply["request_id"]);
     let ack = json!({"type":"browser:managed:confirmed","chat_id":"chat","request_id":session.request,
         "revision":45,"tab_id":row()["tab_id"],"origin":"https://example.test","document_epoch":9,"image_sha256":digest,"ok":true});
-    (session, ack)
+    (session, scoped(ack, bound))
+}
+
+#[test]
+fn bound_selection_schema_and_revision_are_required_at_every_step() {
+    let now = Instant::now();
+    let ctx = Context::default();
+    let files = Files::default();
+    for stage in [opening, capturing, confirming] {
+        for (key, value) in [
+            ("schema", None),
+            ("schema", Some(json!("variant1.managed-preview.v2"))),
+            ("revision", Some(json!(46))),
+            ("origin", Some(json!("https://changed.test"))),
+        ] {
+            let (mut session, mut reply) = stage(now, true);
+            if let Some(v) = value {
+                reply[key] = v;
+            } else {
+                reply.as_object_mut().unwrap().remove(key);
+            }
+            assert!(session.receive(&reply, &ctx, &files, now).is_err());
+            assert!(session.outgoing().is_none());
+        }
+        let (mut session, reply) = stage(now, false);
+        assert!(
+            session
+                .receive(&scoped(reply, true), &ctx, &files, now)
+                .is_err()
+        );
+    }
+    assert!(files.is_empty());
 }
 
 #[test]
 fn managed_only_returns_an_image_once_after_the_exact_second_approval() {
     let now = Instant::now();
-    let (mut session, ack) = confirming(now);
-    let files = Files::default();
-    let ctx = Context::default();
-    let file = session.receive(&ack, &ctx, &files, now).unwrap().unwrap();
-    assert!(file.chip.image);
-    assert_eq!(file.chip.name, "Tab image 1.png");
-    assert!(session.receive(&ack, &ctx, &files, now).is_err());
-    assert!(session.command(now, Choice::Add).is_err());
+    for bound in [true, false] {
+        let (mut session, ack) = confirming(now, bound);
+        let files = Files::default();
+        let ctx = Context::default();
+        let file = session.receive(&ack, &ctx, &files, now).unwrap().unwrap();
+        assert!(file.chip.image);
+        assert_eq!(file.chip.name, "Tab image 1.png");
+        assert!(session.receive(&ack, &ctx, &files, now).is_err());
+        assert!(session.command(now, Choice::Add).is_err());
+    }
 }
 
 #[test]
@@ -126,7 +181,7 @@ fn managed_inventory_accepts_only_owned_canonical_origins_and_unique_authority()
     }
     for tabs in [vec![row(), row()], vec![row(), popup]] {
         let now = Instant::now();
-        let (mut session, get) = Session::open("chat", 1, now);
+        let (mut session, get) = Session::open("chat", 1, now, None);
         let mut reply = json!({"type":"browser:managed:tabs","request_id":get["request_id"],"chat_id":"chat","ok":true,
             "expires_in_ms":30000,"revision":45,"tabs":tabs});
         assert!(
@@ -157,7 +212,7 @@ fn managed_mismatched_or_malformed_images_cannot_reach_review() {
         ("chat_id", json!("other")),
         ("expires_in_ms", json!(31000)),
     ] {
-        let (mut session, mut reply) = capturing(now);
+        let (mut session, mut reply) = capturing(now, false);
         reply[key] = value;
         assert!(
             session
@@ -165,7 +220,11 @@ fn managed_mismatched_or_malformed_images_cannot_reach_review() {
                 .is_err()
         );
     }
-    assert!(listed(now).command(now + TTL, Choice::Capture(0)).is_err());
+    assert!(
+        listed(now, false)
+            .command(now + TTL, Choice::Capture(0))
+            .is_err()
+    );
 }
 
 #[test]
@@ -183,18 +242,18 @@ fn managed_stale_or_changed_confirmation_never_returns_the_draft_file() {
         ("revision", json!(7)),
         ("data_b64", json!("not expected")),
     ] {
-        let (mut session, mut ack) = confirming(now);
+        let (mut session, mut ack) = confirming(now, false);
         ack[key] = value;
         assert!(session.receive(&ack, &ctx, &files, now).is_err());
     }
-    let (mut session, ack) = confirming(now);
+    let (mut session, ack) = confirming(now, false);
     assert!(session.receive(&ack, &ctx, &files, now + TTL).is_err());
 }
 
 #[test]
 fn managed_rejects_a_decoded_size_that_differs_from_the_claim() {
     let now = Instant::now();
-    let (mut session, mut reply) = capturing(now);
+    let (mut session, mut reply) = capturing(now, false);
     reply["image_width"] = json!(4);
     let ctx = Context::default();
     let files = Files::default();

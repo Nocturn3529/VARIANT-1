@@ -28,7 +28,6 @@ mod settings;
 mod sidebar;
 #[cfg(target_os = "macos")]
 mod speech;
-#[cfg(target_os = "macos")]
 mod tab_image;
 mod tools;
 #[cfg(target_os = "macos")]
@@ -613,10 +612,10 @@ impl Desktop {
                         let register = self.computer.register(&mut self.deck);
                         self.post(Some(register));
                     }
+                    self.attachments.managed_available = _managed;
+                    self.attachments.managed = None;
                     #[cfg(target_os = "macos")]
                     {
-                        self.attachments.managed_available = _managed;
-                        self.attachments.managed = None;
                         let register = self
                             .browser
                             .register(self.config.runtime == Runtime::Native);
@@ -634,6 +633,13 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    #[cfg(target_os = "macos")]
+                    if self.trace_response(&mut value) {
+                        continue;
+                    }
+                    if self.managed_response(ctx, &mut value) {
+                        continue;
+                    }
                     #[cfg(any(target_os = "windows", target_os = "linux"))]
                     if self.receive_managed_browser(&value) {
                         continue;
@@ -641,10 +647,6 @@ impl Desktop {
                     if value["type"] == "tools" && value["web_search"] == true {
                         self.settings.search_changed();
                         self.settings.service_keys_changed();
-                        continue;
-                    }
-                    #[cfg(target_os = "macos")]
-                    if self.trace_response(&mut value) || self.managed_response(ctx, &mut value) {
                         continue;
                     }
                     if value["type"] == "chat:window:state" {
@@ -964,12 +966,10 @@ impl Desktop {
                     self.server = None;
                     self.accounts = None;
                     self.tasks.offline();
+                    self.attachments.managed = None;
+                    self.attachments.managed_available = false;
                     #[cfg(target_os = "macos")]
-                    {
-                        self.attachments.managed = None;
-                        self.attachments.managed_available = false;
-                        self.browser.disconnect();
-                    }
+                    self.browser.disconnect();
                     self.trial_profile = false;
                     self.deck.offline();
                     self.menu = false
@@ -982,12 +982,10 @@ impl Desktop {
                     self.server = None;
                     self.accounts = None;
                     self.tasks.offline();
+                    self.attachments.managed = None;
+                    self.attachments.managed_available = false;
                     #[cfg(target_os = "macos")]
-                    {
-                        self.attachments.managed = None;
-                        self.attachments.managed_available = false;
-                        self.browser.disconnect();
-                    }
+                    self.browser.disconnect();
                     self.failure = Some(reason);
                     self.trial_profile = false;
                     self.deck.offline();
@@ -2268,7 +2266,6 @@ impl eframe::App for Desktop {
         self.dictation_modal(&ctx);
         #[cfg(target_os = "macos")]
         self.tab_image_modal(&ctx, quitting || reviewing);
-        #[cfg(target_os = "macos")]
         self.managed_modal(&ctx, quitting || reviewing);
         self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
