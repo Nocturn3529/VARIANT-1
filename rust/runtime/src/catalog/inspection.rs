@@ -51,6 +51,44 @@ const DESCENDANTS: &str = "WITH RECURSIVE descendants(child_id,child_chat_id) AS
 ) ";
 
 impl Catalog {
+    pub(crate) fn child_history(
+        root: &std::path::Path,
+        chat: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let rows = super::legacy::read_history(root, |db| {
+            if !table(db, "astb_child_handle")? {
+                return Ok(Vec::new());
+            }
+            let sql = "WITH RECURSIVE history(child_id,child_chat_id,parent_chat_id,depth,created_at) AS (
+                SELECT child_id,child_chat_id,parent_chat_id,1,created_at FROM astb_child_handle
+                WHERE parent_chat_id=?1 COLLATE BINARY AND deletion_state=''
+                UNION ALL
+                SELECT c.child_id,c.child_chat_id,c.parent_chat_id,h.depth+1,c.created_at
+                FROM astb_child_handle c JOIN history h ON c.parent_chat_id=h.child_chat_id COLLATE BINARY
+                WHERE h.child_chat_id<>'' AND c.deletion_state=''
+                ORDER BY 4,5,1 LIMIT ?2
+            ), owners AS (
+                SELECT child_chat_id,count(*) count FROM astb_child_handle
+                WHERE child_chat_id COLLATE BINARY IN (SELECT child_chat_id FROM history)
+                GROUP BY child_chat_id COLLATE BINARY
+            )
+            SELECT h.child_id,h.child_chat_id,h.parent_chat_id,h.depth,h.created_at,c.run_generation,
+                substr(c.name,1,256) name,substr(c.status,1,64) status,owners.count unique_owners,
+                CASE WHEN length(c.usage_json)<=16384 AND json_valid(c.usage_json)
+                     THEN c.usage_json ELSE '{}' END usage_json
+            FROM history h JOIN astb_child_handle c ON c.child_id=h.child_id COLLATE BINARY
+                AND c.child_chat_id=h.child_chat_id COLLATE BINARY
+                AND c.parent_chat_id=h.parent_chat_id COLLATE BINARY
+            JOIN owners ON owners.child_chat_id=h.child_chat_id COLLATE BINARY
+            ORDER BY h.depth,h.created_at,h.child_id LIMIT ?2";
+            collect_rows(db, sql, params![chat, limit], |row| {
+                crate::children::inspection::project(row, false)
+            })
+        })?;
+        Ok(rows.unwrap_or_default())
+    }
+
     pub fn legacy_child_inspection(&self, chat: &str, child: &str, limit: usize) -> Result<Value> {
         self.legacy_children(chat, child, limit, None)
     }

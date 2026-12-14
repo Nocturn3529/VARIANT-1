@@ -29,7 +29,7 @@ impl Native {
         self.speech.cancel(chat).await;
         self.integrations.grants.revoke(chat, None);
         let mut cleared = self.revoke_desktop(chat).await.is_ok();
-        cleared &= self.browser.external.release(chat).await.is_ok();
+        cleared &= self.browser.retire(chat).await.is_ok();
         cleared &= self
             .integrations
             .connectors

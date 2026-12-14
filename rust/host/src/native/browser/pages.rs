@@ -29,11 +29,11 @@ pub(super) fn descriptor() -> Value {
             {"alias":"navigate","signature":"navigate(url, max_chars=None, session_id=None, target_id=None, kind=None, max_elements=None, tab_id=None, include_screenshot=False, idempotency_key='')","description":"Navigate once, then read the same page and return its observation. A supplied kind must match the current selection.",
                 "params":navigate},
             {"alias":"new_page","description":"Open one new tab in this chat and return a page handle.","params":{"url":{"type":"string"}}},
-            {"alias":"read","effect_class":"read","signature":"read(max_chars=None, max_elements=None, session_id=None, target_id=None, tab_id=None, include_screenshot=False, idempotency_key='')","description":"Read the active page or supply a page handle or exact ID as target_id. Inspect .elements before interacting. Read again to verify edits before submitting.","params":read},
+            {"alias":"read","effect_class":"read","signature":"read(max_chars=None, max_elements=None, session_id=None, target_id=None, tab_id=None, include_screenshot=False, idempotency_key='')","description":"Read the current agent page or supply a page handle or exact ID as target_id. Inspect .elements before interacting. Read again to verify edits before submitting.","params":read},
             {"alias":"screenshot","effect_class":"read","signature":"screenshot(session_id=None, target_id=None, tab_id=None)","description":"Capture this chat's tab. The last capture in a cell is sent to the model with the tool result.","params":{"tab_id":id,"target_id":{"type":"any"},"session_id":id}},
             {"alias":"click","signature":"click(target, session_id=None, include_screenshot=False, idempotency_key='')","description":"Click a verified element handle from this chat's latest page observation once.","params":{"target":target,"session_id":id}},
             {"alias":"fill","signature":"fill(target, text, session_id=None, include_screenshot=False, idempotency_key='')","description":"Fill an observed field with text. Verify the result with a fresh read.","params":{"target":target,"text":{"type":"string","required":true},"session_id":id}},
-            {"alias":"tabs","effect_class":"read","description":"List this chat’s page handles with items, active and current. A retained tab can be hidden.","params":{}}
+            {"alias":"tabs","effect_class":"read","description":"List pages in this chat. The current page receives implicit actions even when the user views another active tab. Use page.navigate(action='select') to change it. A retained tab can be hidden.","params":{}}
         ]}),
     )
 }
@@ -161,7 +161,50 @@ pub(super) fn inventory_rows(chat: &str, result: &Value) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+#[derive(Default)]
+pub(super) struct Cursor {
+    generation: u64,
+    current: Option<String>,
+}
+
+struct Inventory {
+    rows: Vec<Value>,
+    current: Option<String>,
+}
+
+impl Cursor {
+    fn reconcile(&mut self, generation: u64, rows: &[Value]) {
+        if self.generation != generation
+            || !rows
+                .iter()
+                .any(|row| Some(tab_id(row)) == self.current.as_deref())
+        {
+            self.generation = generation;
+            let active = rows.iter().find(|r| r["active"] == true);
+            self.current = active
+                .or_else(|| (rows.len() == 1).then(|| &rows[0]))
+                .map(|r| tab_id(r).to_owned());
+        }
+    }
+}
+
 impl Request<'_> {
+    async fn cursor(&self) -> Result<tokio::sync::OwnedMutexGuard<Cursor>> {
+        let gate = {
+            let mut host = self.browser.inside.lock().unwrap();
+            ensure!(host.epoch == self.epoch, "browser connection changed");
+            host.pages
+                .entry(self.call.chat_id.clone())
+                .or_default()
+                .clone()
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => bail!("browser request cancelled"),
+            cursor = gate.lock_owned() => Ok(cursor),
+        }
+    }
+
     pub(super) fn session_id(&self) -> String {
         if self.binding.is_some() {
             return format!("external:{}", self.generation);
@@ -205,12 +248,18 @@ impl Request<'_> {
         )
     }
 
-    fn inventory(&self, rows: &[Value]) -> Value {
-        let index = rows.iter().position(|row| row["active"] == true);
-        let session = self.session(index.map(|i| tab_id(&rows[i])));
+    fn inventory(&self, rows: &[Value], current: Option<&str>) -> Value {
+        let session = self.session(current);
         let items: Vec<_> = rows.iter().map(|row| self.page(row, &session)).collect();
-        let active = index.map(|i| &items[i]);
-        json!({"items":items,"active":active,"current":active,"session":session})
+        let active = rows
+            .iter()
+            .position(|row| row["active"] == true)
+            .map(|i| &items[i]);
+        let current = rows
+            .iter()
+            .position(|row| Some(tab_id(row)) == current)
+            .map(|i| &items[i]);
+        json!({"items":items,"active":active,"current":current,"session":session})
     }
 
     pub(super) async fn execute(&self) -> Result<Value> {
@@ -222,9 +271,11 @@ impl Request<'_> {
         if name == "history" {
             return self.history(args).await;
         }
-        let follow_read = (name == "navigate" && self.call.alias == "browser")
+        let follow_read = ((name == "navigate" && self.call.alias == "browser")
+            || (name == "select_page" && args["include_screenshot"] == true))
             .then(|| actions::read_command(args))
             .transpose()?;
+        let mut cursor = self.cursor().await?;
         let rows = if name == "new_page" {
             Vec::new()
         } else {
@@ -233,8 +284,11 @@ impl Request<'_> {
                 &self.command(json!({"action":"tabs"})).await?,
             )?
         };
+        if name != "new_page" {
+            cursor.reconcile(self.generation, &rows);
+        }
         if name == "tabs" {
-            return Ok(self.inventory(&rows));
+            return Ok(self.inventory(&rows, cursor.current.as_deref()));
         }
         let fresh =
             name == "new_page" || (name == "navigate" && requested.is_empty() && rows.is_empty());
@@ -245,7 +299,7 @@ impl Request<'_> {
                 .iter()
                 .find(|r| {
                     if requested.is_empty() {
-                        r["active"] == true
+                        Some(tab_id(r)) == cursor.current.as_deref()
                     } else {
                         tab_id(r) == requested
                     }
@@ -253,9 +307,25 @@ impl Request<'_> {
                 .context("tab is missing from this chat, inspect browser.tabs()")?;
             tab_id(row).to_owned()
         };
+        let changing = fresh || name == "select_page";
+        let current = if changing {
+            Some(id.clone())
+        } else {
+            cursor.current.clone()
+        };
+        let cursor = (changing || name == "close").then_some(cursor);
         let mut command = match name {
             "navigate" | "new_page" => {
                 json!({"action":if fresh{"new_page"}else{"navigate"},"url":destination(args,name=="new_page")?})
+            }
+            "select_page" => {
+                let target = rows
+                    .iter()
+                    .find(|r| {
+                        tab_id(r) == id && r["document_epoch"].as_u64().is_some_and(|e| e > 0)
+                    })
+                    .context("Cannot verify this page.")?;
+                json!({"target":target})
             }
             "read" => actions::read_command(args)?,
             "screenshot" => json!({"action":"screenshot"}),
@@ -283,7 +353,11 @@ impl Request<'_> {
             command["operation_id"] = operation.id().into();
         }
         let outcome = async {
-            let result = self.command(command).await;
+            let result = if name == "select_page" {
+                Ok(command)
+            } else {
+                self.command(command).await
+            };
             if matches!(name, "close" | "navigate" | "back" | "forward" | "reload")
                 || (modifying
                     && result
@@ -294,7 +368,14 @@ impl Request<'_> {
             }
             let result = result?;
             let view = self
-                .confirm(name, &id, args, &rows, result, follow_read)
+                .confirm(
+                    name,
+                    &id,
+                    args,
+                    Inventory { rows, current },
+                    result,
+                    follow_read,
+                )
                 .await;
             if modifying && view.is_err() {
                 self.forget_elements(&id);
@@ -305,7 +386,16 @@ impl Request<'_> {
             view
         }
         .await;
-        operation.settle(outcome).await
+        let view = operation.settle(outcome).await?;
+        if let Some(mut cursor) = cursor {
+            if changing {
+                cursor.generation = self.generation;
+                cursor.current = Some(id);
+            } else if cursor.current.as_deref() == Some(id.as_str()) {
+                cursor.current = None;
+            }
+        }
+        Ok(view)
     }
 
     async fn confirm(
@@ -313,10 +403,11 @@ impl Request<'_> {
         name: &str,
         id: &str,
         args: &Value,
-        rows: &[Value],
+        inventory: Inventory,
         mut result: Value,
         follow_read: Option<Value>,
     ) -> Result<Value> {
+        let rows = &inventory.rows;
         if name == "close" {
             let remaining = inventory_rows(&self.call.chat_id, &result)?;
             ensure!(
@@ -371,12 +462,34 @@ impl Request<'_> {
         };
         let mut row = confirmed(&result)?;
         if input || (history && result["navigated"] == false) {
-            ensure!(
-                rows.iter()
-                    .any(|prior| tab_id(prior) == id
-                        && row["document_epoch"] == prior["document_epoch"]),
-                "input target changed"
-            );
+            let prior = rows
+                .iter()
+                .find(|prior| tab_id(prior) == id)
+                .context("missing input target")?;
+            if row["document_epoch"] != prior["document_epoch"] {
+                let (_, target) = super::elements::split(field(self.element_handle(), "id"))?;
+                ensure!(
+                    matches!(name, "click" | "keys")
+                        && row["document_epoch"]
+                            .as_u64()
+                            .is_some_and(|epoch| epoch > 0)
+                        && result["navigated"] == true
+                        && result["input_sent"] == true
+                        && result["input_receipt"]
+                            == json!({"action":name,
+                            "owner_chat_id":self.call.chat_id,"tab_id":id,
+                            "target":target,"document_epoch":prior["document_epoch"]}),
+                    "input target changed"
+                );
+                self.forget_elements(id);
+            } else if input {
+                ensure!(
+                    result.get("navigated").is_none_or(|value| value == false)
+                        && result.get("input_receipt").is_none()
+                        && result.get("input_sent").is_none_or(|value| value == true),
+                    "inconsistent input receipt"
+                );
+            }
         }
         let observation = name == "read" || follow_read.is_some();
         if let Some(mut command) = follow_read {
@@ -390,18 +503,11 @@ impl Request<'_> {
             );
             row = current;
         }
-        let active = if row["active"] == true {
-            Some(id)
-        } else {
-            rows.iter()
-                .find(|r| r["active"] == true && tab_id(r) != id)
-                .map(tab_id)
-        };
         row["adapter_kind"] = self.kind().into();
         row["session_id"] = self.session_id().into();
-        let session = self.session(active);
+        let session = self.session(inventory.current.as_deref());
         let page = self.page(&row, &session);
-        if name == "new_page" {
+        if name == "new_page" || (name == "select_page" && !observation) {
             return Ok(page);
         }
         let mut view = json!({"schema":"variant1.browser-action-view.v1","ok":true,
@@ -445,6 +551,10 @@ impl Request<'_> {
         view["action"] = name.into();
         snapshot::project(self, name, &mut view)?;
         self.project_control(name, args, &result, &mut view)?;
+        if matches!(name, "click" | "keys") && result["navigated"] == true {
+            view["navigated"] = true.into();
+            view["result"]["navigated"] = true.into();
+        }
         if args["include_screenshot"] == true {
             self.attach_capture(&mut view).await;
         }

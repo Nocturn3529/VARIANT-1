@@ -118,6 +118,7 @@ function plist(version) {
   <key>CFBundleVersion</key><string>${numeric}</string>
   <key>CFBundleShortVersionString</key><string>${numeric}</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Record a voice note for your draft. You choose whether to send it to your transcription provider.</string>
 </dict></plist>
 `;
 }

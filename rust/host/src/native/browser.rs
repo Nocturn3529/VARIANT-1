@@ -41,6 +41,7 @@ struct Host {
     choices: HashMap<String, recovery::Choice>,
     touched: HashMap<String, String>,
     observations: elements::Observations,
+    pages: HashMap<String, Arc<tokio::sync::Mutex<pages::Cursor>>>,
 }
 
 struct Pending {
@@ -92,6 +93,15 @@ impl Browser {
             artifacts,
             inside: Arc::default(),
         })
+    }
+
+    pub(super) async fn retire(&self, chat: &str) -> Result<()> {
+        {
+            let mut host = self.inside.lock().unwrap();
+            host.pages.remove(chat);
+            host.observations.forget_chat(chat);
+        }
+        self.external.release(chat).await
     }
 
     pub(super) fn register(&self, registry: &mut ToolRegistry) -> Result<()> {

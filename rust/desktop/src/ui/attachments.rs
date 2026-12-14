@@ -159,6 +159,7 @@ pub(super) fn chips(ui: &mut Ui, items: &[Chip], width: f32, standalone: bool) {
 impl Desktop {
     fn attachments_allowed(&self) -> bool {
         self.deck.can_attach()
+            && !self.dictating()
             && !self.menu
             && !self.settings.open
             && !self.tasks.open

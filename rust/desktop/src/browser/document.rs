@@ -5,7 +5,10 @@ use objc2::{MainThreadMarker, runtime::AnyObject};
 use objc2_foundation::{NSDictionary, NSError, NSString};
 use objc2_web_kit::WKContentWorld;
 use serde_json::{Value, json};
-use std::{cell::OnceCell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+};
 use wry::WebViewExtMacOS;
 
 const SOURCE: &str = concat!(
@@ -15,6 +18,7 @@ const SOURCE: &str = concat!(
 
 pub(super) struct Operation {
     epoch: u64,
+    previous_document: Rc<Cell<u64>>,
     output: Rc<OnceCell<Option<String>>>,
 }
 
@@ -23,11 +27,18 @@ impl Operation {
     pub(super) fn fixture(epoch: u64, result: Value) -> Self {
         Self {
             epoch,
+            previous_document: Rc::new(Cell::new(epoch)),
             output: Rc::new(OnceCell::from(Some(result.to_string()))),
         }
     }
 
-    fn start(view: &wry::WebView, request: Value, epoch: u64, ctx: &Context) -> Self {
+    fn start(
+        view: &wry::WebView,
+        request: Value,
+        epoch: u64,
+        previous_document: Rc<Cell<u64>>,
+        ctx: &Context,
+    ) -> Self {
         let output = Rc::new(OnceCell::new());
         let weak = Rc::downgrade(&output);
         let repaint = ctx.clone();
@@ -63,7 +74,11 @@ impl Operation {
                     Some(&done),
                 );
         }
-        Self { epoch, output }
+        Self {
+            epoch,
+            previous_document,
+            output,
+        }
     }
 }
 
@@ -304,9 +319,50 @@ fn observation(mut raw: Value, command: &Value, target: Value) -> Option<Value> 
     Some(receipt)
 }
 
+fn navigation(op: &Operation, command: &Value, state: Value, proof: &Value) -> Option<Value> {
+    let action = field(command, "action");
+    let url = field(proof, "destination");
+    if !matches!(action, "click" | "keys")
+        || proof["dispatched"] != action
+        || proof.as_object().map(|o| o.len()) != Some(2)
+        || !super::permitted(url)
+        || op.epoch == 0
+        || command["document_epoch"] != op.epoch
+        || !valid_ref(field(command, "target"), op.epoch)
+        || ["tab_id", "owner_chat_id"].iter().any(|field_name| {
+            field(command, field_name).is_empty() || command[field_name] != state[field_name]
+        })
+        || state["document_epoch"]
+            .as_u64()
+            .is_none_or(|epoch| epoch == 0)
+        || !state["loading"].is_boolean()
+    {
+        return Some(uncertain(action));
+    }
+    if state["document_epoch"] == op.epoch {
+        return None;
+    }
+    if op.previous_document.get() != op.epoch {
+        return Some(uncertain(action));
+    }
+    if state["loading"] == true {
+        return None;
+    }
+    if state["url"] != url {
+        return Some(uncertain(action));
+    }
+    Some(
+        json!({"ok":true,"state":state,"navigated":true,"input_sent":true,
+        "input_receipt":{"action":action,"owner_chat_id":command["owner_chat_id"],"tab_id":command["tab_id"],
+          "target":command["target"],"document_epoch":op.epoch}}),
+    )
+}
+
 fn finish(op: &Operation, command: &Value, target: Value) -> Option<Value> {
     let action = field(command, "action");
-    if target["document_epoch"] != op.epoch || target["loading"] != false {
+    let navigable = matches!(action, "click" | "keys");
+    let changed = target["document_epoch"] != op.epoch || target["loading"] != false;
+    if changed && !navigable {
         return Some(if input(action) {
             uncertain(action)
         } else {
@@ -321,6 +377,12 @@ fn finish(op: &Operation, command: &Value, target: Value) -> Option<Value> {
     else {
         return Some(uncertain(action));
     };
+    if navigable && raw.get("dispatched").is_some() {
+        return navigation(op, command, target, &raw);
+    }
+    if changed {
+        return Some(uncertain(action));
+    }
     if action == "read" {
         return observation(raw, command, target).or_else(|| Some(uncertain(action)));
     }
@@ -398,7 +460,13 @@ pub(super) fn poll(
             request[key] = command[key].clone();
         }
     }
-    *pending = Some(Operation::start(view, request, epoch, ctx));
+    *pending = Some(Operation::start(
+        view,
+        request,
+        epoch,
+        tab.previous_document.clone(),
+        ctx,
+    ));
     None
 }
 

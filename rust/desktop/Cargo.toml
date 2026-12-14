@@ -34,8 +34,9 @@ variant1-workbench-files = { path = "../workbench-files" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSGraphicsContext", "NSImage", "NSImageRep", "NSOpenPanel", "NSPasteboard", "NSPanel", "NSResponder", "NSSavePanel", "NSSound", "NSView", "NSWindow", "block2", "objc2-core-graphics"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSDictionary", "NSError", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKNavigation", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration", "block2"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }

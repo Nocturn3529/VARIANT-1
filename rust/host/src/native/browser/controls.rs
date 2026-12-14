@@ -55,7 +55,7 @@ static METHODS: LazyLock<Value> = LazyLock::new(|| {
 
 impl Request<'_> {
     pub(super) fn page_methods(&self, base: &Value, row: &Value) -> Value {
-        if self.controls.0.is_empty() || row["document_epoch"].as_u64().unwrap_or_default() == 0 {
+        if row["document_epoch"].as_u64().unwrap_or_default() == 0 {
             return base.clone();
         }
         let mut list = base.as_array().unwrap().clone();
@@ -66,15 +66,14 @@ impl Request<'_> {
                 .iter()
                 .copied()
                 .filter(|s| matches!(*s, "back" | "forward" | "reload"))
+                .chain(["select"])
                 .collect::<Vec<_>>();
-            if !actions.is_empty() {
-                navigate["description"] = format!(
-                    "Navigate once using a URL or an action ({}).",
+            navigate["description"] = format!(
+                    "Use a URL or action ({}). The select action sets the default for this chat without showing the tab.",
                     actions.join(", ")
                 )
                 .into();
-                navigate["params"] = json!([{"name":"url","type":"str","required":false,"default":""},{"name":"action","type":"str","required":false,"default":""}]);
-            }
+            navigate["params"] = json!([{"name":"url","type":"str","required":false,"default":""},{"name":"action","type":"str","required":false,"default":""}]);
         }
         list.extend(
             METHODS

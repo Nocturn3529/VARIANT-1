@@ -214,3 +214,180 @@ fn untrusted_metadata_cannot_be_shown_or_saved() {
     assert!(local_endpoint("http://[::1]:8877/v1"));
     assert!(local_endpoint("http://127.0.0.1:6655"));
 }
+
+#[cfg(target_os = "macos")]
+mod dictation {
+    use super::*;
+    use crate::voice::dictation::{Dictation, Phase};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    fn reviewed(d: &Deck, now: Instant) -> Dictation {
+        let (mut p, read) = Dictation::open(d, now);
+        p.start(d, now);
+        assert!(matches!(p.phase, Phase::Loading));
+        p.receive(d, &mut response(&read), now);
+        assert!(matches!(p.phase, Phase::Ready));
+        assert!(p.transcribe(d, now).is_none());
+        p.start(d, now);
+        assert!(matches!(p.phase, Phase::Recording(_)));
+        assert!(p.transcribe(d, now).is_none());
+        p.stop();
+        assert!(matches!(p.phase, Phase::Review(_)));
+        p
+    }
+
+    fn result(request: &Value) -> Value {
+        json!({"type":"transcript","session_id":"main","request_id":request["request_id"],"text":" 東京 "})
+    }
+
+    #[test]
+    fn reviewed_clip_is_one_pcm_wav_and_insertion_is_an_independent_one_time_action() {
+        let mut d = deck();
+        let now = Instant::now();
+        d.chats.get_mut("main").unwrap().draft = "Existing".into();
+        let mut p = reviewed(&d, now);
+        let mut send = p.transcribe(&d, now).unwrap();
+        let wav = STANDARD
+            .decode(
+                send.as_object_mut()
+                    .unwrap()
+                    .remove("audio")
+                    .unwrap()
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(&wav[..12], b"RIFF\x24\x7d\x00\x00WAVE");
+        assert_eq!(&wav[12..24], b"fmt \x10\x00\x00\x00\x01\x00\x01\x00");
+        assert_eq!(
+            &wav[24..36],
+            b"\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00"
+        );
+        assert_eq!(&wav[36..44], b"data\x00\x7d\x00\x00");
+        assert_eq!(wav[44..], vec![0; 32_000]);
+        assert_eq!(
+            send,
+            json!({"type":"voice:transcribe","approved":true,"session_id":"main","request_id":send["request_id"],"expected_revision":"af".repeat(32)})
+        );
+        assert!(p.transcribe(&d, now).is_none());
+        assert!(!p.insert(&mut d));
+        for key in ["session_id", "request_id", "type"] {
+            let mut wrong = result(&send);
+            wrong[key] = json!("other");
+            p.receive(&d, &mut wrong, now);
+            assert!(matches!(p.phase, Phase::Pending { .. }));
+        }
+        p.receive(&d, &mut result(&send), now);
+        assert_eq!(d.current().unwrap().draft, "Existing");
+        assert!(p.insert(&mut d));
+        p.receive(&d, &mut result(&send), now);
+        assert!(!p.insert(&mut d));
+        let current = d.current().unwrap();
+        assert_eq!(current.draft, "Existing 東京");
+        assert!(current.pending.is_none());
+    }
+
+    #[test]
+    fn changed_chat_cancel_and_timeout_address_only_the_original_request() {
+        let now = Instant::now();
+        for reason in ["switch", "cancel", "timeout", "disconnect"] {
+            let mut d = deck();
+            let mut p = reviewed(&d, now);
+            let send = p.transcribe(&d, now).unwrap();
+            let cancel = match reason {
+                "switch" => {
+                    d.active = "other".into();
+                    p.tick(&d, now)
+                }
+                "disconnect" => {
+                    d.offline();
+                    p.tick(&d, now)
+                }
+                "timeout" => p.tick(&d, now + Duration::from_secs(120)),
+                _ => p.cancel(&d),
+            };
+            if reason == "disconnect" {
+                assert!(cancel.is_none());
+            } else {
+                assert_eq!(
+                    cancel,
+                    Some(
+                        json!({"type":"voice:transcribe:cancel","session_id":"main","request_id":send["request_id"]})
+                    )
+                );
+            }
+            d.active = "main".into();
+            assert!(p.cancel(&d).is_none());
+            p.receive(&d, &mut result(&send), now);
+            assert!(!p.insert(&mut d));
+            assert!(d.chats["main"].draft.is_empty());
+        }
+    }
+
+    #[test]
+    fn unavailable_expired_and_rebound_reviews_cannot_send() {
+        let mut d = deck();
+        let now = Instant::now();
+        let (mut p, read) = Dictation::open(&d, now);
+        let mut unavailable = response(&read);
+        unavailable["voice"]["stt"]["providers"][0]["available"] = false.into();
+        unavailable["voice"]["stt"]["available"] = false.into();
+        p.receive(&d, &mut unavailable, now);
+        p.start(&d, now);
+        assert!(matches!(p.phase, Phase::Failed(_)));
+        let mut p = reviewed(&d, now);
+        assert!(p.cancel(&d).is_none());
+        assert!(p.transcribe(&d, now).is_none());
+        let mut p = reviewed(&d, now);
+        assert!(p.transcribe(&d, now + REVIEW_WINDOW).is_none());
+        assert!(matches!(p.phase, Phase::Failed(_)));
+        let mut p = reviewed(&d, now);
+        d.epoch += 1;
+        assert!(p.transcribe(&d, now).is_none());
+        assert!(p.tick(&d, now).is_none());
+        assert!(matches!(p.phase, Phase::Failed(_)));
+    }
+
+    #[test]
+    fn recordings_stop_at_two_minutes_and_need_review_even_at_the_limit() {
+        let d = deck();
+        let now = Instant::now();
+        let (mut p, read) = Dictation::open(&d, now);
+        p.receive(&d, &mut response(&read), now);
+        p.start(&d, now);
+        assert!(p.tick(&d, now + Duration::from_secs(119)).is_none());
+        assert!(matches!(p.phase, Phase::Recording(_)));
+        assert!(p.tick(&d, now + Duration::from_secs(120)).is_none());
+        assert!(matches!(p.phase, Phase::Review(_)));
+        assert!(p.cancel(&d).is_none());
+    }
+
+    #[test]
+    fn malformed_cancelled_late_or_failed_results_never_enter_a_draft() {
+        let mut d = deck();
+        let now = Instant::now();
+        for (key, value) in [
+            ("cancelled", json!(true)),
+            ("error", json!("failure")),
+            ("text", json!(null)),
+            ("text", json!(" \n")),
+            ("text", json!("a\u{0}b")),
+            ("text", json!("z".repeat(100_001))),
+            ("late", json!(true)),
+        ] {
+            let mut p = reviewed(&d, now);
+            let send = p.transcribe(&d, now).unwrap();
+            let mut msg = result(&send);
+            msg[key] = value;
+            let elapsed = if key == "late" {
+                Duration::from_secs(120)
+            } else {
+                Duration::ZERO
+            };
+            p.receive(&d, &mut msg, now + elapsed);
+            assert!(matches!(p.phase, Phase::Failed(_)));
+            assert!(!p.insert(&mut d));
+            assert!(d.current().unwrap().draft.is_empty());
+        }
+    }
+}

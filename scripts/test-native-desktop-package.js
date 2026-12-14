@@ -107,7 +107,11 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     const root = mac ? path.join(moved, 'Contents', 'Resources') : moved;
     const ui = mac ? path.join(moved, 'Contents', 'MacOS') : moved;
     assert.equal(fs.readFileSync(path.join(ui, 'variant1-desktop' + suffix), 'utf8'), 'desktop');
-    if (mac) assert.match(fs.readFileSync(path.join(moved, 'Contents/Info.plist'), 'utf8'), /<string>variant1-desktop<\/string>/);
+    if (mac) {
+      const plist = fs.readFileSync(path.join(moved, 'Contents/Info.plist'), 'utf8');
+      assert.match(plist, /<string>variant1-desktop<\/string>/);
+      assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key><string>[^<]*transcription provider\.<\/string>/);
+    }
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'package.json'))), {version: built.version});
     assert.deepEqual(fs.readdirSync(path.join(root, 'config')).sort(), [
       'TOOLS.md',

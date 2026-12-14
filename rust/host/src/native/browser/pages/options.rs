@@ -13,6 +13,7 @@ fn can_capture(name: &str) -> bool {
             | "fill"
             | "keys"
             | "select"
+            | "select_page"
             | "wait"
             | "back"
             | "forward"

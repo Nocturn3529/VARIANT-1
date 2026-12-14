@@ -66,6 +66,7 @@ struct Tab {
     meta: bridge::Meta,
     loading: Rc<Cell<bool>>,
     document: Rc<Cell<u64>>,
+    previous_document: Rc<Cell<u64>>,
     address: String,
     title: Rc<RefCell<String>>,
     loaded: String,
@@ -119,6 +120,7 @@ impl Tab {
         let refresh = ctx.clone();
         let loading = self.loading.clone();
         let document = self.document.clone();
+        let previous_document = self.previous_document.clone();
         let view = WebViewBuilder::new()
             .with_webview_configuration(config)
             .with_focused(false)
@@ -137,7 +139,7 @@ impl Tab {
             .with_on_page_load_handler(move |event, _| {
                 match event {
                     wry::PageLoadEvent::Started => {
-                        document.set(next_document());
+                        previous_document.set(document.replace(next_document()));
                         loading.set(true);
                     }
                     wry::PageLoadEvent::Finished => loading.set(false),

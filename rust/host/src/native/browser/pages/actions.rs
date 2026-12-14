@@ -158,11 +158,19 @@ impl Request<'_> {
                     (method, id, &["url", "action"])
                 } else {
                     ensure!(
-                        matches!(action, "back" | "forward" | "reload")
+                        matches!(action, "back" | "forward" | "reload" | "select")
                             && params.get("url").is_none_or(|v| v == ""),
                         "Choose a navigation action or a URL."
                     );
-                    (action, id, &["url", "action"])
+                    (
+                        if action == "select" {
+                            "select_page"
+                        } else {
+                            action
+                        },
+                        id,
+                        &["url", "action"],
+                    )
                 }
             }
             ("page", "wait") => (method, id, &["selector", "state", "timeout_ms"]),

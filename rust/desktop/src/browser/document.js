@@ -131,6 +131,41 @@ async function interact(request) {
       selected.every((option, i) => option === expected[i] && option.value === values[i])
         ? values : 'unconfirmed';
   }
+  const dispatchInput = async (kind, dispatch) => {
+    const navigation = globalThis.navigation;
+    if (!navigation?.addEventListener) return dispatch();
+    const link = kind === 'click' && el instanceof HTMLAnchorElement && el.hasAttribute('href') &&
+      !el.hasAttribute('download') && (!el.target || el.target === '_self') ? el.href : null;
+    let sent, transition, multiple = false, dispatching = true, resolve;
+    const receipt = new Promise(done => { resolve = done; });
+    const observe = event => {
+      if (!sent && event.target === el && dispatching) sent = event;
+    };
+    const changed = event => {
+      if (!sent || !event.isTrusted || event.destination.sameDocument !== false) return;
+      if (!dispatching && (!link || sent.defaultPrevented || event.destination.url !== link ||
+          (event.sourceElement != null && event.sourceElement !== el))) return;
+      if (transition) multiple = true;
+      transition = event;
+      resolve();
+    };
+    window.addEventListener(kind, observe, true);
+    navigation.addEventListener('navigate', changed, true);
+    try {
+      const result = dispatch();
+      dispatching = false;
+      if (result === 'applied' && sent && link && !sent.defaultPrevented && !transition) {
+        await Promise.race([receipt, new Promise(done => setTimeout(done, 100))]);
+      }
+      if (result !== 'applied' || !transition) return result;
+      if (multiple || transition.defaultPrevented || transition.signal.aborted ||
+          transition.downloadRequest != null) return 'unconfirmed';
+      return {dispatched: action, destination: transition.destination.url};
+    } finally {
+      navigation.removeEventListener('navigate', changed, true);
+      window.removeEventListener(kind, observe, true);
+    }
+  };
   if (action === 'click') {
     el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
     const rect = el.getBoundingClientRect();
@@ -139,8 +174,10 @@ async function interact(request) {
       (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2);
     if (!current()) return 'stale';
     if (disabled(el) || !top || !el.contains(top)) return 'unavailable';
-    el.click();
-    return 'applied';
+    return dispatchInput('click', () => {
+      el.click();
+      return 'applied';
+    });
   }
 
   el.focus({preventScroll: true});
@@ -185,23 +222,25 @@ async function interact(request) {
   }
 
   if (action !== 'keys') return 'unconfirmed';
-  const key = request.keys;
-  const options = {...key, bubbles: true, composed: true, cancelable: true};
-  const handled = !el.dispatchEvent(new KeyboardEvent('keydown', options));
-  if (!handled && focused()) {
-    if ((key.ctrlKey || key.metaKey) && !key.altKey && key.key.toLowerCase() === 'a') {
-      selectAll();
-    } else if (!key.ctrlKey && !key.metaKey && !key.altKey && editable(el)) {
-      const insertion = key.key.length === 1;
-      const line = key.key === 'Enter' && !(el instanceof HTMLInputElement);
-      const command = insertion ? 'insertText' : line ? 'insertLineBreak' :
-        key.key === 'Backspace' ? 'delete' : key.key === 'Delete' ? 'forwardDelete' : null;
-      if (command) {
-        if (rich(el) && !hasSelection()) return 'unconfirmed';
-        if (!document.execCommand(command, false, insertion ? key.key : '')) return 'unconfirmed';
+  return dispatchInput('keydown', () => {
+    const key = request.keys;
+    const options = {...key, bubbles: true, composed: true, cancelable: true};
+    const handled = !el.dispatchEvent(new KeyboardEvent('keydown', options));
+    if (!handled && focused()) {
+      if ((key.ctrlKey || key.metaKey) && !key.altKey && key.key.toLowerCase() === 'a') {
+        selectAll();
+      } else if (!key.ctrlKey && !key.metaKey && !key.altKey && editable(el)) {
+        const insertion = key.key.length === 1;
+        const line = key.key === 'Enter' && !(el instanceof HTMLInputElement);
+        const command = insertion ? 'insertText' : line ? 'insertLineBreak' :
+          key.key === 'Backspace' ? 'delete' : key.key === 'Delete' ? 'forwardDelete' : null;
+        if (command) {
+          if (rich(el) && !hasSelection()) return 'unconfirmed';
+          if (!document.execCommand(command, false, insertion ? key.key : '')) return 'unconfirmed';
+        }
       }
     }
-  }
-  if (current()) el.dispatchEvent(new KeyboardEvent('keyup', options));
-  return 'applied';
+    if (current()) el.dispatchEvent(new KeyboardEvent('keyup', options));
+    return 'applied';
+  });
 }

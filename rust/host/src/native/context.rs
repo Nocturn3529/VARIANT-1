@@ -103,13 +103,19 @@ impl Native {
             .as_array()
             .context("child list unavailable")?
             .iter()
+            .filter(|item| item["read_only"] != true)
             .filter(|item| !matches!(field(item, "deletion_state"), "deleted" | "deleting"))
             .map(|item| {
                 json!({"child_id":item["child_id"],"name":item["name"],"status":item["status"],
                  "deletion_state":field(item,"deletion_state")})
             })
             .collect::<Vec<_>>();
-        Ok(json!({"items":items,"truncated":rows["truncated"]==true}))
+        let mut roster = json!({"items":items,"truncated":rows["truncated"]==true});
+        if rows.get("legacy_read_only").is_some() {
+            roster["legacy_read_only"] = rows["legacy_read_only"].clone();
+            roster["legacy_incomplete"] = rows["legacy_incomplete"].clone();
+        }
+        Ok(roster)
     }
 
     async fn context_operation(&self, peer: &Peer, msg: &Value, op: &str) -> Result<Value> {

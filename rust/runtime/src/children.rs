@@ -1,3 +1,4 @@
+mod history;
 pub(crate) mod inspection;
 mod observe;
 mod outcomes;
@@ -16,6 +17,7 @@ use tokio::{
     time::{sleep, Instant},
 };
 
+pub use history::read_history;
 pub use inspection::revision;
 pub use outcomes::authorize_context;
 pub use state::{apply, complete};
@@ -45,6 +47,10 @@ pub fn descriptor() -> Value {
 }
 
 fn handle(row: &Value, dispatch: &Value) -> Result<Value> {
+    ensure!(
+        row["read_only"] != true && row["source"] != "legacy",
+        "historical children cannot be controlled"
+    );
     let id = state::required(row, "child_id", 512)?;
     let generation = row["run_generation"]
         .as_u64()
@@ -161,7 +167,15 @@ async fn invoke(work: ChildWork, call: ToolCall, cancel: Cancellation) -> Result
                     row.as_array()
                         .context("invalid child list")?
                         .iter()
-                        .map(|item| handle(item, &call.dispatch))
+                        .map(|item| {
+                            let mut value = handle(item, &call.dispatch)?;
+                            if item.get("legacy_read_only").is_some() {
+                                let meta = &mut value["$variant1_handle"]["metadata"];
+                                meta["legacy_read_only"] = item["legacy_read_only"].clone();
+                                meta["legacy_incomplete"] = item["legacy_incomplete"].clone();
+                            }
+                            Ok(value)
+                        })
                         .collect::<Result<_>>()?,
                 ))
             }

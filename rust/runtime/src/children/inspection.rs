@@ -126,7 +126,7 @@ fn merge_count(snapshot: &mut Value, key: &str, delta: u64) -> Result<()> {
     Ok(())
 }
 
-fn present(db: &Connection) -> Result<bool> {
+pub(super) fn present(db: &Connection) -> Result<bool> {
     ensure!(
         !db.is_autocommit(),
         "child inspection requires a work snapshot"

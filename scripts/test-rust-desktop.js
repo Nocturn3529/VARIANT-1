@@ -23,6 +23,7 @@ const {values} = parseArgs({
     'agent-browser': {type: 'boolean'},
     'browser-input': {type: 'boolean'},
     'page-actions': {type: 'boolean'},
+    'browser-navigation': {type: 'boolean'},
     'browser-history': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
@@ -59,6 +60,7 @@ const {values} = parseArgs({
     turns: {type: 'boolean'},
     'spoken-replies': {type: 'boolean'},
     'voice-settings': {type: 'boolean'},
+    dictation: {type: 'boolean'},
     'tool-catalog': {type: 'boolean'},
     'patch-review': {type: 'boolean'},
     'desktop-review': {type: 'boolean'},
@@ -80,7 +82,8 @@ if (toolCatalog) {
 }
 const managedBrowser = !!values['managed-browser'];
 const browserSelection = !!values['browser-selection'] || managedBrowser;
-const pageActions = !!values['page-actions'];
+const browserNavigation = !!values['browser-navigation'];
+const pageActions = browserNavigation || !!values['page-actions'];
 const browserHistory = !!values['browser-history'];
 if (browserHistory) values.screenshots = true;
 const browserInput = !!values['browser-input'] || pageActions || browserHistory;
@@ -312,6 +315,7 @@ function controlsFixture() {
     <select aria-label="Locked" disabled><option>One</option></select>
     <output id="changed" hidden></output>
     <button type="button" aria-label="Visit">Visit</button>
+    ${browserNavigation ? '<a href="/clicked" aria-label="Follow">Follow</a>' : ''}
     <script>
       const palette = document.querySelector('#palette'), changed = document.querySelector('#changed');
       let selections = 0, changes = 0;
@@ -367,6 +371,18 @@ function historyCases(port, nonce) {
     'assert first_tab.back().navigated',
     'assert first_tab.wait("#palette").value["state"] == "visible"',
     'assert "東京 one ' + nonce + '" in first_tab.observe().text',
+    ...(browserNavigation ? [
+      'follow = current_refs()["Follow"]',
+      'assert follow.click().navigated',
+      'check_refusal(follow.click)',
+      'assert "東京 clicked ' + nonce + '" in first_tab.observe().text',
+      'assert current_refs()["Advance"].keys("Enter").navigated',
+      'assert first_tab.observe().text.strip() == "東京 keyed ' + nonce + '"',
+      'first_tab.navigate(action="select")',
+      'assert res.session.pages()["current"].tab_id == first_tab.tab_id',
+      'assert res.session.pages()["active"].tab_id == page.tab_id',
+      'page.navigate(action="select")',
+    ] : []),
     'assert not res.session.pages()["items"][0].shown',
     'assert res.session.pages()["active"].tab_id == page.tab_id',
   ];
@@ -962,7 +978,7 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
@@ -1049,7 +1065,8 @@ async function main() {
       response.writeHead(200, {'Content-Type': 'audio/wav'});
       return response.end(pcm);
     }
-    const next = pageActions && request.url === '/next';
+    const next = (pageActions && request.url === '/next') ||
+      (browserNavigation && ['/clicked', '/keyed'].includes(request.url));
     if (!next && !['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
     const first = request.url === '/one';
     const cookie = request.headers.cookie === 'fixture=first';
@@ -1062,7 +1079,9 @@ async function main() {
       ? 'html:not([data-edited]) {background:#3355ee} html[data-clicked] {background:#f4c425}'
       : '';
     const style = values.screenshots ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
-    const form = browserInput && !next && request.url !== '/two' ? inputFixture() + (pageActions ? controlsFixture() : '') : '';
+    const form = browserNavigation && request.url === '/clicked'
+      ? '<button aria-label="Advance" onkeydown="if(event.key===\'Enter\')location.assign(\'/keyed\')">Advance</button>'
+      : browserInput && !next && request.url !== '/two' ? inputFixture() + (pageActions ? controlsFixture() : '') : '';
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
@@ -1077,11 +1096,13 @@ async function main() {
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
+      if (browserNavigation) env.VARIANT1_NATIVE_NAVIGATION = '1';
     }
     await fs.mkdir(out, {recursive: true});
     const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out) : null;
     if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
     if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
+    if (values.dictation) env.VARIANT1_NATIVE_DICTATION = '1';
     if (values.engine) env.VARIANT1_NATIVE_ENGINE = '1';
     if (values['local-models']) env.VARIANT1_NATIVE_LOCAL_MODELS = '1';
     if (helper) env.VARIANT1_NATIVE_HELPER = helper;
@@ -1385,6 +1406,7 @@ async function main() {
           expected.push(['/one', true], ['/next', true]);
           const historyNeededNetwork = pages[expected.length]?.[0] === '/one';
           if (historyNeededNetwork) expected.push(['/one', true]);
+          if (browserNavigation) expected.push(['/clicked', true], ['/keyed', true]);
         }
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
@@ -1399,6 +1421,7 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(voiceSettings ? ['voice.png', 'voice-review.png'] : []),
+          ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.summaries ? ['summary.png'] : []),
           ...(values.recipes ? ['recipes.png', 'recipe-review.png'] : []),
@@ -1492,6 +1515,7 @@ async function main() {
         browserInput,
         browserHistory,
         pageActions,
+        browserNavigation,
         browserSelection,
         managedBrowser,
         screenshots: !!values.screenshots,
@@ -1506,6 +1530,7 @@ async function main() {
         liveReset,
         spokenReplies,
         voiceSettings,
+        dictation: !!values.dictation,
         mcpGrant,
         files: !!values.files,
         summaries: !!values.summaries,
@@ -1534,7 +1559,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures:
           3 + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

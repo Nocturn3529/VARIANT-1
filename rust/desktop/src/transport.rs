@@ -32,6 +32,13 @@ impl Drop for Outbound {
         {
             key.zeroize();
         }
+        if self.0["type"] == "voice:transcribe" {
+            for field in ["audio", "expected_revision"] {
+                if let Some(Value::String(data)) = self.0.get_mut(field) {
+                    data.zeroize();
+                }
+            }
+        }
         if self.0["type"] == "chat"
             && let Some(items) = self.0.get_mut("attachments").and_then(Value::as_array_mut)
         {
@@ -86,6 +93,18 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
         "orphaned_task" | "chat:recovery" | "chat:recovered" if runtime != Runtime::Native => {
             return None;
+        }
+        "speech:settings" | "speech:settings:saved" if runtime != Runtime::Native => return None,
+        "transcript" => {
+            if !cfg!(target_os = "macos") || runtime != Runtime::Native {
+                return None;
+            }
+            frame.as_object_mut()?.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "type" | "session_id" | "request_id" | "text" | "error" | "cancelled"
+                )
+            });
         }
         "thinking" => {
             if runtime != Runtime::Native || frame["summary_source"] != "provider_summary" {

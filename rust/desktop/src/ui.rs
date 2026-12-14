@@ -8,6 +8,8 @@ mod changes;
 mod computer;
 mod console;
 mod continuity;
+#[cfg(target_os = "macos")]
+mod dictation;
 mod dock;
 use dock::{Dock, Pane};
 mod engine;
@@ -85,6 +87,8 @@ pub struct Desktop {
     pub(super) tools: crate::tool_catalog::Tools,
     #[cfg(target_os = "macos")]
     pub(super) speech: crate::speech::Speech,
+    #[cfg(target_os = "macos")]
+    pub(super) dictation: Option<crate::voice::dictation::Dictation>,
     review_view: review::View,
     animate: bool,
     focus_search: bool,
@@ -145,6 +149,8 @@ impl Desktop {
             tools: Default::default(),
             #[cfg(target_os = "macos")]
             speech: Default::default(),
+            #[cfg(target_os = "macos")]
+            dictation: None,
             review_view: Default::default(),
             animate: true,
             focus_search: false,
@@ -161,6 +167,17 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
+        #[cfg(all(feature = "smoke", target_os = "macos"))]
+        if matches!(
+            value["type"].as_str(),
+            Some("voice:transcribe" | "voice:transcribe:cancel")
+        ) {
+            if let (Some(smoke), Some(panel)) = (self.smoke.as_mut(), self.dictation.as_mut()) {
+                let mut response = smoke.transcription(&value);
+                panel.receive(&self.deck, &mut response, std::time::Instant::now());
+            }
+            return;
+        }
         #[cfg(feature = "smoke")]
         if matches!(
             value["type"].as_str(),
@@ -183,6 +200,7 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "mcp-v2:server"
+                    | "voice:transcribe"
                     | "kernel:continuity:set"
                     | "terminal:write"
                     | "cloud:credential:set"
@@ -196,6 +214,10 @@ impl Desktop {
                 && !self.continuity.failed(&receipt)
                 && !self.console.failed(&receipt)
             {
+                #[cfg(target_os = "macos")]
+                if self.dictation.as_mut().is_some_and(|p| p.failed(&receipt)) {
+                    return;
+                }
                 self.settings.failed(&receipt);
             }
             return;
@@ -224,6 +246,10 @@ impl Desktop {
         {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if self.dictation.as_mut().is_some_and(|p| p.failed(&value)) {
+            return;
+        }
         if !self.console.failed(&value)
             && !self.continuity.failed(&value)
             && !self.tools.failed(&value)
@@ -233,6 +259,16 @@ impl Desktop {
             && !self.computer.failed(&mut self.deck, &value)
         {
             self.deck.failed_send(&value)
+        }
+    }
+    fn dictating(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.dictation.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
         }
     }
     pub fn change(&mut self, id: Option<&str>) {
@@ -323,6 +359,26 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(panel) = self.dictation.as_mut() {
+                        if matches!(
+                            value["type"].as_str(),
+                            Some("speech:settings" | "transcript")
+                        ) {
+                            #[cfg(feature = "smoke")]
+                            if let Some(smoke) = &self.smoke {
+                                smoke.recording_provider(&mut value);
+                            }
+                            panel.receive(&self.deck, &mut value, std::time::Instant::now());
+                            continue;
+                        }
+                        if value["type"] == "error" && panel.failed(&value) {
+                            continue;
+                        }
+                    }
+                    if value["type"] == "transcript" {
+                        continue;
+                    }
                     if matches!(
                         value["type"].as_str(),
                         Some("speech:settings" | "speech:settings:saved")
@@ -546,6 +602,7 @@ impl Desktop {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
             self.speech.tick(&self.deck, std::time::Instant::now());
+            self.tick_dictation(ctx);
             if self.speech.can_stop() || self.speech.busy() {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
@@ -618,6 +675,9 @@ impl Desktop {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.files.quitting {
+            return;
+        }
+        if self.dictating() {
             return;
         }
         if self.computer.pending.is_some()
@@ -1211,6 +1271,7 @@ impl Desktop {
         let ready = self.deck.ready();
         let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
         let send_enabled = ready
+            && !self.dictating()
             && !self.attachments.busy()
             && self.deck.recovery.status().is_none()
             && !self.deck.questions.pending(&active)
@@ -1313,12 +1374,15 @@ impl Desktop {
         }
         self.send =
             Rect::from_center_size(box_rect.right_bottom() - vec2(29., 28.), vec2(35., 35.));
-        let goal_button = self.deck.supports_turn_controls()
-            && !waiting
-            && self.send.left() - self.model.right() > 156.;
+        #[cfg(not(target_os = "macos"))]
+        let right = self.send.left();
+        #[cfg(target_os = "macos")]
+        let right = self.dictation_button(ui, waiting);
+        let goal_button =
+            self.deck.supports_turn_controls() && !waiting && right - self.model.right() > 156.;
         if goal_button {
             let rect =
-                Rect::from_center_size(self.send.left_center() - vec2(36., 0.), vec2(54., 27.));
+                Rect::from_center_size(pos2(right - 36., self.send.center().y), vec2(54., 27.));
             let hit = ui
                 .put(rect, Button::new("Goal").frame(false))
                 .on_hover_text("Manage this chat’s goal");
@@ -1327,7 +1391,7 @@ impl Desktop {
                 self.open_tab(turns::Tab::Goal)
             }
         }
-        if self.send.left() - self.model.right() > 90. {
+        if right - self.model.right() > 90. {
             let usage =
                 Rect::from_center_size(self.model.right_center() + vec2(46., 0.), vec2(86., 28.));
             let snapshot = self.deck.current().map(|c| &c.usage);
@@ -1534,7 +1598,9 @@ impl eframe::App for Desktop {
     #[cfg(feature = "smoke")]
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut RawInput) {
         if let Some(smoke) = self.smoke.as_mut() {
-            if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some() {
+            if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some()
+                || std::env::var_os("VARIANT1_NATIVE_DICTATION").is_some()
+            {
                 input.focused = true;
             }
             smoke.add_drops(input);
@@ -1561,7 +1627,7 @@ impl eframe::App for Desktop {
         let quitting = self.files.quitting;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let quitting = false;
-        if reviewing || quitting {
+        if reviewing || quitting || self.dictating() {
             self.menu = false;
             ui.disable();
         }
@@ -1594,6 +1660,7 @@ impl eframe::App for Desktop {
                     &self.deck.active,
                     reviewing
                         || self.dock.dragging()
+                        || self.dictating()
                         || quitting
                         || self.settings.open
                         || self.tasks.open
@@ -1618,6 +1685,8 @@ impl eframe::App for Desktop {
             self.automations(&ctx);
             self.preferences(&ctx);
         }
+        #[cfg(target_os = "macos")]
+        self.dictation_modal(&ctx);
         self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
         self.review_computer(&ctx);

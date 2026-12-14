@@ -1,11 +1,11 @@
 use super::{category_id, state::Store};
-use crate::artifacts::files::regular_or_missing;
+use crate::artifacts::files::{regular_or_missing, Directory};
 use crate::kernel::catalog_runtime;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{fs::Metadata, io, path::Path, time::Duration};
 
 pub(super) fn table(db: &Connection, name: &str) -> Result<bool> {
     let kind = db
@@ -22,27 +22,84 @@ pub(super) fn table(db: &Connection, name: &str) -> Result<bool> {
     Ok(kind.is_some())
 }
 
+fn legacy_files(root: &Path) -> Result<[Option<Metadata>; 4]> {
+    let mut files = [None, None, None, None];
+    for (index, suffix) in ["", "-wal", "-shm", "-journal"].iter().enumerate() {
+        let path = root.join(format!("astb.sqlite3{suffix}"));
+        if !regular_or_missing(&path)? {
+            continue;
+        }
+        ensure!(
+            index == 0 || files[0].is_some(),
+            "missing legacy catalog database"
+        );
+        let meta = path.symlink_metadata()?;
+        ensure!(meta.is_file(), "invalid legacy catalog database");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(meta.nlink() == 1, "shared legacy catalog database");
+        }
+        files[index] = Some(meta);
+    }
+    Ok(files)
+}
+
+pub(super) fn read_history<T>(
+    root: &Path,
+    read: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<Option<T>> {
+    let dir = match Directory::open(root, false) {
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None)
+        }
+        result => result?,
+    };
+    let [main, wal, shm, journal] = legacy_files(&dir.path)?;
+    let Some(main) = main else { return Ok(None) };
+    ensure!(
+        journal.is_none_or(|m| m.len() == 0),
+        "legacy catalog needs recovery"
+    );
+    let path = dir.path.join("astb.sqlite3");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let immutable = wal.is_none_or(|m| m.len() == 0);
+    let mut db = if immutable {
+        let mut url = reqwest::Url::from_file_path(&path)
+            .map_err(|_| anyhow::anyhow!("invalid legacy catalog path"))?;
+        url.set_query(Some("mode=ro&immutable=1"));
+        Connection::open_with_flags(url.as_str(), flags | OpenFlags::SQLITE_OPEN_URI)?
+    } else {
+        ensure!(
+            shm.is_some_and(|m| m.len() > 0),
+            "missing legacy catalog WAL index"
+        );
+        Connection::open_with_flags(path, flags)?
+    };
+    db.busy_timeout(Duration::from_secs(2))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")?;
+    let tx = db.transaction()?;
+    let result = read(&tx)?;
+    if immutable {
+        let [after, wal, _, journal] = legacy_files(&dir.path)?;
+        let after = after.context("legacy catalog removed")?;
+        ensure!(
+            after.len() == main.len()
+                && after.modified()? == main.modified()?
+                && wal.is_none_or(|m| m.len() == 0)
+                && journal.is_none_or(|m| m.len() == 0),
+            "legacy catalog changed during history read"
+        );
+    }
+    Ok(Some(result))
+}
+
 impl Store {
     pub(super) fn legacy(&self) -> Result<Option<Connection>> {
-        let mut main = false;
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let path = self.root.join(format!("astb.sqlite3{suffix}"));
-            if regular_or_missing(&path)? {
-                if suffix.is_empty() {
-                    main = true;
-                }
-                ensure!(main, "missing legacy catalog database");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    ensure!(
-                        path.metadata()?.nlink() == 1,
-                        "shared legacy catalog database"
-                    );
-                }
-            }
-        }
-        if !main {
+        if legacy_files(&self.root)?[0].is_none() {
             return Ok(None);
         }
         let db = Connection::open_with_flags(

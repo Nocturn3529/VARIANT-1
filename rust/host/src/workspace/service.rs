@@ -124,6 +124,25 @@ impl WorkService {
     }
 
     pub fn child(&self, request: &Value) -> Result<Value> {
+        if matches!(request["action"].as_str(), Some("list" | "tree" | "wait")) {
+            let chat = store::field(request, "parent_chat_id", 512, true)?;
+            ensure!(request["parent_chat_id"] == chat, "invalid parent chat");
+            let (reader, _) = self.child_reader()?;
+            let mut db = reader.open_readonly()?;
+            let tx = db.transaction()?;
+            super::validate_schema(&tx)?;
+            let retired: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_retired_chat WHERE chat_id=?)",
+                [chat],
+                |row| row.get(0),
+            )?;
+            ensure!(!retired, "chat retired");
+            return variant1_runtime::children::read_history(
+                &tx,
+                &self.0.profile.join("data/astb"),
+                request,
+            );
+        }
         self.write(|db| {
             variant1_runtime::children::apply(
                 db,

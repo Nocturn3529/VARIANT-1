@@ -1,4 +1,4 @@
-use super::state;
+use super::{inspection, retirement, state};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE, Engine};
 use rusqlite::Connection;
@@ -7,12 +7,16 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub(super) fn capacity(db: &Connection) -> Result<Value> {
-    let (admitted, active): (u64, u64) = db.query_row(
-        "SELECT COUNT(*),coalesce(sum(status='running'),0)
+    let (admitted, active): (u64, u64) = if inspection::present(db)? {
+        db.query_row(
+            "SELECT COUNT(*),coalesce(sum(status='running'),0)
         FROM runtime_child WHERE status IN ('queued','running')",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+    } else {
+        (0, 0)
+    };
     Ok(json!({"max_depth":1,"max_admitted":16,"admitted":admitted,"active":active}))
 }
 
@@ -96,8 +100,8 @@ fn partial(row: &Value) -> Value {
     item
 }
 
-pub(super) fn snapshot(db: &Connection, parent: &str, action: &str, req: &Value) -> Result<Value> {
-    let limit = if req["limit"].is_null() {
+pub(super) fn limit(action: &str, req: &Value) -> Result<usize> {
+    let value = if req["limit"].is_null() {
         if action == "tree" {
             100
         } else {
@@ -109,11 +113,23 @@ pub(super) fn snapshot(db: &Connection, parent: &str, action: &str, req: &Value)
             .filter(|v| (1..=100).contains(v))
             .context("invalid child limit")?
     };
+    Ok(value as usize)
+}
+
+pub(super) fn snapshot(db: &Connection, parent: &str, action: &str, req: &Value) -> Result<Value> {
+    let native = inspection::present(db)?;
+    if native {
+        retirement::active(db, parent)?;
+    }
+    let limit = limit(action, req)?;
     let explicit = action == "wait" && !req["targets"].is_null();
     let (targets, count) = if explicit {
         let targets = select(req)?;
+        ensure!(native || targets.is_empty(), "unknown child in this chat");
         let count = targets.len();
         (targets, count)
+    } else if !native {
+        (Vec::new(), 0)
     } else {
         let order = if action == "tree" { "ASC" } else { "DESC" };
         let mut statement=db.prepare(&format!("SELECT child_id FROM runtime_child WHERE parent_chat_id=? ORDER BY created_at {order},child_id LIMIT ?"))?;
@@ -202,12 +218,7 @@ pub(super) fn snapshot(db: &Connection, parent: &str, action: &str, req: &Value)
         &json!({"schema":"variant1.child-wait-cursor.v1",
         "parent":parent,"seen":fingerprints}),
     )?);
-    let revision = db.query_row(
-        "SELECT coalesce(max(c.sequence),0) FROM runtime_child_change c JOIN runtime_child h
-        ON h.child_id=c.child_id WHERE h.parent_chat_id=?",
-        [parent],
-        |r| r.get::<_, i64>(0),
-    )?;
+    let revision = inspection::revision(db, parent)?;
     Ok(
         json!({"schema":"variant1.child-wait.v1","parent_chat_id":parent,"items":items,"updates":updates,
         "cursor":cursor,"revision":revision,"truncated":truncated,"settled":settled,"selected_count":items.len(),

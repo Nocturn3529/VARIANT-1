@@ -280,6 +280,12 @@ impl Tabs {
         {
             return Ok(stale());
         }
+        if matches!(action, "click" | "keys") && row["document_epoch"] != cmd["document_epoch"] {
+            value["input_sent"] = true.into();
+            value["navigated"] = true.into();
+            value["input_receipt"] = json!({"action":action,"owner_chat_id":self.chat,
+                "tab_id":id,"target":cmd["target"],"document_epoch":cmd["document_epoch"]});
+        }
         value["ok"] = true.into();
         value["target"] = row.clone();
         value["state"] = row;

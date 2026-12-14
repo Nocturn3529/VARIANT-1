@@ -91,6 +91,8 @@ When an agent is waiting for an unavailable browser, a prompt appears above the 
 
 When paired with a host that supports page controls, the built-in browser can wait up to 20 seconds for a CSS selector in the current document. Back, Forward and Reload act on the requested tab and leave the visible tab selected. A select control accepts option values or labels from the observed page. Read the page again to refresh element references after navigation or a rejected action.
 
+Selecting an agent page leaves the user's visible tab in place. On WebKit, a click or keypress can report a new document only when the browser confirms navigation during dispatch and that exact destination finishes loading next on the same tab. A redirect or an unrelated document change cannot confirm delivery. Check the page before repeating an uncertain input.
+
 ## Manage local models
 
 Open **Settings → Local models** to see installed GGUF files, available memory and the current engine state. **Refresh** checks the profile again. Select **Load…** to review the model file, its vision projector if present and any running model that will stop. **Eject…** stops the shared engine and keeps the files and selection. Each chat keeps its model choice. To change that choice, use the model picker in the chat.
@@ -208,6 +210,14 @@ With native Rust services, open **Settings → Voice** to choose available provi
 
 **Read replies aloud** starts off. Enabling it sends completed replies to the selected speech provider, which may process them remotely and charge for use. Turning it off remains available even when that provider is unavailable. Selecting a transcription provider does not capture or send audio.
 
+### Dictate a draft on macOS
+
+In the packaged native app, choose **Dictate a message** beside Send. Check which transcription provider will receive the audio, then choose **Record**. If macOS asks for access, grant it and choose **Record** again. Choose **Stop recording** when you finish. Recording stops after two minutes. Leaving the window during recording discards the clip.
+
+**Transcribe** sends this recording to the displayed provider. A cloud provider may retain the audio or charge for processing. You can cancel before this step to discard the recording. Once processing starts, cancelling may leave the provider working on audio it has already received.
+
+Review the transcript and choose **Add to draft** to append it to the current chat. You can edit it before choosing **Send**. Switching chats or disconnecting discards the pending dictation.
+
 ### Listen to replies on macOS
 
 The desktop plays a reply only after the message you submitted in this window finishes successfully in the current chat. Use **Skip speech** while waiting or **Stop speech** during playback. Starting a new turn, switching or deleting the chat, disabling speech or losing the connection discards the pending audio and stops playback. Returning to the chat won’t replay it.
@@ -246,6 +256,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
 | `--browser-selection` | With native services on macOS, start with a saved external default in a private profile. Check the settings and cancel a proposed default change. Switch only chat A to the built-in browser, retry its waiting command, cancel chat B’s command and check both choices after relaunch. Run separately. |
+| `--dictation` | Cancel a synthetic recording, review a second one and add the intercepted transcript to a draft. The test uses no microphone or transcription service. |
 | `--voice-settings` | Cancel a speed review, save a new speed and verify it after relaunch. The loopback speech service must receive no traffic. |
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
@@ -281,6 +292,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
 | `--browser-input` | With the native Rust service, drive real WebKit controls on local test pages in two chats. Replace plain and rich text, clear an editor, send a key chord and click a control once. Check rejection after element replacement, a page undoing an edit, invalid input, fresh observations and interaction with a hidden tab. Can be combined with `--screenshots`. |
 | `--page-actions` | Includes `--browser-input`. Test CSS waits, option selection by Unicode label and value, invalid options without input, and same-document and cross-document history in a hidden tab. Verify that a reload keeps the current tab selected. |
+| `--browser-navigation` | Includes `--page-actions`. Follow a link and trigger navigation with a key on a background tab. Check the previous reference expired and switching the agent’s current page kept the visible tab in place. |
 | `--browser-history` | Includes `--browser-input` with the native Rust service. Request images with navigation, observation, edits and a hidden-tab click. The loopback model checks the color after each effect. Reuse a request key, reject a changed payload and verify one operation per effect in the owning chat without typed values or keys in history. |
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
@@ -302,6 +314,7 @@ node scripts/test-rust-desktop.js --agent-browser --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --browser-history --relaunch
+node scripts/test-rust-desktop.js --browser-navigation --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
@@ -318,6 +331,7 @@ node scripts/test-rust-desktop.js --browser-selection
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --voice-settings
+node scripts/test-rust-desktop.js --dictation --relaunch
 node scripts/test-rust-desktop.js --spoken-replies
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
@@ -422,7 +436,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, speech provider installation, microphone input and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies and browsing on macOS, and dictation in the macOS bundle. Continue to use the existing desktop for the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

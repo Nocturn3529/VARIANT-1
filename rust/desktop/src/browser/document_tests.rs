@@ -185,3 +185,52 @@ fn selection_validates_values_before_dispatch_and_needs_an_exact_receipt() {
         false
     );
 }
+
+#[test]
+fn navigation_receipts_require_a_verified_transition_after_input_on_the_original_tab() {
+    let url = "https://example.invalid/next";
+    let state =
+        json!({"loading":false,"owner_chat_id":"one","tab_id":"t","document_epoch":43,"url":url});
+    for action in ["click", "keys"] {
+        let command = json!({"action":action,"owner_chat_id":"one","tab_id":"t","document_epoch":41,"target":"b41-2",
+          "keys":"private-value","run_id":"run","ticket_id":"ticket","operation_id":"op"});
+        let op = Operation::fixture(41, json!({"dispatched":action,"destination":url}));
+        let result = finish(&op, &command, state.clone()).unwrap();
+        assert_eq!(
+            result,
+            json!({"ok":true,"state":state,"navigated":true,"input_sent":true,
+          "input_receipt":{"action":action,"owner_chat_id":"one","tab_id":"t","document_epoch":41,"target":"b41-2"}})
+        );
+        let mut pending = state.clone();
+        pending["document_epoch"] = 41.into();
+        assert!(finish(&op, &command, pending).is_none());
+        let mut loading = state.clone();
+        loading["loading"] = true.into();
+        assert!(finish(&op, &command, loading).is_none());
+        for (name, other) in [
+            ("url", json!("https://example.invalid/redirect")),
+            ("owner_chat_id", json!("two")),
+            ("tab_id", json!("t2")),
+            ("document_epoch", json!(0)),
+        ] {
+            let mut wrong = state.clone();
+            wrong[name] = other;
+            let reply = finish(&op, &command, wrong).unwrap();
+            assert_eq!(reply["code"], "INPUT_UNCONFIRMED");
+            assert!(reply.get("input_sent").is_none());
+        }
+        for (name, other) in [
+            ("action", json!("fill")),
+            ("target", json!("b43-2")),
+            ("document_epoch", json!(43)),
+        ] {
+            let mut wrong = command.clone();
+            wrong[name] = other;
+            assert_eq!(finish(&op, &wrong, state.clone()).unwrap()["ok"], false);
+        }
+        let bare = Operation::fixture(41, json!("applied"));
+        assert_eq!(finish(&bare, &command, state.clone()).unwrap()["ok"], false);
+        op.previous_document.set(42);
+        assert_eq!(finish(&op, &command, state.clone()).unwrap()["ok"], false);
+    }
+}

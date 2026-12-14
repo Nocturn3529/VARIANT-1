@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+pub mod dictation;
+
 use crate::deck::Deck;
 use serde::Deserialize;
 use serde_json::{Value, json};

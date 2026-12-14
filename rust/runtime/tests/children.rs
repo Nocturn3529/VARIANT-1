@@ -1,3 +1,6 @@
+#[path = "children/history.rs"]
+mod history;
+
 #[path = "children/inspection.rs"]
 mod inspection;
 

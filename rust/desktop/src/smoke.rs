@@ -9,6 +9,8 @@ mod commands;
 mod console;
 mod continuity;
 #[cfg(target_os = "macos")]
+mod dictation;
+#[cfg(target_os = "macos")]
 mod dock;
 mod endpoints;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -51,6 +53,8 @@ pub struct Smoke {
     #[cfg(target_os = "macos")]
     wide_size: Option<eframe::egui::Vec2>,
     answer_step: usize,
+    #[cfg(target_os = "macos")]
+    transcription_sent: bool,
     prior_recipe: Option<crate::recipes::Panel>,
     current_recipe_pid: Option<u64>,
     review_project_for: String,
@@ -705,6 +709,10 @@ impl Smoke {
         if !self.input.is_empty() || ctx.will_discard() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if env::var("VARIANT1_NATIVE_DICTATION").as_deref() == Ok("1") && self.dictation(app, ctx) {
+            return;
+        }
         if env::var("VARIANT1_NATIVE_SUMMARIES").as_deref() == Ok("1") && self.summaries(app, ctx) {
             return;
         }
@@ -1255,7 +1263,11 @@ impl Smoke {
                     assert!(app.browser.restored(
                         &self.first,
                         port.parse().unwrap(),
-                        &["one", "two"]
+                        if env::var_os("VARIANT1_NATIVE_NAVIGATION").is_some() {
+                            &["keyed", "two"]
+                        } else {
+                            &["one", "two"]
+                        }
                     ));
                     self.click(app.browser.go_button.unwrap());
                 }
