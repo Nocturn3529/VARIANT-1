@@ -182,6 +182,7 @@ impl Connectors {
         target: &Endpoint<'_>,
         msg: &Value,
         cancel: &Cancellation,
+        registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         let id = required(msg, "server_id")?.to_owned();
         let action = required(msg, "action")?;
@@ -256,7 +257,11 @@ impl Connectors {
         let generation = row["registry_generation"]
             .as_u64()
             .context("missing MCP registration generation")?;
-        match self.acquire(target, &row, cancel, Intent::Connect).await {
+        let connection = match registered(&row) {
+            Ok(()) => self.acquire(target, &row, cancel, Intent::Connect).await,
+            Err(error) => Err(error),
+        };
+        match connection {
             Ok(guard) => Ok(guard.as_ref().context("missing MCP session")?.status()),
             Err(error) => {
                 if !self.detached() {
@@ -273,6 +278,7 @@ impl Connectors {
         target: &Endpoint<'_>,
         msg: &Value,
         cancel: &Cancellation,
+        registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         let action = required(msg, "action")?;
         if action == "list" {
@@ -286,7 +292,7 @@ impl Connectors {
         match action {
             "status" => self.status(target.chat, id),
             "connect" | "reconnect" | "disconnect" | "remove" => {
-                self.change_server(target, msg, cancel).await
+                self.change_server(target, msg, cancel, registered).await
             }
             "refresh" | "ping" => {
                 let config = self
@@ -367,6 +373,18 @@ impl Connectors {
         msg: &Value,
         cancel: &Cancellation,
     ) -> Result<Value> {
+        self.control_with_registration(chat, cwd, msg, cancel, |_| Ok(()))
+            .await
+    }
+
+    pub async fn control_with_registration(
+        &self,
+        chat: &str,
+        cwd: &Path,
+        msg: &Value,
+        cancel: &Cancellation,
+        registered: impl FnOnce(&Value) -> Result<()> + Send,
+    ) -> Result<Value> {
         ensure!(
             !chat.trim().is_empty() && msg["chat_id"] == chat && cwd.is_absolute() && cwd.is_dir(),
             "invalid MCP control scope"
@@ -383,7 +401,9 @@ impl Connectors {
             cwd,
             scope: None,
         };
-        self.scoped(chat)?.control_scoped(target, msg, cancel).await
+        self.scoped(chat)?
+            .control_scoped(target, msg, cancel, registered)
+            .await
     }
 
     async fn control_scoped(
@@ -391,10 +411,14 @@ impl Connectors {
         target: Endpoint<'_>,
         msg: &Value,
         cancel: &Cancellation,
+        registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         let chat = target.chat;
         let result = match required(msg, "type")? {
-            "mcp-v2:server" => self.server_control(&target, msg, cancel).await?,
+            "mcp-v2:server" => {
+                self.server_control(&target, msg, cancel, registered)
+                    .await?
+            }
             "mcp-v2:catalog" => {
                 let query = optional(msg, "query")?.case_fold().collect::<String>();
                 let filter = optional(msg, "server_id")?;

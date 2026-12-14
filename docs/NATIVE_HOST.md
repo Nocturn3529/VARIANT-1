@@ -38,7 +38,7 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
     tests/test_rust_host_browser_settings.py tests/test_rust_host_child_inspection.py \
     tests/test_rust_host_execution_paths.py tests/test_rust_host_provider_recovery.py \
     tests/test_rust_host_searxng.py tests/test_rust_host_service_settings.py tests/test_rust_host_webhooks.py \
-    tests/test_rust_host_usage.py tests/test_rust_host_inference.py \
+    tests/test_rust_host_usage.py tests/test_rust_host_inference.py tests/test_rust_host_http.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
@@ -119,6 +119,8 @@ The native host scans the profile’s `models/user` folder. Set `local.binary` i
 
 Use `inference:operations` in the main window to inspect saved runtime, install and benchmark records. A missing measurement stays unavailable. Reading these records does not launch an engine, run a benchmark or contact a provider.
 
+The local HTTP routes require the host bearer token. Read `/status`, `/v1/status`, `/recipes` or `/runtime/targets` for passive inspection. Fetching `/v1/models` can start the selected model. Send a JSON object of at most 64 MiB to `/v1/chat/completions`, `/v1/tokenize` or `/tokenize`. Chat accepts the selected file name, `default`, `variant1-local` or an omitted model. Each request leases the same local engine used by chat. A streamed reply holds the lease until completion or disconnect. `POST /evict` waits for that lease. The host sends its own request to the verified local endpoint, strips caller credentials and cookies, and disables redirects and retries. Request history records timing and counts without prompts or replies. Recipe launch and live GPU sampling remain unavailable.
+
 `doctor:run` reports local configuration issues without contacting providers. The main window can change `local:prewarm:set`. Automatic warmup requires a saved preference, managed startup explicitly enabled and a verified local model and executable. It leaves an externally managed listener alone. Eject stops a pending launch and preserves the preference.
 
 The main window can inspect or change `provider-recovery:get` and `provider-recovery:set` settings. Each turn uses its initial policy. After a definitive first-request failure, `provider-recovery:offer` can suggest other eligible routes. Changing models and submitting again require user action. A cooldown expires without sending a request. A partial stream, ambiguous transport failure or response after tool execution never causes automatic resubmission.
@@ -148,7 +150,9 @@ Only the authenticated main window can issue these requests. Include the viewed 
 2. Read `mcp-v2:catalog` for a current lease. Preview an `mcp-v2:invoke` request with `preview=true`. This returns a digest without invoking the tool.
 3. After approval, send the identical request with `approved_invoke_digest` set to the returned `invoke_digest` and omit `preview`. The digest binds the chat, workspace, lease, operation, arguments and request identifiers. A changed request needs a new preview. Reuse a receipt to check a lost reply. Never submit a fresh ID to retry an uncertain effect.
 
-A project change disconnects the chat’s servers. No direct server reconnects automatically. Credential references without an authorized resolver remain unavailable.
+For a direct server with `credential_refs`, include only the reference names and destinations in the preview. After checking the spec, use `action=connect` with that same spec, its approved digest and a separate `credential_values` object mapping each referenced name to its value. A credentialed stdio connection requires an absolute executable path. The host holds those values in memory for that chat, endpoint, exact field and connection generation. It passes them only to the approved server. That server must be trusted to handle them. Use a new explicit connect to change a value or reauthorize after a disconnect. The saved server record contains references only. The host never substitutes a model account.
+
+A project change disconnects the chat’s servers. No direct server reconnects automatically. Plugin credentials and references without an authorized grant remain unavailable.
 
 ### Deleting a chat
 

@@ -116,6 +116,7 @@ fn disconnect_and_close_clear_confirmation_and_never_replay() {
     let mut settings = Settings {
         open: true,
         control: Some(Control::default()),
+        ..Default::default()
     };
     let c = settings.control.as_mut().unwrap();
     let read = c.tick(now).unwrap();

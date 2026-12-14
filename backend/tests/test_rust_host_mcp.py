@@ -114,3 +114,63 @@ def test_native_scoped_operator_and_receipts(tmp_path):
     while psutil.pid_exists(pid) and time.monotonic() < limit:
         time.sleep(.02)
     assert not psutil.pid_exists(pid)
+
+
+def test_direct_credentials_only_follow_one_approved_generation(tmp_path):
+    import hashlib
+    import secrets
+
+    source = tmp_path / "stdio.py"
+    source.write_text(SERVER.replace(
+        'for line in sys.stdin:',
+        '''import hashlib
+with (root / "observed").open("a", encoding="ascii") as out:
+    out.write(hashlib.sha256(os.environ["FIXTURE_TOKEN"].encode()).hexdigest() + chr(10))
+for line in sys.stdin:'''), encoding="utf-8")
+    observed = tmp_path / "observed"
+    spec = {"command": [sys.executable, "-I", "-B", "-u", str(source)], "transport": "stdio",
+            "credential_refs": {"env": {"FIXTURE_TOKEN": "private-ref"}}}
+    one, two = [secrets.token_hex(22) for _ in range(2)]
+    replies = []
+
+    def server(action, *, reject=False, **kwargs):
+        response = command(ws, "mcp.server", "request-" + str(len(replies)), action=action, chat_id=sid,
+                           server_id="demo", reject=reject, **kwargs)
+        replies.append(response)
+        return response
+
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        digest = server("preview", spec=spec)["spec_digest"]
+        reviewed = {"spec": spec, "approved_spec_digest": digest}
+        values = {"private-ref": one}
+        server("preview", spec=spec, credential_values=values, reject=True)
+        for invalid in ({"unknown": one}, {"private-ref": one, "other": two}, {"private-ref": ""}):
+            server("connect", credential_values=invalid, reject=True, **reviewed)
+        changed = {**spec, "command": spec["command"] + ["other"]}
+        server("connect", spec=changed, approved_spec_digest=digest, credential_values=values, reject=True)
+        with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as other:
+            frame(other, "hello")
+            command(other, "mcp.server", "denied", action="connect", chat_id=sid, server_id="demo",
+                    credential_values=values, reject=True, **reviewed)
+        assert not observed.exists()
+        first = server("connect", credential_values=values, **reviewed)
+        assert first["status"] == "connected" and server("ping")["ok"]
+        server("list")
+        server("reconnect", approved_spec_digest=digest, reject=True)
+        assert len(observed.read_text().splitlines()) == 1
+        second = server("connect", credential_values={"private-ref": two}, **reviewed)
+        assert second["generation"] > first["generation"] and server("ping")["ok"]
+        server("disconnect")
+        server("connect", reject=True, **reviewed)
+        host.shutdown()
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        server("reconnect", approved_spec_digest=digest, reject=True)
+        host.shutdown()
+    assert observed.read_text().splitlines() == [hashlib.sha256(value.encode()).hexdigest() for value in (one, two)]
+    for value in (one, two):
+        assert value not in json.dumps(replies)
+        for path in tmp_path.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                assert value.encode() not in path.read_bytes(), path

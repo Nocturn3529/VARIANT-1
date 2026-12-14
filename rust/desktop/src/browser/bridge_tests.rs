@@ -18,7 +18,7 @@ impl Harness {
             id: "b".into(),
             ..Default::default()
         });
-        browser.register();
+        browser.register(false);
         browser.receive(&json!({"type":"browser:host:registered","available":true}));
         Self {
             browser,
@@ -162,12 +162,12 @@ fn ignore_duplicates_disconnected_and_expired_requests_without_replay() {
     h.browser.disconnect();
     h.browser.receive(&msg);
     assert!(h.step().is_empty());
-    let req = h.browser.register();
+    let req = h.browser.register(false);
     let mut error = json!({"type":"error","error":"unsupported_operation","request_id":"not-ours"});
     assert!(!h.browser.registration_unavailable(&error));
     error["request_id"] = req["request_id"].clone();
     assert!(h.browser.registration_unavailable(&error));
-    h.browser.register();
+    h.browser.register(false);
     h.browser.receive(&json!({"type":"browser:host:registered","available":true,"active_runs":[{"owner_chat_id":"a","run_id":"one"}]}));
     assert_eq!(h.browser.groups["a"].tabs.len(), 1);
     h.browser.receive(&json!({"type":"browser:host:registered","available":true,"active_runs":[{"owner_chat_id":"b","run_id":"one"}]}));
@@ -332,4 +332,22 @@ fn input_is_scoped_to_the_chat_tab_and_current_document_without_switching() {
     assert!(!h.browser.open);
     h.browser.disconnect();
     assert_ne!(h.browser.groups["a"].tabs[0].document.get(), first);
+}
+
+#[test]
+fn registration_only_advertises_recovery_with_controls_and_a_status_probe_is_passive() {
+    let mut h = Harness::new();
+    assert!(
+        h.browser
+            .register(false)
+            .get("selection_recovery")
+            .is_none()
+    );
+    let command = h.browser.register(true);
+    assert_eq!(command["selection_recovery"], true);
+    h.browser.receive(&json!({"type":"browser:host:registered","request_id":command["request_id"],"available":true}));
+    let response = h.call("a", json!({"action":"tabs","run_id":""}));
+    assert_eq!(response["tabs"], json!([]));
+    assert!(!h.browser.open && h.browser.groups["a"].tabs.is_empty());
+    assert!(!h.browser.groups.contains_key("b"));
 }

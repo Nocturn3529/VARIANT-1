@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use variant1_host::workspace::WorkReader;
 
 mod doctor;
+mod http;
 mod inventory;
 mod operations;
 mod prewarm;
@@ -16,14 +17,20 @@ pub(super) struct Inference {
     profile: PathBuf,
     work: WorkReader,
     slots: Arc<Semaphore>,
+    gateway: http::Gateway,
 }
 
 impl Inference {
+    pub(super) async fn stop(&self) {
+        self.gateway.stop().await;
+    }
+
     pub(super) fn new(profile: &Path) -> Self {
         Self {
             profile: profile.to_owned(),
             work: WorkReader::from_profile(profile),
             slots: Arc::new(Semaphore::new(2)),
+            gateway: http::Gateway::open(profile),
         }
     }
 
@@ -89,12 +96,13 @@ impl Inference {
                 "inference:doctor" => runtime::doctor(&profile, &runtime_id, &engine)?,
                 "inference:platform:get" => {
                     let local = runtime::status(&profile, &engine)?;
+                    let configured = !field(&engine, "model").is_empty();
                     json!({"type":"inference:platform","targets":runtime::targets(&local),
                         "install_jobs":jobs,"local_runtime":local,
                         "recipes":inventory::recipes(&profile)?,"nodes":inventory::nodes(&profile)?,
                         "benchmarks":inventory::benchmarks(&profile)?,
-                        "gateway":{"enabled":false,"base_path":"/v1","models_path":"/v1/models",
-                        "chat_path":"/v1/chat/completions","follows_active_runtime":false}})
+                        "gateway":{"enabled":configured,"base_path":"/v1","models_path":"/v1/models",
+                        "chat_path":"/v1/chat/completions","follows_active_runtime":configured}})
                 }
                 "inference:operations" => {
                     let mut page = operations::snapshot(&profile, &engine)?;

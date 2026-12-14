@@ -334,11 +334,15 @@ pub(super) struct Bridge {
 }
 
 impl Browser {
-    pub fn register(&mut self) -> Value {
+    pub fn register(&mut self, recovery: bool) -> Value {
         self.disconnect();
         let key = Uuid::new_v4().to_string();
         self.bridge.registering = Some(key.clone());
-        json!({"type":"browser:host:register","request_id":key})
+        let mut command = json!({"type":"browser:host:register","request_id":key});
+        if recovery {
+            command["selection_recovery"] = true.into();
+        }
+        command
     }
 
     pub fn registration_unavailable(&mut self, msg: &Value) -> bool {
@@ -365,6 +369,7 @@ impl Browser {
             }
         }
         self.bridge = Bridge::default();
+        self.preferences = Default::default();
     }
 
     pub fn receive(&mut self, msg: &Value) {

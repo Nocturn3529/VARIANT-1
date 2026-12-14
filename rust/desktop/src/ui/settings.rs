@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
+    browser: bool,
 }
 
 #[derive(Default)]
@@ -157,7 +158,7 @@ impl Settings {
     pub(super) fn toggle(&mut self) {
         *self = Self {
             open: !self.open,
-            control: None,
+            ..Default::default()
         };
     }
 
@@ -323,6 +324,7 @@ impl Desktop {
             )
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 456.));
+                ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 420.));
                 ui.horizontal(|ui| {
                     ui.heading("Settings");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -334,25 +336,48 @@ impl Desktop {
                 ui.add_space(6.);
                 let active = self.settings.control.is_some();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(!active, "General").clicked() {
+                    if ui
+                        .selectable_label(!active && !self.settings.browser, "General")
+                        .clicked()
+                    {
                         self.settings.control = None;
+                        self.settings.browser = false;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if self.config.runtime == Runtime::Native {
+                        let browser = ui.selectable_label(self.settings.browser, "Browser");
+                        self.manager.watch("Browser settings", &browser);
+                        if browser.clicked() && !self.settings.browser {
+                            self.settings.control = None;
+                            self.settings.browser = true;
+                            self.browser.preferences.confirm_default = false;
+                            command = self.browser.preferences.refresh(&self.deck, Instant::now());
+                        }
                     }
                     let control = ui.selectable_label(active, "Desktop control");
                     self.manager.watch("Desktop control", &control);
                     if !active && control.clicked() {
+                        self.settings.browser = false;
                         self.settings.control = Some(Control::default());
                     }
                 });
                 ui.separator();
                 ScrollArea::vertical()
-                    .id_salt(("preferences", self.settings.control.is_some()))
-                    .max_height((ctx.content_rect().height() - 170.).max(96.))
-                    .auto_shrink([false, true])
+                    .id_salt((
+                        "preferences",
+                        self.settings.control.is_some(),
+                        self.settings.browser,
+                    ))
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_min_height(180.);
                         ui.add_space(5.);
                         if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
+                        } else if self.settings.browser {
+                            #[cfg(target_os = "macos")]
+                            if let Some(cmd) = self.browser_settings(ui) {
+                                command = Some(cmd);
+                            }
                         } else {
                             ui.strong("Appearance");
                             ui.checkbox(&mut self.animate, "Animate the welcome screen");

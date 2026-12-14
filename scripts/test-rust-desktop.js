@@ -22,6 +22,7 @@ const {values} = parseArgs({
     browser: {type: 'boolean'},
     'agent-browser': {type: 'boolean'},
     'browser-input': {type: 'boolean'},
+    'browser-selection': {type: 'boolean'},
     screenshots: {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
@@ -46,6 +47,7 @@ if (toolCatalog) {
   values.capabilities = true;
   values.relaunch = true;
 }
+const browserSelection = !!values['browser-selection'];
 const browserInput = !!values['browser-input'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput;
 const nativeService =
@@ -426,7 +428,7 @@ function notebookProbe(cells) {
                 name: 'ipython',
                 arguments: JSON.stringify(
                   cells
-                    ? {category: values.questions ? 'operate' : agentBrowser ? 'explore' : 'build', code}
+                    ? {category: values.questions ? 'operate' : agentBrowser || browserSelection ? 'explore' : 'build', code}
                     : {code}
                 ),
               },
@@ -489,6 +491,43 @@ function notebookProbe(cells) {
       return [first.pid, second.pid];
     },
   };
+}
+
+async function browserSelectionFixture(out, env, seed) {
+  await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
+import sys,json,sqlite3
+from pathlib import Path
+out=Path(sys.argv[1]).resolve(strict=True)
+assert out.parent.name=="VariantData" and out.parent.parent.name.startswith("variant1-e2e-")
+assert not (out.parent / "backend.json").exists()
+store=out.parent/"data/browser/browser-fabric.sqlite3"
+seed=sys.argv[2]=="seed"
+if seed:
+    store.parent.mkdir(parents=True,exist_ok=True)
+    assert not store.exists()
+else:
+    assert store.is_file()
+with sqlite3.connect(store) as db:
+    if seed:
+        db.execute("CREATE TABLE browser_preference(owner_id TEXT PRIMARY KEY, selection_json TEXT NOT NULL, state_json TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL, updated_at REAL NOT NULL)")
+        db.execute("INSERT INTO browser_preference(owner_id,selection_json,revision,updated_at) VALUES(?,?,?,?)",("@default",json.dumps({"mode":"managed"}),5,0))
+    else:
+        first,second=json.loads((out/"owners.json").read_text())
+        rows={o:(json.loads(raw),rev) for o,raw,rev in db.execute("SELECT owner_id,selection_json,revision FROM browser_preference")}
+        assert first!=second and rows=={"@default":({"mode":"managed"},5),first:({"mode":"embedded"},1)}
+db.close()
+`, out, seed ? 'seed' : 'check'], {env, cwd: root, timeout: 5000, windowsHide: true});
+  if (!seed) return;
+  const check = ['assert len(browser.tabs()["items"]) == 0'];
+  const cancel = [
+    'try:',
+    '    browser.tabs()',
+    'except Exception:',
+    '    pass',
+    'else:',
+    '    raise AssertionError("cancelled selection dispatched")',
+  ];
+  return [check, cancel, check];
 }
 
 async function catalogFixture(out, env, before) {
@@ -637,10 +676,11 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  if (spokenReplies) {
-    assert.equal(process.platform, 'darwin', 'Spoken replies use native macOS audio');
+  if (spokenReplies || browserSelection) {
+    const scenario = spokenReplies ? 'spoken-replies' : 'browser-selection';
+    assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
-      !['spoken-replies', 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --spoken-replies separately');
+      ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
   }
   const profile = createSmokeProfile({});
@@ -761,7 +801,9 @@ async function main() {
           ? questionChecks()
           : agentBrowser
             ? browserChecks(probe.address().port, nonce)
-            : null;
+            : browserSelection
+              ? await browserSelectionFixture(out, env, true)
+              : null;
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools)
       env.VARIANT1_NATIVE_TOOL_PROBE = review
@@ -770,9 +812,11 @@ async function main() {
           ? 'questions'
           : agentBrowser
             ? 'agent-browser'
-            : cells
-              ? 'capabilities'
-              : '1';
+            : browserSelection
+              ? 'browser-selection'
+              : cells
+                ? 'capabilities'
+                : '1';
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
     provider = await startChatFixture(profile.dataDir, {
       usageFor: values.runtime ? () => {
@@ -917,6 +961,7 @@ async function main() {
           ...(values.questions ? ['questions.png'] : []),
           ...(review ? ['review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
+          ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values['desktop-status'] ? ['desktop-status.png'] : []),
@@ -951,6 +996,7 @@ async function main() {
       assert.throws(() => process.kill(record.pid, 0), {code: 'ESRCH'});
       for (const [pid] of adapters) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
       for (const pid of workers) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
+      if (browserSelection) await browserSelectionFixture(out, env, false);
       return {health, adapters, workers};
     }
     const {health, adapters, workers} = await run(false);
@@ -971,6 +1017,7 @@ async function main() {
         questions: !!values.questions,
         agentBrowser,
         browserInput,
+        browserSelection,
         screenshots: !!values.screenshots,
         manage: !!values.manage,
         automations: !!values.automations,
@@ -986,7 +1033,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures:
           3 + Number(review) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + (turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

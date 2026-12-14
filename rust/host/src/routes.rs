@@ -206,11 +206,13 @@ async fn service(State(host): State<Arc<Host>>, request: Request) -> Response {
     {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let Runtime::Attached { service, .. } = &host.runtime else {
-        return error(
-            StatusCode::NOT_IMPLEMENTED,
-            "service is not enabled in native mode",
-        );
+    let service = match &host.runtime {
+        Runtime::Native(native) => {
+            return native
+                .inference_http(Request::from_parts(parts, body))
+                .await
+        }
+        Runtime::Attached { service, .. } => service,
     };
     if path.split('/').any(|part| {
         matches!(

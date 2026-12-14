@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod browser_settings;
 mod review;
 #[cfg(target_os = "macos")]
 mod speech;
@@ -22,6 +24,8 @@ pub struct Smoke {
     review_project_for: String,
     catalog_revision: u64,
     history_refresh: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    browser_settings_ready: Option<Instant>,
     deadline: Option<Instant>,
 }
 
@@ -673,6 +677,12 @@ impl Smoke {
         let turns = env::var_os("VARIANT1_NATIVE_TURNS").is_some();
         #[cfg(target_os = "macos")]
         if env::var_os("VARIANT1_NATIVE_SPEECH").is_some() && self.speech_check(app, ctx) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("browser-selection")
+            && self.browser_settings(app, ctx)
+        {
             return;
         }
         if self.step >= 200 {

@@ -12,6 +12,60 @@ fn send(mut socket: TcpStream, payload: &str, mime: &str) {
     write!(socket,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n{payload}",payload.len()).ok();
 }
 
+fn gateway(mut socket: TcpStream, case: &str) {
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open("gateway.calls")
+        .unwrap();
+    writeln!(log, "{case}").unwrap();
+    match case {
+        "error" => {
+            let _ = write!(
+                socket,
+                "HTTP/1.1 503 Busy\r\nConnection: close\r\nContent-Length: 12\r\n\r\nprivate busy"
+            );
+        }
+        "redirect" => {
+            let _ = write!(
+                socket,
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /exit\r\nContent-Length: 0\r\n\r\n"
+            );
+        }
+        "lost" => (),
+        "reply" => send(
+            socket,
+            r#"{"choices":[{"message":{"role":"assistant","content":"private reply"}}],"usage":{"prompt_tokens":4,"completion_tokens":3}}"#,
+            "application/json",
+        ),
+        _ => {
+            let data = "data: {\"choices\":[{\"delta\":{\"content\":\"東京\"}}]}\r\n\r\n";
+            let tail="data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n";
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n"
+            );
+            let n = data.find('東').unwrap() + 1;
+            let _ = socket.write_all(&data.as_bytes()[..n]);
+            let _ = socket.flush();
+            sleep(Duration::from_millis(20));
+            let _ = socket.write_all(&data.as_bytes()[n..]);
+            let _ = socket.flush();
+            if case == "hold" {
+                for _ in 0..1000 {
+                    if Path::new("resume").exists() {
+                        break;
+                    }
+                    sleep(Duration::from_millis(10));
+                }
+            }
+            if case != "truncated" {
+                let _ = socket.write_all(tail.as_bytes());
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--child") {
@@ -82,6 +136,11 @@ fn main() {
             if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                 length = len.trim().parse().unwrap();
             }
+            if line.to_ascii_lowercase().starts_with("authorization:")
+                || line.to_ascii_lowercase().starts_with("cookie:")
+            {
+                fs::write("unexpected-headers", "true").unwrap();
+            }
         }
         let mut body = vec![0; length.min(1024 * 1024)];
         reader.read_exact(&mut body).unwrap();
@@ -96,8 +155,16 @@ fn main() {
                 json,
             ),
             "/v1/models" => send(socket, &format!(r#"{{"data":[{{"id":"{alias}"}}]}}"#), json),
+            "/tokenize" => {
+                fs::write("tokens.request", body).unwrap();
+                send(socket, r#"{"tokens":[12,14,44]}"#, json);
+            }
             "/v1/chat/completions" => {
                 fs::write(format!("{pid}.request"), body).unwrap();
+                if let Ok(case) = fs::read_to_string("gateway.case") {
+                    gateway(socket, &case);
+                    continue;
+                }
                 send(socket,"data: {\"choices\":[{\"delta\":{\"content\":\"local reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n","text/event-stream")
             }
             "/exit" => {

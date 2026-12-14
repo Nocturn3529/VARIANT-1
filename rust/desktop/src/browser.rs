@@ -1,5 +1,6 @@
 use crate::{art::*, widgets::*};
 mod bridge;
+pub(crate) mod preferences;
 mod store;
 use self::store::Saved;
 use eframe::egui::*;
@@ -210,6 +211,7 @@ impl Group {
 #[derive(Default)]
 pub struct Browser {
     bridge: bridge::Bridge,
+    pub preferences: preferences::Preferences,
     groups: HashMap<String, Group>,
     profile: PathBuf,
     pub open: bool,
@@ -236,6 +238,11 @@ impl Browser {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "smoke")]
+    pub fn has_group(&self, owner: &str) -> bool {
+        self.groups.contains_key(owner)
     }
 
     #[cfg(feature = "smoke")]

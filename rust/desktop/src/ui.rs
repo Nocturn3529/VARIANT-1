@@ -1,4 +1,6 @@
 mod automations;
+#[cfg(target_os = "macos")]
+mod browser_settings;
 mod picker;
 mod review;
 mod settings;
@@ -167,7 +169,7 @@ impl Desktop {
             return;
         }
         #[cfg(target_os = "macos")]
-        if self.speech.failed(&value) {
+        if self.speech.failed(&value) || self.browser.preferences.failed(&value) {
             return;
         }
         if !self.tools.failed(&value)
@@ -183,6 +185,16 @@ impl Desktop {
         self.post(cmd);
         self.menu = false;
         self.list_only = false;
+    }
+    fn browser_waiting(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.browser.preferences.prompt().is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
     fn web_open(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -224,13 +236,36 @@ impl Desktop {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        let register = self.browser.register();
+                        let register = self
+                            .browser
+                            .register(self.config.runtime == Runtime::Native);
                         self.post(Some(register));
                     }
                 }
                 Wire::Frame(value) => {
                     #[cfg(target_os = "macos")]
                     if self.config.runtime == Runtime::Native {
+                        if matches!(
+                            value["type"].as_str(),
+                            Some(
+                                "browser:state"
+                                    | "browser:settings"
+                                    | "browser:selection:result"
+                                    | "browser:resolve:result"
+                                    | "browser:recordings"
+                            )
+                        ) {
+                            let command = self.browser.preferences.receive(
+                                &self.deck,
+                                &value,
+                                std::time::Instant::now(),
+                            );
+                            self.post(command);
+                            continue;
+                        }
+                        if value["type"] == "error" && self.browser.preferences.failed(&value) {
+                            continue;
+                        }
                         let command =
                             self.speech
                                 .receive(&self.deck, &value, std::time::Instant::now());
@@ -325,6 +360,14 @@ impl Desktop {
         }
         #[cfg(target_os = "macos")]
         {
+            let browser = &mut self.browser.preferences;
+            browser.sync(&self.deck, std::time::Instant::now());
+            if let Some(message) = browser.notice.take() {
+                self.deck.notice = message.into();
+            }
+            if browser.prompt().is_some() || browser.busy() {
+                ctx.request_repaint_after(Duration::from_millis(300));
+            }
             self.speech.tick(&self.deck, std::time::Instant::now());
             if self.speech.can_stop() || self.speech.busy() {
                 ctx.request_repaint_after(Duration::from_millis(250));
@@ -505,6 +548,7 @@ impl Desktop {
         let status = match self.deck.current().filter(|c| c.pending.is_some()) {
             None => "Ready",
             Some(c) if c.pending.as_ref().is_some_and(|t| t.stopping) => "Stopping",
+            Some(_) if self.browser_waiting() => "Waiting",
             Some(c) => match c.controls.pause {
                 Pause::Paused => "Paused",
                 Pause::Pausing => "Pausing",
@@ -742,6 +786,11 @@ impl Desktop {
         let w = rect.width().min(760.);
         let box_rect = Rect::from_center_size(rect.center_bottom() - vec2(0., 68.), vec2(w, 108.));
         let active = self.deck.active.clone();
+        let mut top = box_rect.top() - 10.;
+        #[cfg(target_os = "macos")]
+        {
+            top = self.browser_choice(ui, box_rect, top);
+        }
         let notice = self
             .failure
             .as_deref()
@@ -762,9 +811,8 @@ impl Desktop {
                     .and_then(|c| (!c.controls.error.is_empty()).then_some(c.controls.error))
             })
             .or_else(|| (self.deck.epoch == 0).then_some("Connecting to the local host…"));
-        let mut top = box_rect.top() - 10.;
         if let Some(text) = notice {
-            let line = Rect::from_min_size(box_rect.min - vec2(0., 38.), vec2(w, 31.));
+            let line = Rect::from_min_size(pos2(box_rect.left(), top - 28.), vec2(w, 31.));
             ui.painter().rect_filled(line, 5., Color32::from_gray(26));
             fit(
                 ui.painter(),
@@ -838,6 +886,10 @@ impl Desktop {
                                 activity(ui, &turn.steps);
                                 bubble(ui, false, &turn.reply, width);
                                 ui.horizontal(|ui| {
+                                    if self.browser_waiting() && !turn.stopping {
+                                        ui.weak("Waiting for your browser choice…");
+                                        return;
+                                    }
                                     if turn.stopping || chat.controls.pause != Pause::Paused {
                                         ui.add(Spinner::new().size(12.).color(GREEN));
                                     }
@@ -1190,6 +1242,11 @@ impl eframe::App for Desktop {
             self.list_only = false;
         }
         let columns = Columns::fit(r.width(), self.sidebar, self.list_only, web, self.inspector);
+        let columns = if columns.chat == 0. && !self.list_only && self.browser_waiting() {
+            Columns::fit(r.width(), self.sidebar, false, false, false)
+        } else {
+            columns
+        };
         let w = columns.history;
         let d = columns.detail;
         let top = Rect::from_min_size(r.min, vec2(r.width(), 36.));

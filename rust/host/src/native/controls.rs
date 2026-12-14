@@ -190,6 +190,7 @@ impl Native {
                 })
                 .await?;
             if changed {
+                host.integrations.grants.revoke(&chat, None);
                 host.integrations.connectors.disconnect_chat(&chat).await?;
                 let status = host.kernels.status(&chat)?;
                 if let Some(generation) = status["generation"].as_u64().filter(|n| *n > 0) {

@@ -6,6 +6,9 @@ use std::sync::Arc;
 use variant1_runtime::bridge::Cancellation;
 use variant1_runtime::mcp_registry::spec_digest;
 
+mod grants;
+pub(super) use grants::Grants;
+
 struct Pending(Cancellation);
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -56,7 +59,13 @@ impl Native {
                 "preview" => (true, &["action", "server_id", "spec"]),
                 "connect" => (
                     false,
-                    &["action", "server_id", "spec", "approved_spec_digest"],
+                    &[
+                        "action",
+                        "server_id",
+                        "spec",
+                        "approved_spec_digest",
+                        "credential_values",
+                    ],
                 ),
                 "reconnect" => (false, &["action", "server_id", "approved_spec_digest"]),
                 "disconnect" | "remove" | "refresh" | "ping" => (false, &["action", "server_id"]),
@@ -113,6 +122,34 @@ impl Native {
             );
         }
         let pending = Pending(Cancellation::default());
-        connectors.control(chat, &root, msg, &pending.0).await
+        let grants = &self.integrations.grants;
+        let server = field(msg, "server_id");
+        if msg.get("credential_values").is_some() {
+            ensure!(
+                action == "connect" && msg["type"] == "mcp-v2:server",
+                "scope"
+            );
+            let mut grant = grants.pending(chat, server, msg)?;
+            let public = Value::Object(
+                msg.as_object()
+                    .context("scope")?
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "credential_values")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+            let result = connectors
+                .control_with_registration(chat, &root, &public, &pending.0, |row| {
+                    grant.register(row)
+                })
+                .await?;
+            grant.commit(&result)?;
+            return Ok(result);
+        }
+        let result = connectors.control(chat, &root, msg, &pending.0).await?;
+        if matches!(action, "disconnect" | "remove" | "connect" | "reconnect") {
+            grants.revoke(chat, Some(server));
+        }
+        Ok(result)
     }
 }

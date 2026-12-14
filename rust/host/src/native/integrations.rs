@@ -11,6 +11,7 @@ pub(super) struct Integrations {
     pub(super) extensions: Extensions,
     pub(super) plugins: PluginWorkers,
     pub(super) connectors: Connectors,
+    pub(super) grants: super::mcp::Grants,
     pub(super) search: Web,
 }
 
@@ -34,11 +35,16 @@ impl Integrations {
         let servers = extensions.clone();
         let capabilities = extensions.clone();
         let workers = plugins.clone();
+        let grants = super::mcp::Grants::default();
+        let lookup = grants.clone();
         let connectors = Connectors::open(
             &root,
             Arc::new(move |chat| servers.resolved_mcp_servers(chat)),
         )?
-        .with_registry(variant1_runtime::mcp_registry::McpRegistry::open(&root)?)?
+        .with_registry(
+            variant1_runtime::mcp_registry::McpRegistry::open(&root)?
+                .with_credentials(Arc::new(move |request| lookup.resolve(request))),
+        )?
         .with_plugins(
             Arc::new(move |chat| capabilities.resolved_plugins(chat)),
             Arc::new(move |call, request, cancel| {
@@ -51,6 +57,7 @@ impl Integrations {
             extensions,
             plugins,
             connectors,
+            grants,
             search,
         })
     }
@@ -91,6 +98,7 @@ impl Integrations {
     }
 
     pub(super) async fn shutdown(&self) -> Result<()> {
+        self.grants.clear();
         let connectors = self.connectors.shutdown().await;
         self.plugins.shutdown().await;
         connectors
