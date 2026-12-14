@@ -6,6 +6,7 @@ mod tests;
 use crate::bridge::Cancellation;
 use anyhow::{bail, ensure, Context, Result};
 use provider::{Action, Auth, Provider, UNCONFIRMED};
+pub(super) use receipt::outstanding_provider;
 use receipt::{Journal, State};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;

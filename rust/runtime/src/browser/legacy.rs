@@ -26,7 +26,7 @@ const QUERY: &str =
         AND s.kind='managed' AND s.generation>0 AND s.revision>0
      FROM browser_profile p LEFT JOIN browser_session s ON s.profile_id=p.profile_id";
 
-fn optional<T>(result: Result<T>) -> Result<Option<T>> {
+pub(super) fn optional<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Err(error)
             if error
@@ -47,7 +47,7 @@ fn check_chat(chat: &str) -> Result<()> {
     Ok(())
 }
 
-fn valid_id(id: &str, prefix: &str) -> bool {
+pub(super) fn valid_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix)
         .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| matches!(c,b'0'..=b'9'|b'a'..=b'f')))
 }

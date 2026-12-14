@@ -1,6 +1,7 @@
 mod catalog;
 mod client;
 mod history;
+mod removal;
 mod review;
 mod storage;
 #[cfg(test)]

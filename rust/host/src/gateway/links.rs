@@ -1,5 +1,6 @@
 mod discord;
 mod identity;
+pub(super) use identity::offline::unassigned;
 mod media;
 mod plugins;
 mod telegram;

@@ -168,6 +168,8 @@ The app checks the model file and running engine against the reviewed details. I
 
 In the main window, open **Settings → Models → Local models → Find models** to search Hugging Face. Review each search, file listing and download separately. Each request starts anonymous. Select the saved key only for the action that needs it. Choose a complete model and an optional vision projector, then check the repository, commit, file sizes and SHA-256 values where available. **Downloads → Refresh** shows progress. To stop a transfer, review **Cancel download…** and confirm the transfer ID. Downloading leaves the model unloaded.
 
+Under **Installed**, **Remove…** is available only for eligible downloads that are no longer selected or running. Check the folder, commit, model parts, vision projector and download record. **Delete files** permanently removes the listed files. **Back** leaves them in place. Refresh before another change.
+
 Choose **Engine…** to inspect llama.cpp. On supported platforms, select a compute backend and review the proposed install, update or repair. Confirming lets VARIANT-1 download the selected build from GitHub if needed, verify it and activate it for this profile. Any running local model will restart, which can interrupt other chats. **Back** dismisses the review without starting a job.
 
 **Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
@@ -294,9 +296,13 @@ In the main window, open **Settings → Tools → Web search**. Choose **Review�
 
 In the main window, open **Settings → Tools → Messaging** to read the profile’s gateway status. **Pending** lists requests, **Paired** lists approved users, and **Policy** summarizes each platform’s allow rules and conversation limits. Opening this page starts no adapters and sends no messages.
 
+Choose **Setup** to edit sender rules or manage the bot token for an inactive Telegram or Discord adapter. Token changes require **Connected services** access. Review the service addresses before saving. Clearing a token removes the local copy. It does not revoke the token at the service. Previous conversations or pairings can prevent adding a replacement. Saving leaves the adapter disabled. Refresh and review activation separately in **Policy**.
+
 Choose **Approve…** or **Deny…** for a pending request, or **Revoke…** for a pairing. Check the exact platform, user ID and conversation before confirming. The change applies to future messages across the profile. Denying a request does not block the user. Revoking a pairing leaves other allow rules in effect. Previously rejected messages are never replayed.
 
-Choose **Refresh messaging** before another decision, after a connection change, or if a change is unconfirmed. Each review expires two minutes after the read. A refresh or a change from another window ends the review. Hosts without these checks are read-only.
+In **Policy**, review a gateway, adapter or **Allow all users** change before choosing **Save policy**. Saving starts no connection. Disabling can stop a live link. Enabled settings can take effect on a later messaging-enabled launch or when you return to the Python app. Check the listed rooms, users, pairings and prefix. Paired users bypass the user list. If rooms are listed and the user list is empty, anyone in those rooms can pass the user check even with **Allow all** off. Room limits, prefixes and Discord server mention or reply rules still apply.
+
+Choose **Refresh** before another decision, after a connection change, or if a change is unconfirmed. Each review lasts up to two minutes. A refresh or a change from another window ends the review. Hosts without these checks are read-only.
 
 ## Connect an MCP server
 
@@ -311,7 +317,9 @@ The `--mcp-grant` smoke test uses a loopback server and a generated value. It ch
 
 ## Voice settings
 
-With native Rust services, open **Settings → Voice** to choose available providers for spoken replies and transcription. You can pick a voice when the provider lists voices. Adjust speed from 0.25× to 4× and choose **Review speed…** to see the proposed change. Check the destination and choose **Save voice setting**. Each change applies to all chats in this profile. An expired review requires a refresh. A lost confirmation never resubmits the change.
+With native Rust services, open **Settings → Tools → Voice** to choose available providers for spoken replies and transcription. You can pick a voice when the provider lists voices. Adjust speed from 0.25× to 4× and choose **Review speed…** to see the proposed change. Check the destination and choose **Save voice setting**. Each change applies to all chats in this profile. An expired review requires a refresh. A lost confirmation never resubmits the change.
+
+Open **Speech keys** to add, replace or clear a dedicated key for transcription or spoken replies. If access is off, enable **Accounts → Credential access → Connected services** and restart. Check the service and exact address before confirming. Saving makes no test call and keeps the selected provider. Clearing a key may restore use of a shared model account. If **Read replies aloud** is on, subsequent replies can use the new key automatically.
 
 **Read replies aloud** starts off. Enabling it sends completed replies to the selected speech provider, which may process them remotely and charge for use. Turning it off remains available even when that provider is unavailable. Selecting a transcription provider does not capture or send audio.
 
@@ -362,7 +370,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
 | `--browser-selection` | With native services on macOS, start with a saved external default in a private profile. Check the settings and cancel a proposed default change. Switch only chat A to the built-in browser, retry its waiting command, cancel chat B’s command and check both choices after relaunch. Run separately. |
 | `--dictation` | Cancel a synthetic recording, review a second one and add the intercepted transcript to a draft. The test uses no microphone or transcription service. |
-| `--voice-settings` | Cancel a speed review, save a new speed and verify it after relaunch. The loopback speech service must receive no traffic. |
+| `--voice-settings` | Cancel a speed review, save a new speed and verify it after relaunch. Open speech keys and cancel an empty-key review on source or verify disabled access when bundled. The local test service must receive no traffic. |
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |

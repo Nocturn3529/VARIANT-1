@@ -210,7 +210,7 @@ impl Native {
         let socket = peer.out.clone();
         let stop = self.stopping.clone();
         tokio::task::spawn_blocking(move || {
-            service.apply_guarded(change, |_| {
+            service.apply_guarded(change, |_, _, _| {
                 ensure!(!socket.is_closed() && !*stop.borrow(), FAILED);
                 Ok(())
             })

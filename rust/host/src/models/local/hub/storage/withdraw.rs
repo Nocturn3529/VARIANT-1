@@ -203,6 +203,7 @@ pub(super) fn run(
     store: &Store,
     id: &str,
     source: &Value,
+    reviewed: Option<&Value>,
     commit: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     store.recover_withdrawal()?;
@@ -218,6 +219,12 @@ pub(super) fn run(
         committed: false,
         files: snapshot(&target, id, source)?,
     };
+    if let Some(expected) = reviewed {
+        ensure!(
+            serde_json::to_value(&record.files)? == *expected,
+            "reviewed files changed"
+        );
+    }
     record.publish(&area)?;
     let hold = area.path.join(&record.hold);
     fs::create_dir(&hold)?;

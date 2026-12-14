@@ -12,6 +12,8 @@ impl Smoke {
         let panel = app.settings.voice.as_deref();
         let state = panel.and_then(|p| p.state());
         let review = panel.and_then(|p| p.review());
+        let keys = state.and_then(|settings| settings.credentials.as_ref());
+        let source = !cfg!(feature = "bundled");
         assert!(panel.is_none_or(|p| matches!(p.notice, "" | "Voice setting saved.")));
         let hit = match (self.step, self.answer_step) {
             (_, 0) => "Settings",
@@ -44,9 +46,38 @@ impl Smoke {
                 if state.is_some_and(|s| s.tts.speed == 1.25 && !s.tts.enabled)
                     && panel.is_some_and(|p| !p.notice.is_empty()) =>
             {
+                "Speech keys"
+            }
+            (13, 10) if panel.is_some_and(|p| p.show_keys) && self.capture_ready() => {
+                let list = keys.expect("speech key access");
+                assert_eq!(list.access, source);
+                assert!(list.items.iter().all(|row| !row.stored));
+                assert_eq!(list.items.is_empty(), !source);
+                self.snapshot(ctx, "speech-keys");
+                ""
+            }
+            (13, 11) if root.join("speech-keys.png").exists() => {
+                if source {
+                    "Transcription openai Add key…"
+                } else {
+                    "Close settings"
+                }
+            }
+            (13, 12)
+                if source
+                    && let Some(crate::voice::Change::Credential(edit)) = review
+                    && self.capture_ready() =>
+            {
+                assert_eq!(edit.target.destination, "https://api.openai.com/v1");
+                assert!(!edit.clear && panel.unwrap().key.is_empty());
+                self.snapshot(ctx, "speech-key-review");
+                ""
+            }
+            (13, 13) if root.join("speech-key-review.png").exists() => "Cancel speech key",
+            (13, 14) if review.is_none() && panel.is_some_and(|p| p.key.is_empty()) => {
                 "Close settings"
             }
-            (13, 10) | (32, 3) if !app.settings.open && panel.is_none() => return false,
+            (13, 12 | 15) | (32, 3) if !app.settings.open && panel.is_none() => return false,
             _ => return true,
         };
         if !hit.is_empty() {

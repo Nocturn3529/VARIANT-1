@@ -4,6 +4,8 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
+pub(super) mod offline;
+
 pub(super) fn quarantine(state: &mut State, name: &str) {
     state.increment("errors");
     state.failed.insert(name.to_owned());
@@ -15,15 +17,32 @@ pub(super) fn require_fresh(
     adapter: &str,
     pending_owner: Option<&str>,
 ) -> Result<()> {
+    unbound(cfg, adapter)?;
+    unused(db, adapter, pending_owner, true)
+}
+
+fn unused(db: &Connection, adapter: &str, pending_owner: Option<&str>, native: bool) -> Result<()> {
     let history: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM messaging_adapter_cursor WHERE adapter=?1)
             OR EXISTS(SELECT 1 FROM messaging_adapter_state WHERE adapter=?1 AND key IS NOT ?2)
             OR EXISTS(SELECT 1 FROM messaging_ingress WHERE adapter=?1)
-            OR EXISTS(SELECT 1 FROM messaging_outbox WHERE adapter=?1)
-            OR EXISTS(SELECT 1 FROM messaging_native_ticket WHERE instr(route_key,?1||':')=1)",
+            OR EXISTS(SELECT 1 FROM messaging_outbox WHERE adapter=?1)",
         (adapter, pending_owner),
         |row| row.get(0),
     )?;
+    ensure!(!history, "existing messaging adapter has no verified owner");
+    if native || db.table_exists(None, "messaging_native_ticket")? {
+        let ticket: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messaging_native_ticket WHERE instr(route_key,?1||':')=1)",
+            [adapter],
+            |row| row.get(0),
+        )?;
+        ensure!(!ticket, "existing messaging adapter has no verified owner");
+    }
+    Ok(())
+}
+
+fn unbound(cfg: &Value, adapter: &str) -> Result<()> {
     let prefix = format!("{adapter}:");
     let bound = cfg["sessions"]
         .as_object()
@@ -36,7 +55,7 @@ pub(super) fn require_fresh(
             .is_none_or(|rows| rows.iter().any(|row| row["platform"] == adapter))
     });
     ensure!(
-        !history && !bound && !paired,
+        !bound && !paired,
         "existing messaging adapter has no verified owner"
     );
     Ok(())

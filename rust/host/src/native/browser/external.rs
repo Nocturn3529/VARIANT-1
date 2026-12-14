@@ -29,6 +29,35 @@ pub(super) struct Binding {
 }
 
 impl External {
+    pub(in crate::native) fn idle_keys(&self) -> Vec<&'static str> {
+        self.with_idle_keys(|names| Ok(names.to_vec()))
+            .unwrap_or_default()
+    }
+
+    pub(in crate::native) fn with_idle_keys<T>(
+        &self,
+        read: impl FnOnce(&[&'static str]) -> Result<T>,
+    ) -> Result<T> {
+        let _guard = self.changed.try_lock().context(preferences::STALE)?;
+        let busy: Vec<_> = self
+            .approved
+            .lock()
+            .ok()
+            .context(preferences::STALE)?
+            .values()
+            .filter(|b| b.selection["mode"] == "cloud")
+            .map(|b| field(&b.selection, "cloud_provider").to_owned())
+            .collect();
+        self.runtime.with_idle_cloud_providers(|idle| {
+            let choices: Vec<_> = idle
+                .iter()
+                .copied()
+                .filter(|p| !busy.iter().any(|b| b == p))
+                .collect();
+            read(&choices)
+        })
+    }
+
     pub(super) fn new(runtime: BrowserRuntime) -> Self {
         Self {
             runtime,

@@ -1,6 +1,6 @@
 use super::*;
 
-fn snapshot(read: &Value) -> Value {
+pub(crate) fn snapshot(read: &Value) -> Value {
     json!({
         "type":"messaging:gateway","client_request_id":read["client_request_id"],"config_error":"",
         "enabled":false,"pairing_deny_supported":true,"pairing_guard_required":true,"pairing_guard":"a".repeat(64),

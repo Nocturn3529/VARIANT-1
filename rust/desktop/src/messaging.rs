@@ -1,5 +1,8 @@
+mod policy;
+pub(crate) mod setup;
 mod snapshot;
 use crate::local_models::hex;
+pub use policy::{Change, Field};
 use serde_json::{Value, json};
 pub use snapshot::{Pair, Policy, Snapshot};
 use std::time::{Duration, Instant};
@@ -11,7 +14,7 @@ const READ_FAILED: &str =
 const CONFIG: &str =
     "Messaging settings are unreadable. Check the profile configuration and refresh.";
 const UNKNOWN: &str =
-    "The pairing change wasn’t confirmed. Refresh to check access before trying again.";
+    "The messaging change wasn’t confirmed. Refresh to check access before trying again.";
 const CHANGED: &str = "Messaging settings changed. Refresh to review current access.";
 const EXPIRED: &str = "The review expired. Refresh to check current access.";
 const VALID: Duration = Duration::from_secs(120);
@@ -21,6 +24,7 @@ pub enum Tab {
     Pending,
     Paired,
     Policy,
+    Setup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,18 +58,27 @@ pub enum Action {
     Page(usize),
     Refresh,
     Review(Decision, usize),
+    ReviewPolicy(usize),
+    Setup(usize),
+    ReviewSetup,
     Cancel,
     Confirm,
+}
+
+enum Receipt {
+    Pair(Decision, Pair),
+    Policy(Change),
+    Setup(setup::Receipt),
 }
 
 struct Request {
     id: String,
     deadline: Instant,
-    decision: Option<(Decision, Pair)>,
+    decision: Option<Receipt>,
 }
 
 impl Request {
-    fn new(now: Instant, decision: Option<(Decision, Pair)>) -> Self {
+    fn new(now: Instant, decision: Option<Receipt>) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             deadline: now + Duration::from_secs(15),
@@ -84,6 +97,9 @@ pub struct Panel {
     pub tab: Tab,
     pub page: usize,
     pub review: Option<(Decision, Pair)>,
+    offers: Vec<policy::Offer>,
+    selected_policy: Option<usize>,
+    pub setup: Option<setup::Controls>,
     pub notice: &'static str,
     pub serial: u64,
 }
@@ -102,6 +118,9 @@ impl Panel {
             tab: Tab::Pending,
             page: 0,
             review: None,
+            offers: Vec::new(),
+            selected_policy: None,
+            setup: None,
             notice: "",
             serial: 0,
         });
@@ -125,6 +144,9 @@ impl Panel {
         self.data = None;
         self.proof = None;
         self.review = None;
+        self.offers.clear();
+        self.selected_policy = None;
+        self.setup = None;
         self.page = 0;
         self.notice = notice;
         self.changed();
@@ -164,11 +186,32 @@ impl Panel {
         if matches!(action, Action::Refresh) {
             return Some(self.read(now));
         }
+        if self.setup.as_ref().is_some_and(|s| s.form.is_some()) {
+            return self.edit_setup(action, now);
+        }
+        if let Some(index) = self.selected_policy {
+            match action {
+                Action::Confirm if self.editable() => {
+                    let offer = self.offers.get(index)?;
+                    let request = Request::new(now, Some(Receipt::Policy(offer.change.clone())));
+                    let cmd = offer.request(&request.id);
+                    self.clear("");
+                    self.pending = Some(request);
+                    return Some(cmd);
+                }
+                Action::Cancel => {
+                    self.selected_policy = None;
+                    self.changed();
+                }
+                _ => (),
+            }
+            return None;
+        }
         if let Some((decision, pair)) = &self.review {
             match action {
                 Action::Confirm => {
                     let proof = self.proof.take()?;
-                    let request = Request::new(now, Some((*decision, pair.clone())));
+                    let request = Request::new(now, Some(Receipt::Pair(*decision, pair.clone())));
                     let mut cmd = json!({"type":decision.command(),"platform":pair.platform,"user_id":pair.user,
                       "expected_pairing_guard":proof.as_str(),"client_request_id":request.id,"confirmed":true});
                     if let Some(id) = &pair.request {
@@ -198,9 +241,28 @@ impl Panel {
                     Tab::Pending => snapshot.pending.len(),
                     Tab::Paired => snapshot.paired.len(),
                     Tab::Policy => snapshot.policies.len(),
+                    Tab::Setup => 0,
                 };
                 if page < total.div_ceil(PAGE) {
                     self.page = page;
+                    self.changed();
+                }
+            }
+            Action::Setup(index) if self.tab == Tab::Setup && self.editable() => {
+                self.setup.as_mut()?.begin(index, snapshot)?;
+                self.changed();
+            }
+            Action::ReviewPolicy(index) if self.tab == Tab::Policy && self.editable() => {
+                let change = &self.offers.get(index)?.change;
+                if change.adapter.is_empty()
+                    || snapshot
+                        .policy_rows()
+                        .into_iter()
+                        .skip(self.page * PAGE)
+                        .take(PAGE)
+                        .any(|(id, _)| id == &change.adapter)
+                {
+                    self.selected_policy = Some(index);
                     self.changed();
                 }
             }
@@ -279,17 +341,46 @@ impl Panel {
             return;
         };
         self.clear("");
-        if let Some((decision, original)) = request.decision {
-            if !data.confirms(decision, &original) {
-                self.clear(UNKNOWN);
-                return;
-            }
-            self.notice = decision.success();
+        if let Some(receipt) = request.decision {
+            self.notice = match receipt {
+                Receipt::Pair(decision, original)
+                    if data.confirms(decision, &original)
+                        && msg.get("policy_saved").is_none()
+                        && msg.get("setup_saved").is_none() =>
+                {
+                    decision.success()
+                }
+                Receipt::Policy(change) if change.confirmed(msg, &data) => {
+                    "Policy saved. Refresh before another change."
+                }
+                Receipt::Setup(receipt) if receipt.confirmed(msg, &data) => {
+                    "Setup saved. The adapter stays disabled. Refresh before another change."
+                }
+                _ => {
+                    self.clear(UNKNOWN);
+                    return;
+                }
+            };
         } else if msg["pairing_guard_required"] == true
             && msg["pairing_deny_supported"] == true
+            && msg.get("policy_saved").is_none()
+            && msg.get("setup_saved").is_none()
             && let Some(guard) = msg["pairing_guard"].as_str().filter(|s| hex(s, 64))
         {
             self.proof = Some(Zeroizing::new(guard.into()));
+            let issued = self.expires - VALID;
+            if let Some((offers, lifetime)) = policy::offers(msg, &data) {
+                self.offers = offers;
+                self.expires = issued + lifetime;
+            }
+            if let Some((setup, lifetime)) = setup::Controls::parse(msg, &data) {
+                self.expires = self.expires.min(issued + lifetime);
+                self.setup = Some(setup);
+            }
+            if now >= self.expires {
+                self.clear(EXPIRED);
+                return;
+            }
         } else {
             self.notice = "Pairing changes are unavailable on this host.";
         }

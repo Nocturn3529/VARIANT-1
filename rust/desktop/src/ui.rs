@@ -228,10 +228,17 @@ impl Desktop {
                 assert!(library.receive(&ack, std::time::Instant::now()).is_none());
                 return;
             }
-            assert!(matches!(
-                value["type"].as_str(),
-                Some("local-models:get" | "local-models:activate" | "local-models:eject")
-            ));
+            if std::env::var("VARIANT1_NATIVE_REMOVAL").as_deref() == Ok("1") {
+                self.smoke
+                    .as_ref()
+                    .expect("Isolated removal fixture required")
+                    .guard_removal(&value);
+            } else {
+                assert!(matches!(
+                    value["type"].as_str(),
+                    Some("local-models:get" | "local-models:activate" | "local-models:eject")
+                ));
+            }
         }
         if value["type"]
             .as_str()
@@ -263,6 +270,7 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "inference:install"
+                    | "speech:credential:save"
                     | "inference:install:cancel"
                     | "peers:grok:delivery"
                     | "peers:grok:setup"
@@ -293,6 +301,7 @@ impl Desktop {
                     | "local-models:review"
                     | "local-models:confirm"
                     | "voice:transcribe"
+                    | "speech:credential:save"
                     | "kernel:continuity:set"
                     | "kernel:capsule:inspect"
                     | "kernel:capsule:restore"
@@ -558,6 +567,18 @@ impl Desktop {
                         if let Some(Value::String(proof)) = value.get_mut("pairing_guard") {
                             zeroize::Zeroize::zeroize(proof);
                         }
+                        for path in ["/policy_review/changes", "/setup_review/changes"] {
+                            for change in value
+                                .pointer_mut(path)
+                                .and_then(Value::as_array_mut)
+                                .into_iter()
+                                .flatten()
+                            {
+                                if let Some(Value::String(proof)) = change.get_mut("guard") {
+                                    zeroize::Zeroize::zeroize(proof);
+                                }
+                            }
+                        }
                         continue;
                     }
                     if matches!(
@@ -581,7 +602,9 @@ impl Desktop {
                     }
                     if matches!(
                         value["type"].as_str(),
-                        Some("speech:settings" | "speech:settings:saved")
+                        Some(
+                            "speech:settings" | "speech:settings:saved" | "speech:credential:saved"
+                        )
                     ) {
                         let now = std::time::Instant::now();
                         #[cfg(target_os = "macos")]

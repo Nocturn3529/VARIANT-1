@@ -101,7 +101,11 @@ pub(super) fn draw(
         if !panel.busy() && !panel.blocked && panel.reviewing().is_none() {
             hub::tabs(ui, panel, manager);
         }
-        if panel.page != crate::local_models::hub::Page::Installed {
+        if panel.page != crate::local_models::hub::Page::Installed
+            || panel.reviewing().is_some()
+            || panel.busy()
+            || panel.blocked
+        {
             return hub::draw(ui, library, manager, now);
         }
     }
@@ -136,6 +140,7 @@ pub(super) fn draw(
     }
     let data = library.data.as_ref()?;
     let mut proposed = None;
+    let mut removal = None;
     let state = if data.switching {
         "Switching models"
     } else if data.ready {
@@ -231,6 +236,13 @@ pub(super) fn draw(
                     proposed = Some(Action::Load(index));
                 }
             }
+            if let Some(target) = library.hub.as_ref().and_then(|p| p.removable(model)) {
+                let button = ui.button("Remove…");
+                manager.watch(&format!("Remove model {index}"), &button);
+                if button.clicked() {
+                    removal = Some(crate::local_models::hub::Operation::Remove(target));
+                }
+            }
         });
         ui.add(
             Label::new(RichText::new(&model.path).size(11.).color(MUTED))
@@ -241,6 +253,9 @@ pub(super) fn draw(
     }
     if !found && !data.models.is_empty() {
         ui.weak("No matching models.");
+    }
+    if let Some(op) = removal {
+        return library.hub.as_mut()?.propose(op, now);
     }
     if let Some(action) = proposed {
         library.choose(action, now);

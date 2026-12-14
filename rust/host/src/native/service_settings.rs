@@ -1,6 +1,8 @@
 mod account;
 pub(super) mod hub;
 mod records;
+mod review;
+pub(super) use review::KeyReview;
 
 use super::{catalog::document, field, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
@@ -55,6 +57,21 @@ fn problem(error: &anyhow::Error) -> Value {
     }
 }
 
+fn with_key_access(
+    host: &Native,
+    service: &str,
+    provider: &str,
+    write: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if service != "browser" {
+        return write();
+    }
+    host.browser.external.with_idle_keys(|idle| {
+        ensure!(idle.contains(&provider), Conflict);
+        write()
+    })
+}
+
 struct Change {
     service: String,
     provider: String,
@@ -67,12 +84,12 @@ impl Change {
         let invalid = "Choose a service that accepts an API key.";
         let row = rows
             .iter()
-            .find(|row| {
-                row["service"] == msg["service"]
-                    && row["provider"] == msg["provider"]
-                    && row["editable"] == true
-            })
+            .find(|row| row["service"] == msg["service"] && row["provider"] == msg["provider"])
             .context(Invalid(invalid))?;
+        if row["service"] == "browser" {
+            ensure!(row["editable"] == true, Conflict);
+        }
+        ensure!(row["editable"] == true, Invalid(invalid));
         ensure!(row["revision"] == msg["expected_revision"], Conflict);
         let key = if op == "set" {
             let value = msg["key"].as_str().context(Invalid("Enter an API key."))?;
@@ -113,14 +130,14 @@ impl Change {
         };
         let web = &host.integrations.search;
         match service.as_str() {
-            "web" => web.service_credential(provider.clone(), key, |s| verify(s, false)),
+            "web" => web.service_credential(provider.clone(), key, |s, _, _| verify(s, false)),
             "stt" | "tts" => host.speech.service_credential(
                 &service,
                 &provider,
                 key.as_ref().map(|v| v.as_str()),
                 verify,
             ),
-            "browser" | "models" => {
+            "browser" | "models" => with_key_access(host, &service, &provider, || {
                 let (dir, selector) = web.service_storage();
                 let writer = host.catalog.settings_writer();
                 let _serial = writer.lock().ok().context(FAILED)?;
@@ -132,9 +149,10 @@ impl Change {
                         &provider,
                         &expected,
                         key.as_ref().map(|v| v.as_str()),
+                        |_, _| Ok(()),
                     )
                 })
-            }
+            }),
             _ => anyhow::bail!(Invalid("Unsupported credential operation.")),
         }
     }
@@ -155,7 +173,13 @@ impl Native {
         let host = self.clone();
         tokio::task::spawn_blocking(move || {
             let web = &host.integrations.search;
-            let rows = records::definitions(&web.public_status(), &voice, &gateway)?;
+            let mut rows = records::definitions(&web.public_status(), &voice, &gateway)?;
+            let idle = host.browser.external.idle_keys();
+            for row in &mut rows {
+                if row["service"] == "browser" && !idle.contains(&field(row, "provider")) {
+                    row["editable"] = false.into();
+                }
+            }
             let (dir, key) = web.service_storage();
             let writer = host.catalog.settings_writer();
             let _serial = writer.lock().ok().context(FAILED)?;

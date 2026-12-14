@@ -575,7 +575,10 @@ impl Desktop {
                 ScrollArea::vertical()
                     .id_salt((
                         "preferences",
-                        self.settings.voice.as_ref().map(|p| p.review().is_some()),
+                        self.settings
+                            .voice
+                            .as_ref()
+                            .map(|p| (p.show_keys, p.review().is_some())),
                         current,
                         self.settings.mcp.is_some(),
                         (

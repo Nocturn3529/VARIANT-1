@@ -209,6 +209,25 @@ impl BrowserRuntime {
         profiles::recordings(&self.config, chat)
     }
 
+    pub fn with_idle_cloud_providers<T>(
+        &self,
+        read: impl FnOnce(&[&'static str]) -> Result<T>,
+    ) -> Result<T> {
+        let mut idle = profiles::keys::idle(&self.config.profiles)?;
+        let table = self
+            .registry
+            .lock()
+            .ok()
+            .context("Browser owner unavailable.")?;
+        ensure!(!table.closed, "Browser owner unavailable.");
+        for slot in table.slots.values() {
+            if slot.assignment["mode"] == "cloud" {
+                idle.retain(|name| slot.assignment["cloud_provider"] != *name);
+            }
+        }
+        read(&idle)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Registry> {
         self.registry.lock().unwrap_or_else(|e| e.into_inner())
     }

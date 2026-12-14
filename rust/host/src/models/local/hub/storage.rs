@@ -13,7 +13,7 @@ use variant1_runtime::artifacts::files::{Directory, Stage};
 use variant1_workbench_files::rename;
 
 const HISTORY: &str = "download-jobs.json";
-const MANIFEST: &str = "variant1-download.json";
+pub(super) const MANIFEST: &str = "variant1-download.json";
 const MAX_HISTORY: u64 = 16 << 20;
 
 fn write(dir: &Directory, name: &str, bytes: &[u8], replace: bool) -> Result<()> {
@@ -23,7 +23,7 @@ fn write(dir: &Directory, name: &str, bytes: &[u8], replace: bool) -> Result<()>
     Ok(())
 }
 
-fn verify(dir: &Path, id: &str, source: &Value) -> Result<BTreeMap<PathBuf, Stamp>> {
+pub(super) fn verify(dir: &Path, id: &str, source: &Value) -> Result<BTreeMap<PathBuf, Stamp>> {
     let directory = Directory::open(dir, false)?;
     let mut raw = Vec::new();
     directory
@@ -168,6 +168,16 @@ impl Store {
         source: &Value,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        withdraw::run(self, id, source, commit)
+        withdraw::run(self, id, source, None, commit)
+    }
+
+    pub(super) fn remove_reviewed(
+        &self,
+        id: &str,
+        source: &Value,
+        files: &Value,
+        commit: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        withdraw::run(self, id, source, Some(files), commit)
     }
 }

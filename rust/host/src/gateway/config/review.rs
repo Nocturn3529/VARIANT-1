@@ -1,4 +1,4 @@
-use super::{identifier, load, paired, pairing, projection, save, text, State};
+use super::{identifier, load, paired, pairing, projection, save_policy, text, State};
 use crate::gateway::Gateway;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
+
+mod controls;
+mod setup;
 
 const REFRESH: &str =
     "Refresh Messaging and check the current pairing before making another decision.";
@@ -15,6 +18,7 @@ pub struct PairingReview {
     guard: String,
     policy: [u8; 32],
     expires: Instant,
+    controls: Option<controls::Review>,
 }
 
 fn policy(state: &State, cfg: &Value) -> Result<[u8; 32]> {
@@ -29,6 +33,7 @@ fn policy(state: &State, cfg: &Value) -> Result<[u8; 32]> {
         .collect();
     let revisions: BTreeMap<_, _> = state.credential_revisions.iter().collect();
     let bytes = serde_json::to_vec(&(
+        state.policy_revision,
         &cfg["enabled"],
         &cfg["adapters"],
         &cfg["pairing"],
@@ -71,7 +76,7 @@ fn eligible(cfg: &Value, msg: &Value, revoke: bool) -> Result<()> {
     Ok(())
 }
 
-fn issue(state: &State) -> Result<(Value, Option<PairingReview>)> {
+fn issue(state: &State, read_id: Option<&str>) -> Result<(Value, Option<PairingReview>)> {
     let current = load(&state.config);
     let Ok(cfg) = current else {
         return Ok((projection(state, current), None));
@@ -79,7 +84,11 @@ fn issue(state: &State) -> Result<(Value, Option<PairingReview>)> {
     let mut random = [0u8; 32];
     getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!(REFRESH))?;
     let policy = policy(state, &cfg)?;
-    let mut reply = projection(state, Ok(cfg));
+    let expires = Instant::now() + LIFETIME;
+    let key = read_id.and_then(|_| controls::authority(state));
+    let mut reply = projection(state, Ok(cfg.clone()));
+    let controls =
+        read_id.and_then(|id| controls::offer(state, &cfg, id, &mut reply, expires, key).ok());
     let guard: String = random.iter().map(|b| format!("{b:02x}")).collect();
     reply["pairing_guard"] = guard.clone().into();
     Ok((
@@ -87,7 +96,8 @@ fn issue(state: &State) -> Result<(Value, Option<PairingReview>)> {
         Some(PairingReview {
             guard,
             policy,
-            expires: Instant::now() + LIFETIME,
+            expires,
+            controls,
         }),
     ))
 }
@@ -116,7 +126,7 @@ fn decide(state: &mut State, msg: &Value, proof: PairingReview) -> Result<Value>
     eligible(&cfg, msg, revoke)?;
     pairing(&mut cfg, msg, kind)?;
     ensure!(Instant::now() < proof.expires, REFRESH);
-    save(&state.config, &cfg)?;
+    save_policy(state, &cfg)?;
     state.pending.send_replace(false);
     Ok(projection(state, Ok(cfg)))
 }
@@ -147,20 +157,58 @@ impl Gateway {
         }
         let prior = review.take();
         let read = kind == "messaging:get";
-        if !read && !kind.starts_with("messaging:pairing:") {
+        let control = kind == controls::COMMAND;
+        let configure = kind == setup::COMMAND;
+        let reason = if control || configure {
+            controls::REFRESH
+        } else {
+            REFRESH
+        };
+        if !read && !control && !configure && !kind.starts_with("messaging:pairing:") {
+            if msg.get("expected_policy_guard").is_some()
+                || msg.get("expected_setup_guard").is_some()
+            {
+                return Some(vec![
+                    json!({"type":"messaging:error","error":controls::REFRESH}),
+                ]);
+            }
             return self.handle(msg, detached).await;
         }
         let client = request_id(&msg["client_request_id"]);
         let mut reply = if detached {
             json!({"type":"messaging:error","error":"Messaging settings require the main window."})
         } else if client.is_none() && (!read || msg.get("client_request_id").is_some()) {
-            json!({"type":"messaging:error","error":REFRESH})
+            json!({"type":"messaging:error","error":reason})
         } else {
-            let request = msg.clone();
+            let mut request = msg.clone();
+            let token = if configure {
+                setup::take_secret(&mut request)
+            } else {
+                None
+            };
             let result = self
                 .run(move |state| {
                     if read {
-                        issue(state)
+                        issue(state, request_id(&request["client_request_id"]))
+                    } else if configure {
+                        let proof = prior.context(controls::REFRESH)?;
+                        let decision = setup::apply(
+                            state,
+                            &request,
+                            token,
+                            proof.controls.context(controls::REFRESH)?,
+                            proof.expires,
+                        )?;
+                        Ok((decision, None))
+                    } else if control {
+                        let proof = prior.context(controls::REFRESH)?;
+                        let decision = controls::apply(
+                            state,
+                            &request,
+                            proof.controls.context(controls::REFRESH)?,
+                            proof.expires,
+                        )?;
+                        Ok((decision, None))
                     } else {
                         Ok((decide(state, &request, prior.context(REFRESH)?)?, None))
                     }
@@ -171,7 +219,7 @@ impl Gateway {
                     *review = next;
                     response
                 }
-                Err(_) => json!({"type":"messaging:error","error":REFRESH}),
+                Err(_) => json!({"type":"messaging:error","error":reason}),
             }
         };
         if let Some(client) = client {

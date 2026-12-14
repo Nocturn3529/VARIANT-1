@@ -28,6 +28,10 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
+    pub(super) fn bytes(&self) -> u64 {
+        self.length
+    }
+
     pub fn file(path: &Path) -> Result<Self> {
         let file = path.symlink_metadata()?;
         ensure!(file.is_file() && canonical(path), "local file changed");

@@ -210,6 +210,15 @@ pub struct CredentialPools {
 }
 
 impl CredentialPools {
+    pub fn verify_store(&self, store: &CredentialStore) -> Result<()> {
+        let challenge = b"\0variant1.service-store.v1";
+        let proof = self.store.0.seal(challenge)?;
+        if store.0.unseal(&proof)?.as_slice() != challenge {
+            return Err(CredentialError::Unavailable);
+        }
+        Ok(())
+    }
+
     pub fn validity(row: &Value) -> Result<(Option<u64>, u64)> {
         let end = timestamp(row, "expires_at")?;
         let start = timestamp(row, "cooldown_until")?;

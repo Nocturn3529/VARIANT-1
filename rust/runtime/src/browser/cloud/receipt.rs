@@ -89,6 +89,12 @@ fn read(dir: &Directory) -> Result<Option<Receipt>> {
     Ok(Some(receipt))
 }
 
+pub(in crate::browser) fn outstanding_provider(dir: &Directory) -> Result<Option<&'static str>> {
+    Ok(read(dir)?
+        .filter(|row| row.state != State::Closed)
+        .map(|row| row.provider.name()))
+}
+
 impl Journal {
     pub(super) fn open(root: &Path, provider: Provider) -> Result<Self> {
         let dir = Directory::open(root, false)?;

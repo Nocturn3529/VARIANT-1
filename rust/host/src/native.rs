@@ -157,6 +157,7 @@ struct Peer {
     restore_review: Option<continuity::RestoreReview>,
     hub_reviews: local::HubReviews,
     search_review: Option<web::ChoiceReview>,
+    key_review: Option<service_settings::KeyReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
     origin: Arc<turn::input::Origin>,
@@ -634,6 +635,7 @@ impl Native {
             restore_review: None,
             hub_reviews: Default::default(),
             search_review: None,
+            key_review: None,
             pairing_review: None,
             grok_review: None,
             grok_control: Default::default(),
@@ -664,6 +666,7 @@ impl Native {
                 "chat_windows":true,"view_handoff":handoff,
                 "managed_tab_capture":peer.pinned.is_none(),"trial_profile":self.trial,
                 "web_search_choices":peer.pinned.is_none(),
+                "service_key_review":peer.pinned.is_none(),
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -752,6 +755,7 @@ impl Native {
             peer.restore_review = None;
             peer.hub_reviews = Default::default();
             peer.search_review = None;
+            peer.key_review = None;
             peer.grok_review = None;
             peer.grok_control = Default::default();
             peer.grok_sessions = Default::default();
@@ -839,6 +843,12 @@ impl Native {
         }
         if matches!(kind, "web_search:choices:get" | "web_search:choices:select") {
             return self.search_choices(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "service-keys:get" | "service-keys:set" | "service-keys:clear"
+        ) {
+            return self.service_keys(peer, msg).await;
         }
         if matches!(kind, "searxng:start" | "searxng:stop" | "searxng:status") {
             return self.searxng(peer, msg).await;
@@ -1023,9 +1033,11 @@ impl Native {
             }
             return self.input_control(peer, msg).await;
         }
-        if matches!(kind, "speech:settings:get" | "speech:settings:set")
-            || (kind == "voice:transcribe"
-                && (msg.get("expected_revision").is_some() || msg.get("approved").is_some()))
+        if matches!(
+            kind,
+            "speech:settings:get" | "speech:settings:set" | "speech:credential:save"
+        ) || (kind == "voice:transcribe"
+            && (msg.get("expected_revision").is_some() || msg.get("approved").is_some()))
         {
             let bound = self
                 .listeners
@@ -1033,10 +1045,21 @@ impl Native {
                 .unwrap()
                 .get(&peer.id)
                 .is_some_and(|listener| listener.viewed == peer.viewed);
-            return peer
-                .speech
-                .control(&peer.viewed, pinned.is_some() || !bound, msg)
-                .await;
+            let mut scope = bound
+                .then(|| self.review_scope(&peer.viewed, &peer.id))
+                .flatten();
+            let _claim = if kind == "speech:credential:save" {
+                let claim = scope
+                    .as_ref()
+                    .and_then(|_| self.claim_window(&peer.viewed, &peer.id));
+                if claim.is_none() {
+                    scope = None;
+                }
+                claim
+            } else {
+                None
+            };
+            return peer.speech.control(&peer.viewed, scope, msg).await;
         }
         if peer
             .speech

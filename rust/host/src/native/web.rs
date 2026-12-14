@@ -9,12 +9,14 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 pub(super) use choices::ChoiceReview;
+pub(super) use credentials::exact as key_destination;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use storage::Snapshot;
+use variant1_host::credentials::CredentialStore;
 use variant1_runtime::{
     broker::ToolRegistry,
     web_search::{
@@ -269,23 +271,51 @@ impl Web {
         (&self.reader.dir, self.reader.key.as_deref())
     }
 
+    pub(super) fn inspect_services<T>(
+        &self,
+        read: impl FnOnce(&Value, &Value, u64) -> Result<T>,
+    ) -> Result<T> {
+        let state = self.stamp.lock().ok().context(FAILED)?;
+        self.reader.inspect(*state, |settings, config| {
+            read(settings, config, state.generation)
+        })
+    }
+
+    pub(super) fn update_fixed_service(
+        &self,
+        change: impl FnOnce(&mut Value, &Path, u64) -> Result<()>,
+    ) -> Result<()> {
+        let state = self.stamp.lock().ok().context(FAILED)?;
+        let _serial = self.reader.writer.lock().ok().context(FAILED)?;
+        let snapshot = Snapshot::load(&self.reader.dir)?;
+        ensure!(snapshot.digest == state.tools, FAILED);
+        let key = self.reader.key.as_deref().context(FAILED)?;
+        document::update(&self.reader.dir, |settings| {
+            change(settings, key, state.generation)?;
+            snapshot.unchanged()
+        })
+    }
+
     pub(super) fn service_credential(
         &self,
         provider: String,
         key: Option<Zeroizing<String>>,
-        verify: impl FnOnce(&Value) -> Result<()>,
+        verify: impl FnOnce(&Value, u64, &CredentialStore) -> Result<()>,
     ) -> Result<()> {
-        self.apply_guarded(Update::Credential(provider, key), verify)
+        self.apply_guarded(
+            Update::Credential(provider, key),
+            |settings, generation, store| verify(settings, generation, store.context(FAILED)?),
+        )
     }
 
     fn apply(&self, change: Update) -> Result<()> {
-        self.apply_guarded(change, |_| Ok(()))
+        self.apply_guarded(change, |_, _, _| Ok(()))
     }
 
     fn apply_guarded(
         &self,
         change: Update,
-        verify: impl FnOnce(&Value) -> Result<()>,
+        verify: impl FnOnce(&Value, u64, Option<&CredentialStore>) -> Result<()>,
     ) -> Result<()> {
         let mut state = self.stamp.lock().ok().context(FAILED)?;
         let _serial = self.reader.writer.lock().ok().context(FAILED)?;
@@ -320,7 +350,7 @@ impl Web {
                             ensure!(search.active["provider"] == msg["provider"], FAILED);
                             let choice = self.choice(settings, config, field(&msg, "provider"))?;
                             ensure!(review.accepts(*state, &choice), FAILED);
-                            verify(settings)?;
+                            verify(settings, state.generation, None)?;
                         } else if msg.get("provider").is_some() {
                             let provider = config::provider(&msg)?;
                             if credentials::destination(&provider).is_some() {
@@ -352,11 +382,14 @@ impl Web {
                 let config = &snapshot.tools["web_search"];
                 document::update(dir, |settings| {
                     ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
-                    verify(settings)?;
+                    let key = key.context(FAILED)?;
+                    let store = CredentialStore::open(key)?;
+                    verify(settings, state.generation, Some(&store))?;
                     credentials::edit(
                         settings,
                         config,
-                        key.context(FAILED)?,
+                        key,
+                        &store,
                         &provider,
                         value.as_ref().map(|v| v.as_str()),
                     )?;

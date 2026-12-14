@@ -7,20 +7,24 @@ use variant1_host::credentials::{service_key, CredentialPools};
 
 pub(in crate::native) const ORIGIN: &str = "https://huggingface.co";
 
-fn destination(config: &Value) -> bool {
+fn destination(config: &Value, origin: &str) -> bool {
     config.is_object()
         && config.get("enabled").is_none_or(|enabled| enabled == true)
         && config.get("base_url").is_none_or(|base| {
             base.as_str()
-                .is_some_and(|s| s.is_empty() || s == ORIGIN || s == format!("{ORIGIN}/"))
+                .is_some_and(|s| s.is_empty() || s == origin || s == format!("{origin}/"))
         })
 }
 
 fn revision(settings: &Value) -> Result<String> {
     let name = service_key("models", "huggingface")?;
+    metadata(settings, &name, ORIGIN)?.context(FAILED)
+}
+
+pub(super) fn metadata(settings: &Value, name: &str, origin: &str) -> Result<Option<String>> {
     let cloud = &settings["cloud"];
     let mut hash = Sha256::new();
-    hash.update(ORIGIN.as_bytes());
+    hash.update(origin.as_bytes());
     for field in [
         "provider_options",
         "credential_pools",
@@ -32,23 +36,24 @@ fn revision(settings: &Value) -> Result<String> {
         let map = &cloud[field];
         ensure!(map.is_null() || map.is_object(), FAILED);
         hash.update(field.as_bytes());
-        hash.update(serde_json::to_vec(&map[&name])?);
+        hash.update(serde_json::to_vec(&map[name])?);
     }
-    let options = &cloud["provider_options"][&name];
-    ensure!(options.is_null() || destination(options), FAILED);
-    let pool = &cloud["credential_pools"][&name];
-    let legacy = &cloud["keys"][&name];
+    let options = &cloud["provider_options"][name];
+    ensure!(options.is_null() || destination(options, origin), FAILED);
+    let pool = &cloud["credential_pools"][name];
+    let legacy = &cloud["keys"][name];
     let rows = if pool.is_null() {
         &[][..]
     } else {
         pool.as_array().context(FAILED)?.as_slice()
     };
     let token = match rows {
+        [] if legacy.is_null() || legacy == "" => return Ok(None),
         [] => legacy.as_str().context(FAILED)?,
         [row] => {
             ensure!(
                 (legacy.is_null() || legacy == "")
-                    && destination(row)
+                    && destination(row, origin)
                     && row["id"].as_str().is_some_and(|s| !s.is_empty()
                         && s.len() <= 160
                         && s.bytes()
@@ -69,7 +74,7 @@ fn revision(settings: &Value) -> Result<String> {
             .is_some_and(|value| !value.is_empty()),
         FAILED
     );
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(Some(format!("{:x}", hash.finalize())))
 }
 
 pub(in crate::native) fn available(web: &Web) -> Option<String> {

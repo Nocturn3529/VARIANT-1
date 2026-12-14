@@ -14,6 +14,11 @@ pub struct Pair {
 pub struct Policy {
     pub enabled: bool,
     pub connected: bool,
+    pub configured: Option<bool>,
+    pub idle: bool,
+    pub ready: bool,
+    pub direct_token: Option<bool>,
+    pub prefix: Option<String>,
     pub all: bool,
     pub rooms: HashSet<String>,
     pub mentions: bool,
@@ -36,7 +41,7 @@ fn platform(value: &Value) -> Option<&str> {
     })
 }
 
-fn visible(c: char) -> bool {
+pub(super) fn visible(c: char) -> bool {
     !c.is_control()
         && !matches!(c,'\u{ad}'|'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')
 }
@@ -81,9 +86,32 @@ impl Policy {
     fn read(row: &Value) -> Option<Self> {
         let config = &row["config"];
         config.as_object()?;
+        let idle = row["running"] == false && row["connected"] == false;
+        let configured = row["configured"].as_bool();
+        let prefix = match config.get("prefix") {
+            None => Some(String::new()),
+            Some(raw) => raw
+                .as_str()
+                .filter(|s| s.len() <= 4096 && s.chars().all(visible))
+                .map(String::from),
+        };
         Some(Self {
             enabled: flag(config, "enabled")?,
             connected: row["connected"].as_bool()?,
+            configured,
+            direct_token: row["credential_configured"].as_bool().filter(|_| {
+                row["credential_required"] == true
+                    && row.get("extension").is_none_or(|v| v == false)
+            }),
+            idle,
+            ready: idle
+                && configured == Some(true)
+                && row["credential_required"] == true
+                && row["credential_configured"] == true
+                && row.get("extension").is_none_or(|v| v == false)
+                && matches!(row["id"].as_str(), Some("telegram" | "discord"))
+                && prefix.is_some(),
+            prefix,
             all: flag(config, "allow_all")?,
             rooms: members(config, "allowed_conversations")?,
             mentions: flag(config, "mention_only")?,
@@ -105,6 +133,18 @@ impl Policy {
 }
 
 impl Snapshot {
+    pub fn policy_rows(&self) -> Vec<(&String, &Policy)> {
+        let mut rows: Vec<_> = self.policies.iter().collect();
+        rows.sort_by_key(|(_, row)| {
+            !row.enabled
+                && !row.connected
+                && !row.all
+                && row.users.is_empty()
+                && row.rooms.is_empty()
+        });
+        rows
+    }
+
     pub fn read(msg: &Value) -> Option<Self> {
         if msg["type"] != "messaging:gateway" || msg["config_error"] != "" {
             return None;

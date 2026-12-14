@@ -33,7 +33,7 @@ impl Provider {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Browserbase => "browserbase",
             Self::BrowserUse => "browser-use",

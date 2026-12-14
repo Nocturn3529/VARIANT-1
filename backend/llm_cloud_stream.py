@@ -20,6 +20,7 @@ import time
 
 import httpx
 
+from model_runtime import recovery_authority
 from model_runtime.llama_server import LocalEngineError
 from model_providers import CredentialLease, ProviderRequestError, RETIRED_GOOGLE_OAUTH_PROVIDERS
 from model_runtime.message_graph import (
@@ -947,6 +948,7 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
             failures.append(f"{provider}: OAuth refresh did not produce a usable token")
             last_error = ProviderRequestError(provider, failures[-1], status_code=401)
             continue
+        recovery_authority.recheck(router)
         leases = router._credential_leases(provider)
         if not leases:
             failures.append(f"{provider}: no usable credential")
@@ -987,6 +989,7 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
 
                 if stream_diagnostics is not None:
                     stream_diagnostics.note_model(provider, model)
+                recovery_authority.recheck(router)
                 try:
                     async with aclosing(call_cloud_once(
                             router, profile, lease, model, messages, sampling,

@@ -418,7 +418,7 @@ fn projection(state: &State, loaded: Result<Value>) -> Value {
     let credentials = state
         .credentials
         .as_ref()
-        .map(|hooks| (hooks.list)())
+        .map(|hooks| hooks.list())
         .transpose();
     let credential_error = credentials.is_err();
     let credential_fields = credentials.unwrap_or_default();
@@ -574,20 +574,32 @@ pub(super) fn write_result(msg: &Value, accepted: bool, error: &str) -> Vec<Valu
     ]
 }
 
+fn save_policy(state: &mut State, cfg: &Value) -> Result<()> {
+    state.policy_revision = state
+        .policy_revision
+        .checked_add(1)
+        .context("messaging revision exhausted")?;
+    save(&state.config, cfg)
+}
+
+fn stop_disabled(state: &State, cfg: &Value) {
+    for (name, binding) in &state.transports {
+        if !enabled(cfg, name) {
+            if let Some(binding) = binding.upgrade() {
+                binding.health.disable();
+            }
+        }
+    }
+}
+
 pub(super) fn handle(state: &mut State, msg: &Value) -> Result<Vec<Value>> {
     match text(msg, "type") {
         "messaging:get" => Ok(vec![public(state)]),
         "messaging:set" => {
             let changed = load(&state.config).and_then(|mut cfg| {
                 set(state, &mut cfg, msg)?;
-                save(&state.config, &cfg)?;
-                for (name, binding) in &state.transports {
-                    if !enabled(&cfg, name) {
-                        if let Some(binding) = binding.upgrade() {
-                            binding.health.disable();
-                        }
-                    }
-                }
+                save_policy(state, &cfg)?;
+                stop_disabled(state, &cfg);
                 Ok(())
             });
             let mut snapshot = public(state);
@@ -611,7 +623,7 @@ pub(super) fn handle(state: &mut State, msg: &Value) -> Result<Vec<Value>> {
                     json!({"type":"messaging:error","error":if operation == "messaging:pairing:revoke" {"approved user was not found"}else{"pairing request is no longer pending"}}),
                 ]);
             }
-            save(&state.config, &cfg)?;
+            save_policy(state, &cfg)?;
             state.pending.send_replace(false);
             Ok(vec![public(state)])
         }

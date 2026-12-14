@@ -14,7 +14,7 @@ pub(super) fn repo(id: &str) -> bool {
     id.split_once('/').is_some_and(|(a, b)| part(a) && part(b))
 }
 
-fn gguf(path: &str) -> bool {
+pub(super) fn gguf(path: &str) -> bool {
     text(path, 1024)
         && path.to_ascii_lowercase().ends_with(".gguf")
         && !path.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '\u{00ad}'])
@@ -40,7 +40,7 @@ fn gguf(path: &str) -> bool {
         })
 }
 
-fn split(path: &str) -> Option<(&str, usize, usize)> {
+pub(super) fn split(path: &str) -> Option<(&str, usize, usize)> {
     let stem = path.get(..path.len().checked_sub(5)?)?;
     let mut parts = stem.rsplitn(4, '-');
     let (total, of, index, label) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);

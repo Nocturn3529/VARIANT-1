@@ -91,6 +91,7 @@ def test_recovery_revision_authority_and_profile_roundtrip(tmp_path, provider):
         host.shutdown()
     settings = json.loads(path.read_bytes())
     assert settings.pop("provider_recovery") == after["config"]
+    assert settings.pop("provider_recovery_authority") == "native-manual-v1"
     assert settings == prior
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
@@ -365,3 +366,38 @@ def test_no_alternate_on_partial_effect_ambiguous_status_or_exhausted_budget(tmp
                     assert any(e.get("event") == "tool:result" for e in events)
             assert wire.models == ["test-A"] * 7
         host.shutdown()
+
+
+def test_native_confirmation_only_does_not_enable_automatic_python_dispatch(tmp_path, provider):
+    from llm_router import LLMRouter
+    from llm_router_config import load_llm_config
+
+    path = config_file(tmp_path)
+
+    def reopen():
+        return LLMRouter(load_llm_config(str(path)), str(tmp_path), str(path), str(tmp_path))
+
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            saved = save(ws, {"enabled": True, "fallback_routes": [BACKUP]})
+        host.shutdown()
+    before = path.read_bytes()
+    reverted = reopen()
+    inactive = reference.snapshot(reverted)
+    assert inactive["activation"] == "manual" and not inactive["config"]["enabled"]
+    assert inactive["config"]["fallback_routes"] == [BACKUP]
+    assert path.read_bytes() == before
+    reviewed = reference.save(reverted, {"expected_revision": inactive["revision"], "config": saved["config"]})
+    assert reviewed["activation"] == "automatic" and reference.snapshot(reopen()) == reviewed
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            previous = get(ws)
+            assert previous == saved
+            assert save(ws, previous["config"], previous["revision"]) == saved
+        host.shutdown()
+    restored = reference.snapshot(reopen())
+    assert restored["activation"] == "manual" and not restored["config"]["enabled"]
+    assert restored["config"] == inactive["config"]
+    assert not provider.calls

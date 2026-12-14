@@ -1,3 +1,4 @@
+mod credentials;
 use super::*;
 use crate::voice::{Change, Channel, Panel, Settings};
 use std::time::Instant;
@@ -120,6 +121,7 @@ fn edit(
 fn review(ui: &mut Ui, settings: &Settings, change: &Change) {
     let t = &settings.tts;
     let (title, target) = match change {
+        Change::Credential(_) => return,
         Change::Auto(true) => ("Read future replies aloud".into(), t.channel.active()),
         Change::Auto(false) => ("Turn off automatic speech".into(), t.channel.active()),
         Change::Speed(rate) => (
@@ -195,6 +197,42 @@ pub(super) fn draw(
     }
     ui.add_space(6.);
     let settings = panel.state()?;
+    if matches!(panel.review(), Some(Change::Credential(_))) {
+        return credentials::review(ui, deck, panel, manager);
+    }
+    if panel.review().is_none()
+        && let Some(list) = &settings.credentials
+    {
+        let mut switch = false;
+        ui.horizontal_wrapped(|ui| {
+            for (active, title) in [(false, "Voice settings"), (true, "Speech keys")] {
+                let response =
+                    ui.add(Button::selectable(active == panel.show_keys, title).corner_radius(2.));
+                manager.watch(
+                    if active {
+                        "Speech keys"
+                    } else {
+                        "Voice options"
+                    },
+                    &response,
+                );
+                if response.clicked() && active != panel.show_keys {
+                    switch = true;
+                }
+            }
+        });
+        ui.separator();
+        if switch {
+            panel.show_keys = !panel.show_keys;
+            return None;
+        }
+        if panel.show_keys {
+            if let Some(edit) = credentials::list(ui, list, manager) {
+                panel.propose(Change::Credential(edit));
+            }
+            return None;
+        }
+    }
     if let Some(change) = panel.review() {
         review(ui, settings, change);
         let mut command = None;

@@ -2,6 +2,7 @@ use super::{config, store, text, CredentialResolver, Gateway, State};
 use crate::credentials::CredentialStore;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -12,9 +13,6 @@ use std::{
 use zeroize::Zeroizing;
 
 type Fields = BTreeMap<String, Vec<String>>;
-type List = Arc<dyn Fn() -> Result<Fields> + Send + Sync>;
-type Save = Arc<dyn Fn(&str, &str, &str) -> Result<()> + Send + Sync>;
-type Clear = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
 const LIMIT: u64 = 16 << 20;
 const NAME: &str = "messaging_credentials.json";
 const SAVE_ERROR: &str = "Could not save the messaging credential change.";
@@ -30,11 +28,76 @@ pub struct MessagingCredentials {
     writes: Arc<Mutex<()>>,
 }
 
-pub struct OperatorCredentials {
-    path: PathBuf,
-    pub(super) list: List,
-    set: Save,
-    clear: Clear,
+pub struct OperatorCredentials(MessagingCredentials);
+
+fn authority(data: &Value) -> Result<[u8; 32]> {
+    let prefix = if cfg!(windows) { "dpapi:" } else { "fernet:" };
+    for row in data["values"].as_object().context(UNAVAILABLE)?.values() {
+        for item in row.as_object().context(UNAVAILABLE)?.values() {
+            let token = item.as_str().context(UNAVAILABLE)?;
+            ensure!(
+                token.is_empty() || token.strip_prefix(prefix).is_some_and(|s| !s.is_empty()),
+                UNAVAILABLE
+            );
+        }
+    }
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, data)?;
+    Ok(digest.finalize().into())
+}
+
+impl OperatorCredentials {
+    pub(super) fn list(&self) -> Result<Fields> {
+        self.0.list()
+    }
+
+    pub(super) fn authority(&self) -> Result<[u8; 32]> {
+        authority(&self.0.read()?)
+    }
+
+    pub(super) fn permits_setup(&self) -> bool {
+        let path = &self.0.path;
+        match store::check(path, false) {
+            Ok(true) => true,
+            Ok(false) => matches!(
+                store::check(&path.with_file_name("connector_auth.json"), false),
+                Ok(false)
+            ),
+            Err(_) => false,
+        }
+    }
+
+    pub(super) fn save_reviewed(
+        &self,
+        name: &str,
+        secret: Option<&str>,
+        expected: [u8; 32],
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        ensure!(matches!(name, "telegram" | "discord"), UNAVAILABLE);
+        let field = self.0.primary(name)?;
+        self.0.update_checked(
+            |doc| {
+                ensure!(
+                    self.permits_setup() && authority(doc)? == expected,
+                    UNAVAILABLE
+                );
+                check()
+            },
+            |values| {
+                if let Some(value) = secret {
+                    values[name][field] = self.0.store.seal(value)?.encoded().into();
+                } else {
+                    let row = values[name].as_object_mut().context(UNAVAILABLE)?;
+                    row.remove(field).context(UNAVAILABLE)?;
+                    if row.is_empty() {
+                        values.as_object_mut().context(UNAVAILABLE)?.remove(name);
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
 }
 
 fn fields(definition: &Value) -> Vec<String> {
@@ -77,13 +140,7 @@ impl MessagingCredentials {
     }
 
     pub fn operator(&self) -> OperatorCredentials {
-        let (list, set, clear) = (self.clone(), self.clone(), self.clone());
-        OperatorCredentials {
-            path: self.path.clone(),
-            list: Arc::new(move || list.list()),
-            set: Arc::new(move |name, key, secret| set.set(name, key, secret)),
-            clear: Arc::new(move |name, key| clear.clear(name, key)),
-        }
+        OperatorCredentials(self.clone())
     }
 
     pub fn resolver(&self) -> CredentialResolver {
@@ -120,7 +177,7 @@ impl MessagingCredentials {
             state
                 .credentials
                 .as_ref()
-                .is_some_and(|c| c.path == self.path)
+                .is_some_and(|c| c.0.path == self.path)
                 && !matches!(adapter, "telegram" | "discord"),
             "invalid messaging credential authority"
         );
@@ -271,6 +328,14 @@ impl MessagingCredentials {
     }
 
     fn update(&self, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+        self.update_checked(|_| Ok(()), change)
+    }
+
+    fn update_checked(
+        &self,
+        verify: impl Fn(&Value) -> Result<()>,
+        change: impl FnOnce(&mut Value) -> Result<()>,
+    ) -> Result<()> {
         let _guard = self
             .writes
             .lock()
@@ -284,6 +349,7 @@ impl MessagingCredentials {
         let _lock = crate::FileLock::acquire(lock).context("messaging credential store busy")?;
         let mut doc = self.read()?;
         let before = doc.clone();
+        verify(&before)?;
         change(&mut doc["values"])?;
         if doc == before {
             return Ok(());
@@ -312,6 +378,7 @@ impl MessagingCredentials {
             self.read()? == before,
             "messaging credentials changed during save"
         );
+        verify(&before)?;
         file.persist(&self.path)?;
         #[cfg(unix)]
         std::fs::File::open(dir)?.sync_all()?;
@@ -375,7 +442,7 @@ impl Gateway {
                 .lock()
                 .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
             ensure!(
-                hooks.path == state.config.with_file_name(NAME)
+                hooks.0.path == state.config.with_file_name(NAME)
                     && state.credentials.is_none()
                     && !state
                         .transports
@@ -438,13 +505,13 @@ impl Change {
                 .as_ref()
                 .filter(|s| !s.is_empty())
                 .context("empty messaging credential")?;
-            (hooks.set)(
+            hooks.0.set(
                 name,
                 if field.is_empty() { &fields[0] } else { field },
                 secret,
             )
         } else {
-            (hooks.clear)(name, field)
+            hooks.0.clear(name, field)
         }
     }
 
@@ -489,5 +556,49 @@ impl Change {
             replies.push(snapshot);
         }
         replies
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn reviewed_credential_rechecks_the_encrypted_document_and_permit_before_replacement(
+    ) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = dir.path().join("key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&key)?
+                .write_all(fernet::Fernet::generate_key().as_bytes())?;
+        }
+        let store = MessagingCredentials::open(dir.path(), Arc::new(CredentialStore::open(&key)?))?;
+        let operator = store.operator();
+        let stale = operator.authority()?;
+        store.set("telegram", "", "local-fixture-original")?;
+        let current = operator.authority()?;
+        let before = std::fs::read(&store.path)?;
+        for secret in [Some("fixture-replacement"), None] {
+            assert!(operator
+                .save_reviewed("telegram", secret, stale, || Ok(()))
+                .is_err());
+            let checked = Cell::new(0);
+            let rejected = operator.save_reviewed("telegram", secret, current, || {
+                checked.set(checked.get() + 1);
+                ensure!(checked.get() == 1, "permit withdrawn");
+                Ok(())
+            });
+            assert!(rejected.is_err());
+            assert_eq!(checked.get(), 2);
+            assert_eq!(std::fs::read(&store.path)?, before);
+        }
+        Ok(())
     }
 }

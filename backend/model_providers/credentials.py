@@ -179,6 +179,9 @@ class CredentialPoolStore:
         provider = self.canonicalize(provider)
         if not secret:
             raise ValueError("credential secret is required")
+        if provider.startswith("custom-"):
+            from .custom_authority import key_address
+            base_url = key_address(self.cfg, provider, base_url)
         rows = self._pools().setdefault(provider, [])
         if priority is None:
             priority = max([int(item.get("priority") or 0) for item in rows] + [-1]) + 1
@@ -186,7 +189,7 @@ class CredentialPoolStore:
             "id": uuid.uuid4().hex[:12],
             "label": (label or f"Credential {len(rows) + 1}")[:80],
             "secret": secretstore.encrypt(secret),
-            "base_url": str(base_url or "")[:500],
+            "base_url": base_url if provider.startswith("custom-") else str(base_url or "")[:500],
             "priority": int(priority),
             "enabled": True,
             "status": "ready",
@@ -203,11 +206,15 @@ class CredentialPoolStore:
         provider = self.canonicalize(provider)
         if not secret:
             raise ValueError("credential secret is required")
+        base_url = ""
+        if provider.startswith("custom-"):
+            from .custom_authority import key_address
+            base_url = key_address(self.cfg, provider)
         record = {
             "id": uuid.uuid4().hex[:12],
             "label": str(label or "API key")[:80],
             "secret": secretstore.encrypt(secret),
-            "base_url": "",
+            "base_url": base_url,
             "priority": 0,
             "enabled": True,
             "status": "ready",
@@ -287,6 +294,9 @@ class CredentialPoolStore:
     @_credential_read
     def leases(self, provider: str) -> list[CredentialLease]:
         provider = self.canonicalize(provider)
+        if provider.startswith("custom-"):
+            from .custom_authority import pool_target
+            pool_target(self.cfg, provider)
         now = time.time()
         rows = [item for item in self.records(provider)
                 if item.get("enabled", True) is not False

@@ -281,6 +281,7 @@ impl Policy {
             }
         }
         settings["provider_recovery"] = next.config.clone();
+        settings["provider_recovery_authority"] = json!("native-manual-v1");
         Ok(next)
     }
 
@@ -346,7 +347,9 @@ mod tests {
         let save = |settings: &mut Value, route: &Value| {
             Policy::save(&catalog, &command(settings, route)?, settings)
         };
+        settings["provider_recovery_authority"] = json!("prior");
         assert!(save(&mut settings, &route).is_err());
+        assert_eq!(settings["provider_recovery_authority"], "prior");
         catalog.finish_probe(
             catalog.begin_probe("hermes")?,
             vec![json!({"id":id,"supported_parameters":["reasoning"],
@@ -357,6 +360,7 @@ mod tests {
         )?;
         let saved = save(&mut settings, &route)?;
         assert_eq!(saved.config["fallback_routes"][0], route);
+        assert_eq!(settings["provider_recovery_authority"], "native-manual-v1");
         assert_eq!(saved.config["enabled"], false);
         for wrong in [
             json!({"mode":"cloud","provider":"hermes","model":"tencent/hy4-flash"}),

@@ -41,10 +41,20 @@ impl Drop for Outbound {
         {
             key.zeroize();
         }
-        if self.0["type"] == "voice:transcribe" {
-            for field in ["audio", "expected_revision"] {
+        if matches!(
+            self.0["type"].as_str(),
+            Some("voice:transcribe" | "speech:credential:save")
+        ) {
+            for field in ["audio", "expected_revision", "key"] {
                 if let Some(Value::String(data)) = self.0.get_mut(field) {
                     data.zeroize();
+                }
+            }
+        }
+        if self.0["type"] == "messaging:setup:save" {
+            for field in ["value", "expected_setup_guard"] {
+                if let Some(Value::String(s)) = self.0.get_mut(field) {
+                    s.zeroize();
                 }
             }
         }
@@ -136,6 +146,34 @@ fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
     desktop_frame(runtime, frame).map(Event::Frame)
 }
 
+fn policy_fields(item: &Value, review: bool) -> bool {
+    item.as_object()
+        .is_some_and(|obj| obj.len() == 4 + usize::from(review))
+        && item["adapter"].is_string()
+        && item["field"].is_string()
+        && item["previous"].is_boolean()
+        && item["value"].is_boolean()
+        && (!review
+            || item["guard"]
+                .as_str()
+                .is_some_and(|v| crate::local_models::hex(v, 64)))
+}
+
+fn setup_fields(item: &Value, review: bool) -> bool {
+    item.as_object()
+        .is_some_and(|obj| obj.len() == 3 + usize::from(review))
+        && matches!(item["adapter"].as_str(), Some("telegram" | "discord"))
+        && matches!(
+            item["operation"].as_str(),
+            Some("access" | "set_token" | "clear_token")
+        )
+        && item["configured"].is_boolean()
+        && (!review
+            || item["guard"]
+                .as_str()
+                .is_some_and(|v| crate::local_models::hex(v, 64)))
+}
+
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
         "messaging:gateway" | "messaging:error" => {
@@ -154,27 +192,79 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                         | "pairing_guard"
                         | "pairing_guard_required"
                         | "pairing_deny_supported"
+                        | "policy_review"
+                        | "policy_saved"
+                        | "setup_review"
+                        | "setup_saved"
                 )
             });
             if frame["config_error"] != "" {
                 frame["config_error"] = true.into();
             }
+            let policy = frame.get("client_request_id").is_some()
+                && frame["policy_review"]["schema"] == "variant1.messaging-policy.v1";
+            if let Some(review) = frame.get_mut("policy_review")
+                && (!policy
+                    || !review.as_object().is_some_and(|obj| obj.len() == 4)
+                    || review["activation"] != "separate"
+                    || !review["remaining_ms"].is_u64()
+                    || !review["changes"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(|item| policy_fields(item, true))))
+            {
+                *review = Value::Null;
+            }
+            if let Some(saved) = frame.get_mut("policy_saved")
+                && !policy_fields(saved, false)
+            {
+                *saved = Value::Null;
+            }
+            let setup = frame.get("client_request_id").is_some()
+                && (frame["setup_review"]["schema"] == "variant1.messaging-setup.v1"
+                    || frame.get("setup_saved").is_some());
+            if let Some(review) = frame.get_mut("setup_review")
+                && (!setup
+                    || !review.as_object().is_some_and(|o| o.len() == 4)
+                    || review["activation"] != "separate"
+                    || !review["remaining_ms"].is_u64()
+                    || !review["changes"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(|i| setup_fields(i, true))))
+            {
+                *review = Value::Null;
+            }
+            if let Some(saved) = frame.get_mut("setup_saved")
+                && !setup_fields(saved, false)
+            {
+                *saved = Value::Null;
+            }
             if let Some(rows) = frame["adapters"].as_array_mut() {
                 for row in rows {
                     if let Some(fields) = row.as_object_mut() {
-                        fields
-                            .retain(|key, _| matches!(key.as_str(), "id" | "connected" | "config"));
+                        fields.retain(|key, _| {
+                            matches!(
+                                key.as_str(),
+                                "id" | "connected"
+                                    | "config"
+                                    | "configured"
+                                    | "credential_required"
+                                    | "credential_configured"
+                                    | "extension"
+                                    | "running"
+                            )
+                        });
                     }
                     if let Some(config) = row.get_mut("config").and_then(Value::as_object_mut) {
                         config.retain(|key, _| {
-                            matches!(
-                                key.as_str(),
-                                "enabled"
-                                    | "allow_all"
-                                    | "mention_only"
-                                    | "allowed_users"
-                                    | "allowed_conversations"
-                            )
+                            (key == "prefix" && (policy || setup))
+                                || matches!(
+                                    key.as_str(),
+                                    "enabled"
+                                        | "allow_all"
+                                        | "mention_only"
+                                        | "allowed_users"
+                                        | "allowed_conversations"
+                                )
                         });
                     }
                 }
@@ -199,7 +289,11 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
         "orphaned_task" | "chat:recovery" | "chat:recovered" if runtime != Runtime::Native => {
             return None;
         }
-        "speech:settings" | "speech:settings:saved" if runtime != Runtime::Native => return None,
+        "speech:settings" | "speech:settings:saved" | "speech:credential:saved"
+            if runtime != Runtime::Native =>
+        {
+            return None;
+        }
         "transcript" => {
             if !cfg!(target_os = "macos") || runtime != Runtime::Native {
                 return None;

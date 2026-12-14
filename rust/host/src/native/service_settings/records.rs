@@ -33,7 +33,7 @@ const FIXED: [(&str, &str, &str, &str); 4] = [
     ),
 ];
 
-fn fixed(service: &str, provider: &str) -> Option<&'static str> {
+pub(super) fn fixed(service: &str, provider: &str) -> Option<&'static str> {
     FIXED
         .iter()
         .find(|(s, p, _, _)| *s == service && *p == provider)
@@ -74,7 +74,11 @@ fn identity(settings: &Value, name: &str) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-fn revision(settings: &Value, name: &str, account: bool) -> Result<(String, &'static str)> {
+pub(super) fn revision(
+    settings: &Value,
+    name: &str,
+    account: bool,
+) -> Result<(String, &'static str)> {
     let ids = identity(settings, name)?;
     let source = if !ids.is_empty() {
         "stored"
@@ -184,9 +188,11 @@ pub(super) fn fixed_edit(
     provider: &str,
     expected: &str,
     secret: Option<&str>,
+    verify: impl FnOnce(&Value, &CredentialStore) -> Result<()>,
 ) -> Result<()> {
     let target = fixed(service, provider).context(FAILED)?;
     let store = CredentialStore::open(key)?;
+    verify(settings, &store)?;
     compare(settings, service, provider, expected, false)?;
     let name = service_key(service, provider)?;
     if settings.get("cloud").is_none() {

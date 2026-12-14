@@ -1,3 +1,4 @@
+pub mod credentials;
 #[cfg(target_os = "macos")]
 pub mod dictation;
 
@@ -61,20 +62,12 @@ impl Provider {
                     "local" | "kokoro" | "kittentts" | "neutts" | "piper"
                 );
         }
-        let standard = match self.id.as_str() {
-            "edge" => return self.destination == "Microsoft Edge",
-            "kokoro" => return local_endpoint(&self.destination),
-            "openai" => "https://api.openai.com/v1",
-            "groq" => "https://api.groq.com/openai/v1",
-            "mistral" => "https://api.mistral.ai/v1",
-            "xai" => "https://api.x.ai/v1",
-            "elevenlabs" => "https://api.elevenlabs.io",
-            "deepinfra" => "https://api.deepinfra.com/v1/openai",
-            "gemini" => "https://generativelanguage.googleapis.com/v1beta",
-            "minimax" => "https://api.minimax.io/v1/t2a_v2",
-            _ => return false,
-        };
-        self.destination == standard || local_endpoint(&self.destination)
+        match self.id.as_str() {
+            "edge" => self.destination == "Microsoft Edge",
+            "kokoro" => local_endpoint(&self.destination),
+            _ => credentials::fixed(&self.id)
+                .is_some_and(|base| self.destination == base || local_endpoint(&self.destination)),
+        }
     }
 
     fn valid(&self) -> bool {
@@ -150,11 +143,14 @@ pub struct Playback {
 pub struct Settings {
     pub stt: Channel,
     pub tts: Playback,
+    #[serde(skip)]
+    pub credentials: Option<credentials::Listing>,
 }
 
 impl Settings {
     fn parse(value: &Value) -> Option<Self> {
-        let v: Self = serde_json::from_value(value.clone()).ok()?;
+        let mut v: Self = serde_json::from_value(value.clone()).ok()?;
+        v.credentials = credentials::Listing::parse(&value["credentials"], &v);
         (v.tts.channel.valid()
             && v.stt.valid()
             && label(&v.tts.voice)
@@ -170,17 +166,19 @@ pub enum Change {
     Voice(String),
     Speaker(String),
     Transcriber(String),
+    Credential(credentials::Edit),
 }
 
 impl Change {
-    fn fields(&self) -> (&'static str, Value) {
-        match self {
+    fn fields(&self) -> Option<(&'static str, Value)> {
+        Some(match self {
             Self::Auto(on) => ("auto_tts", json!(on)),
             Self::Speed(rate) => ("speed", json!(rate)),
             Self::Voice(name) => ("voice", json!(name)),
             Self::Speaker(id) => ("tts_provider", json!(id)),
             Self::Transcriber(id) => ("stt_provider", json!(id)),
-        }
+            Self::Credential(_) => return None,
+        })
     }
 
     fn applied(&self, s: &Settings) -> bool {
@@ -190,22 +188,26 @@ impl Change {
             Self::Voice(name) => s.tts.voice == *name,
             Self::Speaker(id) => s.tts.channel.provider == *id,
             Self::Transcriber(id) => s.stt.provider == *id,
+            Self::Credential(edit) => edit.applied(s),
         }
     }
 
     pub fn allowed(&self, s: &Settings) -> bool {
-        !self.applied(s)
-            && match self {
-                Self::Auto(on) => !*on || s.tts.channel.available,
-                Self::Speed(rate) => (0.25..=4.).contains(rate),
-                Self::Voice(name) => s
-                    .tts
-                    .channel
-                    .active()
-                    .is_some_and(|p| p.available && p.voices.contains(name)),
-                Self::Speaker(id) => s.tts.channel.lookup(id).is_some_and(|p| p.available),
-                Self::Transcriber(id) => s.stt.lookup(id).is_some_and(|p| p.available),
-            }
+        if !matches!(self, Self::Credential(_)) && self.applied(s) {
+            return false;
+        }
+        match self {
+            Self::Auto(on) => !*on || s.tts.channel.available,
+            Self::Speed(rate) => (0.25..=4.).contains(rate),
+            Self::Voice(name) => s
+                .tts
+                .channel
+                .active()
+                .is_some_and(|p| p.available && p.voices.contains(name)),
+            Self::Speaker(id) => s.tts.channel.lookup(id).is_some_and(|p| p.available),
+            Self::Transcriber(id) => s.stt.lookup(id).is_some_and(|p| p.available),
+            Self::Credential(edit) => edit.allowed(s),
+        }
     }
 }
 
@@ -226,6 +228,8 @@ pub struct Panel {
     stage: Stage,
     state: Option<Settings>,
     pub speed: f64,
+    pub show_keys: bool,
+    pub key: Zeroizing<String>,
     pub notice: &'static str,
 }
 
@@ -240,6 +244,8 @@ impl Panel {
             stage: Stage::Failed,
             state: None,
             speed: 1.,
+            show_keys: false,
+            key: Zeroizing::default(),
             notice: "",
         });
         let request = panel.read(now, None);
@@ -247,6 +253,7 @@ impl Panel {
     }
 
     fn request(&mut self, now: Instant) {
+        self.key = Zeroizing::default();
         self.revision = Zeroizing::default();
         self.request = Uuid::new_v4().to_string();
         self.deadline = now + TIMEOUT;
@@ -288,6 +295,7 @@ impl Panel {
     }
 
     pub fn cancel(&mut self) {
+        self.key = Zeroizing::default();
         if self.review().is_some() {
             self.stage = Stage::Ready;
         }
@@ -301,17 +309,32 @@ impl Panel {
         if !change.allowed(self.state()?) {
             return None;
         }
-        let (key, value) = change.fields();
+        let mut command = if let Change::Credential(edit) = &change {
+            if !edit.ready(&self.key) {
+                return None;
+            }
+            let mut command = edit.fields();
+            command["type"] = "speech:credential:save".into();
+            if !edit.clear {
+                command["key"] = Value::String(std::mem::take(&mut *self.key));
+            }
+            command
+        } else {
+            let (key, value) = change.fields()?;
+            json!({"type":"speech:settings:set","key":key,"value":value})
+        };
         let revision = std::mem::take(&mut self.revision);
         self.request(now);
         self.stage = Stage::Saving(change);
-        Some(
-            json!({"type":"speech:settings:set","request_id":self.request,"session_id":self.chat,
-        "expected_revision": revision.as_str(),"approved":true,"key":key,"value":value}),
-        )
+        command["request_id"] = self.request.as_str().into();
+        command["session_id"] = self.chat.as_str().into();
+        command["expected_revision"] = revision.as_str().into();
+        command["approved"] = true.into();
+        Some(command)
     }
 
     fn fail(&mut self) {
+        self.key = Zeroizing::default();
         self.notice = match self.stage {
             Stage::Saving(_) | Stage::Loading(Some(_)) => UNCONFIRMED,
             Stage::Loading(None) => UNAVAILABLE,
@@ -356,7 +379,14 @@ impl Panel {
             return None;
         }
         match (&self.stage, msg["type"].as_str()) {
-            (Stage::Saving(change), Some("speech:settings:saved")) => {
+            (Stage::Saving(change @ Change::Credential(edit)), Some("speech:credential:saved"))
+                if edit.accepts(msg) =>
+            {
+                return Some(self.read(now, Some(change.clone())));
+            }
+            (Stage::Saving(change), Some("speech:settings:saved"))
+                if !matches!(change, Change::Credential(_)) =>
+            {
                 return Some(self.read(now, Some(change.clone())));
             }
             (Stage::Loading(expected), Some("speech:settings")) => {
@@ -374,10 +404,13 @@ impl Panel {
                 };
                 self.notice = match expected {
                     Some(change) if !change.applied(&settings) => UNCONFIRMED,
+                    Some(Change::Credential(edit)) if edit.clear => "Dedicated speech key cleared.",
+                    Some(Change::Credential(_)) => "Dedicated speech key saved.",
                     Some(_) => "Voice setting saved.",
                     None => "",
                 };
                 self.revision = Zeroizing::new(rev.into());
+                self.show_keys &= settings.credentials.is_some();
                 self.deadline += REVIEW_WINDOW - TIMEOUT;
                 self.request.clear();
                 self.stage = Stage::Ready;

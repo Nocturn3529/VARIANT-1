@@ -3,6 +3,9 @@ use crate::native::service_settings::hub;
 use std::time::{Duration, Instant};
 use variant1_host::models::LocalEngine;
 
+mod removal;
+use removal::Removals;
+
 const REVIEW: Duration = Duration::from_secs(120);
 const CATALOG: Duration = Duration::from_secs(300);
 const INVALID: &str = "Review this library operation again.";
@@ -88,6 +91,7 @@ pub(in crate::native) struct HubReviews {
     inventory: Option<Inventory>,
     listing: Option<Listing>,
     pending: Option<Pending>,
+    removals: Removals,
 }
 
 impl HubReviews {
@@ -142,7 +146,9 @@ impl HubReviews {
         let op = action["operation"].as_str().context(INVALID)?;
         let mut manifest = Value::Null;
         let mut expires = Instant::now() + REVIEW;
-        if op == "cancel" {
+        if op == "delete" {
+            manifest = self.removals.get(action)?["manifest"].clone();
+        } else if op == "cancel" {
             exact(action, &["operation", "job_id"])?;
             let job = action["job_id"].as_str().context(INVALID)?;
             ensure!(
@@ -239,22 +245,28 @@ impl Native {
         peer.hub_reviews = HubReviews::default();
         let main = peer.pinned.is_none() && request(msg).is_ok();
         let host = self.clone();
-        let (mut snapshot, generation, binding, revision) =
+        let (mut snapshot, generation, binding, revision, removals) =
             tokio::task::spawn_blocking(move || {
                 let engine = &host.catalog.local;
                 let generation = engine.hub_generation();
-                let result = engine.library_snapshot()?;
+                let mut result = engine.library_snapshot()?;
                 let binding = main.then(|| host.catalog.install_binding().ok()).flatten();
                 let revision = binding
                     .is_some()
                     .then(|| hub::available(&host.integrations.search))
                     .flatten();
-                Ok::<_, anyhow::Error>((result, generation, binding, revision))
+                let removals = if binding.is_some() {
+                    Removals::inventory(&host, &mut result)
+                } else {
+                    Removals::default()
+                };
+                Ok::<_, anyhow::Error>((result, generation, binding, revision, removals))
             })
             .await??;
         if let Some(binding) = binding {
             peer.hub_reviews
                 .inventory(&mut snapshot, generation, binding, revision);
+            peer.hub_reviews.removals = removals;
         }
         Ok(snapshot)
     }
@@ -271,12 +283,20 @@ impl Native {
             state.pending = None;
             let inventory = state.inventory.as_ref().context(INVALID)?.clone();
             let saved = msg["action"]["credential"] == "saved";
+            let removal = if msg["action"]["operation"] == "delete" {
+                Some(state.removals.get(&msg["action"])?.clone())
+            } else {
+                None
+            };
             let host = self.clone();
             tokio::task::spawn_blocking(move || {
                 ensure!(
                     host.catalog.install_binding()? == inventory.binding,
                     INVALID
                 );
+                if let Some(proof) = removal {
+                    Removals::verify(&host, &proof)?;
+                }
                 if saved {
                     ensure!(
                         !inventory.revision.is_empty()
@@ -296,6 +316,8 @@ impl Native {
         let approved = msg["approved"] == true;
         let output = if !approved {
             Value::Null
+        } else if op == "delete" {
+            state.remove(self, &pending).await?
         } else if op == "cancel" {
             let host = self.clone();
             let binding =

@@ -52,7 +52,7 @@ fn has_token(cloud: &Value, name: &str) -> bool {
         || cloud["keys"].get(name).is_some_and(|v| v != "")
 }
 
-fn exact(config: &Value, provider: &str) -> Result<&'static str> {
+pub(in crate::native) fn exact(config: &Value, provider: &str) -> Result<&'static str> {
     let target = destination(provider).context(FAILED)?;
     if let Some(value) = config[provider].get("base_url") {
         ensure!(
@@ -112,11 +112,11 @@ pub(super) fn edit(
     settings: &mut Value,
     config: &Value,
     key: &Path,
+    store: &CredentialStore,
     provider: &str,
     value: Option<&str>,
 ) -> Result<()> {
     let name = service_key("web", provider)?;
-    let store = CredentialStore::open(key)?;
     ensure!(destination(provider).is_some(), FAILED);
     if settings.get("cloud").is_none() {
         settings["cloud"] = json!({});

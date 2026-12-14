@@ -339,6 +339,7 @@ impl Host {
         let name = service_key(target.capability, target.provider)?;
         let access = current.access.as_ref().context(LOCKED)?;
         let store = CredentialStore::open(path)?;
+        access.pools.verify_store(&store)?;
         let token = key.map(|k| store.seal(k)).transpose()?;
         let refreshed = document::update(&self.dir, |settings| {
             current.validate(settings)?;
@@ -622,8 +623,13 @@ impl SpeechRuntime {
 }
 
 impl SpeechPeer {
-    pub(super) async fn control(&self, chat: &str, pinned: bool, msg: &Value) -> Result<()> {
-        self.0.control(chat, pinned, msg).await
+    pub(super) async fn control(
+        &self,
+        chat: &str,
+        scope: Option<Weak<()>>,
+        msg: &Value,
+    ) -> Result<()> {
+        self.0.control(chat, scope, msg).await
     }
 
     pub(super) async fn dispatch(&self, viewed: &str, pinned: bool, msg: &Value) -> Result<bool> {

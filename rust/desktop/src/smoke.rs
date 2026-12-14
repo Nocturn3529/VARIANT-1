@@ -34,6 +34,7 @@ mod peers;
 mod preview;
 mod recipes;
 mod recovery;
+mod removal;
 mod review;
 mod server;
 mod setup;
@@ -822,7 +823,9 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
-            if env::var("VARIANT1_NATIVE_SEARCH_CHOICES").as_deref() == Ok("1") {
+            if env::var("VARIANT1_NATIVE_REMOVAL").as_deref() == Ok("1") {
+                self.removal(app, ctx);
+            } else if env::var("VARIANT1_NATIVE_SEARCH_CHOICES").as_deref() == Ok("1") {
                 self.search_settings(app, ctx);
             } else if hub::enabled() {
                 self.model_library(app, ctx);

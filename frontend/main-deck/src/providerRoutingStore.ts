@@ -7,8 +7,9 @@ export const ROUTING_PROFILES=["internal_json","internal_prose","vision"] as con
 export type RoutingProfile=typeof ROUTING_PROFILES[number];
 export type RecoveryConfig={enabled:boolean;max_attempts:number;max_wait_seconds:number;fallback_routes:RecoveryRoute[];auxiliary_routes:Partial<Record<RoutingProfile,RecoveryRoute[]>>};
 export const defaultRecovery=():RecoveryConfig=>({enabled:false,max_attempts:4,max_wait_seconds:60,fallback_routes:[],auxiliary_routes:{}});
-type State={connected:boolean;config:RecoveryConfig|null;draft:RecoveryConfig;revision:string;draftRevision:string;dirty:boolean;pending:Record<string,boolean>;error:string;notice:string};
-const store=createModuleStore<State>({initialState:{connected:false,config:null,draft:defaultRecovery(),revision:"",draftRevision:"",dirty:false,pending:{},error:"",notice:""}});
+type Activation="automatic"|"disabled"|"manual"|"unverified"|"changed"|"offers"|"legacy";
+type State={connected:boolean;activation:Activation;config:RecoveryConfig|null;draft:RecoveryConfig;revision:string;draftRevision:string;dirty:boolean;pending:Record<string,boolean>;error:string;notice:string};
+const store=createModuleStore<State>({initialState:{connected:false,activation:"legacy",config:null,draft:defaultRecovery(),revision:"",draftRevision:"",dirty:false,pending:{},error:"",notice:""}});
 const requests=settingsRequests("provider-recovery",command=>store.send(command),(key,value)=>store.setState(state=>({...state,pending:{...state.pending,[key]:value}})),(_key,error)=>store.setState({error,notice:""}));
 export const useProviderRouting=store.useStore,getProviderRouting=store.getState;
 export const setProviderRoutingContext=(context:RuntimeContext)=>store.setContext(context);
@@ -57,6 +58,21 @@ export function ingestProviderRouting(message:Record<string,unknown>){
   if(message.ok!==true){store.setState({error:String(asRecord(message.error).message || "Routing settings could not be saved."),notice:""});return;}
   const result=asRecord(message.result),config=parseConfig(result.config);
   if(!config || typeof result.revision!=="string"){store.setState({error:"Routing response was incomplete. Refresh to check saved settings.",notice:""});return;}
+  const flags=asRecord(result.capabilities);
+  const manual=flags.manual_offers===true && flags.automatic_retry===false;
+  const source=result.activation;
+  let activation:Activation="legacy";
+  if(manual)activation="offers";
+  else if(source==="automatic" || source==="disabled" || source==="manual" || source==="changed" || source==="unverified"){
+    activation=source;
+    if(config.enabled!==(activation==="automatic")){
+      store.setState({config:null,activation:"legacy",error:"Routing status changed. Refresh the saved settings."});
+      return;
+    }
+  }else if(source!==undefined){
+    store.setState({config:null,activation:"legacy",error:"Routing status is unavailable. Refresh the saved settings."});
+    return;
+  }
   const state=store.getState(),replace=entry.operation==="set" || !state.dirty;
-  store.setState({config,revision:result.revision,...(replace?{draft:structuredClone(config),draftRevision:result.revision,dirty:false}:{}),error:"",notice:entry.operation==="set"?"Routing settings saved.":state.dirty && state.draftRevision!==result.revision?"Saved settings changed. Your draft has been retained.":""});
+  store.setState({config,activation,revision:result.revision,...(replace?{draft:structuredClone(config),draftRevision:result.revision,dirty:false}:{}),error:"",notice:entry.operation==="set"?"Routing settings saved.":state.dirty && state.draftRevision!==result.revision?"Saved settings changed. Your draft has been retained.":""});
 }

@@ -125,6 +125,10 @@ impl Native {
         if let Some(row) = snapshot.as_object_mut() {
             row.remove("client_request_id");
             row.remove("pairing_guard");
+            row.remove("policy_review");
+            row.remove("policy_saved");
+            row.remove("setup_review");
+            row.remove("setup_saved");
         }
         let subscribers = self.listeners.lock().unwrap();
         for (id, listener) in subscribers.iter() {

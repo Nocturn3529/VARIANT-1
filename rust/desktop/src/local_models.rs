@@ -205,10 +205,9 @@ impl Library {
 
     pub fn choose(&mut self, action: Action, now: Instant) {
         if !self.busy()
-            && self
-                .hub
-                .as_ref()
-                .is_none_or(|h| h.page == hub::Page::Installed)
+            && self.hub.as_ref().is_none_or(|h| {
+                h.page == hub::Page::Installed && !h.blocked && h.reviewing().is_none()
+            })
             && self.confirmation.is_none()
             && self.data.as_ref().is_some_and(|data| data.allowed(action))
         {

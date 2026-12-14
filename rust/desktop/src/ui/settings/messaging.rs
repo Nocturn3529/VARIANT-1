@@ -1,3 +1,5 @@
+mod policy;
+mod setup;
 use super::*;
 use crate::messaging::{Action, Decision, PAGE, Pair, Panel, Policy, Snapshot, Tab};
 
@@ -41,7 +43,7 @@ fn room_limit(rooms: usize) -> String {
     }
 }
 
-fn policy(ui: &mut Ui, platform: &str, row: &Policy) {
+fn summary(ui: &mut Ui, platform: &str, row: &Policy) {
     ui.horizontal_wrapped(|ui| {
         ui.strong(platform);
         ui.weak(if !row.enabled {
@@ -51,6 +53,9 @@ fn policy(ui: &mut Ui, platform: &str, row: &Policy) {
         } else {
             "Offline"
         });
+        if matches!(platform, "telegram" | "discord") && row.configured == Some(false) {
+            ui.weak("Account required");
+        }
     });
     let users = if row.all {
         "All users".into()
@@ -126,14 +131,22 @@ fn list(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, data: &Snapshot) -
         (Tab::Pending, "Pending", data.pending.len()),
         (Tab::Paired, "Paired", data.paired.len()),
         (Tab::Policy, "Policy", data.policies.len()),
+        (Tab::Setup, "Setup", 0),
     ];
     let mut total = 0;
     ui.horizontal_wrapped(|ui| {
         for (tab, name, len) in groups {
+            if tab == Tab::Setup && panel.setup.is_none() && panel.tab != Tab::Setup {
+                continue;
+            }
             if tab == panel.tab {
                 total = len;
             }
-            let title = format!("{name} ({len})");
+            let title = if tab == Tab::Setup {
+                name.into()
+            } else {
+                format!("{name} ({len})")
+            };
             let response = ui.add(
                 Button::new(title)
                     .corner_radius(3.)
@@ -161,26 +174,35 @@ fn list(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, data: &Snapshot) -
         });
     }
     ui.separator();
+    if panel.tab == Tab::Setup {
+        return action.or_else(|| setup::list(ui, m, panel, data));
+    }
     if total == 0 {
         ui.weak(match panel.tab {
             Tab::Pending => "No pending requests.",
             Tab::Paired => "No paired users.",
             Tab::Policy => "No platforms available.",
+            Tab::Setup => return action,
         });
     }
     if panel.tab == Tab::Policy {
-        ui.label("Pairings apply to this profile. Conversation limits, prefixes and mention rules still apply.");
-        let mut rows: Vec<_> = data.policies.iter().collect();
-        rows.sort_by_key(|(_, row)| {
-            !row.enabled
-                && !row.connected
-                && !row.all
-                && row.users.is_empty()
-                && row.rooms.is_empty()
-        });
-        for (name, row) in rows.into_iter().skip(panel.page * PAGE).take(PAGE) {
-            ui.separator();
-            policy(ui, name, row);
+        ui.label("Changes apply to this profile. Saving a policy doesn’t start a connection.");
+        if let Some(next) = policy::controls(ui, m, panel, "") {
+            action = Some(next);
+        }
+        for (name, row) in data
+            .policy_rows()
+            .into_iter()
+            .skip(panel.page * PAGE)
+            .take(PAGE)
+        {
+            ui.push_id(name, |ui| {
+                ui.separator();
+                summary(ui, name, row);
+                if let Some(next) = policy::controls(ui, m, panel, name) {
+                    action = Some(next);
+                }
+            });
         }
         return action;
     }
@@ -250,12 +272,18 @@ pub(super) fn draw(
     }
     if panel.waiting() {
         ui.weak(if panel.saving() {
-            "Saving pairing decision…"
+            "Saving messaging settings…"
         } else {
             "Reading messaging settings…"
         });
     } else if let Some(data) = &panel.data {
-        if panel.review.is_some() {
+        if panel.setup.as_ref().is_some_and(|s| s.form.is_some()) {
+            let seconds = panel.seconds(now);
+            action =
+                action.or_else(|| setup::edit(ui, manager, panel.setup.as_mut()?, data, seconds));
+        } else if panel.policy_review().is_some() {
+            action = action.or_else(|| policy::review(ui, manager, panel, data, now));
+        } else if panel.review.is_some() {
             action = action.or_else(|| review(ui, manager, panel, now));
         } else {
             action = action.or_else(|| list(ui, manager, panel, data));

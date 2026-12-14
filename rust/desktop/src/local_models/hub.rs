@@ -1,6 +1,7 @@
 mod catalog;
 #[cfg(any(test, feature = "smoke"))]
 pub(crate) mod fixture;
+mod removal;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +31,7 @@ pub(crate) enum Operation {
     Files(usize),
     Download,
     Cancel(usize),
+    Remove(usize),
 }
 
 impl Operation {
@@ -39,6 +41,7 @@ impl Operation {
             Self::Files(_) => "files",
             Self::Download => "download",
             Self::Cancel(_) => "cancel",
+            Self::Remove(_) => "delete",
         }
     }
 }
@@ -49,6 +52,7 @@ struct Proposal {
 }
 
 struct Review {
+    removal: Option<removal::Manifest>,
     proposal: Proposal,
     id: String,
     until: Instant,
@@ -70,6 +74,7 @@ pub(crate) struct Panel {
     pub results: Option<Vec<Repository>>,
     pub catalog: Option<Catalog>,
     pub jobs: Vec<Job>,
+    removals: Vec<removal::Target>,
     pub notice: Option<&'static str>,
     pub blocked: bool,
     revision: String,
@@ -116,6 +121,7 @@ impl Panel {
         }
         Some(Self {
             revision: revision.into(),
+            removals: removal::eligible(data).unwrap_or_default(),
             jobs,
             ..Default::default()
         })
@@ -186,6 +192,9 @@ impl Panel {
 
     fn action(&self, op: Operation) -> Option<Value> {
         let mut body = match op {
+            Operation::Remove(i) if self.page == Page::Installed => {
+                return Some(self.removals.get(i)?.action.clone());
+            }
             Operation::Search if self.page == Page::Search && self.searchable() => {
                 json!({"query":self.query.trim(),"limit":20})
             }
@@ -333,6 +342,12 @@ impl Panel {
                         "The transfer may have finished. Refresh to check the download."
                     });
                 }
+                Operation::Remove(_) => {
+                    if output["deleted"] != action["model_id"] {
+                        return None;
+                    }
+                    self.invalidate("Download removed. Refresh the installed models before making another change.");
+                }
             }
             return Some(());
         }
@@ -342,12 +357,15 @@ impl Panel {
         }
         let mut until = p.sent + Duration::from_millis(ttl);
         let manifest = result.get("manifest")?;
+        let mut removal = None;
         if kind == Operation::Download {
             let catalog = self.catalog.as_ref()?;
             if !catalog.selected()?.matches(manifest) {
                 return None;
             }
             until = until.min(catalog.until);
+        } else if let Operation::Remove(i) = kind {
+            removal = Some(self.removals.get(i)?.verify(manifest)?);
         } else if !manifest.is_null() {
             return None;
         }
@@ -355,6 +373,7 @@ impl Panel {
             return None;
         }
         self.review = Some(Review {
+            removal,
             proposal: p.proposal,
             id: id.into(),
             until,

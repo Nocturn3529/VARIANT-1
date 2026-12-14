@@ -1,6 +1,6 @@
 use super::*;
 
-fn deck() -> Deck {
+pub(super) fn deck() -> Deck {
     let mut deck = Deck::default();
     deck.online(5);
     deck.active = "main".into();
@@ -8,12 +8,12 @@ fn deck() -> Deck {
     deck
 }
 
-fn provider(id: &str, endpoint: &str) -> Value {
+pub(super) fn provider(id: &str, endpoint: &str) -> Value {
     json!({"id":id,"name":id,"kind":if endpoint=="local" {"local"} else {"cloud"},
     "destination":endpoint,"available":true,"configured":true,"voices":["a","b"],"voice":"a"})
 }
 
-fn response(read: &Value) -> Value {
+pub(super) fn response(read: &Value) -> Value {
     json!({"type":"speech:settings","request_id":read["request_id"],"session_id":"main","ok":true,
         "revision":"af".repeat(32),"voice":{
             "tts":{"provider":"kokoro","enabled":false,"available":true,"voice":"a","speed":1.0,

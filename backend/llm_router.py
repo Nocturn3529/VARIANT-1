@@ -50,7 +50,8 @@ from model_runtime.runtime_catalog import (
     selected_runtime_id as _selected_inference_runtime_id,
     set_selected_runtime as _set_selected_inference_runtime,
 )
-from model_providers import CredentialLease, CredentialPoolStore, RETIRED_GOOGLE_OAUTH_PROVIDERS, default_registry
+from model_providers import CredentialLease, CredentialPoolStore, RETIRED_GOOGLE_OAUTH_PROVIDERS, custom_authority, default_registry
+from model_runtime import recovery_authority
 from model_runtime.context import NATIVE_ONLY_ACCOUNTS as _NATIVE_ONLY_ACCOUNTS
 from model_runtime.telemetry import LocalInferenceTelemetry
 from observability.cloud_usage import CloudUsageTelemetry
@@ -554,7 +555,7 @@ class LLMRouter:
         if primary.get("provider") in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             raise LocalEngineError("This Google sign-in was removed. Choose a model in the picker.")
         policy = _cfg_provider_recovery(self.cfg)
-        scope = RouteScope(primary, policy, allow_recovery)
+        scope = RouteScope(primary, policy, allow_recovery, authority=self.cfg.get(recovery_authority.FIELD))
         scope_token = ROUTE_SCOPE.set(scope)
         try:
             effective = dict(initial_effective_route(self, primary, policy, allow_recovery))
@@ -637,7 +638,8 @@ class LLMRouter:
                 raise ValueError("checkpoint wire identity changed")
             if effective != scope.primary:
                 allowed = normalized_routes(self, scope.policy["fallback_routes"])
-                if not scope.allow_recovery or not scope.policy["enabled"] or effective not in allowed:
+                if (not scope.allow_recovery or effective not in allowed
+                        or not recovery_authority.allowed(self, scope)):
                     raise ValueError("checkpoint fallback is not currently configured")
             self.promote_effective_route(effective)
             _note("checkpoint_route_restored", provider=effective["provider"], model=effective["model"])
@@ -647,17 +649,11 @@ class LLMRouter:
 
     def configure_provider_recovery(self, policy):
         normalized = normalize_recovery_config(policy)
-        previous = self.cfg.get("provider_recovery")
-        self.cfg["provider_recovery"] = normalized
-        try:
-            if self.save_config(strict=True) is False:
-                raise OSError("Provider recovery configuration was not saved")
-        except BaseException:
-            if previous is None:
-                self.cfg.pop("provider_recovery", None)
-            else:
-                self.cfg["provider_recovery"] = previous
-            raise
+        updates = {"provider_recovery": normalized,
+                   recovery_authority.FIELD: recovery_authority.approval(self, normalized)}
+        if self.save_config(strict=True, staged={**self.cfg, **updates}, explicit=updates) is False:
+            raise OSError("Provider recovery configuration was not saved")
+        self.cfg.update(updates)
         return normalized
 
     def context_limit_tokens(self, route: dict | None = None) -> int:
@@ -783,7 +779,7 @@ class LLMRouter:
 
     def _kn(self, provider: str) -> str:
         native_id = str(provider or "").strip().lower().replace("_", "-")
-        if native_id in _NATIVE_ONLY_ACCOUNTS:
+        if native_id in _NATIVE_ONLY_ACCOUNTS or native_id.startswith("custom-"):
             return native_id
         name = self.provider_registry.canonical_name(provider)
         return "google-antigravity" if name in {"google-ai", "antigravity"} else name
@@ -831,6 +827,11 @@ class LLMRouter:
                 f"{display} uses a {endpoint_kind}; its base URL "
                 "cannot be overridden"
             )
+        if name.startswith("custom-") and (
+            updates.get("profile", {}) != {} or
+            ("base_url" in updates and updates["base_url"] != custom_authority.target(self.cfg, name))
+        ):
+            raise ValueError(custom_authority.NEW_ID)
         allowed = {"base_url", "profile"}
         row = self.cfg.setdefault("cloud", {}).setdefault("provider_options", {}).setdefault(name, {})
         for key in allowed:
@@ -840,6 +841,8 @@ class LLMRouter:
 
     def provider_base_url(self, provider: str, lease: CredentialLease = None, *, api_style: str = "") -> str:
         name = self._kn(provider)
+        if lease is not None and name.startswith("custom-"):
+            return custom_authority.lease_target(self, name, lease)
         if name == "opencode-go" and (lease.source == "oauth" if lease else self.oauth_required_for_route(name)):
             from model_runtime.opencode_console import inference_base
             if not api_style:
@@ -890,7 +893,11 @@ class LLMRouter:
             name = profile.name
             records = self.credential_pools.public_records(name)
             api_key_configured = self._api_key_configured(profile, records)
-            configured = self.has_cloud_key(name) or profile.auth_style == "optional"
+            configured = self.has_cloud_key(name)
+            if name.startswith("custom-"):
+                api_key_configured = api_key_configured and configured
+            else:
+                configured = configured or profile.auth_style == "optional"
             item = profile.public_dict(
                 configured=configured, credential_count=len(records),
                 model=self.get_cloud_model(name), base_url=self.provider_base_url(name))
@@ -914,7 +921,7 @@ class LLMRouter:
                 "credential_env_vars": list(profile.env_vars),
                 "origin": self.provider_registry.origin(name),
                 "credential_strategy": self.credential_pools.strategy(name),
-                "base_url_editable": name not in {
+                "base_url_editable": not name.startswith("custom-") and name not in {
                     "ollama", "hermes", "lmstudio", "openai-codex", "google-antigravity", *_MINIMAX_OAUTH_PROVIDERS,
                 },
                 "custom": name.startswith("custom-"),
@@ -945,10 +952,7 @@ class LLMRouter:
             return {"ok": True, "reachable": None, "discovery_skipped": True,
                     "base_url": row["base_url"], "models": list(dict.fromkeys([row["model"], *row["models"]])) if row["model"] else row["models"],
                     "latency_ms": 0, "message": "Configuration is valid; model discovery is disabled."}
-        key = str(value.get("api_key") or "").strip()
-        if not key:
-            leases = self.credential_pools.leases(row["id"])
-            key = str(leases[0].secret if leases else "")
+        key = custom_authority.validation_key(self, value, row)
         headers = {"Accept": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -957,7 +961,7 @@ class LLMRouter:
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(20.0, connect=8.0),
-                follow_redirects=True,
+                follow_redirects=False,
                 trust_env=False,
             ) as client:
                 response = await client.get(url, headers=headers)
@@ -994,7 +998,7 @@ class LLMRouter:
                 "models": [],
                 "latency_ms": int((time.monotonic() - started) * 1000),
                 "status_code": status,
-                "message": str(exc)[:500],
+                "message": "The endpoint did not return a usable model list.",
             }
 
     @contextmanager
@@ -1008,37 +1012,13 @@ class LLMRouter:
             self.mode = staged.cfg.get("mode", self.mode)
 
     def save_custom_endpoint(self, value: dict) -> dict:
-        from model_providers.custom_endpoints import (
-            endpoint_records,
-            normalize_endpoint,
-            profile_for_endpoint,
-        )
+        from model_providers.custom_endpoints import profile_for_endpoint
 
         raw = dict(value) if isinstance(value, dict) else {}
-        row = normalize_endpoint(raw)
-        rows = endpoint_records(self.cfg)
-        explicit_id = bool(str(raw.get("id") or "").strip())
-        existing_ids = {item["id"] for item in rows}
-        if not explicit_id and row["id"] in existing_ids:
-            stem = row["id"]
-            index = 2
-            while f"{stem}-{index}" in existing_ids:
-                index += 1
-            row["id"] = f"{stem}-{index}"
-        replaced = False
-        next_rows = []
-        for item in rows:
-            if item["id"] == row["id"]:
-                next_rows.append(row)
-                replaced = True
-            else:
-                next_rows.append(item)
-        if not replaced:
-            if len(next_rows) >= 64:
-                raise ValueError("custom endpoint limit reached")
-            next_rows.append(row)
-
         with self._custom_endpoint_update() as (staged, registry):
+            row, next_rows = custom_authority.planned_rows(staged.cfg, raw)
+            if registry.canonical_name(row["id"]) != row["id"]:
+                raise ValueError(custom_authority.NEW_ID)
             cloud = staged.cfg.setdefault("cloud", {})
             cloud["custom_endpoints"] = next_rows
             cloud[f"{row['id']}_model"] = row["model"]
@@ -1083,16 +1063,20 @@ class LLMRouter:
         return {**row, "is_current": True}
 
     def remove_custom_endpoint(self, endpoint_id: str) -> bool:
-        from model_providers.custom_endpoints import endpoint_records
+        from model_providers.custom_endpoints import endpoint_id as normalized_id
 
         endpoint_id = self._kn(endpoint_id)
-        rows = endpoint_records(self.cfg)
-        kept = [row for row in rows if row["id"] != endpoint_id]
-        if len(kept) == len(rows):
+
+        def keep(row):
+            return not isinstance(row, dict) or normalized_id(row.get("id"), row.get("name")) != endpoint_id
+
+        rows = self.cfg.get("cloud", {}).get("custom_endpoints", [])
+        if not isinstance(rows, list) or all(keep(row) for row in rows):
             return False
         with self._custom_endpoint_update() as (staged, registry):
             cloud = staged.cfg.setdefault("cloud", {})
-            cloud["custom_endpoints"] = kept
+            cloud["custom_endpoints"] = [row for row in cloud["custom_endpoints"] if keep(row)]
+            cloud.setdefault(custom_authority.RETIRED, {})[custom_authority.fingerprint(endpoint_id)] = True
             cloud.pop(f"{endpoint_id}_model", None)
             for key in tuple((cloud.get("context_windows") or {})):
                 if str(key).startswith(f"{endpoint_id}/"):
@@ -1203,6 +1187,8 @@ class LLMRouter:
         name = self._kn(provider)
         if name in _NATIVE_ONLY_ACCOUNTS or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             return False
+        if name.startswith("custom-"):
+            return custom_authority.usable(self, name)
         if name in {"anthropic", "gemini"}:
             profile = self.provider_profile(name)
             return bool(profile and self._api_key_configured(profile, self.credential_pools.records(name)))
@@ -1495,6 +1481,9 @@ class LLMRouter:
 
     async def ensure_oauth_fresh(self, provider: str, *, skew: int = None) -> bool:
         name = self._kn(provider)
+        if name.startswith("custom-"):
+            custom_authority.profile_target(self, name)
+            return False
         lock = self._oauth_refresh_locks.setdefault(name, asyncio.Lock())
         async with lock:
             return await self._ensure_oauth_fresh_locked(name, skew=skew)
@@ -1697,6 +1686,13 @@ class LLMRouter:
         name = self._kn(provider)
         if name in _NATIVE_ONLY_ACCOUNTS or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             return []
+        if name.startswith("custom-"):
+            base = custom_authority.profile_target(self, name)
+            leases = self.credential_pools.leases(name)
+            if leases or self.credential_pools.records(name):
+                return leases
+            anonymous = CredentialLease(name, "anonymous", "No authentication", "", base_url=base, source="anonymous")
+            return [anonymous] if self.credential_pools.available(anonymous) else []
         policy = "try_both"
         if name == "xai":
             policy = str(
@@ -1878,6 +1874,8 @@ class LLMRouter:
         lease = leases[0]
         key = lease.secret
         base = self.provider_base_url(prov, lease)
+        if prov.startswith("custom-") and profile.models_url != f"{base}/models":
+            raise ValueError(custom_authority.CHANGED)
         if not base:
             raise LocalEngineError(f"no base URL configured for {prov}")
         try:
@@ -1887,6 +1885,8 @@ class LLMRouter:
                 async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
                     r = await client.get(url, headers=headers)
                     if r.status_code != 200:
+                        if prov.startswith("custom-"):
+                            raise LocalEngineError(f"list models failed: {r.status_code}")
                         raise LocalEngineError(f"list models failed: {r.status_code} {r.text[:100]}")
                     data = r.json()
                     from model_runtime.context import catalog_context_windows

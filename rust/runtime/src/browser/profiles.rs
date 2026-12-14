@@ -1,3 +1,5 @@
+pub(super) mod keys;
+
 use super::{field, legacy, nonce, settings, Config};
 use crate::artifacts::files::{regular_or_missing, Directory};
 use anyhow::{ensure, Context, Result};

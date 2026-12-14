@@ -229,14 +229,16 @@ fn review(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
         Operation::Files(_) => "List files",
         Operation::Download => "Download",
         Operation::Cancel(_) => "Cancel download",
+        Operation::Remove(_) => "Delete files",
     };
     ui.strong(match kind {
         Operation::Search => "Review search",
         Operation::Files(_) => "Review file listing",
         Operation::Download => "Review download",
         Operation::Cancel(_) => "Review cancellation",
+        Operation::Remove(_) => "Remove downloaded model",
     });
-    if !matches!(kind, Operation::Cancel(_)) {
+    if !matches!(kind, Operation::Cancel(_) | Operation::Remove(_)) {
         entry(ui, ORIGIN);
         if action["credential"] == "saved" {
             ui.label("Send the saved Hugging Face key to this origin for this action only.");
@@ -246,6 +248,40 @@ fn review(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
     }
     ui.separator();
     match kind {
+        Operation::Remove(index) => {
+            let (dir, manifest) = panel.removal(index)?;
+            let source = &action["source"];
+            ui.label("This permanently deletes the listed files and their download record from this profile.");
+            entry(ui, source["repo"].as_str()?);
+            field(ui, "Commit", source["revision"].as_str()?);
+            field(ui, "Model ID", action["model_id"].as_str()?);
+            field(ui, "File identity", action["file_identity"].as_str()?);
+            ui.weak("Folder");
+            entry(ui, dir);
+            ui.separator();
+            for file in &manifest.files {
+                entry(ui, &file.path);
+                ui.weak(format!(
+                    "{} · {} bytes",
+                    if file.projector {
+                        "Vision projector"
+                    } else {
+                        "Model"
+                    },
+                    file.bytes
+                ));
+            }
+            entry(ui, &manifest.metadata_file);
+            ui.weak(format!(
+                "Download record · {} bytes",
+                manifest.metadata_bytes
+            ));
+            ui.strong(format!(
+                "{} total · {} files",
+                size(manifest.total_bytes + manifest.metadata_bytes),
+                manifest.files.len() + 1
+            ));
+        }
         Operation::Search => {
             ui.label("Search for GGUF repositories with this query.");
             entry(ui, action["query"].as_str()?);

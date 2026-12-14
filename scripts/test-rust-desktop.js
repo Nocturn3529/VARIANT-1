@@ -42,6 +42,7 @@ const {values} = parseArgs({
     recipes: {type: 'boolean'},
     'local-models': {type: 'boolean'},
     'model-library': {type: 'boolean'},
+    'model-removal': {type: 'boolean'},
     'search-settings': {type: 'boolean'},
     'existing-server': {type: 'boolean'},
     engine: {type: 'boolean'},
@@ -116,6 +117,7 @@ const browserInput = !!values['browser-input'] || pageActions || browserHistory;
 const browserStates = !!values['browser-states'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput || browserStates;
 const searchSettings = !!values['search-settings'];
+const modelRemoval = !!values['model-removal'];
 const modelLibrary = !!values['model-library'];
 const historyPages = !!values['history-pages'];
 const trialProfile = !!values['trial-profile'];
@@ -1306,8 +1308,8 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
-  const setup = !!values['get-started'] || trialProfile || historyPages || modelLibrary || searchSettings;
-  const scenario = ['search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
+  const setup = !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings;
+  const scenario = ['model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
@@ -1494,6 +1496,10 @@ async function main() {
     if (values['workspace-account']) env.VARIANT1_NATIVE_WORKSPACE_ACCOUNT = '1';
     if (values['custom-endpoints']) env.VARIANT1_NATIVE_CUSTOM_ENDPOINTS = '1';
     if (values['provider-keys']) env.VARIANT1_NATIVE_KEYS = '1';
+    if (voiceSettings && !bundleBin) {
+      env.VARIANT1_RUST_SERVICE_CREDENTIALS = path.join(profile.dataDir, 'private', 'secretstore.key');
+      env.VARIANT1_RUST_PROVISION_CREDENTIALS = '1';
+    }
     if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
     if (values.accounts || values['provider-keys'] || values['workspace-account'] || values['google-account']) {
       if (!bundleBin) {
@@ -1503,6 +1509,7 @@ async function main() {
     }
     if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
     if (searchSettings) env.VARIANT1_NATIVE_SEARCH_CHOICES = '1';
+    if (modelRemoval) env.VARIANT1_NATIVE_REMOVAL = '1';
     if (modelLibrary) env.VARIANT1_NATIVE_HUB = '1';
     if (historyPages) env.VARIANT1_NATIVE_HISTORY = '1';
     if (setup) env.VARIANT1_NATIVE_SETUP = '1';
@@ -1564,6 +1571,18 @@ async function main() {
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
+    const preservedModel = new Map();
+    if (modelRemoval) {
+      const paths = ['GGUF/Granite-Q4-00001-of-00002.gguf', 'GGUF/Granite-Q4-00002-of-00002.gguf', 'mmproj-f16.gguf'];
+      const source = {repo: 'fixture/owned', revision: 'a'.repeat(40), paths, projector: paths[2]};
+      const identity = JSON.stringify([source.repo, source.revision, paths]).replaceAll(',', ', ');
+      const id = createHash('sha256').update(identity).digest('hex').slice(0, 24);
+      const folder = path.join(profile.dataDir, 'models', 'user', 'huggingface', id);
+      await fs.mkdir(path.join(folder, 'GGUF'), {recursive: true});
+      for (const name of paths) preservedModel.set(path.join(folder, name), 'GGUFdata');
+      preservedModel.set(path.join(folder, 'variant1-download.json'), JSON.stringify(source));
+      for (const [file, contents] of preservedModel) await fs.writeFile(file, contents, {flag: 'wx'});
+    }
     provider = setup || existingServer ? undefined : await startChatFixture(profile.dataDir, {
       streamPrelude: values.summaries ? async (body, emit) => {
         const color = body.model === scenarios[0].model ? 'amber' : 'indigo';
@@ -1649,10 +1668,10 @@ async function main() {
     const messagingFile = path.join(profile.dataDir, 'config', 'messaging.json');
     const messagingFixture = values.messaging && JSON.stringify({
       enabled: false,
-      adapters: {telegram: {enabled: false, allow_all: false, allowed_users: ['7'], allowed_conversations: ['room']}},
+      adapters: {telegram: {enabled: false, allow_all: false, allowed_users: ['7'], allowed_conversations: ['-723']}},
       pairing: {
-        pending: [{platform: 'telegram', user_id: '0042', user_name: 'Fixture 東京', conversation_id: 'room', request_id: 'fixture-1'}],
-        approved: [{platform: 'telegram', user_id: '7', user_name: 'Approved', conversation_id: 'room'}],
+        pending: [{platform: 'telegram', user_id: '0042', user_name: 'Fixture 東京', conversation_id: '-723', request_id: 'fixture-1'}],
+        approved: [{platform: 'telegram', user_id: '7', user_name: 'Approved', conversation_id: '-723'}],
       },
     });
     if (messagingFixture) await fs.writeFile(messagingFile, messagingFixture, {flag: 'wx', mode: 0o600});
@@ -1818,7 +1837,8 @@ async function main() {
             assert.equal(saved.web_search.provider, 'variant1');
           }
         }
-        assert.equal(await fs.readFile(ready, 'utf8'), searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
+        for (const [file, contents] of preservedModel) assert.equal(await fs.readFile(file, 'utf8'), contents);
+        assert.equal(await fs.readFile(ready, 'utf8'), modelRemoval ? 'removal declined' : searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
       }
       if (existingServer) {
         assert.equal(await fs.readFile(ready, 'utf8'), 'server disconnected');
@@ -1867,7 +1887,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of modelRemoval ? ['managed-model.png', 'removal-review.png'] : searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1876,6 +1896,8 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(voiceSettings ? ['voice.png', 'voice-review.png'] : []),
+          ...(voiceSettings ? ['speech-keys.png'] : []),
+          ...(voiceSettings && !bundleBin ? ['speech-key-review.png'] : []),
           ...(values['chat-windows'] ? ['chat-window.png', 'window-owner.png'] : []),
           ...(values['details-window'] ? ['details-window.png', 'details-owner.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
@@ -1901,7 +1923,7 @@ async function main() {
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
           ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
-          ...(values.messaging ? ['messaging.png', 'pairing-review.png'] : []),
+          ...(values.messaging ? ['messaging.png', 'pairing-review.png', 'policy-review.png', 'sender-rules.png'] : []),
           ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
@@ -1992,7 +2014,8 @@ async function main() {
         adapters: adapters.length,
         chats: setup || existingServer || checkpointRestore ? 1 : 2,
         existingServer,
-        getStarted: setup && !historyPages && !modelLibrary && !searchSettings,
+        getStarted: setup && !historyPages && !modelLibrary && !modelRemoval && !searchSettings,
+        ...(modelRemoval ? {modelRemoval: true} : {}),
         ...(searchSettings ? {searchSettings: true} : {}),
         ...(modelLibrary ? {modelLibrary: true} : {}),
         historyPages,
@@ -2059,8 +2082,8 @@ async function main() {
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: setup ? 4 :
-          3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+        captures: modelRemoval ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 1 : 2) : 0) +
+          3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

@@ -166,15 +166,20 @@ def save_config(
         with locked_file(str(target) + ".lock"):
             snapshot = deepcopy(cfg)
             value = snapshot
-            if baseline is not None and target.is_file():
-                value = load_llm_config(config_path, preserve_invalid=False)
-                _check_runtime_edits(baseline, snapshot, value, explicit)
-                _merge_config_changes(baseline, snapshot, value)
-                if explicit:
-                    _merge_config_changes({}, explicit, value)
-            elif baseline is not None and snapshot.get("inference"):
-                defaults = load_llm_config(config_path, preserve_invalid=False)
-                _check_runtime_edits(baseline, snapshot, defaults, snapshot)
+            existing = baseline is not None and target.is_file()
+            if baseline is not None and (existing or snapshot.get("inference") or explicit):
+                current = load_llm_config(config_path, preserve_invalid=False)
+                _check_runtime_edits(baseline, snapshot, current, explicit if existing else snapshot)
+                if explicit and "provider_recovery" in explicit:
+                    from model_runtime.recovery_authority import verify_write
+                    verify_write(baseline, current, explicit["provider_recovery"])
+                if existing:
+                    value = current
+                    _merge_config_changes(baseline, snapshot, value)
+                    if explicit:
+                        _merge_config_changes({}, explicit, value)
+                        if "provider_recovery" in explicit:
+                            value["provider_recovery"] = snapshot["provider_recovery"]
             temporary = None
             try:
                 with tempfile.NamedTemporaryFile(

@@ -1,3 +1,4 @@
+mod credentials;
 mod display;
 
 use super::{
@@ -7,16 +8,19 @@ use anyhow::{ensure, Context, Result};
 use reqwest::Request;
 use serde_json::{json, Value};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
 const STALE: &str = "Review the current speech settings and try again.";
 const TRANSCRIBE: &str = "voice:transcribe";
 const READ: &str = "speech:settings:get";
+const CREDENTIAL: &str = "speech:credential:save";
 
 struct Ticket {
     id: String,
+    request: String,
+    scope: Weak<()>,
     session: String,
     expires: Instant,
     settings: Digest32,
@@ -65,11 +69,15 @@ impl Review {
             .lock()
             .map_err(|_| anyhow::anyhow!(STALE))?;
         let settings = document::load(&self.host.dir)?;
-        self.host.snapshot()?.validate(&settings)?;
-        Ok((stamp(&settings)?, display::voice(&self.speech, config)?))
+        let snapshot = self.host.snapshot()?;
+        snapshot.validate(&settings)?;
+        let mut voice = display::voice(&self.speech, config)?;
+        voice["credentials"] =
+            credentials::listing(&voice, config, &settings, snapshot.access.as_deref());
+        Ok((stamp(&settings)?, voice))
     }
 
-    fn issue(&self, chat: &str) -> Result<(String, Value)> {
+    fn issue(&self, chat: &str, request: &str, scope: Weak<()>) -> Result<(String, Value)> {
         self.clear();
         self.speech.inspect_config(|config| {
             let (settings, voice) = self.inspect(config)?;
@@ -78,6 +86,8 @@ impl Review {
             let id: String = bytes.iter().map(|v| format!("{v:02x}")).collect();
             let ticket = Ticket {
                 id: id.clone(),
+                request: request.into(),
+                scope,
                 session: chat.to_owned(),
                 expires: Instant::now() + Duration::from_secs(300),
                 settings,
@@ -98,7 +108,9 @@ impl Review {
             })
             .context(STALE)?;
         ensure!(
-            ticket.expires > Instant::now() && msg["approved"] == true,
+            ticket.expires > Instant::now()
+                && msg["approved"] == true
+                && ticket.scope.strong_count() != 0,
             STALE
         );
         Ok(ticket)
@@ -109,7 +121,8 @@ impl Review {
         ensure!(
             ticket.settings == settings
                 && ticket.projection == stamp(&voice)?
-                && ticket.expires > Instant::now(),
+                && ticket.expires > Instant::now()
+                && ticket.scope.strong_count() != 0,
             STALE
         );
         Ok(voice)
@@ -181,7 +194,7 @@ impl Session {
     pub(super) async fn control(
         self: &Arc<Self>,
         viewed: &str,
-        pinned: bool,
+        scope: Option<Weak<()>>,
         msg: &Value,
     ) -> Result<()> {
         let kind = field(msg, "type");
@@ -189,18 +202,20 @@ impl Session {
         let chat = field(msg, "session_id");
         let event = match kind {
             READ => "speech:settings",
+            CREDENTIAL => "speech:credential:saved",
             TRANSCRIBE => "transcript",
             _ => "speech:settings:saved",
         };
         let mut response = json!({"type":event,"session_id":chat,"request_id":request});
-        let valid = !pinned
-            && !chat.is_empty()
+        let valid = !chat.is_empty()
             && chat == viewed
+            && msg["session_id"] == chat
+            && msg["request_id"] == request
             && !request.is_empty()
             && request.len() <= 200
             && request.trim() == request
             && !request.chars().any(char::is_control);
-        if valid {
+        if let Some(scope) = scope.filter(|_| valid) {
             let owner = self.clone();
             let input = msg.clone();
             if kind == TRANSCRIBE {
@@ -212,13 +227,28 @@ impl Session {
                         .transcribe_reviewed(msg, viewed, config, authority)
                         .await;
                 }
+            } else if kind == CREDENTIAL {
+                let saved =
+                    tokio::task::spawn_blocking(move || owner.review.credential(input, &scope))
+                        .await?;
+                if saved.is_ok() {
+                    response["ok"] = true.into();
+                    for key in ["operation", "capability", "provider", "destination"] {
+                        response[key] = msg[key].clone();
+                    }
+                    return send(&self.out, response).await;
+                }
             } else if kind != READ
                 || (input.as_object().is_some_and(|o| o.len() == 3)
                     && owner.review.speech.discover_engines().await.is_ok())
             {
                 let result = tokio::task::spawn_blocking(move || -> Result<_> {
                     if field(&input, "type") == READ {
-                        Ok(Some(owner.review.issue(field(&input, "session_id"))?))
+                        Ok(Some(owner.review.issue(
+                            field(&input, "session_id"),
+                            field(&input, "request_id"),
+                            scope,
+                        )?))
                     } else {
                         owner.review.apply(&input)?;
                         Ok(None)
@@ -260,8 +290,9 @@ mod tests {
         f.save(&json!({"voice":{}}))?;
         let service = f.available()?;
         let review = review(&service);
-        let (old, _) = review.issue("A")?;
-        let (current, _) = review.issue("A")?;
+        let listener = Arc::new(());
+        let (old, _) = review.issue("A", "old", Arc::downgrade(&listener))?;
+        let (current, _) = review.issue("A", "current", Arc::downgrade(&listener))?;
         let mut msg = json!({"expected_revision":old,"approved":true,"session_id":"A"});
         assert!(review.take(&msg).is_err());
         review.current.lock().unwrap().as_mut().unwrap().expires = Instant::now();
@@ -279,7 +310,8 @@ mod tests {
         f.save(&settings)?;
         let service = f.available()?;
         let review = review(&service);
-        let (id, _) = review.issue("A")?;
+        let listener = Arc::new(());
+        let (id, _) = review.issue("A", "check", Arc::downgrade(&listener))?;
         let (config, signer) = review.recording(&json!({"expected_revision":id,
             "session_id":"A","approved":true,"audio":"sample"}))?;
         let target = SpeechTarget::new("stt", "openai", &config)?;
