@@ -86,6 +86,14 @@ Open **Context → Python** in an idle chat on the native Rust service. The cont
 
 If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
 
+### Restore a checkpoint after changing tool catalogs
+
+If Python couldn’t load a saved checkpoint after a catalog update, open **Context → Python** for that idle chat in the main window. **Review checkpoint…** appears when the host verifies the mismatch and no Python session is running. Compare the two catalog IDs, the saved and proposed session generations, and the counts of saved and excluded values. The review expires after 30 seconds. Switching chats, closing the inspector or disconnecting discards it.
+
+Choose **Restore values** to start a new Python session with compatible values. Python won’t rerun earlier commands or tool calls. The result counts restored and skipped values from the saved set. Entries excluded when the checkpoint was saved are counted separately. If the restore succeeded but the host couldn’t save its link to the original checkpoint, keep using the new session. If the outcome is unknown, check the session before taking further action.
+
+To start empty instead, choose **Save checkpoints** or **No checkpoints** and confirm the settings.
+
 ## Manage a chat’s tools
 
 With the native Rust service, open **Context → Tools**. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
@@ -279,6 +287,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
+| `--checkpoint-restore` | Save a Python checkpoint in a disposable chat, update its tool catalog and verify that the next command is blocked. Cancel one review, restore once from a fresh review, verify the new worker and reopen the chat. The loopback provider and a local marker detect repeated calls. |
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
@@ -372,6 +381,7 @@ node scripts/test-rust-desktop.js --files --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --continuity --relaunch
+node scripts/test-rust-desktop.js --checkpoint-restore --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \

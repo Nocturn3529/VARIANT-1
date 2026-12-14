@@ -1,3 +1,6 @@
+mod review;
+pub(super) use review::RestoreReview;
+
 use super::{field, send, Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -74,8 +77,8 @@ impl Command {
                 "recovery_proof",
             ],
             "checkpoint" => &["reason"],
-            "capsule.inspect" => &["capsule_ref"],
-            "capsule.restore" => &["capsule_ref", "require_compatible"],
+            "capsule.inspect" => &["capsule_ref", "for_recovery"],
+            "capsule.restore" => &["capsule_ref", "require_compatible", "review_id"],
             "capsule.fork" => &["capsule_ref", "target_chat_id", "target_generation"],
             _ => &[],
         };
@@ -228,6 +231,8 @@ fn reason(error: &anyhow::Error) -> &'static str {
         "capsule_role_invalid",
         "capsule_manifest_invalid",
         "capsule_compatibility_required",
+        "checkpoint_review_required",
+        "checkpoint_review_stale",
         "capsule_incompatible",
         "capsule_fork_target_invalid",
         "capsule_fork_target_occupied",
@@ -351,6 +356,12 @@ impl Native {
                             && inspection["manifest"]["artifact_ref"] == reference,
                         "capsule_integrity_error"
                     );
+                    if command.operation != "capsule.inspect" {
+                        ensure!(
+                            inspection["checkpoint_review_required"] == false,
+                            "checkpoint_review_required"
+                        );
+                    }
                     Ok::<_, anyhow::Error>((target, inspection))
                 })
                 .await??;
@@ -399,12 +410,9 @@ impl Native {
         .context("kernel_control_interrupted")?
     }
 
-    pub(super) async fn continuity(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn continuity(self: &Arc<Self>, peer: &mut Peer, msg: &Value) -> Result<()> {
         let operation = operation(field(msg, "type"))?;
-        let result = match Command::parse(operation, peer, msg) {
-            Ok(command) => self.admit_continuity(peer, command).await,
-            Err(error) => Err(error),
-        };
+        let result = self.dispatch_continuity(peer, operation, msg).await;
         let mut reply = json!({"schema":"variant1.kernel-command.v1","operation":operation,
             "request_id":field(msg,"request_id").chars().take(512).collect::<String>(),
             "chat_id":field(msg,"chat_id").chars().take(512).collect::<String>()});

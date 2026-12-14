@@ -1,14 +1,17 @@
 """A native writer and its SQLite sidecars must belong to the selected profile."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import time
 
 import pytest
 
 from tests import test_rust_host as api
+from tests.test_rust_host_profile_check import check
 
 
 pytestmark = pytest.mark.skipif(not api.BINARY, reason="requires the Rust host executable")
@@ -49,7 +52,9 @@ def test_external_override_cannot_write_another_profile(tmp_path, key):
 
 
 @pytest.mark.parametrize("key", ["VARIANT1_CONVERSATION_DB", "VARIANT1_WORK_DB",
-                                 "VARIANT1_AGENT_SNAPSHOT_DB", "VARIANT1_AGENT_SNAPSHOT_DIR"])
+                                 "VARIANT1_AGENT_SNAPSHOT_DB", "VARIANT1_AGENT_SNAPSHOT_DIR",
+                                 "VARIANT1_CODING_DB", "VARIANT1_CODING_WORKTREE_ROOT", "VARIANT1_EXECUTION_DB",
+                                 "VARIANT1_BROWSER_FABRIC_DB", "VARIANT1_BROWSER_PROFILE_ROOT"])
 def test_offline_report_warns_without_opening_the_selected_custom_database(tmp_path, key):
     profile = tmp_path / "trial"
     profile.mkdir()
@@ -138,3 +143,44 @@ def test_profile_local_database_choices_survive_restart(tmp_path, monkeypatch):
     assert chats[0] and chats[0] == chats[1]
     for name in ("chat.sqlite3", "work.sqlite3"):
         assert (root / name).stat().st_size > 0
+
+
+def checkpoint(profile):
+    from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore
+    from tests.test_snapshot_utils import _commit_snapshot
+
+    path = profile / "data" / "agent" / "snapshots.sqlite3"
+    store = SQLiteRunSnapshotStore(str(path))
+    for step in (1, 2):
+        _commit_snapshot(store, "private-sentinel", {
+            "run_id": "run-1", "source": "chat", "chat_id": "chat-1", "status": "in_progress",
+            "updated_at": time.time(), "main": {"loop": {"step": step}},
+            "task": {"task_id": "run-1", "goal": "private-sentinel", "status": "in_progress"},
+        })
+    return path, store
+
+
+def test_rehearsal_checks_python_snapshot_writes_without_advancing_an_agent(tmp_path):
+    _, store = checkpoint(tmp_path)
+    previous = store.load_head_sync("private-sentinel")
+    result = check(tmp_path, upgrade=True)
+    assert result["stores"]["snapshots"] == {"threads": 1, "snapshots": 2, "unfinished": 1}
+    assert result["verified_upgrades"] == ["snapshots"]
+    assert "unfinished_work" in result["warnings"]
+    assert store.load_head_sync("private-sentinel") == previous
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE agent_threads SET head_seq=1",
+    "UPDATE snapshot_migrations SET name='unknown-version'",
+    "ALTER TABLE agent_snapshots RENAME COLUMN state_blob TO unavailable",
+    "CREATE TRIGGER stop_save BEFORE INSERT ON agent_snapshots BEGIN SELECT RAISE(IGNORE); END",
+    "CREATE TRIGGER corrupt_save AFTER INSERT ON agent_snapshots BEGIN "
+    "UPDATE agent_snapshots SET state_blob=x'FF' WHERE snapshot_id=NEW.snapshot_id; END",
+])
+def test_snapshot_count_can_succeed_when_an_upgrade_would_lose_data(tmp_path, change):
+    path, _ = checkpoint(tmp_path)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(change)
+    assert check(tmp_path)["stores"]["snapshots"]["snapshots"] == 2
+    assert check(tmp_path, upgrade=True, blocked=True)["reason"] == "snapshot_upgrade_failed"

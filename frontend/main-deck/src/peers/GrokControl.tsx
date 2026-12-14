@@ -29,29 +29,38 @@ function GrokDialog({chatId,onClose}:{chatId:string;onClose:()=>void}) {
   const action=actionId ? Object.values(peers.requests).find(entry=>entry.chatId===chatId && entry.requestId===actionId) : undefined;
   const result=status?.result;
   const valid=result?.adapter==="grok-peer-bridge" && Array.isArray(result.items);
+  const bridgeOnly=valid && result.bridge_only===true;
+  const management=valid && !bridgeOnly;
+  const loaded=useRef(false);
   const installationProfile=typeof result?.installation_profile_id==="string" ? result.installation_profile_id : "";
   const profileMismatch=!!installationProfile && installationProfile!==result?.profile_id;
-  const bindings=valid ? (result.items as unknown[]).flatMap(raw=>{const binding=parseGrokBinding(raw,chatId);return binding?[binding]:[];}) : [];
+  const bindings=valid ? (result.items as unknown[]).flatMap(raw=>{const binding=parseGrokBinding(raw,chatId,bridgeOnly ? (status?.phase==="accepted" ? result : {}) : undefined);return binding?[binding]:[];}) : [];
   const readPending=status?.phase==="pending";
   const launchPending=launch?.phase==="pending" || launch?.phase==="unconfirmed";
   const setupPending=setup?.phase==="pending" || setup?.phase==="unconfirmed";
   const canPresentTerminal=!detachedChatId();
   usePeerRefresh(chatId,"grok");
-  useEffect(()=>{if(peers.connected){requestPeer(chatId,{operation:"grok:sessions"});refreshExecution(chatId);}},[chatId,peers.connected]);
   useEffect(()=>{
-    if(setup?.phase!=="accepted" || appliedSetup.current===setup.requestId)return;
+    if(!peers.connected || bridgeOnly){loaded.current=false;return;}
+    if(!management || status?.phase!=="accepted" || loaded.current)return;
+    loaded.current=true;
+    requestPeer(chatId,{operation:"grok:sessions"});
+    refreshExecution(chatId);
+  },[chatId,peers.connected,bridgeOnly,management,status?.phase]);
+  useEffect(()=>{
+    if(!management || setup?.phase!=="accepted" || appliedSetup.current===setup.requestId)return;
     appliedSetup.current=setup.requestId;
     requestPeer(chatId,{operation:"grok:status"});requestPeer(chatId,{operation:"grok:sessions"});
-  },[setup,chatId]);
+  },[setup,chatId,management]);
   useEffect(()=>{
-    if(!action || action.phase!=="accepted" || applied.current===action.requestId)return;
+    if(!management || !action || action.phase!=="accepted" || applied.current===action.requestId)return;
     applied.current=action.requestId;
     const binding=parseGrokBinding(action.result,chatId);
     if(binding?.terminal_id && (!binding.terminal_chat_id || binding.terminal_chat_id===chatId)) {
       setOpenTerminal(binding.terminal_id);setTerminalNotice("");refreshExecution(chatId);
     }
     requestPeer(chatId,{operation:"grok:status"});
-  },[action,chatId]);
+  },[action,chatId,management]);
   useEffect(()=>{
     if(!openTerminal)return;
     const timer=setTimeout(()=>{setOpenTerminal("");setTerminalNotice("The terminal is not available in this chat yet. Refresh to check again.");},6000);
@@ -66,6 +75,10 @@ function GrokDialog({chatId,onClose}:{chatId:string;onClose:()=>void}) {
   return <Overlay className="grok-peer-dialog" labelledBy="grok-peer-title" onClose={onClose}>
     <OverlayHeader title="Grok Build" id="grok-peer-title" onClose={onClose}/>
     <div className="grok-peer-dialog__body">
+      {!management ? <>
+        {bridgeOnly ? <p>{result.published===true ? "This host delivers messages to connected Grok inboxes. Check a session’s inbox from Grok to read new messages." : "The peer bridge is off for this profile."}</p> : null}
+        <button type="button" disabled={!peers.connected || readPending} onClick={()=>requestPeer(chatId,{operation:"grok:status"})}>{readPending ? "Refreshing…" : "Refresh connections"}</button>
+      </> : <>
       <p>Start Grok or resume a saved session in a built-in terminal. Resuming the same native session keeps its peer identity; a new session has a separate identity.</p>
       <form className="grok-launch-form" onSubmit={event=>{
         event.preventDefault();
@@ -90,13 +103,14 @@ function GrokDialog({chatId,onClose}:{chatId:string;onClose:()=>void}) {
         <button type="button" disabled={!peers.connected || !valid || setupPending || launchPending || (profileMismatch && !result?.profile_id)} onClick={()=>requestPeer(chatId,{operation:"grok:setup",...(profileMismatch ? {replace_profile_id:installationProfile} : {})})}>{setup?.phase==="pending" ? "Setting up…" : profileMismatch ? "Switch adapter to this profile" : result?.installed===true ? "Repair bridge setup" : "Set up bridge"}</button>
       </div>
       {profileMismatch ? <p>Future or reloaded Grok MCP sessions will use this profile. Currently running connections keep their existing profile.</p>:null}
+      </>}
       {!peers.connected ? <p role="status">Backend disconnected. Your session and directory selection are retained.</p>:null}
-      {[status,sessions,nextPage,setup,action].map((entry,index)=>entry?.error ? <p key={index} role="alert">{entry.error.message}</p>:null)}
+      {(management ? [status,sessions,nextPage,setup,action] : [status]).map((entry,index)=>entry?.error ? <p key={index} role="alert">{entry.error.message}</p>:null)}
       {launch?.phase==="unconfirmed" ? <p role="status">Launch confirmation is unavailable. Refresh connections before opening another terminal.</p>:null}
       {setup?.phase==="unconfirmed" ? <p role="status">Setup confirmation is unavailable. Refresh bridge status before trying again.</p>:null}
       {openTerminal ? <p role="status">Finding the built-in terminal…</p>:null}
       {terminalNotice ? <p role="status">{terminalNotice}</p>:null}
-      {status?.phase==="accepted" && result?.available===false ? <p role="status">Grok is unavailable on this device.</p>:null}
+      {management && status?.phase==="accepted" && result?.available===false ? <p role="status">Grok is unavailable on this device.</p>:null}
       <h2 className="grok-connections-title">Connected sessions</h2>
       {valid && !bindings.length ? <p>No Grok connections are registered.</p>:null}
       {bindings.map(binding=>{
@@ -106,12 +120,13 @@ function GrokDialog({chatId,onClose}:{chatId:string;onClose:()=>void}) {
         return <article key={binding.binding_id} className="grok-peer-binding" data-binding-id={binding.binding_id}>
           <header><strong>Grok Build</strong><span>{binding.status}</span></header>
           <p className="grok-delivery-mode"><strong>{delivery.label}</strong><br/>{delivery.detail}</p>
-          <GrokDeliveryControl chatId={chatId} binding={binding}/>
+          {!bridgeOnly || binding.status==="connected" ? <GrokDeliveryControl chatId={chatId} binding={binding}/> : null}
           <dl><dt>Native session</dt><dd>{binding.session_id || "Not yet confirmed"}</dd><dt>Peer</dt><dd>{binding.peer_id || "Not yet registered"}</dd>
             {binding.session_activity!=="unknown" ? <><dt>Activity</dt><dd>{binding.session_activity}</dd></>:null}
             {binding.terminal_id ? <><dt>Terminal</dt><dd>{binding.terminal_id}{!localTerminal ? " · not in this chat" : ""}</dd></>:null}
           </dl>
           {grokBindingError(binding.error) ? <p role="alert">{grokBindingError(binding.error)}</p>:null}
+          {management ? <>
           {binding.pending_permissions.map(record).filter(permission=>permission.binding_id===binding.binding_id && permission.session_id===binding.session_id && typeof permission.permission_id==="string").map(permission=><GrokPermission key={String(permission.permission_id)} chatId={chatId} bindingId={binding.binding_id} permission={permission}/>)}
           <div className="grok-peer-dialog__actions">
             <button disabled={!peers.connected || reconnect?.phase==="pending" || reconnect?.phase==="unconfirmed"}
@@ -119,6 +134,7 @@ function GrokDialog({chatId,onClose}:{chatId:string;onClose:()=>void}) {
             <button disabled={!localTerminal || !canPresentTerminal} title={!canPresentTerminal ? "View terminal panes in the main window" : localTerminal ? "Open this chat’s terminal" : "No matching terminal in this chat"} onClick={()=>{if(localTerminal && canPresentTerminal){selectTerminal(binding.terminal_id,chatId);revealPane(chatPaneId("terminal",chatId),"bottom");onClose();}}}>Show terminal</button>
           </div>
           {reconnect?.error ? <p role="alert">{reconnect.error.message}</p>:null}
+          </> : null}
         </article>;
       })}
     </div>

@@ -17,6 +17,17 @@ mod lineage;
 mod manifest;
 mod restore;
 
+#[derive(Debug)]
+pub struct LegacyRestoreBlocked(pub(in crate::kernel) String);
+
+impl std::fmt::Display for LegacyRestoreBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "automatic restore failed before cell admission: {}. Inspect the checkpoint and restore explicitly", self.0)
+    }
+}
+
+impl std::error::Error for LegacyRestoreBlocked {}
+
 const MANIFEST: &str = "variant1.kernel-capsule.v2";
 const POINTER: &str = "variant1.kernel-capsule-pointer.v1";
 const WORKER: &str = "variant1.kernel-capsule-worker.v1";
@@ -191,8 +202,11 @@ impl<'a> CapsuleStore<'a> {
         let saved = self.load(&ctx.chat_id, reference, true)?;
         let registry = codec::registry(&runtime["packages"]);
         let compatibility = codec::compatibility(&saved, ctx, &registry)?;
+        let review_required = saved.manifest["catalog_release_id"] != ctx.catalog_release_id
+            && !self.native_capture(&ctx.chat_id, &saved.manifest)?;
         Ok(
-            json!({"schema":"variant1.kernel-capsule-inspection.v1","manifest":saved.manifest,"compatibility":compatibility,"verified":true}),
+            json!({"schema":"variant1.kernel-capsule-inspection.v1","manifest":saved.manifest,"compatibility":compatibility,"verified":true,
+                "checkpoint_review_required":review_required}),
         )
     }
 

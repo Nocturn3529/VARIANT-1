@@ -874,3 +874,47 @@ fn continuity_evidence_authentication_rejects_record_substitution_across_chats()
     assert!(state["latest_recoverable_checkpoint"].is_null());
     Ok(())
 }
+
+#[test]
+fn signed_prior_catalog_captures_survive_a_native_upgrade_without_accepting_imports() -> Result<()>
+{
+    let host = Host::new()?;
+    let store = host.store()?;
+    let first = host.capture()?;
+    let id = reference(&first);
+    let _newer = host.capture()?;
+    let updated = |chat| CapsuleContext {
+        catalog_release_id: "catalog-2".into(),
+        ..ctx(chat)
+    };
+    assert_eq!(
+        store.inspect(&updated("A"), id)?["checkpoint_review_required"],
+        false
+    );
+    let plan = store.prepare_restore(&updated("A"), id, &registry(), true)?;
+    assert_eq!(
+        store.complete_restore(plan, &ack())?["restored_names"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        store.inspect(&updated("A"), id)?["checkpoint_review_required"],
+        false
+    );
+    let fork = store.prepare_fork("A", &updated("B"), id, &registry(), false)?;
+    let result = store.complete_restore(fork, &ack())?;
+    assert_eq!(result["restore"]["lineage"]["persisted"], true);
+    assert_eq!(
+        store.inspect(&updated("B"), id)?["checkpoint_review_required"],
+        false
+    );
+    let db = Mutex::new(Connection::open_in_memory()?);
+    let imported = CapsuleStore::new(&host.cas, &db)?;
+    assert_eq!(
+        imported.inspect(&updated("A"), id)?["checkpoint_review_required"],
+        true
+    );
+    Ok(())
+}

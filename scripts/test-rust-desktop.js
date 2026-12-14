@@ -59,6 +59,7 @@ const {values} = parseArgs({
     'get-started': {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
+    'checkpoint-restore': {type: 'boolean'},
     automations: {type: 'boolean'},
     'worker-review': {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
@@ -79,6 +80,7 @@ if (replyConfirmation) {
   values['reply-recovery'] = true;
   delete values['reply-confirmation'];
 }
+const checkpointRestore = !!values['checkpoint-restore'];
 const mcpGrant = !!values['mcp-grant'];
 const voiceSettings = !!values['voice-settings'];
 const spokenReplies = !!values['spoken-replies'];
@@ -939,6 +941,67 @@ with store("astb/astb.sqlite3") as ledger, store("conversations/conversations.sq
 `, out, phase, replyConfirmation ? 'confirmation' : 'settlement'], {env, cwd: root, timeout: 8000, windowsHide: true});
 }
 
+async function checkpointFixture(out, env) {
+  await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
+import json,sys
+from pathlib import Path
+out=Path(sys.argv[1]).resolve(strict=True)
+profile=out.parent
+assert out.name=="native-smoke" and profile.name=="VariantData" and profile.parent.name.startswith("variant1-e2e-")
+assert not (profile / "backend.json").exists()
+sys.path.insert(0,str(Path("backend").resolve(strict=True)))
+from tests.test_rust_host import frame, running, submit
+from tests.test_rust_host_catalog_controls import catalog, control
+config=profile/"config/llm_config.json"
+document=json.loads(config.read_bytes())
+assert document["cloud"]["provider"]=="custom-restart-test"
+document["action_surface"]["kernel"]["checkpoint"].update(enabled=True,restore_on_boot=True)
+config.write_text(json.dumps(document))
+for mode in ("adapter","native"):
+    with running(profile,mode=mode) as host:
+        with host.ws() as ws:
+            frame(ws,"hello")
+            ws.send('{"type":"chat:sessions"}')
+            owner=frame(ws,"chat:sessions")["active_id"]
+            ws.send(json.dumps({"type":"chat:session:get","id":owner}))
+            assert frame(ws,"chat:session")["session"]["id"]==owner
+            if mode=="adapter":
+                assert owner
+                (out/"checkpoint-owner").write_text(owner)
+            else:
+                assert owner==(out/"checkpoint-owner").read_text()
+                state=catalog(ws)
+                assert state["rebase_required"]
+                control(ws,owner,state,"rebase",ok=True,expected_rebase_reason=state["rebase_hint"]["reason"])
+            submit(ws,owner,mode,"Save a variable." if mode=="adapter" else "Read the saved variable.")
+            run=frame(ws,"start",ticket_id=mode)["run_id"]
+            result=frame(ws,"done",run_id=run,durable=True)
+            frame(ws,"run:settled",run_id=run)
+            assert result["status"]==("ok" if mode=="adapter" else "error")
+            assert (out/"checkpoint-marker").read_text()=="x"
+            if mode=="adapter":
+                ws.send(json.dumps({"type":"kernel:release","request_id":"release","chat_id":owner,"generation":1}))
+                closed=frame(ws,"kernel:release:result",request_id="release",chat_id=owner)
+                assert closed["ok"],closed.get("error")
+            else:
+                assert "checkpoint" in result["text"].lower()
+        host.shutdown()
+`, out], {env, cwd: root, timeout: 70000, windowsHide: true});
+}
+
+function checkpointTool(out, calls, body) {
+  const index = calls.length;
+  calls.push(body.model);
+  assert.ok(index < 3, 'Unexpected turn during checkpoint review');
+  if (index === 1) return {content: 'Saved the variable.'};
+  const marker = JSON.stringify(path.join(out, 'checkpoint-marker'));
+  const code = index === 0
+    ? "with open(" + marker + ", 'a') as f: f.write('x')\ndel f\nnumber = {'saved': 41}\nprint(number['saved'])"
+    : "open(" + marker + ", 'a').write('!')";
+  return {content: null, tool_calls: [{id: 'checkpoint_' + index, type: 'function',
+    function: {name: 'ipython', arguments: JSON.stringify({category: 'build', code})}}]};
+}
+
 async function unsignedPolicyFixture(out, env) {
   await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
 import json,secrets,sys,time
@@ -1126,12 +1189,12 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const setup = !!values['get-started'];
-  const scenario = ['get-started', 'recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['get-started', 'recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!setup && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!setup && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1301,6 +1364,7 @@ async function main() {
       await fs.mkdir(path.join(out, 'Console 東京'));
     }
     if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
+    if (checkpointRestore) env.VARIANT1_NATIVE_CHECKPOINT_RESTORE = '1';
     if (values.files) {
       const project = path.join(out, 'Field notes');
       await fs.mkdir(project);
@@ -1366,6 +1430,7 @@ async function main() {
         return {prompt_tokens: prompt, completion_tokens: 12, total_tokens: prompt + 12};
       } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
+        if (checkpointRestore) return checkpointTool(out, calls, body);
         patches?.private(body);
         if (values['chat-windows']) {
           const index = calls.length;
@@ -1501,7 +1566,12 @@ async function main() {
             values.capabilities && restore && (await readFixture('steps'))
           )
         : [];
-      const workers = restore ? [] : initial;
+      const workers = restore ? [] : checkpointRestore ? [await readFixture('checkpoint-worker')] : initial;
+      if (checkpointRestore) {
+        assert.deepEqual(calls, Array(3).fill('restart-default'));
+        assert.equal(await fs.readFile(path.join(out, 'checkpoint-marker'), 'utf8'), 'x');
+        assert.equal(await fs.readFile(ready, 'utf8'), restore ? 'reopened' : 'reviewed');
+      }
       const terminalPid = values.terminal && !restore ? Number(await fs.readFile(path.join(out, 'terminal-pid'), 'utf8')) : null;
       if (terminalPid !== null) assert.ok(Number.isSafeInteger(terminalPid) && terminalPid > 1);
       const adapters = await checkHost(record, env, workers, terminalPid);
@@ -1551,7 +1621,7 @@ async function main() {
       }
       if (preparing || setup) assert.deepEqual(calls, []);
       else if (turns) turns.verify();
-      else if (!tools)
+      else if (!tools && !checkpointRestore)
         assert.deepEqual(
           calls,
           values.attachments ? [scenarios[0].model, scenarios[1].model, scenarios[0].model] :
@@ -1588,7 +1658,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (!restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1670,6 +1740,7 @@ async function main() {
       replyFixture(out, env, 'prepare');
       env.VARIANT1_NATIVE_REPLY_RECOVERY = '1';
     }
+    if (checkpointRestore) await checkpointFixture(out, env);
     const {health, adapters, workers} = await run(false);
     if (values['reply-recovery']) replyFixture(out, env, 'restart');
     if (values.continuity) await unsignedPolicyFixture(out, env);
@@ -1693,9 +1764,9 @@ async function main() {
         bundled: !!values.bundled,
         service: health.service_runtime,
         adapters: adapters.length,
-        chats: setup ? 1 : 2,
+        chats: setup || checkpointRestore ? 1 : 2,
         getStarted: setup,
-        turns: tools ? 3 : calls.length,
+        turns: checkpointRestore ? 2 : tools ? 3 : calls.length,
         workers: workers.length,
         webPages: pages.length,
         capabilities: !!values.capabilities,
@@ -1747,6 +1818,7 @@ async function main() {
         chatWindows: !!values['chat-windows'],
         terminal: !!values.terminal,
         continuity: !!values.continuity,
+        checkpointRestore,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,

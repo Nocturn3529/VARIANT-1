@@ -123,6 +123,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 pub(super) struct Publication {
     pub root: PathBuf,
     pub profile: String,
+    pub instance: String,
     pub token: Zeroizing<String>,
     path: PathBuf,
     digest: [u8; 32],
@@ -149,6 +150,7 @@ impl Publication {
         let published = Self {
             root: root.to_owned(),
             profile,
+            instance,
             token,
             path,
             digest: Sha256::digest(&bytes).into(),

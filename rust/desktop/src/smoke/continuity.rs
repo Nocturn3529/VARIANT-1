@@ -104,3 +104,85 @@ impl Smoke {
         true
     }
 }
+
+impl Smoke {
+    pub(super) fn checkpoint_restore(&mut self, app: &mut Desktop, ctx: &Context) {
+        if !app.deck.ready() {
+            return;
+        }
+        let c = &app.continuity;
+        if self.first.is_empty() {
+            self.first = fs::read_to_string(self.fixture_root().join("checkpoint-owner")).unwrap();
+        }
+        assert_eq!(app.deck.active, self.first);
+        assert!(app.deck.current().unwrap().pending.is_none());
+        if c.active(&app.deck) && !c.waiting() && c.policy.is_none() && !c.note.is_empty() {
+            panic!("Checkpoint review failed. {}", c.note);
+        }
+        let label = match self.step {
+            0 | 30 => "Context",
+            1 | 31 => "Python tab",
+            2 if c.can_inspect() => {
+                if !self.capture_ready() {
+                    return;
+                }
+                self.snapshot(ctx, "checkpoint");
+                ""
+            }
+            3 if self.output.join("checkpoint.png").exists() => "Review checkpoint",
+            4 if c.preview().is_some() => {
+                let p = c.preview().unwrap();
+                assert_eq!(p.checkpoint, 1);
+                assert_eq!((p.values, p.target), (1, 3));
+                self.snapshot(ctx, "checkpoint-review");
+                ""
+            }
+            5 if self.output.join("checkpoint-review.png").exists() => "Cancel checkpoint restore",
+            6 if c.can_inspect() && c.outcome.is_none() => "Review checkpoint",
+            7 if c.preview().is_some() => "Confirm checkpoint restore",
+            8 if c.outcome.is_some() && c.policy.is_some() => {
+                let result = c.outcome.as_ref().unwrap();
+                assert_eq!(
+                    (result.generation, result.restored, result.skipped),
+                    (3, 1, 0)
+                );
+                assert!(result.lineage_saved && !c.can_inspect());
+                let request = app.deck.inventory();
+                app.post(request);
+                ""
+            }
+            9 if app.deck.workers.contains_key(&self.first) => {
+                let (pid, generation) = app.deck.workers[&self.first];
+                assert_eq!(generation, c.outcome.as_ref().unwrap().generation);
+                assert_eq!(app.deck.workers.len(), 1);
+                fs::write(self.output.join("checkpoint-worker.json"), pid.to_string()).unwrap();
+                self.snapshot(ctx, "checkpoint-result");
+                ""
+            }
+            10 if self.output.join("checkpoint-result.png").exists() => {
+                fs::write(self.output.join("ready"), b"reviewed").unwrap();
+                self.step = 22;
+                return;
+            }
+            32 if c.policy.is_some() && !c.waiting() => {
+                assert!(c.preview().is_none() && c.outcome.is_none() && !c.writing());
+                fs::write(self.output.join("ready"), b"reopened").unwrap();
+                self.step = 22;
+                return;
+            }
+            _ => return,
+        };
+        if !label.is_empty() {
+            let Some(&pos) = app.manager.targets.get(label) else {
+                return;
+            };
+            if self.target.replace(pos) != Some(pos) {
+                return;
+            }
+            self.target = None;
+            self.click(pos);
+        }
+        self.step += 1;
+        eprintln!("Native smoke step {} checkpoint", self.step);
+    }
+}

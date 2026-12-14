@@ -378,6 +378,10 @@ impl Admission {
                                 .downcast_ref::<super::driver::Outcome>()
                                 .map(ToString::to_string)
                         })
+                        .or_else(|| {
+                            error.downcast_ref::<variant1_runtime::kernel::capsules::LegacyRestoreBlocked>()
+                                .map(|_| "This Python cell did not run. The saved checkpoint needs review. Open Context → Python to check recovery options or turn off automatic restore to start empty.".to_owned())
+                        })
                         .unwrap_or_else(|| "The model request did not complete.".to_owned()),
                     "error",
                 ),

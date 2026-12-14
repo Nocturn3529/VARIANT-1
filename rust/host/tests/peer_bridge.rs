@@ -136,6 +136,8 @@ async fn offline_stdio_discovers_tools_without_creating_a_profile() {
 
 #[cfg(unix)]
 mod live {
+    mod grok;
+
     use super::*;
     use reqwest::Client as Http;
     use sha2::{Digest, Sha256};

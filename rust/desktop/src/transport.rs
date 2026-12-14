@@ -57,8 +57,10 @@ impl Drop for Outbound {
         {
             input.zeroize();
         }
-        if let Some(Value::String(token)) = self.0.get_mut("recovery_proof") {
-            token.zeroize();
+        for key in ["recovery_proof", "review_id"] {
+            if let Some(Value::String(token)) = self.0.get_mut(key) {
+                token.zeroize();
+            }
         }
         if let Some(values) = self
             .0

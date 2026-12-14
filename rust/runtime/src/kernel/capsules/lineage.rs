@@ -39,23 +39,27 @@ impl Record {
     }
 }
 
-fn record(db: &Connection, chat: &str) -> Result<Option<Record>> {
-    let found = db
-        .query_row(
+fn record(db: &Connection, chat: &str, first_use: Option<&str>) -> Result<Option<Record>> {
+    let read = |row: &rusqlite::Row<'_>| {
+        Ok(Record {
+            revision: row.get(0)?,
+            capsule: row.get(1)?,
+            pointer: row.get(2)?,
+            previous: row.get(3)?,
+            tag: row.get(4)?,
+        })
+    };
+    let found = if let Some(reference) = first_use {
+        db.query_row(
             "SELECT revision,capsule_ref,pointer_ref,previous_pointer,mac
-        FROM kernel_capsule_lineage WHERE chat_id=?1 ORDER BY revision DESC LIMIT 1",
-            [chat],
-            |row| {
-                Ok(Record {
-                    revision: row.get(0)?,
-                    capsule: row.get(1)?,
-                    pointer: row.get(2)?,
-                    previous: row.get(3)?,
-                    tag: row.get(4)?,
-                })
-            },
-        )
-        .optional()?;
+             FROM kernel_capsule_lineage WHERE chat_id=?1 AND capsule_ref=?2 ORDER BY revision LIMIT 1",
+             params![chat,reference], read)
+    } else {
+        db.query_row(
+            "SELECT revision,capsule_ref,pointer_ref,previous_pointer,mac
+             FROM kernel_capsule_lineage WHERE chat_id=?1 ORDER BY revision DESC LIMIT 1",
+            [chat], read)
+    }.optional()?;
     if let Some(row) = &found {
         row.mac(db, chat)?
             .verify_slice(&row.tag)
@@ -158,22 +162,8 @@ impl CapsuleStore<'_> {
             .map(|item| item.artifact_ref))
     }
 
-    pub(super) fn head(&self, chat: &str) -> Result<Option<Head>> {
-        scope(chat)?;
-        let (latest, pointer) = {
-            let db = self.connection()?;
-            let latest = record(&db, chat)?;
-            let pointer = if let Some(row) = &latest {
-                row.pointer.clone()
-            } else if let Some(item) = self.legacy_pointer(&db, chat)? {
-                item
-            } else {
-                return Ok(None);
-            };
-            (latest, pointer)
-        };
-        let legacy = latest.is_none();
-        let mut data = self.read_json(chat, &pointer, POINTER_ROLE, 64 * 1024)?;
+    fn read_pointer(&self, chat: &str, pointer: &str, latest: Option<&Record>) -> Result<Value> {
+        let mut data = self.read_json(chat, pointer, POINTER_ROLE, 64 * 1024)?;
         ensure!(
             data["schema"] == POINTER
                 && data["runtime_chat_id"] == chat
@@ -198,6 +188,40 @@ impl CapsuleStore<'_> {
         } else {
             ensure!(data.get("hmac_sha256").is_none(), "capsule_lineage_missing");
         }
+        Ok(data)
+    }
+
+    pub(super) fn native_capture(&self, chat: &str, manifest: &Value) -> Result<bool> {
+        let reference = required(manifest, "artifact_ref")?;
+        let Some(row) = record(&*self.connection()?, chat, Some(reference))? else {
+            return Ok(false);
+        };
+        let pointer = self.read_pointer(chat, &row.pointer, Some(&row))?;
+        Ok(
+            pointer["origin_runtime_chat_id"] == manifest["runtime_chat_id"]
+                && pointer["kernel_generation"] == manifest["kernel_generation"]
+                && pointer["capsule_id"] == manifest["capsule_id"]
+                && (pointer["reason"] == "capture"
+                    || (pointer["reason"] == "restore" && manifest["runtime_chat_id"] != chat)),
+        )
+    }
+
+    pub(super) fn head(&self, chat: &str) -> Result<Option<Head>> {
+        scope(chat)?;
+        let (latest, pointer) = {
+            let db = self.connection()?;
+            let latest = record(&db, chat, None)?;
+            let pointer = if let Some(row) = &latest {
+                row.pointer.clone()
+            } else if let Some(item) = self.legacy_pointer(&db, chat)? {
+                item
+            } else {
+                return Ok(None);
+            };
+            (latest, pointer)
+        };
+        let legacy = latest.is_none();
+        let data = self.read_pointer(chat, &pointer, latest.as_ref())?;
         let saved = self.load(chat, required(&data, "capsule_ref")?, legacy)?;
         let manifest = &saved.manifest;
         ensure!(
@@ -226,7 +250,7 @@ impl CapsuleStore<'_> {
                 "capsule_capture_stale"
             );
         }
-        let current = record(&tx, chat)?;
+        let current = record(&tx, chat, None)?;
         let revision = if let Some(row) = current {
             ensure!(
                 Some(row.pointer.as_str()) == previous,

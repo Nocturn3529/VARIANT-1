@@ -162,6 +162,13 @@ impl Tabs {
     }
 
     pub async fn execute(&mut self, wire: &mut Wire, cmd: &Value) -> Result<Value> {
+        let action = field(cmd, "action");
+        let managed_wait = action == "wait" && cmd["condition"] != "element";
+        if managed_wait && (self.options["mode"] != "managed" || cmd["owner_chat_id"] != self.chat)
+        {
+            return Ok(json!({"ok":false,"phase":"admission","code":"UNSUPPORTED_WAIT"}));
+        }
+        let url_wait = managed_wait && cmd["condition"] == "url";
         ensure!(
             cmd.get("include_html").is_none()
                 || (self.options["mode"] == "managed"
@@ -172,7 +179,6 @@ impl Tabs {
         self.refresh(wire).await?;
         let run = field(cmd, "run_id");
         let id = field(cmd, "tab_id");
-        let action = field(cmd, "action");
         match action {
             "tabs" => return self.inventory(wire),
             "cleanup_run" => {
@@ -212,7 +218,7 @@ impl Tabs {
         let page = wire.page(&tab.page).context("Page closed.")?;
         let check_document = super::controls::PAGE_ACTIONS.contains(&action)
             || (action == "screenshot" && cmd.get("document_epoch").is_some());
-        if check_document && cmd["document_epoch"] != page.epoch {
+        if check_document && !url_wait && cmd["document_epoch"] != page.epoch {
             return Ok(stale());
         }
         let mut value = json!({});
@@ -289,6 +295,9 @@ impl Tabs {
             }
         }
         if value["ok"] == false {
+            if managed_wait {
+                self.refresh(wire).await?;
+            }
             return Ok(value);
         }
         self.refresh(wire).await?;
@@ -302,7 +311,11 @@ impl Tabs {
         if action == "read" && row["document_epoch"] != self.items[id].epoch {
             return Ok(stale());
         }
-        if (action == "wait" || (action == "screenshot" && check_document))
+        if url_wait {
+            if row["url"] != cmd["expected_url"] || value["value"]["url"] != row["url"] {
+                return Ok(stale());
+            }
+        } else if (action == "wait" || (action == "screenshot" && check_document))
             && row["document_epoch"] != cmd["document_epoch"]
         {
             return Ok(stale());

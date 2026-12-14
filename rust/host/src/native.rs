@@ -144,6 +144,7 @@ struct Listener {
 
 struct Peer {
     child_updates: child_inspection::Updates,
+    restore_review: Option<continuity::RestoreReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
     origin: Arc<turn::input::Origin>,
@@ -582,6 +583,7 @@ impl Native {
         );
         let mut peer = Peer {
             child_updates: Default::default(),
+            restore_review: None,
             installs: Default::default(),
             speech: self.speech.session(out.clone()),
             origin,
@@ -673,6 +675,7 @@ impl Native {
         current["runtime"] = self.snapshot(sid).await;
         if peer.viewed != sid {
             peer.child_updates.cancel();
+            peer.restore_review = None;
             let owned = self.owns_desktop(peer);
             self.reviews.navigate(&peer.id, sid);
             if owned {
@@ -965,6 +968,27 @@ impl Native {
             return self.execution(peer, msg).await;
         }
         if kind.starts_with("peers:") {
+            let _access = if let Some(operation) = kind
+                .strip_prefix("peers:")
+                .filter(|op| op.starts_with("grok:"))
+            {
+                let chat = field(msg, "chat_id");
+                let current = pinned.is_none()
+                    && !chat.is_empty()
+                    && msg["chat_id"] == peer.viewed
+                    && peer.viewed == chat
+                    && windows::inline(&self.listeners.lock().unwrap(), chat, &peer.id);
+                let Some(access) = current.then(|| self.claim_window(chat, &peer.id)).flatten()
+                else {
+                    return send(out, json!({"type":"peers:result","operation":operation,"chat_id":chat,
+                        "request_id":request,"ok":false,"error":{"code":"peer_view_required",
+                        "message":"Open this chat in the main window to inspect its peer connections.",
+                        "commit_state":"not_committed"}})).await;
+                };
+                Some(access)
+            } else {
+                None
+            };
             let busy = busy_chats(&self.active);
             if let Some(reply) = self.peers.handle(msg, pinned, &busy).await {
                 return send(out, reply).await;

@@ -23,6 +23,15 @@ impl KernelTarget {
     pub fn generation(&self) -> u64 {
         self.0.generation
     }
+
+    pub fn review_binding(&self) -> Result<String> {
+        let namespace = &self.0.namespace;
+        digest(
+            &json!({"control":self.0.control_binding()?, "scope":namespace["work_scope"],
+            "mount":namespace["mount_revision"],"session":namespace["session"],
+            "capabilities":namespace["capabilities"],"mutation":namespace["mutation"]["authority"]}),
+        )
+    }
 }
 
 impl KernelManager {
@@ -41,6 +50,13 @@ impl KernelManager {
 
     pub fn continuity_for_review(&self, chat: &str, owner: &str) -> Result<Value> {
         let mut status = self.continuity_status(chat)?;
+        if status["latest_auto_restore"]["reason"] == "legacy_checkpoint_catalog_mismatch"
+            && self.status(chat)?["state"] == "absent"
+        {
+            if let Some(candidate) = self.ledger()?.capsules()?.review_candidate(chat, &status)? {
+                status["restore_candidate"] = candidate;
+            }
+        }
         if status["policy"]["override"]["reason"] != "continuity_policy_unverified_change" {
             return Ok(status);
         }
@@ -114,6 +130,16 @@ impl KernelManager {
         ledger
             .capsules()?
             .reset_unverified(chat, owner, generation, revision, proof)
+    }
+
+    pub fn checkpoint_review(&self, target: &KernelTarget, reference: &str) -> Result<Value> {
+        target.0.control_binding()?;
+        let mut ctx = target.0.capsule_context(&self.0.config)?;
+        let ledger = self.ledger()?;
+        ledger.check_open(&ctx.chat_id)?;
+        ledger
+            .capsules()?
+            .review_legacy_checkpoint(&ledger.root, &mut ctx, reference)
     }
 
     pub fn inspect_capsule(&self, target: &KernelTarget, reference: &str) -> Result<Value> {
@@ -205,6 +231,28 @@ impl KernelManager {
         result
     }
 
+    pub async fn restore_reviewed_checkpoint(
+        &self,
+        target: KernelTarget,
+        reference: &str,
+        binding: Value,
+        expires: std::time::Instant,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<Value> {
+        self.apply_capsule(
+            target,
+            reference.to_owned(),
+            Restore::Reviewed(
+                binding,
+                Approval {
+                    expires,
+                    current: Box::new(current),
+                },
+            ),
+        )
+        .await
+    }
+
     pub async fn restore_capsule(
         &self,
         target: KernelTarget,
@@ -254,6 +302,10 @@ impl KernelManager {
             }
             let mut slot = manager.idle_control(&req.chat_id, req.generation)?;
             let fresh = slot.is_none();
+            ensure!(
+                fresh || !matches!(&mode, Restore::Reviewed(..)),
+                "checkpoint_review_stale"
+            );
             if fresh {
                 manager.allow_boot()?;
             }
@@ -282,14 +334,29 @@ impl KernelManager {
                 let key = reference.clone();
                 let root = ledger.root.clone();
                 let explicit = matches!(mode, Restore::Explicit(_));
+                let approval = match &mode {
+                    Restore::Reviewed(seal, _) => Some(seal.clone()),
+                    _ => None,
+                };
                 work(&ledger, move |store| {
+                    if let Some(expected) = approval {
+                        ensure!(
+                            store.review_legacy_checkpoint(&root, &mut ctx, &key)? == expected,
+                            "checkpoint_review_stale"
+                        );
+                        return Ok(());
+                    }
                     if explicit {
                         store.check_explicit_recovery(&root, &ctx.chat_id, &key)?;
                     }
-                    store.inspect(&ctx, &key)
+                    store.inspect(&ctx, &key).map(|_| ())
                 })
                 .await?;
-                *slot = Some(manager.launch(&ledger, &req, binding, None).await?);
+                let permit = match &mode {
+                    Restore::Reviewed(_, approval) => Some(approval),
+                    _ => None,
+                };
+                *slot = Some(manager.launch(&ledger, &req, binding, None, permit).await?);
             }
             let worker = slot.as_mut().context("kernel disappeared")?;
             let result = worker.restore(&ledger, reference, mode).await;
@@ -301,5 +368,61 @@ impl KernelManager {
             result
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn withdrawn_review_during_capacity_wait_preserves_the_generation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let inert = dir.path().join("not-an-executable");
+        std::fs::write(&inert, [])?;
+        let mut config = KernelConfig::packaged(&inert, dir.path(), "review")?;
+        config.max_live_kernels = 1;
+        let manager = KernelManager::open(config)?;
+        let target = KernelTarget::new(
+            "chat",
+            manager.generation("chat")?,
+            dir.path(),
+            json!({"capabilities":[]}),
+        );
+        let ledger = manager.ledger()?;
+        let current = Arc::new(AtomicBool::new(true));
+        let live = current.clone();
+        let approval = Approval {
+            expires: std::time::Instant::now() + Duration::from_secs(30),
+            current: Box::new(move || live.load(Ordering::SeqCst)),
+        };
+        {
+            let capacity = manager.0.capacity.lock().await;
+            let launch = manager.launch(
+                &ledger,
+                &target.0,
+                target.0.control_binding()?,
+                None,
+                Some(&approval),
+            );
+            tokio::pin!(launch);
+            tokio::select! {
+                biased;
+                _ = &mut launch => panic!("boot bypassed the capacity guard"),
+                _ = tokio::task::yield_now() => (),
+            }
+            current.store(false, Ordering::SeqCst);
+            drop(capacity);
+            let error = launch.await.err().context("booted after revocation")?;
+            assert_eq!(error.to_string(), "checkpoint_review_stale");
+        }
+        assert_eq!(
+            Ledger::durable_generation(&*ledger.connection()?, "chat")?,
+            (0, 0)
+        );
+        assert_eq!(manager.generation("chat")?, target.generation());
+        drop(ledger);
+        manager.shutdown().await
     }
 }

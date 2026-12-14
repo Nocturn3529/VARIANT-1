@@ -66,6 +66,7 @@ fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
 
 fn idle(view: &Desktop) -> bool {
     view.deck.ready()
+        && !view.continuity.writing()
         && !view.attachments.busy()
         && !view.dictating()
         && !view.menu

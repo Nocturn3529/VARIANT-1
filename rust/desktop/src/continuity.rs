@@ -1,4 +1,7 @@
+mod restore;
 use crate::{deck::Deck, tool_catalog::idle};
+pub(crate) use restore::Preview;
+use restore::{Candidate, Restore};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -88,6 +91,7 @@ pub struct Policy {
     pub blocked: bool,
     pub revision: u64,
     recovery: Option<Proof>,
+    candidate: Option<Candidate>,
 }
 
 impl Policy {
@@ -146,6 +150,7 @@ impl Policy {
             blocked,
             revision,
             recovery,
+            candidate: Candidate::parse(&result["restore_candidate"]),
         })
     }
 
@@ -211,6 +216,8 @@ pub struct Continuity {
     read: Option<Read>,
     write: Option<Write>,
     review: Option<(Change, Instant)>,
+    restore: Restore,
+    pub outcome: Option<restore::Outcome>,
     reload: bool,
     pub policy: Option<Policy>,
     pub note: &'static str,
@@ -218,16 +225,19 @@ pub struct Continuity {
 
 impl Continuity {
     pub fn waiting(&self) -> bool {
-        self.read.is_some() || self.write.is_some()
+        self.read.is_some() || self.write.is_some() || self.restore.request().is_some()
     }
     pub fn writing(&self) -> bool {
-        self.write.is_some()
+        self.write.is_some() || self.restoring()
     }
     pub fn reviewing(&self) -> Option<Change> {
         self.review.map(|p| p.0)
     }
     pub fn cancel(&mut self) {
         self.review = None;
+        if self.preview().is_some() {
+            self.restore = Restore::Idle;
+        }
     }
     pub fn active(&self, deck: &Deck) -> bool {
         self.epoch > 0 && self.epoch == deck.epoch && self.owner == deck.active && deck.ready()
@@ -237,6 +247,7 @@ impl Continuity {
         self.review = None;
         self.read = None;
         self.write = None;
+        self.restore = Restore::Idle;
         self.policy = None;
         self.generation = None;
         self.note = note;
@@ -248,7 +259,12 @@ impl Continuity {
             if self.writing()
                 && let Some(chat) = deck.chats.get_mut(&self.owner)
             {
-                chat.notice = UNCERTAIN.into();
+                chat.notice = if self.restoring() {
+                    restore::UNKNOWN
+                } else {
+                    UNCERTAIN
+                }
+                .into();
             }
             *self = Self::default();
             if !visible || !deck.ready() {
@@ -258,7 +274,9 @@ impl Continuity {
             self.owner = deck.active.clone();
             self.reload = true;
         }
-        if self.write.as_ref().is_some_and(|w| now >= w.until) {
+        if let Some(note) = self.restore.timeout(now) {
+            self.invalidate(note);
+        } else if self.write.as_ref().is_some_and(|w| now >= w.until) {
             self.invalidate(UNCERTAIN);
             self.reload = true;
         } else if self.read.as_ref().is_some_and(|r| now >= r.until) {
@@ -275,6 +293,7 @@ impl Continuity {
             self.note = "Confirmation expired. Review the settings again.";
         }
         if !idle(deck) && !self.writing() {
+            self.outcome = None;
             self.invalidate("");
             self.reload = true;
         } else if self.reload && idle(deck) {
@@ -299,6 +318,7 @@ impl Continuity {
 
     pub fn refresh(&mut self) {
         if !self.waiting() {
+            self.outcome = None;
             self.invalidate("");
             self.reload = true;
         }
@@ -308,6 +328,7 @@ impl Continuity {
         self.active(deck)
             && idle(deck)
             && !self.waiting()
+            && self.preview().is_none()
             && self.generation.is_some()
             && self.policy.as_ref().is_some_and(|p| {
                 p.offers(change)
@@ -320,6 +341,7 @@ impl Continuity {
     pub fn review(&mut self, deck: &Deck, change: Change, now: Instant) {
         if self.review.is_none() && self.allowed(deck, change, now) {
             self.note = "";
+            self.outcome = None;
             self.review = Some((change, now + Duration::from_secs(30)));
         }
     }
@@ -358,6 +380,7 @@ impl Continuity {
             .as_ref()
             .is_some_and(|r| r.runtime == id || r.id == id)
             || self.write.as_ref().is_some_and(|w| w.id == id)
+            || self.restore.request() == Some(id)
     }
 
     pub fn failed(&mut self, message: &Value) -> bool {
@@ -367,7 +390,13 @@ impl Continuity {
         {
             return false;
         }
-        self.invalidate(if self.writing() { UNCERTAIN } else { INVALID });
+        self.invalidate(if self.restoring() {
+            restore::UNKNOWN
+        } else if self.writing() {
+            UNCERTAIN
+        } else {
+            INVALID
+        });
         true
     }
 
@@ -377,7 +406,8 @@ impl Continuity {
         }
         let key = message["request_id"].as_str().unwrap_or_default();
         if !self.matches(key) {
-            if message["type"] == "chat:runtime"
+            if !self.restoring()
+                && message["type"] == "chat:runtime"
                 && message["id"] == self.owner
                 && let Some(current) = self
                     .generation
@@ -392,6 +422,10 @@ impl Continuity {
             && message["schema"] == "variant1.kernel-command.v1"
             && message["chat_id"] == self.owner
             && message.get("session_id").is_none_or(|v| v == &self.owner);
+        if self.restore.request().is_some() {
+            self.receive_restore(deck, message, valid, now);
+            return true;
+        }
         if let Some(write) = self.write.take() {
             let success = valid
                 && message["operation"] == "continuity.set"
@@ -456,6 +490,13 @@ impl Continuity {
             {
                 self.invalidate(INVALID);
             } else {
+                if self
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|r| r.generation != generation)
+                {
+                    self.outcome = None;
+                }
                 self.generation = Some(generation);
                 self.policy = read.policy;
             }

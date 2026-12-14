@@ -10,6 +10,7 @@ mod legacy;
 pub(crate) use legacy::catalog_runtime;
 pub use legacy::legacy_runtime;
 mod notebook;
+mod notebook_context;
 mod resources;
 mod tombstone;
 mod worker;
@@ -153,8 +154,12 @@ pub struct CellRequest {
 
 impl CellRequest {
     fn workspace(&self) -> Result<Value> {
-        let scope = crate::execution_store::normalize_scope(&self.namespace["work_scope"])?;
-        let roots = match &self.namespace["workspace_root_ids"] {
+        Self::workspace_binding(&self.cwd, &self.namespace)
+    }
+
+    fn workspace_binding(cwd: &Path, namespace: &Value) -> Result<Value> {
+        let scope = crate::execution_store::normalize_scope(&namespace["work_scope"])?;
+        let roots = match &namespace["workspace_root_ids"] {
             Value::Array(ids) if !ids.is_empty() => ids
                 .iter()
                 .map(|v| {
@@ -164,11 +169,9 @@ impl CellRequest {
                         .context("invalid workspace root")
                 })
                 .collect::<Result<Vec<_>>>()?,
-            Value::Array(_) | Value::Null => vec![self
-                .cwd
-                .to_str()
-                .context("invalid workspace path")?
-                .to_owned()],
+            Value::Array(_) | Value::Null => {
+                vec![cwd.to_str().context("invalid workspace path")?.to_owned()]
+            }
             _ => bail!("invalid workspace roots"),
         };
         let normalized: Vec<_> = roots
@@ -185,7 +188,7 @@ impl CellRequest {
             &json!({"schema":"variant1.kernel-workspace-binding.v1","roots":normalized,"revision":scope["workspace_revision"]}),
         )?;
         Ok(
-            json!({"workspace_fingerprint":fingerprint,"workspace_root":self.cwd,"workspace_roots":roots,"workspace_revision":scope["workspace_revision"]}),
+            json!({"workspace_fingerprint":fingerprint,"workspace_root":cwd,"workspace_roots":roots,"workspace_revision":scope["workspace_revision"]}),
         )
     }
 
@@ -543,6 +546,7 @@ impl KernelManager {
         request: &CellRequest,
         binding: String,
         mut stop: Option<&mut Stop>,
+        approval: Option<&continuity::Approval>,
     ) -> Result<Worker> {
         async fn wait(stop: &mut Option<&mut Stop>, tombstone: &Cancellation) {
             match stop {
@@ -564,12 +568,18 @@ impl KernelManager {
             permit = self.0.boots.acquire() => permit?,
         };
         self.allow_boot()?;
+        if let Some(approval) = approval {
+            approval.check()?;
+        }
         let permit = self.reserve_capacity().await?;
         self.allow_boot()?;
         ensure!(
             !*self.0.stop.borrow() && !stop.as_deref_mut().is_some_and(Stop::requested),
             "cell cancelled while reserving a kernel slot"
         );
+        if let Some(approval) = approval {
+            approval.check()?;
+        }
         ledger.begin_generation(&request.chat_id, request.generation)?;
         let started = Instant::now();
         let launch = timeout(config.boot_timeout, Worker::start(config, request, binding))
@@ -669,7 +679,7 @@ impl KernelManager {
         } else {
             ledger.preflight(&request)?;
             *slot = Some(
-                self.launch(&ledger, &request, binding, Some(&mut stop))
+                self.launch(&ledger, &request, binding, Some(&mut stop), None)
                     .await?,
             );
         }

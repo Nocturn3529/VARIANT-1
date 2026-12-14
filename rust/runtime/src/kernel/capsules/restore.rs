@@ -8,7 +8,12 @@ fn names(value: &Value) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn require_head(db: &Connection, chat: &str, generation: u64, cursor: &Value) -> Result<()> {
+pub(super) fn require_head(
+    db: &Connection,
+    chat: &str,
+    generation: u64,
+    cursor: &Value,
+) -> Result<()> {
     let (current, pending): (bool, bool) = db.query_row(
         "WITH head AS (
              SELECT sequence,execution_id,kernel_generation,status FROM kernel_cell_ledger

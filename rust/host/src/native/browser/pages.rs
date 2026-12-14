@@ -503,7 +503,12 @@ impl Request<'_> {
                 .iter()
                 .find(|prior| tab_id(prior) == id)
                 .context("missing input target")?;
-            if row["document_epoch"] != prior["document_epoch"] {
+            if name == "wait" {
+                self.confirm_wait(args, prior, &row, &result)?;
+                if self.managed_page(prior) {
+                    self.check_journal_selection().await?;
+                }
+            } else if row["document_epoch"] != prior["document_epoch"] {
                 let (_, target) = super::elements::split(field(self.element_handle(), "id"))?;
                 ensure!(
                     matches!(name, "click" | "keys" | "hover")

@@ -94,6 +94,29 @@ def test_window_transfer_requires_ready_exact_view_and_one_use_socket(tmp_path, 
         host.shutdown()
 
 
+def test_peer_delivery_requires_a_current_main_view_through_window_transfer(tmp_path):
+    def operator(sock, operation, chat, request):
+        sock.send(json.dumps({"type": "peers:grok:" + operation, "chat_id": chat, "request_id": request}))
+        return frame(sock, "peers:result", chat_id=chat, request_id=request, operation="grok:" + operation)
+
+    with running(tmp_path, mode="native") as host, host.ws() as main:
+        chat = frame(main, "hello")["view_chat_id"]
+        assert operator(main, "status", chat, "passive")["error"]["code"] == "peer_view_required"
+        read(main, chat, True)
+        assert operator(main, "status", chat, "active")["result"]["published"] is False
+        with host.ws(pinned(chat, view_handoff=1)) as window:
+            key = open_window(window, chat)
+            moved(main, window, chat, key)
+            for sock in [main, window]:
+                for op in ["status", "delivery"]:
+                    denied = operator(sock, op, chat, "detached-" + op)
+                    assert denied["error"]["code"] == "peer_view_required"
+                    assert denied["error"]["commit_state"] == "not_committed"
+            moved(window, main, chat, key, "return", "back")
+            assert operator(main, "status", chat, "back")["result"]["published"] is False
+        host.shutdown()
+
+
 def test_competing_detach_requests_cannot_both_claim_one_chat(tmp_path, provider):
     with running(tmp_path, mode="native") as host, host.ws() as a, host.ws() as b:
         chat = native_session(a)

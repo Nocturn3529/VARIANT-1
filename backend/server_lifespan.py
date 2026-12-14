@@ -309,8 +309,12 @@ async def shutdown(h: Any) -> dict:
         service = getattr(runtime, name, None)
         if service is not None:
             await close(name, service.shutdown, sync=True)
-    for name in ("session_runtimes", "kernel"):
-        await close(name, getattr(runtime, name).shutdown)
+    sessions, kernel = runtime.session_runtimes, runtime.kernel
+    if getattr(kernel, "registry", None) is sessions:
+        await close("session_runtimes", lambda: sessions.shutdown(defer_to_kernel_manager=kernel))
+    else:
+        await close("session_runtimes", sessions.shutdown)
+    await close("kernel", kernel.shutdown)
     for name in ("local_models", "inference_benchmarks", "runtime_recipes", "runtime_installer"):
         service = getattr(h, name, None)
         if service is not None and hasattr(service, "shutdown"):

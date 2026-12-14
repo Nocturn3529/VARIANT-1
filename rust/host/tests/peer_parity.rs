@@ -137,6 +137,17 @@ asyncio.run(main())
 "#;
 
 fn native_caps(item: &mut Value) {
+    if item["peer_id"] == "grok:demo" {
+        assert_eq!(item["preferred_delivery_mode"], "agent_context_prompt");
+        assert_eq!(item["delivery_mode"], "agent_context_prompt");
+        item["delivery_mode"] = "inbox".into();
+        for key in ["automatic_wake_available", "live_ingress"] {
+            assert_eq!(item[key], true);
+            item[key] = false.into();
+            item["capabilities"][key] = false.into();
+        }
+        item["capabilities"]["busy_message_queueing"] = false.into();
+    }
     if item["kind"] == "variant_chat" {
         for key in ["live_ingress", "busy_message_queueing", "closed_view_wake"] {
             assert_eq!(item["capabilities"][key], true);

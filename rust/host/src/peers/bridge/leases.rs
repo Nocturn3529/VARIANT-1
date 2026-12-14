@@ -214,7 +214,7 @@ impl Lease {
         current(db, id, now)
     }
 
-    fn checked(&self, db: &Connection, id: &str, now: f64) -> Result<Value> {
+    pub(super) fn checked(&self, db: &Connection, id: &str, now: f64) -> Result<Value> {
         let row = load(db, id)?.ok_or_else(stale)?;
         let authorized: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM peer_endpoint WHERE peer_id=? AND kind='external_harness'

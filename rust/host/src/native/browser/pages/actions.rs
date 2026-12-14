@@ -176,7 +176,18 @@ impl Request<'_> {
                     )
                 }
             }
-            ("page", "wait") => (method, id, &["selector", "state", "timeout_ms"]),
+            ("page", "wait") if self.approved_managed() => (
+                method,
+                id,
+                &["selector", "state", "timeout_ms", "condition", "url"],
+            ),
+            ("page", "wait") => {
+                ensure!(
+                    params.get("selector").is_some(),
+                    "A CSS selector is required."
+                );
+                (method, id, &["selector", "state", "timeout_ms"])
+            }
             ("page", "select") => {
                 ensure!(id == self.element_tab()?, "Select an element on this page.");
                 (method, id, &["element", "values"])

@@ -14,6 +14,7 @@ pub(super) fn failure(key: &str) -> &'static str {
         "conversations" => "conversation_upgrade_failed",
         "astb" => "session_upgrade_failed",
         "work" => "work_upgrade_failed",
+        "snapshots" => "snapshot_upgrade_failed",
         _ => "cell_upgrade_failed",
     }
 }
@@ -99,6 +100,20 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<()> {
                 ("work_operation", "operation_id,kind,status,scope_json,request_json FROM work_operation ORDER BY operation_id"),
                 ("work_event", "sequence,payload_json FROM work_event ORDER BY sequence"),
                 ("work_outbox", "* FROM work_outbox ORDER BY outbox_id"),
+            ]
+        }
+        "snapshots" => {
+            SessionStore::rehearse_snapshot_write(&mut copy)?;
+            &[
+                (
+                    "snapshot_migrations",
+                    "* FROM snapshot_migrations ORDER BY name",
+                ),
+                ("agent_threads", "* FROM agent_threads ORDER BY thread_id"),
+                (
+                    "agent_snapshots",
+                    "* FROM agent_snapshots ORDER BY thread_id,seq",
+                ),
             ]
         }
         "cells" => {

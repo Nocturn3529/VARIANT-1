@@ -9,6 +9,7 @@ mod popups;
 
 const INVALID: &str = "Unexpected Playwright response.";
 const LIMIT: usize = 4096;
+pub(super) const LOAD_STATES: &[&str] = &["commit", "domcontentloaded", "load", "networkidle"];
 
 pub(super) fn guid(value: &Value) -> Result<String> {
     let id = field(value, "guid");
@@ -23,6 +24,27 @@ pub(super) struct Page {
     pub epoch: u64,
     context: String,
     opener: Option<String>,
+    load_states: HashSet<&'static str>,
+}
+
+impl Page {
+    pub fn loaded(&self, state: &str) -> bool {
+        self.load_states.contains(state)
+    }
+
+    fn lifecycle(&mut self, value: &Value, add: bool) -> Result<()> {
+        let state = LOAD_STATES
+            .iter()
+            .copied()
+            .find(|name| value == *name)
+            .context(INVALID)?;
+        if add {
+            self.load_states.insert(state);
+        } else {
+            self.load_states.remove(state);
+        }
+        Ok(())
+    }
 }
 
 fn new_epoch() -> Result<u64> {
@@ -36,7 +58,7 @@ struct Events {
     chromium: String,
     context: String,
     contexts: HashSet<String>,
-    frames: HashMap<String, String>,
+    frames: HashMap<String, Page>,
     pages: HashMap<String, Page>,
     requests: HashMap<String, String>,
     routes: HashMap<String, String>,
@@ -54,32 +76,38 @@ impl Events {
             "BrowserContext" => {
                 self.contexts.insert(id);
             }
-            "Frame" => {
-                if self.contexts.contains(parent) {
-                    self.frames.insert(id, field(init, "url").to_owned());
+            "Frame" if self.contexts.contains(parent) && init["parentFrame"].is_null() => {
+                ensure!(self.frame_mut(&id).is_none(), INVALID);
+                let mut frame = Page {
+                    frame: id.clone(),
+                    context: parent.to_owned(),
+                    url: field(init, "url").to_owned(),
+                    ..Page::default()
+                };
+                if let Some(states) = init.get("loadStates") {
+                    let states = states.as_array().context(INVALID)?;
+                    ensure!(states.len() <= LOAD_STATES.len(), INVALID);
+                    for state in states {
+                        frame.lifecycle(state, true)?;
+                    }
+                    ensure!(frame.load_states.len() == states.len(), INVALID);
                 }
+                self.frames.insert(id, frame);
             }
             "Page" if self.contexts.contains(parent) && init["isClosed"] != true => {
                 ensure!(!self.pages.contains_key(&id), INVALID);
                 let frame = guid(&init["mainFrame"])?;
-                let url = self.frames.remove(&frame).unwrap_or_default();
-                let opener = guid(&init["opener"]).ok().filter(|opener| {
+                let mut page = self.frames.remove(&frame).context(INVALID)?;
+                ensure!(page.context == parent, INVALID);
+                page.epoch = new_epoch()?;
+                page.opener = guid(&init["opener"]).ok().filter(|opener| {
                     parent == self.context
                         && self
                             .pages
                             .get(opener)
                             .is_some_and(|page| page.context == parent)
                 });
-                self.pages.insert(
-                    id,
-                    Page {
-                        frame,
-                        url,
-                        epoch: new_epoch()?,
-                        context: parent.to_owned(),
-                        opener,
-                    },
-                );
+                self.pages.insert(id, page);
             }
             "ElementHandle" => {
                 self.elements.insert(id);
@@ -117,6 +145,10 @@ impl Events {
             self.closed = true;
         }
         self.contexts.remove(id);
+        if let Some(page) = self.pages.values_mut().find(|p| p.frame == id) {
+            page.frame.clear();
+            page.load_states.clear();
+        }
         if self.pages.remove(id).is_some() {
             for page in self.pages.values_mut() {
                 if page.opener.as_deref() == Some(id) {
@@ -147,15 +179,40 @@ impl Events {
         })
     }
 
+    fn frame_mut(&mut self, id: &str) -> Option<&mut Page> {
+        self.pages
+            .values_mut()
+            .find(|page| page.frame == id)
+            .or_else(|| self.frames.get_mut(id))
+    }
+
+    fn loadstate(&mut self, id: &str, params: &Value) -> Result<()> {
+        if let Some(frame) = self.frame_mut(id) {
+            ensure!(params.as_object().is_some_and(|p| p.len() == 1), INVALID);
+            match (params.get("add"), params.get("remove")) {
+                (Some(value), None) => frame.lifecycle(value, true)?,
+                (None, Some(value)) => frame.lifecycle(value, false)?,
+                _ => anyhow::bail!(INVALID),
+            }
+        }
+        Ok(())
+    }
+
     fn navigate(&mut self, id: &str, params: &Value) -> Result<()> {
-        let url = field(params, "url");
-        if let Some(page) = self.pages.values_mut().find(|p| p.frame == id) {
-            if !params["newDocument"].is_null() || page.url != url {
+        if let Some(page) = self.frame_mut(id) {
+            if params.get("error").is_some() {
+                return Ok(());
+            }
+            let url = params["url"].as_str().context(INVALID)?;
+            let new_document = params.get("newDocument").is_some();
+            if new_document {
+                ensure!(params["newDocument"].is_object(), INVALID);
+                page.load_states.retain(|state| *state == "commit");
+            }
+            if new_document || page.url != url {
                 page.epoch = new_epoch()?;
             }
             page.url = url.to_owned();
-        } else if let Some(pending) = self.frames.get_mut(id) {
-            *pending = url.to_owned();
         }
         Ok(())
     }
@@ -303,6 +360,7 @@ impl Wire {
                 self.events.disposed(sender)
             }
             "navigated" => self.events.navigate(sender, params)?,
+            "loadstate" => self.events.loadstate(sender, params)?,
             "requestFinished" | "requestFailed" => {
                 self.events.requests.remove(&guid(&params["request"])?);
             }
@@ -368,6 +426,15 @@ impl Wire {
                 .is_some_and(|p| p.context == self.events.context && p.epoch == epoch)
     }
 
+    pub fn managed_frame(&self, page: &str, frame: &str) -> Option<&Page> {
+        self.page(page).filter(|current| {
+            !frame.is_empty()
+                && current.frame == frame
+                && self.owns_document(page, current.epoch)
+                && (!self.local_only || super::loopback(&current.url))
+        })
+    }
+
     pub async fn input_confirmed(
         &mut self,
         page: &str,
@@ -430,6 +497,94 @@ fn action_timeout(reply: &Value) -> bool {
 #[cfg(test)]
 mod action_tests {
     use super::*;
+
+    #[test]
+    fn only_main_frame_lifecycle_events_can_satisfy_a_page_wait() -> Result<()> {
+        let mut events = Events::default();
+        events.contexts.insert("context".into());
+        let start = "http://127.0.0.1:1/start";
+        let step = "http://127.0.0.1:1/step";
+        let finish = "http://127.0.0.1:1/finish";
+        events.register(
+            "context",
+            &json!({"type":"Frame","guid":"main","initializer":{
+                "url":start,"loadStates":["commit","domcontentloaded"]
+            }}),
+            false,
+        )?;
+        events.loadstate("main", &json!({"add":"load"}))?;
+        events.register(
+            "context",
+            &json!({"type":"Page","guid":"page","initializer":{
+                "mainFrame":{"guid":"main"}
+            }}),
+            false,
+        )?;
+        events.register(
+            "page",
+            &json!({"type":"Frame","guid":"child","initializer":{
+                "parentFrame":{"guid":"main"},"url":finish,"loadStates":["load"]
+            }}),
+            false,
+        )?;
+        events.loadstate("child", &json!({"add":"networkidle"}))?;
+        events.navigate("child", &json!({"url":step}))?;
+        let old = events.pages["page"].epoch;
+        assert_eq!(events.pages["page"].url, start);
+        assert!(!events.pages["page"].loaded("networkidle"));
+        assert!(events.pages["page"].loaded("domcontentloaded"));
+        events.navigate("main", &json!({"url":step}))?;
+        let next = events.pages["page"].epoch;
+        assert_ne!(next, old);
+        assert!(events.pages["page"].loaded("load"));
+        events.navigate(
+            "main",
+            &json!({"url":finish,"newDocument":{},"error":"aborted"}),
+        )?;
+        assert_eq!(events.pages["page"].url, step);
+        events.navigate("main", &json!({"url":finish,"newDocument":{}}))?;
+        assert_ne!(events.pages["page"].epoch, next);
+        assert!(!events.pages["page"].loaded("load"));
+        assert!(!events.pages["page"].loaded("domcontentloaded"));
+        events.loadstate("main", &json!({"add":"load"}))?;
+        assert!(events.pages["page"].loaded("load"));
+        events.loadstate("main", &json!({"remove":"load"}))?;
+        assert!(!events.pages["page"].loaded("load"));
+        Ok(())
+    }
+
+    #[test]
+    fn frame_evidence_rejects_mixed_events_and_foreign_contexts() -> Result<()> {
+        let mut events = Events::default();
+        events.contexts.insert("owner".into());
+        events.contexts.insert("foreign".into());
+        let frame = |states: Value| {
+            json!({"type":"Frame","guid":"main","initializer":{
+                "url":"about:blank","loadStates":states
+            }})
+        };
+        for invalid in [json!(true), json!(["load", "load"]), json!(["ready"])] {
+            assert!(events.register("owner", &frame(invalid), false).is_err());
+        }
+        events.register("owner", &frame(json!([])), false)?;
+        for invalid in [
+            json!({}),
+            json!({"add":"ready"}),
+            json!({"add":"load","remove":"load"}),
+        ] {
+            assert!(events.loadstate("main", &invalid).is_err());
+        }
+        assert!(events
+            .register(
+                "foreign",
+                &json!({"type":"Page","guid":"page",
+            "initializer":{"mainFrame":{"guid":"main"}}}),
+                false
+            )
+            .is_err());
+        assert!(events.pages.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn only_exact_driver_timeouts_are_recoverable() {

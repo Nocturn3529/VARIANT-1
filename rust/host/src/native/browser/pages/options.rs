@@ -73,6 +73,21 @@ pub(super) fn page(base: Value, managed: bool) -> Value {
     if managed {
         for method in list.as_array_mut().unwrap() {
             let note = match field(method, "name") {
+                "wait" => {
+                    method["description"] = "Wait for a CSS selector (visible, hidden, attached or detached), condition='url' with an exact loaded URL, or condition='load_state' with domcontentloaded (default), load, networkidle or commit. With no selector or condition, wait for timeout_ms. Maximum 20000 ms. Observe again after navigation.".into();
+                    let params = method["params"].as_array_mut().unwrap();
+                    for param in params.iter_mut() {
+                        if matches!(field(param, "name"), "selector" | "state") {
+                            param["required"] = false.into();
+                            param["default"] = Value::Null;
+                        }
+                    }
+                    params.extend([
+                        json!({"name":"condition","type":"str","required":false,"default":null}),
+                        json!({"name":"url","type":"str","required":false,"default":null}),
+                    ]);
+                    continue;
+                }
                 "observe" => " Pass include_html=True for sanitized HTML.",
                 "navigate" => {
                     " With a URL, pass include_html=True to read sanitized HTML after navigation."
@@ -148,6 +163,34 @@ impl Request<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_extensions_preserve_existing_positions_only_on_managed_pages() {
+        let base = json!([{"name":"wait","params":[
+            {"name":"selector","required":true},
+            {"name":"state","required":false,"default":"visible"},
+            {"name":"timeout_ms","required":false,"default":5000}
+        ]}]);
+        let other = page(base.clone(), false);
+        assert_eq!(other, methods(base.clone()));
+        assert_eq!(other[0]["params"][0]["required"], true);
+        let managed = page(base, true);
+        let params = managed[0]["params"].as_array().unwrap();
+        assert_eq!(
+            params.iter().map(|p| field(p, "name")).collect::<Vec<_>>(),
+            [
+                "selector",
+                "state",
+                "timeout_ms",
+                "include_screenshot",
+                "idempotency_key",
+                "condition",
+                "url"
+            ]
+        );
+        assert!(params.iter().all(|p| p["required"] == false));
+        assert!(params[0]["default"].is_null() && params[1]["default"].is_null());
+    }
 
     #[test]
     fn managed_options_are_additive_and_only_for_reads_or_url_navigation() -> Result<()> {

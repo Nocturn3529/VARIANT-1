@@ -58,8 +58,24 @@ impl CellRequest {
     }
 }
 
+pub(super) struct Approval {
+    expires: std::time::Instant,
+    current: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Approval {
+    pub(super) fn check(&self) -> Result<()> {
+        ensure!(
+            std::time::Instant::now() < self.expires && (self.current)(),
+            "checkpoint_review_stale"
+        );
+        Ok(())
+    }
+}
+
 enum Restore {
     Explicit(bool),
+    Reviewed(Value, Approval),
     Automatic(u64, String),
     Fork(String, bool),
 }
@@ -138,6 +154,12 @@ impl Worker {
             Restore::Explicit(require) => {
                 store.prepare_restore(&ctx, &reference, &registry, require)
             }
+            Restore::Reviewed(_, approval) => {
+                let plan = store.prepare_restore(&ctx, &reference, &registry, true)?;
+                store.require_current_cursor(&plan)?;
+                ensure!((approval.current)(), "checkpoint_review_stale");
+                Ok(plan)
+            }
             Restore::Automatic(previous, environment) => {
                 ctx.environment_digest = environment;
                 let plan = store.prepare_restore(&ctx, &reference, &registry, true)?;
@@ -209,7 +231,7 @@ impl Worker {
             outcome["reason"] = reason.clone().into();
             outcome["legacy_recovery"] = recovery;
             work(ledger, move |store| store.save_auto_restore(&outcome)).await?;
-            anyhow::bail!("automatic restore failed before cell admission: {reason}. Inspect the checkpoint and restore explicitly");
+            return Err(capsules::LegacyRestoreBlocked(reason).into());
         }
         if let Some(checkpoint) = checkpoint {
             let status = checkpoint["status"].as_str().unwrap_or("invalid");

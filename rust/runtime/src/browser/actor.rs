@@ -67,22 +67,14 @@ pub(super) fn validate(command: &Value) -> Result<()> {
         }
         "back" | "forward" | "reload" => &["document_epoch"],
         "wait" => {
-            ensure!(
-                command["condition"] == "element"
-                    && super::controls::wait_command(
-                        command,
-                        command["document_epoch"].as_u64().unwrap_or_default()
-                    )?
-                    .as_object()
-                    .is_some_and(|fields| fields.iter().all(|(k, v)| command[k] == *v)),
-                "Invalid element wait."
-            );
+            super::controls::validate_wait(command)?;
             &[
                 "selector",
                 "condition",
                 "state",
                 "timeout_ms",
                 "document_epoch",
+                "expected_url",
             ]
         }
         "select" => {
@@ -358,6 +350,76 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::controls::wait_command;
+
+    #[test]
+    fn waits_have_unambiguous_conditions_and_do_not_request_navigation() -> Result<()> {
+        let site = "http://127.0.0.1:1/start?step=1#top";
+        for (args, condition) in [
+            (json!({"selector":"#ready"}), "element"),
+            (
+                json!({"condition":"element","selector":"input","timeout_ms":0}),
+                "element",
+            ),
+            (json!({"timeout_ms":80}), "timeout"),
+            (json!({"condition":"timeout","timeout_ms":0}), "timeout"),
+            (json!({"condition":"load_state"}), "load_state"),
+            (
+                json!({"condition":"load_state","state":"networkidle"}),
+                "load_state",
+            ),
+            (
+                json!({"condition":"url","url":site,"timeout_ms":20000}),
+                "url",
+            ),
+        ] {
+            let mut command = wait_command(&args, 42)?;
+            assert_eq!(command["condition"], condition);
+            assert_eq!(command["document_epoch"], 42);
+            assert!(command.get("url").is_none());
+            if condition == "url" {
+                assert_eq!(command["expected_url"], site);
+            }
+            command["tab_id"] = "owned".into();
+            validate(&command)?;
+            command["url"] = site.into();
+            assert!(validate(&command).is_err());
+            command.as_object_mut().unwrap().remove("url");
+            command["document_epoch"] = 0.into();
+            assert!(validate(&command).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn waits_reject_mixed_fields_and_invalid_urls() {
+        for invalid in [
+            json!({"condition":"element"}),
+            json!({"selector":""}),
+            json!({"state":"hidden"}),
+            json!({"condition":"load_state","state":"visible"}),
+            json!({"condition":"load_state","selector":"button"}),
+            json!({"condition":"timeout","selector":"button"}),
+            json!({"condition":"timeout","timeout_ms":true}),
+            json!({"condition":"timeout","timeout_ms":20001}),
+            json!({"condition":null}),
+            json!({"condition":"url"}),
+            json!({"url":"https://fixture.invalid/"}),
+            json!({"condition":"url","url":"https://fixture.invalid/","state":"load"}),
+            json!({"condition":"url","url":"file:///test"}),
+            json!({"condition":"url","url":"https://user@fixture.invalid/"}),
+            json!({"condition":"url","url":"https://fixture.invalid/a%0bb"}),
+            json!({"condition":"url","url":"**/ready"}),
+        ] {
+            assert!(wait_command(&invalid, 7).is_err());
+        }
+        let mut command = json!({"action":"wait","condition":"timeout","tab_id":"owned",
+            "timeout_ms":20,"document_epoch":7,"expected_url":"https://fixture.invalid/"});
+        assert!(validate(&command).is_err());
+        command["condition"] = "url".into();
+        command["state"] = "load".into();
+        assert!(validate(&command).is_err());
+    }
 
     #[test]
     fn html_is_a_boolean_read_option_only() {

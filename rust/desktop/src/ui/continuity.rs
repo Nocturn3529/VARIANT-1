@@ -27,9 +27,54 @@ impl Setting {
     }
 }
 
+impl crate::continuity::Preview {
+    pub(crate) fn show(&self, ui: &mut Ui) -> (Response, Response) {
+        ui.strong("Restore this chat’s checkpoint?");
+        ui.label("Python will start a new session with compatible values only. Earlier commands and tool calls won’t run again.");
+        ui.separator();
+        Grid::new("checkpoint-review")
+            .num_columns(2)
+            .spacing(vec2(12., 4.))
+            .show(ui, |ui| {
+                for (name, value) in [
+                    ("Saved values", self.values),
+                    ("Excluded at save", self.excluded),
+                    ("Saved generation", self.checkpoint),
+                    ("New generation", self.target),
+                    ("Mount revision", self.mount),
+                    ("Workspace revision", self.workspace),
+                ] {
+                    ui.label(name);
+                    ui.monospace(value.to_string());
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+        for (label, id) in [
+            ("Saved tool catalog", &self.source_catalog),
+            ("Current tool catalog", &self.target_catalog),
+        ] {
+            ui.label(RichText::new(label).size(12.).color(MUTED));
+            ui.add(Label::new(RichText::new(id).monospace().size(11.5)).wrap());
+        }
+        ui.add_space(6.);
+        let left = self.seconds_left();
+        ui.weak(format!("Review expires in {left} s"));
+
+        ui.horizontal_wrapped(|ui| {
+            let cancel = ui.add(Button::new("Cancel").corner_radius(3.));
+            let apply = ui.add_enabled(left > 0, Button::new("Restore values").corner_radius(3.));
+            (cancel, apply)
+        })
+        .inner
+    }
+}
+
 impl Desktop {
     pub(super) fn tick_continuity(&mut self, ctx: &Context) {
-        let visible = self.inspector
+        let visible = !self.pinned
+            && !self.windows.contains(&self.deck.active)
+            && self.inspector
             && self.dock.visible(Pane::Details)
             && self.inspector_tab == turns::Tab::Python
             && self.config.runtime == Runtime::Native
@@ -52,6 +97,7 @@ impl Desktop {
         }
         if self.continuity.waiting()
             || self.continuity.reviewing().is_some()
+            || self.continuity.preview().is_some()
             || self
                 .continuity
                 .policy
@@ -76,11 +122,26 @@ impl Desktop {
                 controller.refresh();
             }
         });
+        if let Some(result) = &controller.outcome {
+            ui.strong(format!("Restored Python session {}", result.generation));
+            ui.label(format!(
+                "{} restored   ·   {} skipped",
+                result.restored, result.skipped
+            ));
+            if !result.lineage_saved {
+                ui.label("Restore succeeded, but the link to the original checkpoint couldn’t be saved. Don’t repeat the restore.");
+            }
+            ui.separator();
+        }
         if !controller.note.is_empty() {
             ui.label(controller.note);
         }
         if controller.waiting() {
-            ui.weak(if controller.writing() {
+            ui.weak(if controller.inspecting() {
+                "Inspecting the saved checkpoint…"
+            } else if controller.restoring() {
+                "Starting Python and restoring compatible values…"
+            } else if controller.writing() {
                 "Saving settings…"
             } else {
                 "Checking settings…"
@@ -137,6 +198,31 @@ impl Desktop {
                 self.post(command);
             }
             return;
+        }
+        if let Some(p) = controller.preview() {
+            let (cancel, apply) = p.show(ui);
+            self.manager.watch("Cancel checkpoint restore", &cancel);
+            self.manager.watch("Confirm checkpoint restore", &apply);
+            if cancel.clicked() {
+                controller.cancel();
+            } else if apply.clicked() {
+                let command = controller.confirm_restore(&self.deck, Instant::now());
+                self.post(command);
+            }
+            return;
+        }
+        if controller.can_inspect() {
+            ui.strong("Tool catalog changed");
+            ui.label("Python couldn’t load this chat’s checkpoint automatically. Review the checkpoint or turn off automatic restore below to start empty.");
+            let inspect = ui.add(Button::new("Review checkpoint…").corner_radius(3.));
+            self.manager.watch("Review checkpoint", &inspect);
+            if inspect.clicked() {
+                let command = controller.inspect(&self.deck, Instant::now());
+                self.post(command);
+                return;
+            }
+            ui.add_space(6.);
+            ui.separator();
         }
         let mut review = None;
         if policy.blocked {

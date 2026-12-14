@@ -223,6 +223,8 @@ impl Desktop {
                 "mcp-v2:server"
                     | "voice:transcribe"
                     | "kernel:continuity:set"
+                    | "kernel:capsule:inspect"
+                    | "kernel:capsule:restore"
                     | "terminal:write"
                     | "cloud:credential:set"
                     | "cloud:credential:apply"
@@ -467,10 +469,10 @@ impl Desktop {
                         let handled =
                             self.continuity
                                 .receive(&self.deck, &value, std::time::Instant::now());
-                        if let Some(Value::String(token)) =
-                            value.pointer_mut("/result/policy/recovery/proof")
-                        {
-                            zeroize::Zeroize::zeroize(token);
+                        for path in ["/result/policy/recovery/proof", "/result/review/review_id"] {
+                            if let Some(Value::String(token)) = value.pointer_mut(path) {
+                                zeroize::Zeroize::zeroize(token);
+                            }
                         }
                         if handled {
                             continue;
@@ -755,7 +757,7 @@ impl Desktop {
                 self.deck.recovery.cancel();
             } else if self.console.confirming() {
                 self.console.cancel();
-            } else if self.continuity.reviewing().is_some() {
+            } else if self.continuity.reviewing().is_some() || self.continuity.preview().is_some() {
                 self.continuity.cancel();
             } else if self.tools.confirming() {
                 self.tools.cancel();

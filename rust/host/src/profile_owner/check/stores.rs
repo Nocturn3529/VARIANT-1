@@ -127,6 +127,18 @@ fn sessions(db: &Connection) -> Result<Value> {
     Ok(report)
 }
 
+fn snapshots(db: &Connection) -> Result<Value> {
+    require(
+        db,
+        &["agent_threads", "agent_snapshots", "snapshot_migrations"],
+    )?;
+    Ok(json!({
+        "threads":scalar(db,"SELECT count(*) FROM agent_threads")?,
+        "snapshots":scalar(db,"SELECT count(*) FROM agent_snapshots")?,
+        "unfinished":scalar(db,"SELECT count(*) FROM agent_threads WHERE resumable=1 AND tombstoned_at IS NULL")?
+    }))
+}
+
 fn cells(db: &Connection) -> Result<Value> {
     require(db, &["kernel_cell_ledger", "kernel_cell_admission"])?;
     Ok(json!({
@@ -148,6 +160,13 @@ impl Check {
                 conversations as Probe,
             ),
             ("work", "work", "work.sqlite3", "check_work_store", work),
+            (
+                "agent",
+                "snapshots",
+                "snapshots.sqlite3",
+                "check_snapshot_store",
+                snapshots,
+            ),
             (
                 "astb",
                 "astb",

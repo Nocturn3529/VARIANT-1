@@ -236,3 +236,119 @@ impl CapsuleStore<'_> {
         ))
     }
 }
+
+impl CapsuleStore<'_> {
+    pub(in crate::kernel) fn review_candidate(
+        &self,
+        chat: &str,
+        status: &Value,
+    ) -> Result<Option<Value>> {
+        let checkpoint = &status["latest_checkpoint"];
+        let auto = &status["latest_auto_restore"];
+        let blocked = &auto["legacy_recovery"];
+        let candidate = &blocked["recovery_candidate"];
+        let policy = &status["policy"]["effective"];
+        let saved = checkpoint["kernel_generation"].as_u64().unwrap_or_default();
+        let attempted = auto["kernel_generation"].as_u64().unwrap_or_default();
+        if policy["checkpoint_enabled"] != true
+            || policy["restore_on_boot"] != true
+            || checkpoint["status"] != "captured"
+            || auto["status"] != "failed"
+            || auto["reason"] != "legacy_checkpoint_catalog_mismatch"
+            || blocked["status"] != "manual_recovery_required"
+            || blocked["reason"] != auto["reason"]
+            || [checkpoint, auto, blocked]
+                .iter()
+                .any(|v| v["runtime_chat_id"] != chat)
+            || !candidate.is_object()
+            || candidate != &status["latest_recoverable_checkpoint"]
+            || candidate["capsule_ref"] != checkpoint["capsule_ref"]
+            || auto["checkpoint_evidence_ref"] != checkpoint["evidence_ref"]
+            || candidate["evidence_ref"] != checkpoint["evidence_ref"]
+            || saved == 0
+            || attempted <= saved
+            || candidate["kernel_generation"] != saved
+            || blocked["kernel_generation"] != saved
+            || blocked["checkpoint_generation"] != saved
+        {
+            return Ok(None);
+        }
+        let db = self.continuity_db()?;
+        let authenticated = self
+            .evidence(&db, chat, AUTO, None)?
+            .is_some_and(|e| e.ordinal > 0 && auto["evidence_ref"] == e.reference);
+        if !authenticated || crate::kernel::Ledger::durable_generation(&db, chat)?.0 != attempted {
+            return Ok(None);
+        }
+        Ok(Some(
+            json!({"reason":auto["reason"],"capsule_ref":candidate["capsule_ref"],
+            "checkpoint_generation":saved,"generation":0}),
+        ))
+    }
+
+    pub(in crate::kernel) fn review_legacy_checkpoint(
+        &self,
+        root: &Path,
+        ctx: &mut CapsuleContext,
+        reference: &str,
+    ) -> Result<Value> {
+        let chat = ctx.chat_id.clone();
+        let status = self.continuity_status(&chat)?;
+        let candidate = self
+            .review_candidate(&chat, &status)?
+            .context("checkpoint_review_stale")?;
+        let auto = &status["latest_auto_restore"];
+        let checkpoint = &status["latest_checkpoint"];
+        ensure!(
+            candidate["capsule_ref"] == reference
+                && ctx.generation.checked_sub(1) == auto["kernel_generation"].as_u64()
+                && self
+                    .legacy_recovery(root, &chat, checkpoint, Some((ctx, None)))?
+                    .as_ref()
+                    == Some(&auto["legacy_recovery"]),
+            "checkpoint_review_stale"
+        );
+        let inspection = self.inspect(ctx, reference)?;
+        let manifest = &inspection["manifest"];
+        let source = required(manifest, "catalog_release_id")?;
+        ensure!(
+            source != ctx.catalog_release_id
+                && [source, &ctx.catalog_release_id]
+                    .iter()
+                    .all(|s| !s.is_empty()
+                        && s.len() <= 512
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))),
+            "checkpoint_review_stale"
+        );
+        ensure!(
+            inspection["compatibility"]["restorable"] == true
+                && manifest["workspace_digest"] == ctx.workspace_digest
+                && manifest["runtime_profile_id"] == ctx.profile_id,
+            "capsule_incompatible"
+        );
+        let generation = checkpoint["kernel_generation"]
+            .as_u64()
+            .context("checkpoint_review_stale")?;
+        super::super::restore::require_head(
+            &*self.connection()?,
+            &chat,
+            generation,
+            &manifest["cell_cursor"],
+        )?;
+        let count = |key: &str| {
+            manifest[key]
+                .as_array()
+                .map(Vec::len)
+                .context("capsule_manifest_invalid")
+        };
+        Ok(
+            json!({"source_catalog_release_id":source,"target_catalog_release_id":ctx.catalog_release_id,
+            "values":count("values")?,"excluded_values":count("excluded_values")?,
+            "checkpoint_generation":generation,"target_generation":ctx.generation,
+            "reason":candidate["reason"],"capsule_ref":reference,"chat_id":chat,
+            "evidence_ref":checkpoint["evidence_ref"],"auto_ref":auto["evidence_ref"],"policy":status["policy"],
+            "workspace_digest":ctx.workspace_digest,"environment_digest":ctx.environment_digest,"profile_id":ctx.profile_id}),
+        )
+    }
+}

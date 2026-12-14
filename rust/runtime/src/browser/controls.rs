@@ -1,30 +1,76 @@
-use super::{elements::stale, field, protocol::Wire};
+use super::{elements::stale, field, protocol::Wire, settings};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::time::{sleep, Instant};
+use tokio::time::{sleep, timeout_at, Instant};
 
 pub const PAGE_ACTIONS: &[&str] = &["back", "forward", "reload", "select", "wait"];
 
 pub fn wait_command(args: &Value, epoch: u64) -> Result<Value> {
-    let selector = args["selector"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
-        .context("Invalid CSS selector.")?;
-    let state = args
-        .get("state")
-        .map_or(Some("visible"), Value::as_str)
-        .filter(|s| matches!(*s, "visible" | "hidden" | "attached" | "detached"))
-        .context("Invalid browser wait condition.")?;
+    wait_options(args, epoch, "url")
+}
+
+pub(super) fn validate_wait(command: &Value) -> Result<()> {
+    let epoch = command["document_epoch"].as_u64().unwrap_or_default();
+    ensure!(
+        wait_options(command, epoch, "expected_url")?
+            .as_object()
+            .is_some_and(|fields| fields.iter().all(|(k, v)| command[k] == *v)),
+        "Invalid browser wait."
+    );
+    Ok(())
+}
+
+fn wait_options(args: &Value, epoch: u64, url_key: &str) -> Result<Value> {
+    const INVALID: &str = "Invalid browser wait condition.";
+    ensure!(args.is_object() && epoch != 0, INVALID);
+    let selector = args.get("selector");
+    let state = args.get("state");
+    let url = args.get(url_key);
+    let condition = match args.get("condition") {
+        Some(value) => value.as_str().context(INVALID)?,
+        None if selector.is_some() => "element",
+        None => "timeout",
+    };
     let timeout = args
         .get("timeout_ms")
         .map_or(Some(5000), Value::as_u64)
         .filter(|v| *v <= 20000)
         .context("Invalid browser wait timeout.")?;
-    ensure!(epoch != 0, "Invalid browser document.");
-    Ok(
-        json!({"action":"wait","condition":"element","state":state,"selector":selector,"timeout_ms":timeout,"document_epoch":epoch}),
-    )
+    let mut command =
+        json!({"action":"wait","condition":condition,"timeout_ms":timeout,"document_epoch":epoch});
+    match condition {
+        "element" if url.is_none() => {
+            command["selector"] = selector
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
+                .context("Invalid CSS selector.")?
+                .into();
+            command["state"] = state
+                .map_or(Some("visible"), Value::as_str)
+                .filter(|s| matches!(*s, "visible" | "hidden" | "attached" | "detached"))
+                .context(INVALID)?
+                .into();
+        }
+        "load_state" if selector.is_none() && url.is_none() => {
+            command["state"] = state
+                .map_or(Some("domcontentloaded"), Value::as_str)
+                .filter(|s| super::protocol::LOAD_STATES.contains(s))
+                .context(INVALID)?
+                .into();
+        }
+        "url" if selector.is_none() && state.is_none() => {
+            let expected = url
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 4000)
+                .context(INVALID)?;
+            settings::navigation(expected)?;
+            command["expected_url"] = expected.into();
+        }
+        "timeout" if selector.is_none() && state.is_none() && url.is_none() => {}
+        _ => anyhow::bail!(INVALID),
+    }
+    Ok(command)
 }
 
 pub fn selection_values(args: &Value) -> Result<Value> {
@@ -69,6 +115,9 @@ pub(super) async fn wait(wire: &mut Wire, page: &str, cmd: &Value) -> Result<Val
                 .as_u64()
                 .context("Missing wait timeout.")?,
         );
+    if cmd["condition"] != "element" {
+        return wait_for_frame(wire, page, &frame, cmd, deadline).await;
+    }
     loop {
         let reply = wire
             .call(
@@ -96,6 +145,45 @@ pub(super) async fn wait(wire: &mut Wire, page: &str, cmd: &Value) -> Result<Val
             return Ok(json!({"ok":false,"phase":"wait","code":"WAIT_TIMEOUT"}));
         }
         sleep(remaining.min(Duration::from_millis(60))).await;
+    }
+}
+
+async fn wait_for_frame(
+    wire: &mut Wire,
+    page: &str,
+    frame: &str,
+    cmd: &Value,
+    deadline: Instant,
+) -> Result<Value> {
+    let condition = field(cmd, "condition");
+    let mut initial = true;
+    loop {
+        let Some(current) = wire.managed_frame(page, frame) else {
+            return Ok(stale());
+        };
+        if condition != "url" && cmd["document_epoch"] != current.epoch {
+            return Ok(stale());
+        }
+        let expired = Instant::now() >= deadline;
+        if initial || !expired {
+            if condition == "url" && cmd["expected_url"] == current.url && current.loaded("load") {
+                return Ok(json!({"value":{"condition":"url","url":current.url}}));
+            }
+            if condition == "load_state" && current.loaded(field(cmd, "state")) {
+                return Ok(json!({"value":{"condition":"load_state","state":cmd["state"]}}));
+            }
+        }
+        if expired {
+            return Ok(if condition == "timeout" {
+                json!({"value":{"condition":"timeout","elapsed_ms":cmd["timeout_ms"]}})
+            } else {
+                json!({"ok":false,"phase":"wait","code":"WAIT_TIMEOUT"})
+            });
+        }
+        initial = false;
+        if let Ok(message) = timeout_at(deadline, wire.driver.recv()).await {
+            wire.event(message?).await?;
+        }
     }
 }
 

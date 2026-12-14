@@ -1792,7 +1792,7 @@ class SessionRuntimeRegistry:
         with self._guard:
             return self._live.setdefault(clean, _LiveRuntime(clean)).writer_lock
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, *, defer_to_kernel_manager: Any = None) -> None:
         tasks: list[asyncio.Task] = []
         kernels: list[Any] = []
         with self._guard:
@@ -1801,8 +1801,15 @@ class SessionRuntimeRegistry:
                 if admission and admission.task and not admission.task.done():
                     admission.task.cancel()
                     tasks.append(admission.task)
-                if live.kernel_lease is not None:
-                    kernels.append(live.kernel_lease)
+                kernel = live.kernel_lease
+                if kernel is None:
+                    continue
+                if (
+                    defer_to_kernel_manager is not None
+                    and getattr(kernel, "manager", None) is defer_to_kernel_manager
+                ):
+                    continue
+                kernels.append(kernel)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for kernel in kernels:

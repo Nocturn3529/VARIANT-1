@@ -1,4 +1,4 @@
-use super::{private_fields_scrubbed, state_limit, HASH_PREFIX};
+use super::{private_fields_scrubbed, state_limit, SessionStore, HASH_PREFIX};
 use crate::sessions::id;
 use anyhow::{ensure, Context, Result};
 use flate2::{write::ZlibEncoder, Compression};
@@ -114,6 +114,17 @@ impl Serialized {
     }
 }
 
+fn check_format(db: &Connection) -> Result<()> {
+    let (tables, known): (i64, i64) = db.query_row(
+        "SELECT count(*),count(*) FILTER (WHERE name IN ('agent_threads','agent_snapshots','snapshot_migrations'))
+         FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    ensure!(tables == 0 || (known == 3 && db.query_row(
+        "SELECT count(*)=1 AND min(name)='native_full_state_v1' FROM snapshot_migrations",
+        [], |row| row.get::<_,bool>(0))?), "incompatible checkpoint database");
+    Ok(())
+}
+
 fn open(path: &Path) -> Result<Connection> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
     flags.insert(OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW);
@@ -121,12 +132,7 @@ fn open(path: &Path) -> Result<Connection> {
     db.busy_timeout(Duration::ZERO)?;
     db.pragma_update(None, "trusted_schema", false)?;
     db.pragma_update(None, "foreign_keys", true)?;
-    let (tables, known): (i64,i64)=db.query_row(
-        "SELECT count(*),count(*) FILTER (WHERE name IN ('agent_threads','agent_snapshots','snapshot_migrations'))
-         FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",[],|row|Ok((row.get(0)?,row.get(1)?)))?;
-    ensure!(tables==0 || (known==3 && db.query_row(
-        "SELECT count(*)=1 AND min(name)='native_full_state_v1' FROM snapshot_migrations",[],|row|row.get::<_,bool>(0))?),
-        "incompatible checkpoint database");
+    check_format(&db)?;
     let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
     ensure!(
         mode.eq_ignore_ascii_case("wal"),
@@ -139,6 +145,12 @@ fn open(path: &Path) -> Result<Connection> {
 pub(super) fn save(path: &Path, graph: &Value, rows: &[Serialized]) -> Result<()> {
     let mut db = open(path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    append(&tx, graph, rows)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn append(tx: &rusqlite::Transaction<'_>, graph: &Value, rows: &[Serialized]) -> Result<()> {
     let latest = rows.last().context("missing checkpoint")?;
     let run = graph["run_id"].as_str().context("missing run")?;
     let stamp = graph["updated_at"]
@@ -183,6 +195,44 @@ pub(super) fn save(path: &Path, graph: &Value, rows: &[Serialized]) -> Result<()
         ensure!(inserted == 1, "checkpoint insert failed");
         parent = &row.id;
     }
-    tx.commit()?;
     Ok(())
+}
+
+impl SessionStore {
+    pub fn rehearse_snapshot_write(copy: &mut Connection) -> Result<()> {
+        ensure!(
+            copy.path().is_none_or(str::is_empty),
+            "expected a temporary database"
+        );
+        check_format(copy)?;
+        ensure!(
+            !copy
+                .prepare(
+                    "SELECT 1 FROM agent_threads t WHERE t.tombstoned_at IS NULL
+             AND (t.head_seq IS NOT NULL OR t.head_snapshot_id IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM agent_snapshots s WHERE s.thread_id=t.thread_id
+             AND s.seq=t.head_seq AND s.snapshot_id=t.head_snapshot_id)"
+                )?
+                .exists([])?,
+            "missing checkpoint head"
+        );
+        let trial = json!({"run_id":id("trial")?, "chat_id":id("chat")?, "status":"completed",
+            "graph_revision":"trial", "action_surface":"trial",
+            "provider_tool_schema_revision":"trial", "updated_at":crate::sessions::now()?});
+        let sample = Serialized::from_state(&trial)?;
+        let tx = copy.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        append(&tx, &trial, std::slice::from_ref(&sample))?;
+        ensure!(
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_snapshots s JOIN agent_threads t
+            ON t.thread_id=s.thread_id AND t.head_seq=s.seq AND t.head_snapshot_id=s.snapshot_id
+            WHERE s.snapshot_id=? AND s.state_blob=? AND s.payload_sha256=?)",
+                params![sample.id, sample.bytes, sample.hash],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "checkpoint write did not round trip"
+        );
+        tx.rollback()?;
+        Ok(())
+    }
 }

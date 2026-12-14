@@ -136,6 +136,14 @@ impl Check {
             ("VARIANT1_WORK_DB", "data/work/work.sqlite3"),
             ("VARIANT1_AGENT_SNAPSHOT_DB", "data/agent/snapshots.sqlite3"),
             ("VARIANT1_AGENT_SNAPSHOT_DIR", "data/agent"),
+            ("VARIANT1_EXECUTION_DB", "data/execution/execution.sqlite3"),
+            ("VARIANT1_CODING_DB", "data/coding/coding.sqlite3"),
+            ("VARIANT1_CODING_WORKTREE_ROOT", "data/coding/worktrees"),
+            (
+                "VARIANT1_BROWSER_FABRIC_DB",
+                "data/browser/browser-fabric.sqlite3",
+            ),
+            ("VARIANT1_BROWSER_PROFILE_ROOT", "data/browser/profiles"),
         ] {
             if std::env::var_os(key).is_some_and(|value| {
                 !value.is_empty()

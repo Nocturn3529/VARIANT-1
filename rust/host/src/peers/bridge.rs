@@ -2,6 +2,7 @@ mod contract;
 mod discovery;
 mod identity;
 mod leases;
+mod operator;
 mod stdio;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+pub(super) use operator::Operator;
 use rusqlite::TransactionBehavior;
 use serde_json::{json, Value};
 use std::{
@@ -272,6 +274,7 @@ impl PeerBridge {
             closed: AtomicBool::new(false),
             permits: Arc::new(Semaphore::new(8)),
         });
+        service.peers.bridge.bind(&service)?;
         Service::monitor(&service);
         Ok(Self(service))
     }

@@ -25,6 +25,7 @@ pub struct PeerService {
     sessions: SessionStore,
     writer: Arc<Mutex<Option<store::Writer>>>,
     observer: Arc<OnceLock<change::Observer>>,
+    bridge: Arc<bridge::Operator>,
 }
 
 struct Snapshot<'a> {
@@ -124,6 +125,7 @@ impl PeerService {
             sessions: sessions.clone(),
             writer: Arc::default(),
             observer: Arc::default(),
+            bridge: Arc::default(),
         })
     }
 
@@ -183,6 +185,11 @@ impl PeerService {
         let source = format!("chat:{chat}");
         if matches!(msg["type"].as_str(), Some("peers:send" | "peers:reply")) {
             return self.send(&source, msg, busy);
+        }
+        match msg["type"].as_str() {
+            Some("peers:grok:status") => return self.bridge.status(chat),
+            Some("peers:grok:delivery") => return self.bridge.delivery(chat, msg),
+            _ => {}
         }
         let db = self.read_db()?;
         let view = Snapshot::new(db.as_ref(), &self.sessions, busy)?;

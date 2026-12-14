@@ -20,7 +20,7 @@ impl Native {
         query: &str,
         content: &mut Value,
     ) -> Result<Value> {
-        let (cwd, _) = workspace(store, chat, &self.home)?;
+        let (cwd, namespace) = workspace(store, chat, &self.home)?;
         let text = match content {
             Value::String(s) => s,
             Value::Array(rows) => rows
@@ -44,9 +44,14 @@ impl Native {
             !stable.is_empty() && !current.is_empty(),
             "catalog prompt unavailable"
         );
+        let notebook = self
+            .kernels
+            .notebook_context(chat, &cwd, &namespace)
+            .map(|note| format!("\n\n## Python notebook\n{note}"))
+            .unwrap_or_default();
         let root = escaped(&cwd.to_string_lossy());
         let instant = chrono::Local::now().format("%A, %B %d, %Y, %I:%M %p (UTC%:z)");
-        let suffix=format!("\n\n---\nHarness context for this turn (use only when relevant, the current user request takes precedence)\n\n<variant1_current_context>\n## Current host context\n{instant}\n\n<environment_context>\n  <cwd>{root}</cwd>\n  <project_roots>\n    <root>{root}</root>\n  </project_roots>\n</environment_context>\n\n{current}\n</variant1_current_context>");
+        let suffix=format!("\n\n---\nHarness context for this turn (use only when relevant, the current user request takes precedence)\n\n<variant1_current_context>\n## Current host context\n{instant}\n\n<environment_context>\n  <cwd>{root}</cwd>\n  <project_roots>\n    <root>{root}</root>\n  </project_roots>\n</environment_context>{notebook}\n\n{current}\n</variant1_current_context>");
         text.push_str(&suffix);
         Ok(json!({"role":"system","content":format!("{INSTRUCTIONS}\n\n{stable}")}))
     }

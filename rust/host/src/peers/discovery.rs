@@ -103,10 +103,6 @@ impl Snapshot<'_> {
     fn external(&self, mut item: Value) -> Result<Value> {
         let id = field(&item["peer_id"]);
         let leases = self.connections(&id)?;
-        let first = leases
-            .iter()
-            .find(|c| c["delivery_owner"] == true)
-            .or_else(|| leases.first());
         if id.starts_with("grok:") {
             let preferred = if let Some(db) = self.table("peer_delivery_preference") {
                 db.prepare_cached("SELECT mode FROM peer_delivery_preference WHERE peer_id=?")?
@@ -118,21 +114,17 @@ impl Snapshot<'_> {
             let preferred = preferred
                 .filter(|s| s == "agent_context_prompt")
                 .unwrap_or_else(|| "inbox".into());
-            let wake = first.is_some_and(|c| !field(&c["metadata"]["leader_socket"]).is_empty());
-            let mode = if wake { &preferred } else { "inbox" };
-            let live =
-                mode == "agent_context_prompt" && first.is_some_and(|c| c["status"] == "active");
             item["preferred_delivery_mode"] = json!(preferred);
-            item["delivery_mode"] = json!(mode);
-            for (key, value) in [
-                ("native_agent_origin", false),
-                ("live_ingress", live),
-                ("automatic_wake_available", wake),
+            item["delivery_mode"] = "inbox".into();
+            for key in [
+                "native_agent_origin",
+                "live_ingress",
+                "automatic_wake_available",
             ] {
-                item[key] = value.into();
-                item["capabilities"][key] = value.into();
+                item[key] = false.into();
+                item["capabilities"][key] = false.into();
             }
-            item["capabilities"]["busy_message_queueing"] = live.into();
+            item["capabilities"]["busy_message_queueing"] = false.into();
         }
         let (active, conflicts): (Vec<_>, Vec<_>) =
             leases.into_iter().partition(|c| c["status"] == "active");
@@ -140,7 +132,10 @@ impl Snapshot<'_> {
             item["status"] = "conflicted".into();
         } else if !active.is_empty() {
             item["status"] = "connected".into();
-        } else if item["adapter"] == "grok-acp-mcp" {
+        } else if matches!(
+            item["adapter"].as_str(),
+            Some("grok-acp-mcp" | "mcp-peer-bridge")
+        ) {
             item["status"] = "disconnected".into();
             item["capabilities"]["live_ingress"] = false.into();
         }

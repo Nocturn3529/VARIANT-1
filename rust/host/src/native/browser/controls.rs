@@ -93,13 +93,22 @@ impl Request<'_> {
         args: &Value,
         rows: &[Value],
     ) -> Result<Value> {
-        let epoch = rows
+        let row = rows
             .iter()
             .find(|r| r["tab_id"] == id)
-            .and_then(|r| r["document_epoch"].as_u64())
+            .context("Read the page to confirm the current document.")?;
+        let epoch = row["document_epoch"]
+            .as_u64()
             .filter(|v| *v > 0)
             .context("Read the page to confirm the current document.")?;
         if name == "wait" {
+            ensure!(
+                self.managed_page(row)
+                    || (args.get("selector").is_some()
+                        && args.get("condition").is_none()
+                        && args.get("url").is_none()),
+                "This wait requires a verified managed page."
+            );
             return wait_command(args, epoch);
         }
         ensure!(
@@ -107,6 +116,52 @@ impl Request<'_> {
             "Unsupported page operation."
         );
         Ok(json!({"action":name,"document_epoch":epoch}))
+    }
+
+    pub(super) fn confirm_wait(
+        &self,
+        args: &Value,
+        prior: &Value,
+        current: &Value,
+        result: &Value,
+    ) -> Result<()> {
+        let epoch = prior["document_epoch"]
+            .as_u64()
+            .context("Missing wait target.")?;
+        let command = wait_command(args, epoch)?;
+        let condition = field(&command, "condition");
+        ensure!(
+            result.get("navigated").is_none_or(|v| v == false)
+                && result.get("input_sent").is_none_or(|v| v == false)
+                && result.get("input_receipt").is_none()
+                && (condition == "url" || current["document_epoch"] == epoch),
+            "Wait target changed."
+        );
+        if condition != "element" {
+            ensure!(
+                self.managed_page(prior)
+                    && self.managed_page(current)
+                    && result["target"] == result["state"],
+                "Unconfirmed managed wait."
+            );
+        }
+        let expected = match condition {
+            "url" => {
+                let url = &command["expected_url"];
+                ensure!(
+                    current["url"] == *url && result["state"]["url"] == *url,
+                    "Requested URL not confirmed."
+                );
+                json!({"condition":"url","url":url})
+            }
+            "timeout" => json!({"condition":"timeout","elapsed_ms":command["timeout_ms"]}),
+            _ => json!({"condition":condition,"state":command["state"]}),
+        };
+        ensure!(result["value"] == expected, "Wait condition not confirmed.");
+        if current["document_epoch"] != epoch {
+            self.forget_elements(field(current, "tab_id"));
+        }
+        Ok(())
     }
 
     pub(super) fn project_control(
@@ -117,17 +172,7 @@ impl Request<'_> {
         view: &mut Value,
     ) -> Result<()> {
         let field_name = match name {
-            "wait" => {
-                let state = args
-                    .get("state")
-                    .map_or(Some("visible"), Value::as_str)
-                    .context("Invalid wait state.")?;
-                ensure!(
-                    result["value"] == json!({"condition":"element","state":state}),
-                    "Wait condition not confirmed."
-                );
-                "value"
-            }
+            "wait" => "value",
             "select" => {
                 ensure!(
                     result["value"].is_array()
