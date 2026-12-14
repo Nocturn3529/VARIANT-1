@@ -890,6 +890,8 @@ class KernelRuntimeManager:
         runtime_chat_id: str,
         *,
         intent: str = "stop",
+        expected_generation: int | None = None,
+        expected_execution_id: str | None = None,
     ) -> dict[str, Any]:
         """Request a targeted active-cell interrupt.
 
@@ -903,6 +905,10 @@ class KernelRuntimeManager:
         if not chat_id:
             raise ValueError("runtime_chat_id is required")
         lease = self._leases.get(chat_id)
+        if expected_generation is not None and (
+            lease is None or lease._closed or lease.generation != expected_generation
+        ):
+            return self._superseded(expected_generation, lease)
         if lease is None or lease._closed:
             return {
                 "schema": "variant1.kernel-control.v1",
@@ -920,7 +926,11 @@ class KernelRuntimeManager:
                 "kernel_generation": int(lease.generation),
             }
         selected_intent = "steer" if str(intent) == "steer" else "stop"
-        execution_id = lease._request_interrupt(intent=selected_intent, send=False)
+        execution_id = lease._request_interrupt(
+            intent=selected_intent, send=False, expected_execution_id=expected_execution_id,
+        )
+        if not execution_id and expected_execution_id is not None:
+            return self._superseded(lease.generation, lease)
         if not execution_id:
             return {
                 "schema": "variant1.kernel-control.v1",

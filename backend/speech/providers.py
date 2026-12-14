@@ -19,16 +19,12 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
-from service_credentials import configured as credential_configured
-from service_credentials import secret as credential_secret
+from speech.destination import SpeechProviderError, configured as _configured, select as select_credential
 from speech import local_tts, xai
-
-
-class SpeechProviderError(RuntimeError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -167,24 +163,6 @@ def _provider_config(config: dict, capability: str, provider: str) -> dict:
     return dict(value) if isinstance(value, dict) else {}
 
 
-async def _key(router, capability: str, definition: dict) -> str:
-    return await credential_secret(
-        router, capability, str(definition["id"]),
-        env_vars=tuple(definition.get("env_vars") or ()),
-        shared_provider=str(definition.get("shared_provider") or ""),
-    )
-
-
-def _configured(router, capability: str, definition: dict) -> bool:
-    if definition.get("auth") == "none":
-        return True
-    return credential_configured(
-        router, capability, str(definition["id"]),
-        env_vars=tuple(definition.get("env_vars") or ()),
-        shared_provider=str(definition.get("shared_provider") or ""),
-    )
-
-
 def _module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
@@ -193,9 +171,10 @@ def catalog(router, config: dict, *, local_stt_available: bool) -> dict:
     tts_rows = []
     for definition in tts_definitions():
         provider = str(definition["id"])
-        available = _configured(router, "tts", definition)
+        options = _provider_config(config, "tts", provider)
+        configured = _configured(router, "tts", definition, options)
+        available = configured
         if provider == "kokoro":
-            options = _provider_config(config, "tts", provider)
             if str(options.get("base_url") or "").strip():
                 try:
                     _kokoro_base(options)
@@ -213,27 +192,26 @@ def catalog(router, config: dict, *, local_stt_available: bool) -> dict:
         elif provider == "piper":
             available = _module("piper")
         tts_rows.append({**definition, "env_vars": list(definition.get("env_vars") or ()),
-                         "configured": _configured(router, "tts", definition),
+                         "configured": configured,
                          "available": bool(available),
-                         "config": _provider_config(config, "tts", provider),
+                         "config": options,
                          "voices": list(VOICE_SUGGESTIONS.get(provider, ()))})
     stt_rows = []
     for definition in STT_PROVIDERS:
         provider = str(definition["id"])
-        available = local_stt_available if provider == "local" else _configured(
-            router, "stt", definition)
+        options = _provider_config(config, "stt", provider)
+        configured = _configured(router, "stt", definition, options)
+        available = local_stt_available if provider == "local" else configured
         stt_rows.append({**definition, "env_vars": list(definition.get("env_vars") or ()),
-                         "configured": _configured(router, "stt", definition),
+                         "configured": configured,
                          "available": bool(available),
-                         "config": _provider_config(config, "stt", provider)})
+                         "config": options})
     return {"tts_providers": tts_rows, "stt_providers": stt_rows}
 
 
 async def _response_bytes(response: httpx.Response, label: str) -> bytes:
-    if response.status_code >= 400:
-        detail = " ".join((response.text or "").split())[:400]
-        raise SpeechProviderError(f"{label} returned HTTP {response.status_code}" +
-                                  (f": {detail}" if detail else ""))
+    if not response.is_success:
+        raise SpeechProviderError(f"{label} returned HTTP {response.status_code}")
     data = bytes(response.content or b"")
     if not data:
         raise SpeechProviderError(f"{label} returned empty audio")
@@ -243,7 +221,7 @@ async def _response_bytes(response: httpx.Response, label: str) -> bytes:
 async def _post_audio(url: str, payload: dict, headers: dict, label: str,
                       *, timeout: float = 90) -> bytes:
     try:
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(trust_env=False, timeout=timeout, follow_redirects=False) as client:
             response = await client.post(url, json=payload, headers=headers)
     except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
         raise SpeechProviderError(f"{label} request failed ({type(exc).__name__})") from exc
@@ -281,13 +259,11 @@ async def list_voices(provider: str, router, config: dict) -> list[dict]:
     if provider == "xai":
         return await xai.list_voices(router)
     if provider == "elevenlabs":
-        key = await _key(router, "tts", _TTS[provider])
-        if not key:
-            raise SpeechProviderError("ElevenLabs needs an API key")
+        credential = await select_credential(router, "tts", _TTS[provider])
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
-                response = await client.get("https://api.elevenlabs.io/v2/voices",
-                                            headers={"xi-api-key": key})
+                response = await client.get(f"{credential.base_url}/v2/voices",
+                                            headers={"xi-api-key": credential.secret})
             response.raise_for_status()
             payload = response.json()
             rows = payload.get("voices") or []
@@ -342,22 +318,16 @@ async def synthesize(provider: str, router, config: dict, text: str, *,
     if provider == "edge":
         return await _edge_tts(text, voice, speed)
     if provider == "elevenlabs":
-        key = await _key(router, "tts", definition)
-        if not key:
-            raise SpeechProviderError("ElevenLabs needs an API key")
+        credential = await select_credential(router, "tts", definition, options)
         data = await _post_audio(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{voice}",
+            f"{credential.base_url}/v1/text-to-speech/{quote(voice, safe='')}",
             {"text": text, "model_id": model},
-            {"xi-api-key": key, "Accept": "audio/mpeg", "Content-Type": "application/json"},
+            {"xi-api-key": credential.secret, "Accept": "audio/mpeg", "Content-Type": "application/json"},
             "ElevenLabs TTS")
         return AudioResult(data, "audio/mpeg")
     if provider in {"openai", "deepinfra"}:
-        key = await _key(router, "tts", definition)
-        if not key:
-            raise SpeechProviderError(f"{definition['name']} needs an API key")
-        base = str(options.get("base_url") or (
-            "https://api.openai.com/v1" if provider == "openai"
-            else "https://api.deepinfra.com/v1/openai")).rstrip("/")
+        credential = await select_credential(router, "tts", definition, options)
+        base, key = credential.base_url, credential.secret
         data = await _post_audio(f"{base}/audio/speech",
             {"model": model, "voice": voice, "input": text,
              "response_format": "wav", "speed": speed},
@@ -367,17 +337,15 @@ async def synthesize(provider: str, router, config: dict, text: str, *,
     if provider == "minimax":
         return await _minimax_tts(router, definition, options, text, voice, model, speed)
     if provider == "mistral":
-        key = await _key(router, "tts", definition)
-        if not key:
-            raise SpeechProviderError("Mistral needs an API key")
-        base = str(options.get("base_url") or "https://api.mistral.ai/v1").rstrip("/")
+        credential = await select_credential(router, "tts", definition, options)
+        base, key = credential.base_url, credential.secret
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=90) as client:
                 response = await client.post(f"{base}/audio/speech",
                     json={"model": model, "input": text, "voice_id": voice,
                           "response_format": "wav"},
                     headers={"Authorization": f"Bearer {key}"})
-            if response.status_code >= 400:
+            if not response.is_success:
                 await _response_bytes(response, "Mistral TTS")
             payload = response.json()
             encoded = str(payload.get("audio_data") or payload.get("audio") or "")
@@ -420,13 +388,11 @@ async def _edge_tts(text: str, voice: str, speed: float) -> AudioResult:
 
 async def _minimax_tts(router, definition: dict, options: dict, text: str,
                        voice: str, model: str, speed: float) -> AudioResult:
-    key = await _key(router, "tts", definition)
-    if not key:
-        raise SpeechProviderError("MiniMax needs an API key")
-    base = str(options.get("base_url") or "https://api.minimax.io/v1/t2a_v2")
+    credential = await select_credential(router, "tts", definition, options)
+    base, key = credential.base_url, credential.secret
     group_id = str(options.get("group_id") or os.environ.get("MINIMAX_GROUP_ID") or "").strip()
-    if group_id and "GroupId=" not in base:
-        base += ("&" if "?" in base else "?") + f"GroupId={group_id}"
+    if group_id:
+        base += "?" + urlencode({"GroupId": group_id})
     payload = {"model": model, "text": text, "stream": False,
                "voice_setting": {"voice_id": voice, "speed": speed,
                                   "vol": float(options.get("volume") or 1.0),
@@ -455,18 +421,15 @@ async def _minimax_tts(router, definition: dict, options: dict, text: str,
 
 async def _gemini_tts(router, definition: dict, options: dict, text: str,
                       voice: str, model: str) -> AudioResult:
-    key = await _key(router, "tts", definition)
-    if not key:
-        raise SpeechProviderError("Gemini needs an API key")
-    base = str(options.get("base_url") or
-               "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+    credential = await select_credential(router, "tts", definition, options)
+    base, key = credential.base_url, credential.secret
     payload = {"contents": [{"parts": [{"text": text}]}],
                "generationConfig": {"responseModalities": ["AUDIO"],
                    "speechConfig": {"voiceConfig": {
                        "prebuiltVoiceConfig": {"voiceName": voice}}}}}
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=90) as client:
-            response = await client.post(f"{base}/models/{model}:generateContent",
+            response = await client.post(f"{base}/models/{quote(model, safe='')}:generateContent",
                                          headers={"x-goog-api-key": key}, json=payload)
         response.raise_for_status()
         data = response.json()
@@ -541,19 +504,13 @@ async def transcribe(provider: str, router, config: dict, wav: bytes,
     definition = _STT[provider]
     if provider == "xai":
         return await xai.transcribe(router, wav, language=language)
-    key = await _key(router, "stt", definition)
-    if not key:
-        raise SpeechProviderError(f"{definition['name']} needs an API key")
     options = _provider_config(config, "stt", provider)
+    credential = await select_credential(router, "stt", definition, options)
+    base, key = credential.base_url, credential.secret
     model = str(options.get("model") or definition.get("default_model") or "")
     if provider == "elevenlabs":
-        return await _multipart_transcribe("https://api.elevenlabs.io/v1/speech-to-text",
+        return await _multipart_transcribe(f"{base}/v1/speech-to-text",
             key, wav, model, language, provider, auth_header="xi-api-key", model_field="model_id")
-    bases = {"groq": "https://api.groq.com/openai/v1",
-             "openai": "https://api.openai.com/v1",
-             "mistral": "https://api.mistral.ai/v1",
-             "deepinfra": "https://api.deepinfra.com/v1/openai"}
-    base = str(options.get("base_url") or bases[provider]).rstrip("/")
     return await _multipart_transcribe(f"{base}/audio/transcriptions", key, wav,
                                        model, language, provider)
 
@@ -567,14 +524,13 @@ async def _multipart_transcribe(url: str, key: str, wav: bytes, model: str,
     if language and str(language).lower() not in {"auto", "detect", "none"}:
         fields["language"] = str(language)
     try:
-        async with httpx.AsyncClient(trust_env=False, timeout=90, follow_redirects=True) as client:
+        async with httpx.AsyncClient(trust_env=False, timeout=90, follow_redirects=False) as client:
             response = await client.post(url, data=fields,
                 files={"file": ("audio.wav", wav, "audio/wav")}, headers=headers)
     except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
         raise SpeechProviderError(f"{provider} transcription failed ({type(exc).__name__})") from exc
-    if response.status_code >= 400:
-        detail = " ".join((response.text or "").split())[:400]
-        raise SpeechProviderError(f"{provider} transcription returned HTTP {response.status_code}: {detail}")
+    if not response.is_success:
+        raise SpeechProviderError(f"{provider} transcription returned HTTP {response.status_code}")
     try:
         payload = response.json()
     except Exception:

@@ -20,6 +20,7 @@ mod history;
 mod local_models;
 mod mcp;
 mod picker;
+mod provider_recovery;
 mod recipes;
 mod recovery;
 mod review;
@@ -269,6 +270,29 @@ impl Desktop {
         #[cfg(feature = "smoke")]
         if matches!(
             value["type"].as_str(),
+            Some("extension-v2:confirm" | "extension-v2:install-reviewed")
+        ) && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+        {
+            assert_eq!(value["approved"], false);
+            assert_eq!(
+                std::env::var("VARIANT1_NATIVE_PLUGIN_REVIEW").as_deref(),
+                Ok("1")
+            );
+            assert_eq!(value["item"]["package_id"], "local.skill-demo");
+        }
+        #[cfg(feature = "smoke")]
+        if value["type"] == "local:prewarm:confirm"
+            && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+        {
+            assert_eq!(value["approved"], false);
+            assert_eq!(
+                std::env::var("VARIANT1_NATIVE_LOCAL_MODELS").as_deref(),
+                Ok("1")
+            );
+        }
+        #[cfg(feature = "smoke")]
+        if matches!(
+            value["type"].as_str(),
             Some(
                 "inference:install"
                     | "service-keys:set"
@@ -300,6 +324,12 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "mcp-v2:server"
+                    | "extension-v2:confirm"
+                    | "extension-v2:sources"
+                    | "extension-v2:install-reviewed"
+                    | "extension-v2:review"
+                    | "local:prewarm:review"
+                    | "local:prewarm:confirm"
                     | "service-keys:set"
                     | "service-keys:clear"
                     | "web_search:choices:select"
@@ -470,6 +500,8 @@ impl Desktop {
                     managed_capture: _managed,
                     web_search_choices,
                     service_key_review,
+                    prewarm_review,
+                    plugin_review,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
@@ -479,6 +511,8 @@ impl Desktop {
                     let cmd = self.deck.online(epoch);
                     self.deck.web_search_choices = web_search_choices;
                     self.deck.service_key_review = service_key_review;
+                    self.deck.prewarm_review = prewarm_review;
+                    self.deck.plugin_review = plugin_review;
                     self.post(Some(cmd));
                     if self.config.runtime == Runtime::Native {
                         #[cfg(target_os = "macos")]
@@ -904,6 +938,9 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.poll_windows(ctx);
+        if self.windows.contains(&self.deck.active) {
+            self.deck.suggestions.clear();
+        }
         if self.inspector_tab != turns::Tab::Agents
             || !self.details_visible()
             || self.windows.contains(&self.deck.active)
@@ -1459,6 +1496,7 @@ impl Desktop {
                 MUTED,
             );
         }
+        top = self.provider_offer(ui, box_rect, top, rect.top());
         let history_error = self.deck.history_error();
         let notice = self
             .failure
@@ -2010,10 +2048,18 @@ impl eframe::App for Desktop {
         }
     }
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "smoke")]
+        if let Some(smoke) = self.smoke.as_mut() {
+            smoke.frames.logic(ctx);
+        }
         self.tick(ctx);
     }
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(feature = "smoke")]
+        if let Some(smoke) = self.smoke.as_mut() {
+            smoke.frames.ui(&ctx);
+        }
         #[cfg(feature = "smoke")]
         self.manager.targets.clear();
         let r = ui.max_rect();

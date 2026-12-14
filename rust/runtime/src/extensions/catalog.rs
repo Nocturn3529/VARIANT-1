@@ -1,7 +1,8 @@
 use super::{digest, sha, MAX_SOURCE};
 use crate::artifacts::files::{regular_or_missing, Directory};
+use crate::execution_store::paths;
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -40,19 +41,9 @@ pub(super) fn retire_chat(db: &Connection, chat: &str) -> Result<()> {
 
 pub(super) fn connect(root: &Path, write: bool) -> Result<Connection> {
     let dir = Directory::open(root, false)?;
-    let path = dir.path.join(DATABASE);
-    regular_or_missing(&path)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        regular_or_missing(&dir.path.join(format!("{DATABASE}{suffix}")))?;
-    }
-    let flags = if write {
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-    };
-    let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    let path = paths::database(&dir.path.join(DATABASE))?;
+    let db = paths::connect(&path, write)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA trusted_schema=OFF;")?;
     Ok(db)
 }
 

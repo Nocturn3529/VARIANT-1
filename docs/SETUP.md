@@ -191,6 +191,18 @@ described above.
 
 The Live2D cat, vendor libraries, and floating overlay have been removed.
 
+### Local plugins
+
+Place a trusted plugin folder directly under `config/plugins` in the profile you
+intend to use. Starting the app leaves new folders alone. Existing installed
+versions, activation choices and chat pins are preserved.
+
+In Electron, open **Plugins** and choose **Rescan** when you are ready. Check
+every folder first. A rescan can install packages, build dependencies and
+enable new plugins. The reviewed Rust host flow lets you inspect one local
+source, install that version disabled and review activation separately.
+See [Plugin review](NATIVE_HOST.md#plugin-review) for the host controls.
+
 ## Personal state
 
 Source builds write app settings, session data, and logs to `config/`, `data/`,

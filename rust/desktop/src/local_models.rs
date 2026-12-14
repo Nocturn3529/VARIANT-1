@@ -1,4 +1,5 @@
 pub(crate) mod hub;
+pub(crate) mod prewarm;
 
 use serde_json::{Value, json};
 use std::{
@@ -183,6 +184,8 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Library {
+    pub startup_supported: bool,
+    pub startup: Option<Box<prewarm::State>>,
     pub hub: Option<Box<hub::Panel>>,
     pub viewer: String,
     pub downloads: bool,
@@ -196,7 +199,9 @@ pub(crate) struct Library {
 
 impl Library {
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.hub.as_ref().is_some_and(|h| h.busy())
+        self.startup.is_some()
+            || self.pending.is_some()
+            || self.hub.as_ref().is_some_and(|h| h.busy())
     }
 
     pub fn review(&self) -> Option<Action> {
@@ -285,6 +290,9 @@ impl Library {
     }
 
     pub fn failed(&mut self, frame: &Value) -> bool {
+        if let Some(startup) = self.startup.as_mut() {
+            return startup.failed(frame);
+        }
         if let Some(engine) = &mut self.engine {
             return engine.failed(frame);
         }
@@ -303,6 +311,12 @@ impl Library {
     }
 
     pub fn receive(&mut self, frame: &Value, now: Instant) -> Option<Value> {
+        if let Some(startup) = self.startup.as_mut() {
+            if frame["type"] == "local-models:result" && frame["ok"] == true {
+                startup.changed();
+            }
+            return None;
+        }
         self.tick(now);
         if let Some(panel) = self.hub.as_mut().filter(|p| p.busy()) {
             panel.receive(frame, now);

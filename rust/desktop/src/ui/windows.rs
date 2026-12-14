@@ -73,10 +73,12 @@ fn scoped(owner: &str, msg: &Value) -> bool {
 fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
     if source.active == chat {
         source.agents.clear();
+        source.suggestions.clear();
         source.history.clear();
     }
     if dest.active == chat {
         dest.agents.clear();
+        dest.suggestions.clear();
         dest.history.clear();
     }
     let Some(from) = source.chats.get_mut(chat) else {
@@ -239,6 +241,8 @@ impl Window {
                     managed_capture: false,
                     web_search_choices: false,
                     service_key_review: false,
+                    prewarm_review: false,
+                    plugin_review: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;

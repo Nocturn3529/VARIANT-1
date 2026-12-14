@@ -67,38 +67,91 @@ pluginStore.setPluginsContext({
   notify: () => {},
 });
 
-assert.strictEqual(pluginStore.refreshPlugins(), true);
+const review = {
+  schema: 'variant1.plugin-activation.v1', revision: '1'.repeat(64),
+  package_id: 'demo.plugin', version: '1.0.0', package_digest: '2'.repeat(64),
+  active_digest: '2'.repeat(64), active_version: '1.0.0',
+  pins: 1, dev_mounts: 0, kinds: ['capabilities', 'skills'],
+};
+const plugin = {
+  package_id: 'demo.plugin',
+  name: 'Demo',
+  version: '1.0.0',
+  active: true,
+  description: 'One compact plugin.',
+  contribution_count: 2,
+  contribution_kinds: ['capabilities', 'skills'],
+  status: 'ready',
+  package_digest: review.package_digest,
+  active_digest: review.active_digest,
+  activation_review: review,
+};
+function pluginReply(command, operation, result) {
+  pluginStore.ingestPlugins({
+    type: 'extension-v2:accepted', request_id: command.request_id,
+    schema: 'variant1.extension-command.v2', operation, result,
+  });
+}
+pluginStore.setPluginsConnection('connected');
 const listCommand = sent.at(-1);
-pluginStore.ingestPlugins({
-  type: 'extension-v2:accepted',
-  request_id: listCommand.request_id,
-  operation: 'list',
-  result: [{
-    package_id: 'demo.plugin',
-    name: 'Demo',
-    version: '1.0.0',
-    active: true,
-    description: 'One compact plugin.',
-    contribution_count: 2,
-    contribution_kinds: ['capabilities', 'skills'],
-    status: 'ready',
-  }],
-});
+assert.strictEqual(listCommand.guarded_activation, true);
+pluginReply(listCommand, 'rescan', {plugins:[plugin]});
+assert.strictEqual(pluginStore.getPluginsState().loading, true);
+pluginReply(listCommand, 'list', [plugin]);
 let pluginState = pluginStore.getPluginsState();
 assert.strictEqual(pluginState.plugins.length, 1);
 assert.deepStrictEqual(pluginState.plugins[0].contribution_kinds, ['capabilities', 'skills']);
-
-assert.strictEqual(pluginStore.setPluginEnabled('demo.plugin', false), true);
+const displayed = pluginState.plugins[0];
+assert.deepStrictEqual(displayed.review, review);
+assert.strictEqual(pluginStore.setPluginEnabled('demo.plugin', false), false);
+assert.strictEqual(pluginStore.setPluginEnabled(displayed, false), true);
 const toggleCommand = sent.at(-1);
 assert.strictEqual(toggleCommand.type, 'extension-v2:set-enabled');
 assert.strictEqual(toggleCommand.enabled, false);
-pluginStore.ingestPlugins({
-  type: 'extension-v2:accepted',
-  request_id: toggleCommand.request_id,
-  operation: 'set-enabled',
-  result: {package_id: 'demo.plugin', active: false},
-});
+assert.strictEqual(toggleCommand.guarded_activation, true);
+assert.deepStrictEqual(toggleCommand.activation_review, review);
+assert.strictEqual(pluginStore.setPluginEnabled(displayed, false), false);
+assert.equal(pluginStore.getPluginsState().plugins[0].active, true, 'the displayed state stays unchanged while pending');
+pluginReply(toggleCommand, 'set-enabled', {package_id: 'demo.plugin', active: false, activation_review: review});
 assert.strictEqual(sent.at(-1).type, 'extension-v2:list');
+assert.deepEqual(pluginStore.getPluginsState().plugins, [], 'do not retain an obsolete activation review');
+const inactive = {...review, revision: '3'.repeat(64), active_digest: '', active_version: '', pins: 0};
+pluginReply(sent.at(-1), 'list', [{...plugin, active: false, active_digest: '', activation_review: inactive}]);
+assert.equal(pluginStore.getPluginsState().plugins[0].active, false);
+assert.deepEqual(pluginStore.getPluginsState().plugins[0].review, inactive);
+assert.strictEqual(pluginStore.refreshPlugins(), true);
+pluginReply(sent.at(-1), 'list', [plugin]);
+assert.strictEqual(pluginStore.setPluginEnabled(displayed, false), false, 'old row on new list');
+for (const malformed of [undefined, null, {...review, revision: ''},
+    {...review, package_digest: 'A'.repeat(64)}, {...review, pins: true},
+    {...review, active_digest: ''}, {...review, active_version:'2.0.0'},
+    {...review, kinds: ['skills']}, {...review, unknown: true}]) {
+  assert.strictEqual(pluginStore.refreshPlugins(), true);
+  pluginReply(sent.at(-1), 'list', [{...plugin, activation_review: malformed}]);
+  const row = pluginStore.getPluginsState().plugins[0];
+  assert.strictEqual(row.review, null);
+  assert.strictEqual(pluginStore.setPluginEnabled(row, false), false);
+}
+assert.strictEqual(pluginStore.rescanPlugins(), true);
+const scan = sent.at(-1);
+assert.strictEqual(scan.type, 'extension-v2:rescan');
+assert.strictEqual(scan.guarded_activation, true);
+pluginReply(scan, 'rescan', {plugins: [plugin], scan: {discovered: 1}});
+const prior = pluginStore.getPluginsState().plugins[0];
+assert.strictEqual(pluginStore.setPluginEnabled(prior, false), true);
+const change = sent.at(-1);
+pluginReply(change, 'set-enabled', {package_id: 'demo.plugin', active: true, activation_review: review});
+assert.match(pluginStore.getPluginsState().error, /unconfirmed/);
+assert.strictEqual(sent.at(-1), change, 'no retry of an uncertain choice');
+assert.strictEqual(pluginStore.refreshPlugins(), true);
+pluginReply(sent.at(-1), 'list', [plugin]);
+const selected = pluginStore.getPluginsState().plugins[0];
+pluginStore.setPluginsConnection('disconnected');
+assert.strictEqual(pluginStore.setPluginEnabled(selected, false), false);
+assert.strictEqual(pluginStore.getPluginsState().plugins.length, 0);
+pluginStore.setPluginsConnection('connected');
+pluginReply(sent.at(-1), 'list', [plugin]);
+assert.strictEqual(pluginStore.setPluginEnabled(selected, false), false, 'choice after reconnect');
 
 const pluginView = fs.readFileSync(path.join(
   root, 'frontend', 'main-deck', 'src', 'PluginsSettings.tsx',

@@ -3,9 +3,9 @@ use super::{
     catalog, legacy,
     manifest::Manifest,
     publication,
-    source::{check, Snapshot},
+    source::{check, ScanBudget, Snapshot},
     store::{activate, event, now, stable},
-    Extensions,
+    Extensions, PluginInventory,
 };
 use crate::artifacts::files::Directory;
 use anyhow::{ensure, Context, Result};
@@ -15,6 +15,13 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use variant1_execution_hosts::bounded::{run_gated, Limits};
+
+#[derive(Clone, Copy)]
+pub(super) enum Origin<'a> {
+    Package,
+    Mount(&'a str, &'a str),
+    Review(&'a PluginInventory),
+}
 
 impl Extensions {
     pub fn with_python(mut self, python: impl AsRef<Path>) -> Result<Self> {
@@ -158,20 +165,32 @@ impl Extensions {
         expected: Option<&str>,
         update: bool,
     ) -> Result<Value> {
-        self.install_selected(path, enable, cancelled, expected, update, None)
+        self.install_selected(path, enable, cancelled, expected, update, Origin::Package)
     }
 
-    fn install_selected(
+    pub(super) fn install_selected(
         &self,
         path: &Path,
         enable: bool,
         cancelled: &dyn Fn() -> bool,
         expected: Option<&str>,
         update: bool,
-        mount: Option<(&str, &str)>,
+        origin: Origin<'_>,
     ) -> Result<Value> {
         let source = self.install_source(path)?;
-        let (snapshot, manifest) = self.prepare(&source, cancelled)?;
+        let mount = match origin {
+            Origin::Mount(chat, id) => Some((chat, id)),
+            _ => None,
+        };
+        let (snapshot, manifest) = if matches!(origin, Origin::Review(_)) {
+            ensure!(
+                !enable && !update && expected.is_some(),
+                "invalid source review"
+            );
+            self.static_source(&source, &mut ScanBudget::folder(), cancelled)?
+        } else {
+            self.prepare(&source, cancelled)?
+        };
         let hash = &snapshot.digest;
         ensure!(
             expected.is_none_or(|e| e == hash),
@@ -211,6 +230,20 @@ impl Extensions {
                 prior.as_ref().is_none_or(|prev| prev == hash),
                 "package version is immutable and already has a different digest"
             );
+            if let Origin::Review(review) = origin {
+                ensure!(
+                    prior.is_none() && PluginInventory::load(db)? == *review,
+                    "plugin catalog changed"
+                );
+                ensure!(
+                    !db.prepare(
+                        "SELECT 1 FROM extension_activation_v2 WHERE package_digest=?
+                    UNION ALL SELECT 1 FROM extension_pin_v2 WHERE package_digest=?"
+                    )?
+                    .exists([hash, hash])?,
+                    "plugin revision already referenced"
+                );
+            }
             Ok(prior)
         };
         check(cancelled)?;
@@ -234,11 +267,14 @@ impl Extensions {
         let copy = staged.join("source");
         snapshot.copy_to(&source, &copy, cancelled)?;
         ensure!(
-            Snapshot::read(&copy, cancelled)?.digest == *hash
-                && Snapshot::read(&source, cancelled)?.digest == *hash,
+            snapshot.matches(&copy, cancelled)? && snapshot.matches(&source, cancelled)?,
             "extension source changed during staging"
         );
-        let build = self.build(&copy, &staged.join("environment"), &manifest, cancelled)?;
+        let build = if matches!(origin, Origin::Review(_)) {
+            json!({"mode":"source_only"})
+        } else {
+            self.build(&copy, &staged.join("environment"), &manifest, cancelled)?
+        };
         check(cancelled)?;
         let token = publication::reserve(self, hash, &root, &staged)?;
         let environment = root.join("environment");
@@ -296,17 +332,23 @@ impl Extensions {
                 json!({"version":version,"activated":enable}),
             )?;
             ensure!(
-                Snapshot::read(&copy, cancelled)?.digest == *hash,
+                snapshot.matches(&copy, cancelled)?,
                 "extension source changed during build"
             );
             check(cancelled)?;
+            if matches!(origin, Origin::Review(_)) {
+                ensure!(
+                    snapshot.matches(&source, cancelled)?,
+                    "extension source changed during staging"
+                );
+            }
             publication::claim(db, hash, token.as_deref(), &root, cancelled)?;
             publication::rename(&staged, &root, cancelled)?;
             let verify = || -> Result<()> {
                 #[cfg(unix)]
                 packages.fd.sync_all()?;
                 ensure!(
-                    Snapshot::read(&published, cancelled)?.digest == *hash,
+                    snapshot.matches(&published, cancelled)?,
                     "published extension digest changed"
                 );
                 check(cancelled)
@@ -370,7 +412,7 @@ impl Extensions {
             cancelled,
             Some(&digest),
             false,
-            Some((chat, id)),
+            Origin::Mount(chat, id),
         )
     }
 
@@ -403,7 +445,7 @@ impl Extensions {
             cancelled,
             Some(digest),
             false,
-            Some((chat, id)),
+            Origin::Mount(chat, id),
         )
     }
 }

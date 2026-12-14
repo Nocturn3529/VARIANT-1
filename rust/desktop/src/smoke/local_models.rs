@@ -1,5 +1,5 @@
 use super::*;
-use crate::local_models::Action;
+use crate::local_models::{Action, prewarm::State};
 
 impl Smoke {
     pub(super) fn engine(&mut self, app: &Desktop, ctx: &Context) -> bool {
@@ -70,6 +70,7 @@ impl Smoke {
         let library = app.settings.local.as_ref();
         let data = library.and_then(|p| p.data.as_ref());
         let review = library.and_then(|p| p.review());
+        let startup = library.and_then(|p| p.startup.as_deref());
         let target = data.and_then(|d| {
             d.models
                 .iter()
@@ -120,8 +121,34 @@ impl Smoke {
             (13, 11) if review == Some(Action::Eject) => "Cancel local model change",
             (13, 12) if review.is_none() && selected("Indigo.gguf", true) => "Eject local model",
             (13, 13) if review == Some(Action::Eject) => "Confirm local model change",
-            (13, 14) if selected("Indigo.gguf", false) => "Close settings",
-            (13, 15) | (32, 3) if !app.settings.open && library.is_none() => return false,
+            (13, 14) if selected("Indigo.gguf", false) => "Local startup",
+            (13, 15) if matches!(startup, Some(State::Review(_))) => {
+                let Some(State::Review(plan)) = startup else {
+                    unreachable!()
+                };
+                assert!(!plan.enabled && plan.projector.is_empty());
+                assert!(std::path::Path::new(&plan.model).ends_with("Indigo.gguf"));
+                assert!(
+                    std::path::Path::new(&plan.binary).ends_with(if cfg!(windows) {
+                        "llama-server.exe"
+                    } else {
+                        "llama-server"
+                    })
+                );
+                self.snapshot(ctx, "startup-review");
+                ""
+            }
+            (13, 16) if root.join("startup-review.png").exists() => "Cancel startup review",
+            (13, 17)
+                if startup.is_none()
+                    && selected("Indigo.gguf", false)
+                    && library
+                        .and_then(|l| l.notice)
+                        .is_some_and(|s| s.starts_with("Review cancelled.")) =>
+            {
+                "Close settings"
+            }
+            (13, 18) | (32, 3) if !app.settings.open && library.is_none() => return false,
             _ => return true,
         };
         if !hit.is_empty() {

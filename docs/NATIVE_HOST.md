@@ -414,16 +414,18 @@ Python cells, history search, detached chats, turn controls and credential
 review. Each scenario relaunches once after a normal quit and once after a
 forced exit in separate profiles. Credential review uses a simulated store.
 
-Add `--settings` to either command to run 48 cases in total. The extra
-checks review a model download, decline removal of a generated model, inspect
-search choices, check messaging permissions and open the speech and service
-key panels. The fixtures simulate network choices and use disposable profiles.
+Add `--settings` to either command to run 56 cases in total. The runner uses
+`rustc` to build a local model simulator for the startup preference review.
+It previews plugin installation and activation with an inert fixture, cancels
+both, reviews a model download and declines removal of a generated model.
+Other checks inspect search choices, messaging permissions and the speech and
+service key panels. The fixtures use simulated services and disposable profiles.
 The source build also opens the empty key forms and cancels them. The moved
 app keeps credential access off. The runner verifies the named screenshots
 and checks the number of local chat turns and worker launches for each case.
 
 The output contains one record and a screenshot folder per successful run.
-Only a complete run writes `checks.json`, after all 28 or 48 cases, decoding and
+Only a complete run writes `checks.json`, after all 28 or 56 cases, decoding and
 hashing every screenshot, verifying the moved application again and removing
 the temporary package. On a failure, keep the partial results and use a new
 directory for a repeat. These checks leave platform signing, actual key
@@ -653,6 +655,12 @@ The same read includes `voice.credentials` with schema `variant1.speech-credenti
 
 After explicit confirmation send `speech:credential:save` with a fresh `request_id`, the same `session_id`, `expected_revision`, `approved: true`, the exact `capability`, `provider` and `destination`, and `operation` set to `set` or `clear`. Include `key` only for `set` (1–8,192 printable ASCII bytes, no spaces). A successful `speech:credential:saved` echoes the request and session IDs and the operation, capability, provider and destination. It never echoes a secret. A save changes the dedicated key for that capability across the profile. It preserves the voice selection and model account and makes no provider request. Read settings again to see current availability.
 
+If a profile returns to Python, a dedicated speech key still belongs to its
+provider and address. A key saved without an address is limited to the
+provider's standard destination. A malformed, disabled or conflicting pool
+can make a provider unavailable. Review the account and its address before
+replacing the key. Speech requests stop on redirects.
+
 ### Reviewing a desktop action
 
 On supported macOS installations, the main window registers with `desktop:review:register` to receive requests. Permission to use the operating system driver and consent to an individual action are separate. Even listing the windows requires a fresh decision. The operator should check the app, window, target, literal input, and whether the action will send a screenshot or text to the model. Decline any request that might expose private information.
@@ -712,7 +720,46 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 - The work scheduler runs registered artifact publication jobs. It checks cancellation and lease ownership before storing the result and final job state in one transaction. An existing job handle exposes `refresh()`, `wait()`, `events()` and `cancel()`. Use its returned handle’s `metadata["status"]` for the observed state. After publication, refresh the document before exporting a verified file.
 - The tool registry resolves installed skills, plugin contributions and MCP servers for the calling chat. Extension subprocesses run local code. Use only trusted packages in the test profile. Search reads `config/tools.json` in that profile and is disabled without a configured provider. The local fixture tests use a scripted SearXNG endpoint. Model endpoint restrictions do not restrict network access by tools, browser pages, extensions or Python code.
 
+### Plugin review
+
+Starting either host preserves the installed catalog and leaves new folders
+uninstalled. A regular main window with `hello.plugin_review` can use these
+operations. Each sends the current `chat_id` and a fresh `request_id`.
+
+- Use `extension-v2:review` to inspect installed versions and their activation
+  and pin information. This read does not scan local folders.
+- Use `extension-v2:sources` only on request to inspect candidate folders in
+  the profile's `config/plugins`. Send `extension-v2:install-reviewed` for one
+  reviewed item. Installation leaves that version disabled and preserves any
+  existing active version.
+- To change activation, read the installed inventory again. Send
+  `extension-v2:confirm` with the chosen `action` of `enable` or `disable`.
+
+For either decision echo the exact `item` and `review_id` and include a
+boolean `approved`. A negative answer discards the review. An approval
+expires within two minutes and can be used once on its originating socket.
+If the source, installed version or pins change, read the inventory again
+before deciding. Electron's explicit **Rescan** can install and enable new
+plugins in bulk. Use it only with trusted folders.
+
 ### Worker controls and background work
+
+For notebook controls, start with `kernel:inventory:get`. Send
+`kernel:restart` with the displayed `chat_id`, positive `generation` and a fresh
+`request_id`. For `kernel:interrupt`, also send the exact
+`current_cell.execution_id` as `execution_id`. Check the operation and
+`result.status` on the matching receipt. A busy or stale response leaves the
+current execution alone. Refresh before deciding again.
+
+When `hello.kernel_release_review` is true, the main window can request
+`kernel:release:review` for its current idle chat. Send the displayed
+`chat_id`, `generation`, `pid` and a fresh `request_id`. Review the notebook
+and save any state you need before closing its Python process. To confirm or
+decline, send `kernel:release:confirm` on the same connection within 30 seconds
+with those three identifiers, the returned `review_id`, a new `request_id` and
+an explicit `approved` boolean. Each review is single use. The host rechecks
+the process, chat ownership, transcript, cell history and checkpoint policy
+before closing. If the receipt is lost, refresh the inventory before acting.
 
 At startup the host reads optional `action_surface.execution_limits.total` and `action_surface.execution_limits.per_chat` from the profile. Processes and terminals share these limits. Omitting a limit leaves it unrestricted. Zero blocks new starts in that scope. The model route controls tool concurrency per cell. The kernel settings `local_fanout` and `cloud_fanout` default to 1 and 8 respectively and the broker allows at most eight concurrent calls.
 

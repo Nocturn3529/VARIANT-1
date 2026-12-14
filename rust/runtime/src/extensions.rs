@@ -5,9 +5,13 @@ mod legacy;
 mod library;
 mod manifest;
 mod publication;
+mod review;
+mod scan;
 mod source;
 mod store;
 mod worker;
+pub use review::PluginInventory;
+pub use scan::PluginSources;
 pub use worker::PluginWorkers;
 
 use crate::artifacts::{canonical, files::Directory};

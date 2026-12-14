@@ -74,5 +74,6 @@ module.exports = async function inferenceFixture(dataDir, recipes) {
     assert.ok(!files.some((name) => name.endsWith('.request') || name === 'unexpected-headers'));
     const saved = JSON.parse(await fs.readFile(file, 'utf8'));
     assert.equal(saved.local.model, path.join(models, 'Indigo.gguf'));
+    if (!recipes) assert.equal(saved.local.prewarm, false, 'Declining startup must preserve the current preference');
   };
 };

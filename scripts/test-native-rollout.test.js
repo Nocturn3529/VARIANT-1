@@ -42,13 +42,15 @@ test('turn controls and notebook workers require distinct evidence', () => {
 
 test('settings runs check the requested panel, local activity and every review screen', () => {
   for (const [name, flag, captures, first] of [
+    ['local-models', 'localModels', 6, 'startup-review.png'],
+    ['plugin-review', 'pluginReview', 4, 'plugin-install.png'],
     ['model-library', 'modelLibrary', 4, 'hub-review.png'],
     ['model-removal', 'modelRemoval', 2, 'removal-review.png'],
     ['search-settings', 'searchSettings', 4, 'search-disable.png'],
     ['messaging', 'messaging', 7, 'sender-rules.png'],
     ['voice-settings', 'voiceSettings', 7, 'service-keys.png'],
   ]) {
-    const chat = name === 'messaging' || name === 'voice-settings';
+    const chat = ['local-models', 'messaging', 'voice-settings'].includes(name);
     const result = {...setup, getStarted: false, [flag]: true, captures, webPages: 0,
       chats: chat ? 2 : 1, turns: chat ? 2 : 0};
     const expected = verifyRun(result, name, true, false);
@@ -59,6 +61,9 @@ test('settings runs check the requested panel, local activity and every review s
       assert.throws(() => verifyRun({...result, ...change}, name, true, false));
     }
     assert.throws(() => verifyRun(result, 'tools', true, false));
+    if (name === 'local-models' || name === 'plugin-review') {
+      assert.throws(() => verifyRun({...result, pluginReview: true, localModels: true}, name, true, false));
+    }
     if (name === 'voice-settings') {
       const source = {...result, bundled: false};
       assert.throws(() => verifyRun(source, name, false, false));

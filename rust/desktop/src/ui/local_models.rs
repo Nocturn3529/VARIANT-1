@@ -1,4 +1,5 @@
 mod hub;
+mod prewarm;
 
 use super::*;
 use crate::local_models::{Action, Inventory, Library};
@@ -73,6 +74,9 @@ pub(super) fn draw(
     manager: &mut sidebar::Manager,
 ) -> Option<Value> {
     let now = Instant::now();
+    if library.startup.is_some() {
+        return prewarm::draw(ui, library, manager, now);
+    }
     if let Some(panel) = library.engine.as_mut() {
         let (back, request) = engine::draw(ui, panel, manager, now);
         if back {
@@ -119,8 +123,16 @@ pub(super) fn draw(
     }
     let mut refresh = false;
     let mut engine = false;
-    ui.horizontal(|ui| {
+    let mut startup = false;
+    let show_startup = library.startup_supported && library.data.is_some();
+    let narrow = show_startup && ui.available_width() < 415.;
+    if narrow {
         ui.strong("Installed models");
+    }
+    ui.horizontal(|ui| {
+        if !narrow {
+            ui.strong("Installed models");
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let b = ui.button("Refresh");
             manager.watch("Refresh local models", &b);
@@ -128,8 +140,19 @@ pub(super) fn draw(
             let button = ui.button("Engine…");
             manager.watch("Engine settings", &button);
             engine = button.clicked();
+            if show_startup {
+                let button = ui.add_enabled(
+                    library.data.as_ref().is_some_and(|v| !v.switching),
+                    Button::new("Startup…").corner_radius(2.),
+                );
+                manager.watch("Local startup", &button);
+                startup = button.clicked();
+            }
         });
     });
+    if startup {
+        return library.review_startup(now);
+    }
     if engine {
         library.hub = None;
         let panel = library.engine.insert(Default::default());

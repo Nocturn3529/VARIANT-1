@@ -21,6 +21,7 @@ mod inference;
 mod input_meter;
 mod integrations;
 mod jobs;
+mod kernel_release;
 mod local;
 mod mcp;
 mod messaging;
@@ -157,6 +158,9 @@ struct Peer {
     restore_review: Option<continuity::RestoreReview>,
     hub_reviews: local::HubReviews,
     search_review: Option<web::ChoiceReview>,
+    prewarm_review: Option<inference::PrewarmReview>,
+    plugin_review: Option<extensions::PluginReview>,
+    kernel_release_review: Option<kernel_release::Review>,
     key_review: Option<service_settings::KeyReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
@@ -635,6 +639,9 @@ impl Native {
             restore_review: None,
             hub_reviews: Default::default(),
             search_review: None,
+            prewarm_review: None,
+            plugin_review: None,
+            kernel_release_review: None,
             key_review: None,
             pairing_review: None,
             grok_review: None,
@@ -667,6 +674,9 @@ impl Native {
                 "managed_tab_capture":peer.pinned.is_none(),"trial_profile":self.trial,
                 "web_search_choices":peer.pinned.is_none(),
                 "service_key_review":peer.pinned.is_none(),
+                "prewarm_review":peer.pinned.is_none() && !self.trial,
+                "plugin_review":peer.pinned.is_none() && !self.trial,
+                "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -755,6 +765,9 @@ impl Native {
             peer.restore_review = None;
             peer.hub_reviews = Default::default();
             peer.search_review = None;
+            peer.prewarm_review = None;
+            peer.plugin_review = None;
+            peer.kernel_release_review = None;
             peer.key_review = None;
             peer.grok_review = None;
             peer.grok_control = Default::default();
@@ -826,6 +839,9 @@ impl Native {
             "cloud:oauth:start" | "cloud:oauth:cancel" | "cloud:oauth:disconnect"
         ) {
             return self.oauth(peer, msg).await;
+        }
+        if matches!(kind, "local:prewarm:review" | "local:prewarm:confirm") {
+            return self.prewarm_request(peer, msg).await;
         }
         if kind.starts_with("inference:")
             || matches!(
@@ -1157,7 +1173,12 @@ impl Native {
             }
         }
         if kind.starts_with("automation:") || kind == "automations:history" {
-            if self.trial && !matches!(kind, "automation:list" | "automations:history") {
+            if self.trial
+                && !matches!(
+                    kind,
+                    "automation:list" | "automations:history" | "automation:run:get"
+                )
+            {
                 return send(out,json!({"type":"automation:error","request_id":msg["request_id"],
                     "action":kind.strip_prefix("automation:").unwrap_or_default(),"error":"trial_profile"})).await;
             }
@@ -1213,6 +1234,9 @@ impl Native {
                 self.kernel_command(peer, msg).await
             }
             "kernel:inventory:get" => self.inventory(peer, msg).await,
+            "kernel:release:review" | "kernel:release:confirm" => {
+                self.reviewed_kernel_release(peer, msg).await
+            }
             "kernel:release" => self.release(peer, msg).await,
             "chat:session:get" => {
                 let viewed = if id.is_empty() {

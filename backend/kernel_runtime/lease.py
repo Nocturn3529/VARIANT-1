@@ -1965,7 +1965,7 @@ class KernelLease:
             )
             return result
 
-    def _request_interrupt(self, *, intent: str, send: bool) -> str:
+    def _request_interrupt(self, *, intent: str, send: bool, expected_execution_id: str | None = None) -> str:
         """Fence one admitted cell for Steer or terminal Stop.
 
         Steer records intent first and lets ``execute`` settle bridge effects
@@ -1978,7 +1978,7 @@ class KernelLease:
         if transport is None:
             return ""
         execution_id = next(iter(self._admissions), "") or str((self.current_cell or {}).get("execution_id") or "")
-        if not execution_id:
+        if not execution_id or (expected_execution_id is not None and expected_execution_id != execution_id):
             return ""
         selected_intent = "steer" if str(intent) == "steer" else "stop"
         prior = self._external_interrupts.get(execution_id)

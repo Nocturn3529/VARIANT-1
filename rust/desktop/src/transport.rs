@@ -22,6 +22,8 @@ pub enum Event {
         managed_capture: bool,
         web_search_choices: bool,
         service_key_review: bool,
+        prewarm_review: bool,
+        plugin_review: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -146,6 +148,17 @@ fn offers_search_settings(runtime: Runtime, hello: &Value) -> bool {
     main_offer(runtime, hello, "web_search_choices")
 }
 
+fn offers_prewarm(runtime: Runtime, hello: &Value) -> bool {
+    regular_offer(runtime, hello, "prewarm_review")
+}
+
+fn regular_offer(runtime: Runtime, hello: &Value, capability: &str) -> bool {
+    main_offer(runtime, hello, capability)
+        && hello["host_runtime"] == "rust"
+        && hello["service_runtime"] == "native"
+        && hello["trial_profile"] == false
+}
+
 fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
     if crate::accounts::intercept(&frame) {
         if runtime != Runtime::Native {
@@ -186,6 +199,16 @@ fn setup_fields(item: &Value, review: bool) -> bool {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
+        "extension-v2:accepted" | "extension-v2:rejected"
+            if runtime != Runtime::Native
+                && matches!(
+                    frame["operation"].as_str(),
+                    Some("review" | "confirm" | "sources" | "install-reviewed")
+                ) =>
+        {
+            return None;
+        }
+        "local:prewarm:result" if runtime != Runtime::Native => return None,
         "messaging:gateway" | "messaging:error" => {
             if runtime != Runtime::Native {
                 return None;
@@ -403,6 +426,12 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                 .retain(|k, _| matches!(k.as_str(), "type" | "request_id"));
             frame["voice"] = serde_json::json!({"tts":tts});
         }
+        "model:request_manifest" if runtime == Runtime::Native => {
+            return crate::deck::provider_recovery::failed_request(&frame);
+        }
+        "provider-recovery:offer" | "provider-recovery:result" if runtime != Runtime::Native => {
+            return None;
+        }
         "tool:activity" | "model:request_manifest" => return None,
         "activity" if crate::deck::settlement_unknown(&frame) => {
             if runtime == Runtime::Native && frame.get("ticket_id").is_none() {
@@ -539,6 +568,12 @@ impl Link {
                                         &frame,
                                     ),
                                     trial_profile: trial_profile(config.runtime, &frame),
+                                    prewarm_review: offers_prewarm(config.runtime, &frame),
+                                    plugin_review: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "plugin_review",
+                                    ),
                                     service_key_review: main_offer(
                                         config.runtime,
                                         &frame,
@@ -606,6 +641,62 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn provider_recovery_only_forwards_the_failed_chat_request_identity() {
+        let raw = json!({"type":"model:request_manifest","schema":"variant1.model-request-manifest.v1",
+        "manifest_id":format!("mreq_{}","a".repeat(32)),"outcome":"failed",
+        "run":{"source":"chat","session_id":"here","run_id":"1".repeat(48),"secret":"not forwarded"},
+        "messages":["private"],"route":{"provider":"private"}});
+        let projected = desktop_frame(Runtime::Native, raw.clone()).unwrap();
+        assert_eq!(
+            projected,
+            json!({"type":"model:request_manifest","manifest_id":raw["manifest_id"],
+            "session_id":"here","run_id":raw["run"]["run_id"]})
+        );
+        for (pointer, invalid) in [
+            ("/schema", ""),
+            ("/manifest_id", "mreq_ABC"),
+            ("/outcome", "ok"),
+            ("/run/source", "compaction"),
+            ("/run/session_id", ""),
+            ("/run/run_id", "bad"),
+        ] {
+            let mut frame = raw.clone();
+            *frame.pointer_mut(pointer).unwrap() = json!(invalid);
+            assert!(desktop_frame(Runtime::Native, frame).is_none());
+        }
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(desktop_frame(runtime, raw.clone()).is_none());
+            for kind in ["provider-recovery:offer", "provider-recovery:result"] {
+                assert!(desktop_frame(runtime, json!({"type":kind})).is_none());
+            }
+        }
+    }
+    #[test]
+    fn prewarm_needs_a_regular_native_main_window() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","prewarm_review":true,
+            "trial_profile":false,"host_runtime":"rust","service_runtime":"native"});
+        assert!(offers_prewarm(Runtime::Native, &hello));
+        for (k, v) in [
+            ("ready", json!(false)),
+            ("view_role", json!("detached_chat")),
+            ("trial_profile", json!(true)),
+            ("host_runtime", json!("python")),
+            ("service_runtime", json!("adapter")),
+            ("prewarm_review", json!(1)),
+        ] {
+            let mut bad = hello.clone();
+            bad[k] = v;
+            assert!(!offers_prewarm(Runtime::Native, &bad));
+            bad.as_object_mut().unwrap().remove(k);
+            assert!(!offers_prewarm(Runtime::Native, &bad));
+        }
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!offers_prewarm(runtime, &hello));
+            assert!(desktop_frame(runtime, json!({"type":"local:prewarm:result"})).is_none());
+        }
+    }
+
     #[test]
     fn service_key_inventory_is_native_main_only() {
         let hello =

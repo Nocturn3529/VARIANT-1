@@ -279,7 +279,10 @@ impl sidebar::Manager {
                         for action in [toggle, Action::Run, Action::Remove] {
                             let enabled = match action {
                                 Action::Run => {
-                                    !task.needs_review && !task.busy && !task.model.is_empty()
+                                    !task.needs_review
+                                        && !task.busy
+                                        && !task.model.is_empty()
+                                        && !tasks.has_receipt(&task.id)
                                 }
                                 Action::Resume => {
                                     !task.needs_review && !task.invalid && !task.model.is_empty()
@@ -363,6 +366,47 @@ fn worker_review(ui: &mut Ui, review: &Review) {
     ui.label(small(format!("Review expires in {seconds} s")));
 }
 
+fn run_receipts(ui: &mut Ui, tasks: &mut Automations, online: bool) -> Option<String> {
+    let mut check = None;
+    let mut dismiss = None;
+    for (index, row) in tasks.receipts.iter().enumerate() {
+        let name = tasks
+            .tasks
+            .iter()
+            .find(|task| task.id == row.id)
+            .map(|task| task.fields.name.as_str())
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Manual run");
+            if !name.is_empty() {
+                ui.label(name);
+            }
+            ui.monospace(&row.id);
+        });
+        ui.label(row.message);
+        ui.horizontal_wrapped(|ui| {
+            if row.unresolved() {
+                if ui.add_enabled(online, Button::new("Check run")).clicked() {
+                    check = Some(row.id.clone());
+                }
+                ui.weak("Checks the receipt without running again.");
+            }
+            if ui
+                .button("Dismiss")
+                .on_hover_text("Forget this receipt. The run is unaffected.")
+                .clicked()
+            {
+                dismiss = Some(index);
+            }
+        });
+        ui.separator();
+    }
+    if let Some(i) = dismiss {
+        tasks.receipts.remove(i);
+    }
+    check
+}
+
 fn confirmation(ui: &mut Ui, action: Action, task: &Task) {
     ui.strong(&task.fields.name);
     ui.label(small(format!("{}   ·   {}", task.schedule, task.model)));
@@ -390,6 +434,7 @@ impl Desktop {
         }
         let detail = !trial && editing;
         let mut review = None;
+        let mut check = None;
         let mut submit = false;
         let mut close = false;
         let mut cancel = false;
@@ -433,11 +478,14 @@ impl Desktop {
                 }
                 let limit = (ctx.content_rect().height() - 224.).clamp(140., 466.);
                 ScrollArea::vertical()
-                    .id_salt(("schedule-scroll", detail, t.history))
+                    .id_salt(("schedule-scroll", detail, t.history, t.receipts.len()))
                     .max_height(limit)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!waiting, |ui| {
+                            if !detail && !t.history {
+                                check = run_receipts(ui, t, online);
+                            }
                             if let Some(e) = &mut t.editor {
                                 self.manager.editor(ui, e);
                             } else if let Some((op, task)) = &t.confirm {
@@ -497,6 +545,9 @@ impl Desktop {
             || ((t.confirm.is_some() || t.review.is_some()) && !t.busy() && modal.should_close())
         {
             t.cancel();
+        } else if let Some(id) = check {
+            let cmd = t.check_run(&id, &self.deck);
+            self.post(cmd);
         } else if let Some(id) = review {
             let cmd = t.review_worker(&id, self.deck.epoch);
             self.post(cmd);

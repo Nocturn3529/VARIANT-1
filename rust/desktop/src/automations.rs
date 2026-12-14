@@ -1,3 +1,4 @@
+mod receipt;
 mod review;
 pub use review::Review;
 
@@ -258,6 +259,7 @@ impl Action {
 }
 
 struct Pending {
+    native_run: Option<(String, u64)>,
     action: String,
     key: String,
     sent: Instant,
@@ -265,6 +267,7 @@ struct Pending {
 
 #[derive(Default)]
 pub struct Automations {
+    pub receipts: Vec<receipt::Receipt>,
     pub open: bool,
     pub tasks: Vec<Task>,
     pub runs: Vec<Run>,
@@ -290,7 +293,10 @@ impl Automations {
     }
     pub fn close(&mut self) {
         if self.editor.is_none() && self.confirm.is_none() {
-            *self = Self::default();
+            *self = Self {
+                receipts: std::mem::take(&mut self.receipts),
+                ..Default::default()
+            };
         }
     }
     pub fn cancel(&mut self) {
@@ -338,6 +344,7 @@ impl Automations {
         let key = uid();
         msg["request_id"] = json!(key);
         self.pending = Some(Pending {
+            native_run: None,
             key,
             action: msg["type"]
                 .as_str()
@@ -382,7 +389,7 @@ impl Automations {
                 return None;
             }
             match action {
-                Action::Run if !task.busy && !task.needs_review => {
+                Action::Run if !task.busy && !task.needs_review && !self.has_receipt(&task.id) => {
                     json!({"type":"automation:run","id":task.id})
                 }
                 Action::Remove => json!({"type":"automation:remove","id":task.id}),
@@ -395,7 +402,14 @@ impl Automations {
                 _ => return None,
             }
         };
-        Some(self.request(cmd))
+        let command = self.request(cmd);
+        if command["type"] == "automation:run"
+            && deck.recovery.native
+            && let Some(p) = self.pending.as_mut()
+        {
+            p.native_run = Some((string(&command["id"]), deck.epoch));
+        }
+        Some(command)
     }
     pub fn tick(&mut self, online: bool) -> Option<Value> {
         self.check_review();
@@ -425,6 +439,9 @@ impl Automations {
         let Some(request) = self.pending.take() else {
             return;
         };
+        if self.run_interrupted(&request) {
+            return;
+        }
         match request.action.as_str() {
             "list" | "history" => self.error = "Could not refresh. Try again.",
             _ => {
@@ -441,6 +458,10 @@ impl Automations {
     }
     pub fn offline(&mut self) {
         self.interrupted();
+        if !self.receipts.is_empty() {
+            self.error = "Lost the connection. Check Run history before starting another run.";
+            self.receipts.clear();
+        }
         self.confirm = None;
         self.loaded = false;
         self.refresh = true;
@@ -458,8 +479,11 @@ impl Automations {
     }
     pub fn receive(&mut self, msg: &Value) {
         let kind = msg["type"].as_str().unwrap_or_default();
-        let pending = self.pending.as_ref();
         let key = msg["request_id"].as_str().unwrap_or_default();
+        if self.run_response(msg, key) {
+            return;
+        }
+        let pending = self.pending.as_ref();
         let matches = pending.is_some_and(|p| p.key == key);
         if kind == "automation:error"
             && matches

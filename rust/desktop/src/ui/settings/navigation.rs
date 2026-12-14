@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Page {
@@ -9,10 +11,12 @@ pub(super) enum Page {
     Local,
     Server,
     Recipes,
+    Routing,
     Voice,
     #[cfg(target_os = "macos")]
     Browser,
     Mcp,
+    Plugins,
     WebSearch,
     ServiceKeys,
     Peers,
@@ -27,7 +31,13 @@ const GROUPS: &[(&str, &[Page])] = &[
     ),
     (
         "Models",
-        &[Page::Accounts, Page::Local, Page::Server, Page::Recipes],
+        &[
+            Page::Accounts,
+            Page::Local,
+            Page::Server,
+            Page::Recipes,
+            Page::Routing,
+        ],
     ),
     (
         "Tools",
@@ -36,6 +46,7 @@ const GROUPS: &[(&str, &[Page])] = &[
             #[cfg(target_os = "macos")]
             Page::Browser,
             Page::Mcp,
+            Page::Plugins,
             Page::WebSearch,
             Page::ServiceKeys,
             Page::Peers,
@@ -55,10 +66,12 @@ impl Page {
             Self::Local => "Local models",
             Self::Server => "Existing server",
             Self::Recipes => "Recipes",
+            Self::Routing => "Provider recovery",
             Self::Voice => "Voice",
             #[cfg(target_os = "macos")]
             Self::Browser => "Browser",
             Self::Mcp => "MCP",
+            Self::Plugins => "Plugins",
             Self::WebSearch => "Web search",
             Self::ServiceKeys => "Service keys",
             Self::Peers => "Peers",
@@ -88,7 +101,8 @@ impl Page {
                 deck.web_search_choices && deck.epoch > 0 && deck.switching.is_none()
             }
             Self::ServiceKeys => deck.service_key_review && deck.ready(),
-            Self::Voice | Self::Mcp | Self::Peers | Self::Server => deck.ready(),
+            Self::Plugins => deck.plugin_review && deck.ready(),
+            Self::Voice | Self::Mcp | Self::Peers | Self::Server | Self::Routing => deck.ready(),
             Self::Accounts | Self::Local | Self::Recipes | Self::Messaging | Self::Diagnostics => {
                 deck.epoch > 0
             }
@@ -110,6 +124,12 @@ impl Settings {
         }
         if self.service_keys.is_some() {
             return Page::ServiceKeys;
+        }
+        if self.routing.is_some() {
+            return Page::Routing;
+        }
+        if self.plugins.is_some() {
+            return Page::Plugins;
         }
         #[cfg(target_os = "macos")]
         if self.browser {
@@ -150,16 +170,26 @@ pub(super) fn sections(
     let bounds = ui.available_rect_before_wrap();
     let compact = bounds.width() < 650. || bounds.height() < 364.;
     let show_keys = native && owned && deck.service_key_review;
-    let height = if !compact && show_keys { 24. } else { 27. };
+    let dense = !compact && native && owned;
+    let height = if dense && deck.plugin_review {
+        22.
+    } else if dense {
+        24.
+    } else {
+        27.
+    };
     let mut next = None;
     let mut list = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.y = 2.;
+        ui.spacing_mut().item_spacing.y = if dense { 1. } else { 2. };
+        if dense {
+            ui.spacing_mut().button_padding.y = 2.;
+        }
         for &(group, pages) in GROUPS {
             if !pages.iter().any(|p| p.visible(native)) {
                 continue;
             }
             if group != GROUPS[0].0 {
-                ui.add_space(10.);
+                ui.add_space(if dense { 6. } else { 10. });
             }
             ui.label(
                 RichText::new(group.to_ascii_uppercase())
@@ -171,7 +201,10 @@ pub(super) fn sections(
                 if page == Page::WebSearch && (!owned || !deck.web_search_choices) {
                     continue;
                 }
-                if page == Page::ServiceKeys && !show_keys {
+                if (page == Page::ServiceKeys && !show_keys)
+                    || (page == Page::Routing && !owned)
+                    || (page == Page::Plugins && (!owned || !deck.plugin_review))
+                {
                     continue;
                 }
                 let selected = page == current;

@@ -36,7 +36,7 @@ pub use catalog::{CatalogModel, ModelCatalog};
 pub use client::{ChatClient, ChatOptions, ChatProfile, PreparedChatRequest};
 pub use desktop::DesktopProvider;
 pub use discovery::{DiscoveredModels, Discovery};
-pub use local::{LocalEngine, LocalEviction, LocalInstance, LocalLease};
+pub use local::{LocalEngine, LocalEviction, LocalInstance, LocalLease, LocalPrewarm};
 pub use messages::ResponsesReplay;
 pub use response::{read_chat_response, AssistantTurn, Endpoint, ModelEvent, ResponseError, Usage};
 use serde::Serialize;

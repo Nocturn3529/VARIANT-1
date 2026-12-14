@@ -44,6 +44,7 @@ const {values} = parseArgs({
     'model-library': {type: 'boolean'},
     'model-removal': {type: 'boolean'},
     'search-settings': {type: 'boolean'},
+    'plugin-review': {type: 'boolean'},
     'existing-server': {type: 'boolean'},
     engine: {type: 'boolean'},
     accounts: {type: 'boolean'},
@@ -117,6 +118,7 @@ const browserInput = !!values['browser-input'] || pageActions || browserHistory;
 const browserStates = !!values['browser-states'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput || browserStates;
 const searchSettings = !!values['search-settings'];
+const pluginReview = !!values['plugin-review'];
 const modelRemoval = !!values['model-removal'];
 const modelLibrary = !!values['model-library'];
 const historyPages = !!values['history-pages'];
@@ -906,6 +908,39 @@ db.close()
   return [check, managedTrace ? trace : managedImage ? preview : cancel, check];
 }
 
+function pluginFixture(out, env, phase) {
+  execFileSync(interpreter, ['-I', '-B', '-c', `
+from contextlib import closing
+import hashlib, sqlite3, sys
+from pathlib import Path
+out = Path(sys.argv[1]).resolve(strict=True)
+profile = out.parent
+assert profile.name == 'VariantData' and profile.parent.name.startswith('variant1-e2e-')
+assert (out/'fixture').read_text() == 'local' and not (profile/'backend.json').exists()
+initial = sys.argv[2] == 'seed'
+if initial:
+    sys.path.insert(0, str(Path.cwd()/'backend'))
+    from tests.test_rust_host_extensions import skill
+    from extensions.packages_v2 import create_extension_package_service
+    service = create_extension_package_service(str(profile/'data'))
+    service.install(skill(profile/'source'), activate=False)
+    skill(profile/'config/plugins/Demo 2', '2.0.0')
+catalog = profile/'data/extensions/extensions.sqlite3'
+assert catalog.resolve(strict=True).is_relative_to(profile)
+with closing(sqlite3.connect(catalog.as_uri()+'?mode=ro', uri=True)) as db:
+    state = {k: db.execute(f'SELECT * FROM extension_{k}_v2 ORDER BY rowid').fetchall()
+             for k in ('package', 'activation', 'event', 'pin', 'dev_mount', 'contribution')}
+    assert len(state['package']) == 1 and not state['activation'] and not state['pin'] and not state['dev_mount']
+fingerprint = hashlib.sha256(repr(state).encode('utf-8')).hexdigest()
+baseline = out/'plugin-records'
+if initial:
+    with baseline.open('x') as f:
+        f.write(fingerprint)
+else:
+    assert baseline.read_text() == fingerprint
+`, out, phase], {env, cwd: root, timeout: 15000, windowsHide: true});
+}
+
 function workerFixture(out, env, category) {
   execFileSync(interpreter, ['-I', '-B', '-c', `
 import json, re, sys
@@ -1308,8 +1343,8 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
-  const setup = !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings;
-  const scenario = ['model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
+  const setup = !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview;
+  const scenario = ['plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
@@ -1509,6 +1544,7 @@ async function main() {
     }
     if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
     if (searchSettings) env.VARIANT1_NATIVE_SEARCH_CHOICES = '1';
+    if (pluginReview) env.VARIANT1_NATIVE_PLUGIN_REVIEW = '1';
     if (modelRemoval) env.VARIANT1_NATIVE_REMOVAL = '1';
     if (modelLibrary) env.VARIANT1_NATIVE_HUB = '1';
     if (historyPages) env.VARIANT1_NATIVE_HISTORY = '1';
@@ -1732,12 +1768,15 @@ async function main() {
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       let step = '';
+      let frames = '';
       child.stderr.on('data', (chunk) => {
-        const latest = chunk
-          .toString()
+        const text = chunk.toString();
+        const latest = text
           .match(/Native smoke step \d+(?: (?:MCP|continuity) \d+)?/g)
           ?.at(-1);
         if (latest) step = latest;
+        const sample = text.match(/^Native smoke frames logic=\d{1,5} ui=\d{1,5} focused=[01?] minimized=[01?] occluded=[01?]$/gm)?.at(-1);
+        if (sample) frames = sample;
       });
       exit = once(child, 'exit');
       const ready = path.join(out, 'ready');
@@ -1746,7 +1785,7 @@ async function main() {
       while (!(await exists(ready))) {
         assert.ok(
           child.exitCode === null && !child.signalCode && Date.now() < deadline,
-          'Native smoke stopped before completion. ' + step
+          'Native smoke stopped before completion. ' + [step, frames].filter(Boolean).join(' ')
         );
         await delay(80);
       }
@@ -1838,7 +1877,7 @@ async function main() {
           }
         }
         for (const [file, contents] of preservedModel) assert.equal(await fs.readFile(file, 'utf8'), contents);
-        assert.equal(await fs.readFile(ready, 'utf8'), modelRemoval ? 'removal declined' : searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
+        assert.equal(await fs.readFile(ready, 'utf8'), pluginReview ? 'plugin reviews declined' : modelRemoval ? 'removal declined' : searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
       }
       if (existingServer) {
         assert.equal(await fs.readFile(ready, 'utf8'), 'server disconnected');
@@ -1887,7 +1926,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of modelRemoval ? ['managed-model.png', 'removal-review.png'] : searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of pluginReview ? ['plugins.png', 'plugin-enable.png', 'plugin-folder.png', 'plugin-install.png'] : modelRemoval ? ['managed-model.png', 'removal-review.png'] : searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1905,7 +1944,7 @@ async function main() {
           ...(values.summaries ? ['summary.png'] : []),
           ...(values.recipes ? ['recipes.png', 'recipe-review.png'] : []),
           ...(values.engine ? ['engine.png', 'engine-review.png'] : []),
-          ...(values['local-models'] ? ['local-models.png', 'load-model.png'] : []),
+          ...(values['local-models'] ? ['local-models.png', 'load-model.png', 'startup-review.png'] : []),
           ...(values.accounts ? ['accounts.png', 'device.png', 'codex-device.png'] : []),
           ...(values.accounts && !bundleBin ? ['personal-review.png', 'personal-disconnect.png'] : []),
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
@@ -1986,7 +2025,9 @@ async function main() {
       env.VARIANT1_NATIVE_REPLY_RECOVERY = '1';
     }
     if (checkpointRestore) await checkpointFixture(out, env);
+    if (pluginReview) pluginFixture(out, env, 'seed');
     const {health, adapters, workers} = await run(false);
+    if (pluginReview) pluginFixture(out, env, 'verify');
     if (historyPages) historyFixture(out, env, false);
     if (values['reply-recovery']) replyFixture(out, env, 'restart');
     if (values.continuity) await unsignedPolicyFixture(out, env);
@@ -2002,6 +2043,7 @@ async function main() {
       env.VARIANT1_NATIVE_WORKER_REVIEW = 'verify';
     }
     if (values.relaunch) await run(true);
+    if (pluginReview) pluginFixture(out, env, 'verify');
     if (historyPages) historyFixture(out, env, true);
     if (existingServer) assert.equal(serverLookups, 1);
     if (values['reply-recovery']) replyFixture(out, env, 'verified');
@@ -2014,7 +2056,8 @@ async function main() {
         adapters: adapters.length,
         chats: setup || existingServer || checkpointRestore ? 1 : 2,
         existingServer,
-        getStarted: setup && !historyPages && !modelLibrary && !modelRemoval && !searchSettings,
+        getStarted: setup && !historyPages && !modelLibrary && !modelRemoval && !searchSettings && !pluginReview,
+        ...(pluginReview ? {pluginReview: true} : {}),
         ...(modelRemoval ? {modelRemoval: true} : {}),
         ...(searchSettings ? {searchSettings: true} : {}),
         ...(modelLibrary ? {modelLibrary: true} : {}),
@@ -2083,6 +2126,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures: modelRemoval ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
+          Number(!!values['local-models']) +
           3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',

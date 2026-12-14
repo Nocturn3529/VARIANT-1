@@ -248,7 +248,9 @@ for (const operation of ['start', 'stop']) {
     'SearXNG ' + operation + ' should carry its own request ID');
 }
 assert.match(messagingSettings, /<PlatformDetail key=\{selected\.id\}/);
-assert.match(pluginsStore, /package_id[\s\S]*plugins\.map[\s\S]*active/);
+assert.match(pluginsStore, /activation_review: review/);
+assert.match(pluginsStore, /payload\.package_id !== review\.package_id[\s\S]*payload\.active !== enabled[\s\S]*refreshPlugins\(\)/,
+  'Plugin changes need a matching receipt followed by an authoritative list');
 
 // The update IPC replies from the update service's state: available while an
 // update is found, downloading or downloaded, otherwise up to date, and the

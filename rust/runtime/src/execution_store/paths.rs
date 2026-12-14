@@ -79,6 +79,10 @@ fn file_id(file: &File) -> Result<FileId> {
     ))
 }
 
+pub(crate) fn require_private(file: &File) -> Result<()> {
+    file_id(file).map(|_| ())
+}
+
 fn identity(path: &Path) -> Result<Option<FileId>> {
     let metadata = match path.symlink_metadata() {
         Ok(metadata) => metadata,

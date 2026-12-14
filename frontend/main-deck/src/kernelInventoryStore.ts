@@ -21,7 +21,7 @@ type InventoryState = {connected: boolean; observed: boolean; items: readonly Ke
   requestId: string; closing: Readonly<Record<string, string>>; error: string;
   capacity: ChildrenCapacity | null;
   history: Readonly<Record<string, HistoryState>>;
-  actions: Readonly<Record<string, Readonly<{kind: KernelActionKind; requestId: string}>>>};
+  actions: Readonly<Record<string, Readonly<{kind: KernelActionKind; requestId: string; generation: number; executionId: string}>>>};
 const store = createModuleStore<InventoryState>({initialState: {
   connected: false, observed: false, items: [], requestId: "", closing: {}, error: "", capacity: null, history: {}, actions: {}}});
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -58,7 +58,7 @@ export function refreshKernelInventory(): boolean {
 }
 export function releaseKernel(chatId: string, expectedGeneration: number): boolean {
   const state = store.getState(), row = state.items.find(item => item.chatId === chatId);
-  if (!state.connected || !row || row.generation !== expectedGeneration || !canReleaseKernel(row) || state.closing[chatId]) return false;
+  if (!state.connected || !state.observed || state.actions[chatId] || !row || row.generation !== expectedGeneration || !canReleaseKernel(row) || state.closing[chatId]) return false;
   const requestId = crypto.randomUUID();
   store.setState({closing: {...state.closing, [chatId]: requestId}, error: ""});
   timers.set(requestId, setTimeout(() => {
@@ -73,11 +73,14 @@ export function releaseKernel(chatId: string, expectedGeneration: number): boole
   store.setState({closing, error: "Backend disconnected"}); return false;
 }
 
-export function kernelCommand(chatId: string, kind: KernelActionKind): boolean {
-  const state = store.getState();
-  if (!state.connected || !chatId || state.actions[chatId]) return false;
+export function kernelCommand(row: KernelInventoryRow, kind: KernelActionKind): boolean {
+  const state = store.getState(), {chatId, generation} = row;
+  if (!state.connected || !state.observed || state.actions[chatId] || state.closing[chatId]) return false;
+  if (state.items.find(item => item.chatId === chatId) !== row) return false;
+  const executionId = row.currentCell?.executionId || "";
+  if (kind === "interrupt" ? !executionId : row.busy || !!row.currentCell) return false;
   const requestId = crypto.randomUUID();
-  store.setState({actions: {...state.actions, [chatId]: {kind, requestId}}, error: ""});
+  store.setState({actions: {...state.actions, [chatId]: {kind, requestId, generation, executionId}}, error: ""});
   const clear = (error = "") => {
     const actions = {...store.getState().actions};
     if (actions[chatId]?.requestId !== requestId) return;
@@ -85,8 +88,8 @@ export function kernelCommand(chatId: string, kind: KernelActionKind): boolean {
   };
   timers.set(requestId, setTimeout(() => { finish(requestId); clear(`The kernel did not confirm the ${kind}. Refresh to check its state.`); }, 15000));
   const command = kind === "interrupt"
-    ? {type: "kernel:interrupt", chat_id: chatId, request_id: requestId}
-    : {type: "kernel:restart", chat_id: chatId, request_id: requestId, reason: "operator_restart"};
+    ? {type: "kernel:interrupt", chat_id: chatId, request_id: requestId, generation, execution_id: executionId}
+    : {type: "kernel:restart", chat_id: chatId, request_id: requestId, generation, reason: "operator_restart"};
   if (store.send(command)) return true;
   finish(requestId); clear("Backend disconnected"); return false;
 }
@@ -167,11 +170,23 @@ export function ingestKernelInventory(message: Record<string, unknown>): void {
     store.setState({error});
   } else if (message.type === "kernel:accepted" || message.type === "kernel:rejected") {
     const entry = Object.entries(state.actions).find(([, action]) => action.requestId === requestId);
-    if (!requestId || !entry) return;
+    if (!requestId || !entry || !state.connected || message.schema !== "variant1.kernel-command.v1") return;
+    const [chatId, action] = entry;
+    if (message.operation !== action.kind || message.chat_id !== chatId) return;
     finish(requestId);
-    const actions = {...state.actions}; delete actions[entry[0]];
-    store.setState({actions, error: message.type === "kernel:rejected" ? String(message.error || `Kernel ${entry[1].kind} was rejected`) : ""});
+    const actions = {...state.actions}; delete actions[chatId];
+    const result = record(message.result);
+    const accepted = message.type === "kernel:accepted" && result.runtime_chat_id === chatId &&
+      result.operation === action.kind && (action.kind === "restart"
+        ? result.status === "closed" && result.previous_generation === action.generation
+        : result.status === "requested" && result.kernel_generation === action.generation &&
+          (result.execution_id === action.executionId || (Array.isArray(result.execution_ids) &&
+            result.execution_ids.length === 1 && result.execution_ids[0] === action.executionId)));
+    store.setState({actions});
     refreshKernelInventory();
+    store.setState({error: accepted ? "" : result.status === "checkpoint_failed"
+      ? "The checkpoint could not be saved. Check the kernel before restarting."
+      : `The ${action.kind} was not confirmed for this kernel. Check the refreshed state before trying again.`});
   } else if (message.type === "kernel:history") {
     const entry = Object.entries(state.history).find(([, history]) => history.requestId === requestId);
     if (!requestId || !entry) return;

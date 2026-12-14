@@ -35,6 +35,22 @@ def _target_chat_id(srv: Any, session: Any, msg: dict) -> str:
     return requested
 
 
+def _observed_kernel(msg: dict, chat_id: str, *, interrupt: bool = False) -> dict[str, Any]:
+    if any(key in msg and msg[key] != chat_id for key in ("chat_id", "session_id", "id")):
+        raise ValueError("invalid_chat_scope")
+    if "generation" not in msg and "execution_id" not in msg:
+        return {}
+    generation = msg.get("generation")
+    if type(generation) is not int or generation < 1:
+        raise ValueError("invalid kernel generation")
+    if not interrupt:
+        return {"expected_generation": generation}
+    execution = msg.get("execution_id")
+    if not isinstance(execution, str) or not execution.strip():
+        raise ValueError("missing current cell identity")
+    return {"expected_generation": generation, "expected_execution_id": execution}
+
+
 def _history_tail(msg: dict) -> int | None:
     value = msg.get("tail")
     if value is None:
@@ -187,7 +203,7 @@ def register(on):
             if not chat_id:
                 raise ValueError("no active runtime chat")
             return await kernel_control.interrupt(
-                srv, chat_id, intent="stop"
+                srv, chat_id, intent="stop", **_observed_kernel(msg, chat_id, interrupt=True),
             )
 
         await _mutation(websocket, msg, "interrupt", action)
@@ -201,6 +217,7 @@ def register(on):
             return await kernel_control.restart(
                 srv, chat_id,
                 reason=str(msg.get("reason") or "websocket_restart")[:512],
+                **_observed_kernel(msg, chat_id),
             )
 
         await _mutation(websocket, msg, "restart", action)

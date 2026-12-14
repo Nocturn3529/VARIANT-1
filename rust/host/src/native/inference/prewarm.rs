@@ -3,6 +3,9 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+mod review;
+pub(in crate::native) use review::PrewarmReview;
+
 impl Native {
     fn prewarm_status(&self) -> Value {
         let local = self.catalog.local.status();
@@ -50,6 +53,9 @@ impl Native {
     ) -> Result<()> {
         let request = field(msg, "request_id");
         let reject = |error| json!({"type":"error","request_id":request.chars().take(512).collect::<String>(),"error":error});
+        if self.trial {
+            return send(&peer.out, reject("trial_profile")).await;
+        }
         let valid = msg.as_object().is_some_and(|fields| {
             fields
                 .keys()

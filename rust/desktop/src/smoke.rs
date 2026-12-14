@@ -17,6 +17,7 @@ mod endpoints;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod foundry;
+mod frames;
 #[cfg(all(unix, not(feature = "bundled")))]
 mod google;
 mod helper;
@@ -31,6 +32,7 @@ mod managed_trace;
 mod mcp;
 mod messaging;
 mod peers;
+mod plugins;
 mod preview;
 mod recipes;
 mod recovery;
@@ -58,6 +60,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Smoke {
+    pub(crate) frames: frames::Frames,
     dropped: Vec<PathBuf>,
     pub input: Vec<Event>,
     output: PathBuf,
@@ -823,7 +826,9 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
-            if env::var("VARIANT1_NATIVE_REMOVAL").as_deref() == Ok("1") {
+            if env::var("VARIANT1_NATIVE_PLUGIN_REVIEW").as_deref() == Ok("1") {
+                self.plugin_review(app, ctx);
+            } else if env::var("VARIANT1_NATIVE_REMOVAL").as_deref() == Ok("1") {
                 self.removal(app, ctx);
             } else if env::var("VARIANT1_NATIVE_SEARCH_CHOICES").as_deref() == Ok("1") {
                 self.search_settings(app, ctx);

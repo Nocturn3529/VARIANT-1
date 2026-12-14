@@ -3,15 +3,20 @@
 import base64
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
+from model_providers.credentials import CredentialPoolStore
+from speech.providers import SpeechProviderError
+from speech.xai import SpeechUnavailable
 from tests.test_rust_host import BINARY, frame, native_session, running
 from tests.test_rust_host_credentials import FIRST, command, selected
 from tests.test_rust_host_service_settings import settings
 from tests.test_rust_host_speech import TOKENS, endpoint, options, request
 from tests.test_rust_host_speech_review import read
 from tests.test_rust_host_windows import moved, open_window, pinned
+from tests.test_speech_service_destination import invoke, requests
 
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
@@ -49,7 +54,8 @@ def submit(ws, review, rid, capability="tts", operation="set", ok=False, **updat
                 provider="openai", destination=ORIGIN)
     if operation == "set":
         body["key"] = TOKENS[capability]
-    request(ws, "speech:credential:save", rid, **{**body, **updates})
+    body.update(updates)
+    request(ws, "speech:credential:save", rid, **body)
     result = frame(ws, "speech:credential:saved", request_id=rid,
                    session_id=review["session_id"], ok=ok)
     assert not any(key in json.dumps(result) for key in TOKENS.values())
@@ -205,3 +211,31 @@ def test_other_window_changes_transfer_and_key_rotation_invalidate_the_review(tm
         submit(ws, fresh, "rotated")
         assert trusted.read_bytes() == changed
         host.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capability", ["tts", "stt"])
+@pytest.mark.parametrize("provider", ["openai", "xai"])
+async def test_rollback_keeps_the_reviewed_speech_key_at_its_original_address(
+        tmp_path, trusted, options, monkeypatch, requests, capability, provider):
+    origin = ORIGIN if provider == "openai" else "https://api.x.ai/v1"
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        submit(ws, read(ws, sid), "save-before-rollback", capability, ok=True,
+               provider=provider, destination=origin)
+        host.shutdown()
+    saved = trusted.read_bytes()
+    monkeypatch.setenv("VARIANT1_SECRETSTORE_KEY", str(options))
+    pool = CredentialPoolStore(json.loads(saved), lambda name: name, lambda: None)
+    router = SimpleNamespace(credential_pools=pool)
+    await invoke(router, capability, provider, "")
+    request, = requests.sent
+    assert str(request.url).startswith(origin + "/")
+    assert request.headers["authorization"] == "Bearer " + TOKENS[capability]
+    changed = "https://changed.invalid/v1"
+    if provider == "xai":
+        pool.cfg["cloud"]["credential_pools"][f"service-{capability}-xai"][0]["base_url"] = changed
+    with pytest.raises((SpeechProviderError, SpeechUnavailable)):
+        await invoke(router, capability, provider, changed)
+    assert requests.sent == [request]
+    assert trusted.read_bytes() == saved

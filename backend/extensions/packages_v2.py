@@ -18,10 +18,12 @@ from typing import Any, Callable, Mapping
 
 from core_invariants import cancellation_is_requested, canonical_json as _stable
 from execution_hosts.local import inherited_environment, run_bounded_child
+from execution_hosts.storage_ownership import check_database
 from .manifests_v2 import ExtensionManifest, ExtensionManifestError, load_extension_manifest, source_manifest
 from .manifests_v2 import _ID as _PACKAGE_ID
 from .manifests_v2 import _IGNORED as _SOURCE_IGNORED
 from .skill_format import parse_skill
+from . import activation_review
 
 
 class ExtensionPackageError(RuntimeError):
@@ -115,9 +117,8 @@ class ExtensionPackageService:
 
     def __init__(self, database_path: str, root: str, *, variant1_version: str = "0.1.0",
                  environment_builder: Callable[..., Mapping[str, Any]] | None = None) -> None:
-        self.path = os.path.abspath(database_path)
+        self.path = str(check_database(Path(database_path).absolute()))
         self.root = Path(root).resolve(); self.root.mkdir(parents=True, exist_ok=True)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.variant1_version = str(variant1_version)
         self.environment_builder = environment_builder or build_extension_environment
         self._lock = threading.RLock()
@@ -153,7 +154,7 @@ class ExtensionPackageService:
             """)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=15.0)
+        conn = sqlite3.connect(check_database(Path(self.path)), timeout=15.0)
         conn.row_factory = sqlite3.Row; conn.execute("PRAGMA busy_timeout=15000")
         return conn
 
@@ -603,6 +604,7 @@ class ExtensionPackageService:
         *,
         version: str = "",
         digest: str = "",
+        reviewed: dict | None = None,
         projection: Callable[[sqlite3.Connection, Mapping[str, Any]], None]
         | None = None,
     ) -> dict[str, Any]:
@@ -610,6 +612,14 @@ class ExtensionPackageService:
 
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if reviewed is not None:
+                if version or digest:
+                    raise ValueError("Conflicting plugin revision")
+                digest = activation_review.validate(conn, package_id, reviewed, True)
+                try:
+                    activation_review.verify(conn, self.root, reviewed, self._validate_contributions)
+                except (ValueError, OSError, ExtensionPackageError, ExtensionManifestError):
+                    raise ValueError("Installed plugin changed. Review the package again.") from None
             if digest:
                 target = conn.execute(
                     "SELECT package_digest FROM extension_package_v2 "
@@ -656,11 +666,16 @@ class ExtensionPackageService:
         projection: Callable[[sqlite3.Connection, Mapping[str, Any]], None]
         | None = None,
         preserve_pins: bool = False,
+        reviewed: dict | None = None,
     ) -> bool:
         """Deactivate a package while retaining every immutable revision."""
 
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if reviewed is not None:
+                if preserve_pins:
+                    raise ValueError("Conflicting plugin pin policy")
+                activation_review.validate(conn, package_id, reviewed, False)
             active = conn.execute(
                 "SELECT package_digest FROM extension_activation_v2 WHERE package_id=?",
                 (str(package_id),),
@@ -682,6 +697,8 @@ class ExtensionPackageService:
                         "catalog_revision": str(pointer[0]) if pointer else "",
                         "active": False,
                     })
+                    conn.commit()
+                elif reviewed is not None:
                     conn.commit()
                 else:
                     conn.rollback()
@@ -895,6 +912,10 @@ class ExtensionPackageService:
             "descriptor_digest": str(row["descriptor_digest"]),
         } for row in rows]
 
+    def review_plugins(self, items: list[dict]) -> None:
+        with self._lock, self._connect() as conn:
+            activation_review.attach(conn, items)
+
     def list_packages(
         self, *, query: str = "", active_only: bool = False, limit: int = 500
     ) -> list[dict[str, Any]]:
@@ -1042,7 +1063,7 @@ class ExtensionPackageService:
 
 def create_extension_package_service(data_dir: str, *, variant1_version: str = "0.1.0",
                                      environment_builder=None) -> ExtensionPackageService:
-    base = Path(data_dir).resolve() / "extensions"
+    base = Path(data_dir).absolute() / "extensions"
     return ExtensionPackageService(str(base / "extensions.sqlite3"), str(base),
                                    variant1_version=variant1_version,
                                    environment_builder=environment_builder)

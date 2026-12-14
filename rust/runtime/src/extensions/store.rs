@@ -97,6 +97,33 @@ pub(super) fn revision(db: &Connection) -> Result<String> {
     Ok(revision)
 }
 
+pub(super) fn deactivate(db: &Connection, id: &str, preserve_pins: bool) -> Result<bool> {
+    let hash: Option<String> = db
+        .query_row(
+            "SELECT package_digest FROM extension_activation_v2 WHERE package_id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if !preserve_pins {
+        db.execute("DELETE FROM extension_pin_v2 WHERE package_id=?", [id])?;
+    }
+    let Some(hash) = hash else { return Ok(false) };
+    db.execute(
+        "DELETE FROM extension_activation_v2 WHERE package_id=?",
+        [id],
+    )?;
+    let revision = revision(db)?;
+    event(
+        db,
+        "package.deactivated",
+        id,
+        &hash,
+        json!({"catalog_revision":revision}),
+    )?;
+    Ok(true)
+}
+
 pub(super) fn activate(db: &Connection, id: &str, hash: &str) -> Result<String> {
     db.query_row("SELECT 1 FROM extension_package_v2 WHERE package_id=? AND package_digest=? AND status='ready'",params![id,hash],|_|Ok(()))
         .context("package revision is unavailable")?;
@@ -191,32 +218,7 @@ impl Extensions {
     }
 
     pub fn deactivate(&self, id: &str, preserve_pins: bool) -> Result<bool> {
-        self.transaction(|db| {
-            let hash: Option<String> = db
-                .query_row(
-                    "SELECT package_digest FROM extension_activation_v2 WHERE package_id=?",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if !preserve_pins {
-                db.execute("DELETE FROM extension_pin_v2 WHERE package_id=?", [id])?;
-            }
-            let Some(hash) = hash else { return Ok(false) };
-            db.execute(
-                "DELETE FROM extension_activation_v2 WHERE package_id=?",
-                [id],
-            )?;
-            let revision = revision(db)?;
-            event(
-                db,
-                "package.deactivated",
-                id,
-                &hash,
-                json!({"catalog_revision":revision}),
-            )?;
-            Ok(true)
-        })
+        self.transaction(|db| deactivate(db, id, preserve_pins))
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Value> {

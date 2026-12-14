@@ -43,7 +43,7 @@ def _regular(path: Path) -> os.stat_result | None:
     return info
 
 
-def _database(path: Path) -> Path:
+def check_database(path: Path) -> Path:
     suffixes = ("-wal", "-shm", "-journal")
     if (not path.name or path.name.lower().endswith((*suffixes, ".owner.lock"))
             or os.name == "nt" and (":" in path.name or path.name.endswith((" ", ".")))):
@@ -112,7 +112,7 @@ def _validate(path: Path, managed: Path | None = None) -> None:
 
 class StorageOwnership:
     def __init__(self, execution: str, coding: str, managed_root: str):
-        databases = (_database(Path(execution)), _database(Path(coding)))
+        databases = (check_database(Path(execution)), check_database(Path(coding)))
         managed = _directory(Path(managed_root))
         if databases[0] == databases[1] or any(p.is_relative_to(managed) for p in databases):
             raise ValueError("Execution, coding and managed worktree storage must be separate")

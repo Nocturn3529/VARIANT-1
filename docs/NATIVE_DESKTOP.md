@@ -168,6 +168,8 @@ Selecting an agent page leaves the user's visible tab in place. WebKit supports 
 
 ## Manage local models
 
+To load a local model at startup, open **Settings → Models → Local models → Installed → Startup** in the main window on a regular native launch. Verify the llama.cpp executable, model and optional projector, then choose **Turn on prewarming**. This can increase startup time and memory use even if you use a cloud model. You can turn prewarming off if the files are missing. The preference takes effect on future regular launches. It leaves the current engine and your chat selections unchanged.
+
 Open **Settings → Local models** to see installed GGUF files, available memory and the current engine state. **Refresh** checks the profile again. Select **Load…** to review the model file, its vision projector if present and any running model that will stop. **Eject…** stops the shared engine and keeps the files and selection. Each chat keeps its model choice. To change that choice, use the model picker in the chat.
 
 The app checks the model file and running engine against the reviewed details. If either changes, refresh and review the new selection. Older hosts and externally managed engines allow browsing only.
@@ -179,6 +181,12 @@ Under **Installed**, **Remove…** is available only for eligible downloads that
 Choose **Engine…** to inspect llama.cpp. On supported platforms, select a compute backend and review the proposed install, update or repair. Confirming lets VARIANT-1 download the selected build from GitHub if needed, verify it and activate it for this profile. Any running local model will restart, which can interrupt other chats. **Back** dismisses the review without starting a job.
 
 **Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
+
+## Check provider recovery
+
+Open **Settings → Models → Provider recovery** in the main window to read this profile’s saved backup models and limits. Select **Refresh** to read them again. Additional routes for internal tasks and vision stay inactive in the native desktop.
+
+After a failed chat request, **Backup models** shows the alternatives available at the time of failure, including in a detached chat. The desktop never switches models or resends the message automatically. To try another model, select it in the chat and compose a new message.
 
 ## Connect a chat to an existing server
 
@@ -316,6 +324,14 @@ In **Policy**, review a gateway, adapter or **Allow all users** change before ch
 
 Choose **Refresh** before another decision, after a connection change, or if a change is unconfirmed. Each review lasts up to two minutes. A refresh or a change from another window ends the review. Hosts without these checks are read-only.
 
+## Review installed plugins
+
+Open **Settings → Tools → Plugins** in the main window of a regular native profile. Select **Review enable…** or **Review switch…** to compare the latest installed version and SHA-256 digest with the active version. Plugins can run local code when used. Approve only versions you trust. Existing chat pins stay in place when enabling or switching.
+
+**Review disable…** shows the active version and how many chat pins will be cleared across the profile. Installed files and developer mounts stay in place. Choose **Back** to decline a change or **Refresh** to read the current list again. Each review expires after two minutes.
+
+To inspect local packages, choose **Inspect folder**. Only direct folders in `config/plugins` are considered. Unsupported and ambiguous packages are skipped. Select **Review install…** and check the folder, version, digest and file totals. **Install disabled** copies one package without enabling it, launching its code or installing dependencies. Any active version stays in place. Select **Refresh** for a separate review before enabling or switching.
+
 ## Connect an MCP server
 
 In the native host, open **Settings → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat.
@@ -393,7 +409,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
 | `--existing-server` | Review a loopback fixture, cancel once, connect and disconnect, then relaunch. Check for exactly one anonymous model-list request and unchanged settings. |
-| `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Verify process cleanup and a passive relaunch. |
+| `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Review startup, go back and verify the preference stayed off. Check process cleanup and a passive relaunch. |
 | `--engine` | On supported platforms, inspect the pinned build, open and dismiss the review and check the configuration again after relaunch. The smoke driver blocks installation and cancellation requests. |
 | `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
 | `--hermes` | Exercise the same desktop provider controls with synthetic Hermes replies. The test leaves the installed helper and accounts untouched. |
@@ -413,6 +429,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--history-pages` | Open a disposable 1,201-message chat, view and close an indexed match beyond 6,000 characters, continue to the first page and return to the latest page. Verify detached paging and that the draft survives docking without a model request. |
+| `--plugin-review` | Open an inert installed plugin and inspect a local fixture folder. Decline both reviews and compare package records after each exit. |
 | `--get-started` | Open the guide from an empty chat, review model setup options and explicitly run both Diagnostics reports. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
 | `--trial-profile` | Use a temporary profile and check the trial banner, paused schedules and Diagnostics. Verify that rejected paths leave the test directories unchanged. Set `VARIANT1_RUST_HOST_MODE=native-trial` for a source run. With `--bundled`, the harness passes the trial path to the executable. |
 | `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |
@@ -535,6 +552,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - **Automations** lists schedules across chats in this profile. A new schedule starts paused unless you enable it. It keeps the current chat's model. Choose daily, weekdays, a day of the week, an interval of at least 60 seconds or a cron expression. Times are local. Existing webhook triggers are read-only.
 - If Python changed a paused task’s tool category, choose **Review category** in **Automations**. Compare the last accepted assignment with the current Python setting and the proposed result. A task with a Rust assignment keeps its Rust category and revokes prior tool grants. Otherwise it uses the saved Python category. **Confirm category** leaves the task paused and preserves the Python settings. The review expires after 30 seconds. If the task changes or the connection drops, review it again.
 - Confirm **Run now** to run once, even while paused. The host can use tools with your account permissions. An accepted run can still fail. Open **Run history** and choose **Refresh** for the latest results. Pausing or deleting a schedule also requests cancellation of pending work.
+- If the app cannot confirm **Run now**, select **Check run** under **Schedules**. This looks up the original receipt without starting another job. A missing receipt or an unknown outcome can mean work already happened. Review **Run history** before running again. Dismissing the notice or disconnecting forgets the lookup without cancelling the job.
 - Search matches chat titles, project names and saved message text. Press Escape to clear the query. Pinned chats appear first. Expand **Archived** to see archived chats.
 - Choose **…** or right-click a chat to rename, pin, archive or restore it. You can manage a different chat without switching away from the one you’re reading.
 - Use **Choose project folder** for the current chat or open another chat’s **Manage chat** dialog. Enter an absolute folder path or choose **Browse…** on macOS. Review the path, then select **Apply folder**. Changing or removing a project folder can restart that chat’s Python session and clear variables in memory.

@@ -3,6 +3,7 @@ pub(super) use attachment::Review as AttachmentReview;
 mod cloud;
 pub(super) mod document;
 mod local;
+pub(super) use local::PrewarmChoice;
 mod selection;
 pub(super) use selection::{RoutePin, SwitchTarget};
 #[cfg(test)]

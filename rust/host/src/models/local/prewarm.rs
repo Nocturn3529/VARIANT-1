@@ -1,7 +1,73 @@
-use super::{key, LocalEngine};
-use anyhow::Result;
+use super::{
+    key,
+    library::{Selection, Stamp},
+    LocalEngine,
+};
+use anyhow::{ensure, Context, Result};
+
+#[derive(PartialEq, Eq)]
+pub struct LocalPrewarm {
+    warming: (u64, bool),
+    sequence: u64,
+    instance: Option<Option<String>>,
+    selected: Selection,
+    executable: Option<(String, Stamp)>,
+}
+
+impl LocalPrewarm {
+    pub fn paths(&self) -> Option<(&str, &str, &str)> {
+        let (binary, _) = self.executable.as_ref()?;
+        (!self.selected.path.is_empty()).then_some((
+            self.selected.path.as_str(),
+            self.selected.projector.as_str(),
+            binary,
+        ))
+    }
+}
 
 impl LocalEngine {
+    fn with_prewarm_target<T>(&self, visit: impl FnOnce(LocalPrewarm) -> Result<T>) -> Result<T> {
+        let _permit = self.0.slot.try_acquire().context("engine busy")?;
+        let _transition = self.0.lifecycle.try_lock().context("engine busy")?;
+        let state = self.state();
+        ensure!(state.switching.is_none(), "model changing");
+        let executable = self
+            .options()
+            .ok()
+            .filter(|o| o.managed)
+            .and_then(|o| Some((o.binary.to_str()?.to_owned(), o.executable().ok()?)));
+        let target = LocalPrewarm {
+            warming: *self.0.warming.borrow(),
+            sequence: state.sequence,
+            instance: state
+                .live
+                .as_ref()
+                .filter(|server| server.alive())
+                .map(|s| s.instance_id()),
+            selected: state.selected.visible(),
+            executable,
+        };
+        visit(target)
+    }
+
+    pub fn prewarm_target(&self) -> Result<LocalPrewarm> {
+        self.with_prewarm_target(Ok)
+    }
+
+    pub fn publish_reviewed_prewarm(&self, reviewed: &LocalPrewarm, enabled: bool) -> Result<()> {
+        self.with_prewarm_target(|current| {
+            ensure!(&current == reviewed, "local model changed");
+            let changed = self.0.warming.send_if_modified(|setting| {
+                if *setting != reviewed.warming {
+                    return false;
+                }
+                *setting = (setting.0.wrapping_add(1), enabled);
+                true
+            });
+            ensure!(changed, "startup preference changed");
+            Ok(())
+        })
+    }
     pub fn prewarm(&self) -> bool {
         self.0.warming.borrow().1
     }

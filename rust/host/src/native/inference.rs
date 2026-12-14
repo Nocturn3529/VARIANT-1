@@ -18,6 +18,7 @@ mod launch;
 mod management;
 mod operations;
 mod prewarm;
+pub(super) use prewarm::PrewarmReview;
 mod probe;
 mod runtime;
 

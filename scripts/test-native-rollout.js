@@ -16,14 +16,21 @@ const scenarios = [
 ];
 const conversation = ['welcome', 'models', 'conversation'];
 const settings = {
+  'local-models': {
+    field: 'localModels', chat: true,
+    images: [...conversation, 'local-models', 'startup-review', 'load-model'],
+  },
+  'plugin-review': {
+    field: 'pluginReview', images: ['plugins', 'plugin-enable', 'plugin-folder', 'plugin-install'],
+  },
   'model-library': {field: 'modelLibrary', images: ['hub-search', 'hub-files', 'hub-review', 'hub-cancel']},
   'model-removal': {field: 'modelRemoval', images: ['managed-model', 'removal-review']},
   'search-settings': {field: 'searchSettings', images: ['search-choices', 'search-provider', 'search-disable', 'search-saved']},
   'messaging': {
-    field: 'messaging', images: [...conversation, 'messaging', 'pairing-review', 'policy-review', 'sender-rules'],
+    field: 'messaging', chat: true, images: [...conversation, 'messaging', 'pairing-review', 'policy-review', 'sender-rules'],
   },
   'voice-settings': {
-    field: 'voiceSettings', images: [...conversation, 'voice', 'voice-review', 'speech-keys', 'service-keys'],
+    field: 'voiceSettings', chat: true, images: [...conversation, 'voice', 'voice-review', 'speech-keys', 'service-keys'],
     source: ['speech-key-review', 'service-key-review'],
   },
 };
@@ -92,8 +99,7 @@ function verifyRun(result, scenario, bundled, abrupt) {
     assert.equal(result[field] ?? false, scenario === name);
   }
   if (Object.hasOwn(settings, scenario)) {
-    const {images, source = []} = settings[scenario];
-    const chat = scenario === 'messaging' || scenario === 'voice-settings';
+    const {images, source = [], chat} = settings[scenario];
     assert.equal(result.chats, chat ? 2 : 1);
     assert.equal(result.turns, chat ? 2 : 0);
     assert.equal(result.webPages, 0);
@@ -162,6 +168,11 @@ function exercise(options, report, desktop, bundled) {
       if (bundled) args.push('--bundled');
       if (abrupt) args.push('--abrupt');
       const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
+      if (scenario === 'local-models') {
+        for (const key of ['RUSTC', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN']) {
+          if (process.env[key]) env[key] = process.env[key];
+        }
+      }
       if (!bundled) {
         env.VARIANT1_RUST_HOST = options.host;
         env.VARIANT1_RUST_HOST_MODE = scenario === 'trial-profile' ? 'native-trial' : 'native';

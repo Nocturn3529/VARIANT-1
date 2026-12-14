@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub mod attachments;
 pub(crate) mod children;
 pub(crate) mod history;
+pub(crate) mod provider_recovery;
 pub mod recovery;
 mod summaries;
 use summaries::PublicSummary;
@@ -438,6 +439,7 @@ impl Chat {
 #[derive(Default)]
 pub struct Deck {
     pub(crate) agents: children::Inspection,
+    pub(crate) suggestions: provider_recovery::Suggestions,
     pub(crate) history: history::History,
     pub recovery: recovery::Recovery,
     pub library: crate::library::Library,
@@ -452,6 +454,8 @@ pub struct Deck {
     pub epoch: u64,
     pub(crate) web_search_choices: bool,
     pub(crate) service_key_review: bool,
+    pub(crate) prewarm_review: bool,
+    pub(crate) plugin_review: bool,
     client: String,
     origin: String,
     catalog_request: Option<(String, Instant)>,
@@ -518,6 +522,7 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        self.suggestions.clear();
         self.agents.clear();
         self.history.clear();
         self.library.reset_search();
@@ -541,9 +546,12 @@ impl Deck {
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
+        self.suggestions.clear();
         self.agents.clear();
         self.web_search_choices = false;
         self.service_key_review = false;
+        self.prewarm_review = false;
+        self.plugin_review = false;
         self.history.clear();
         self.recovery.reset();
         self.library.offline();
@@ -594,6 +602,7 @@ impl Deck {
         }
         let key = nonce();
         self.recovery.reset();
+        self.suggestions.clear();
         self.agents.clear();
         self.history.invalidate();
         self.switching = Some((key.clone(), Instant::now()));
@@ -625,6 +634,7 @@ impl Deck {
             }
         };
         self.history.invalidate();
+        self.suggestions.clear();
         chat.pending = Some(PendingTurn {
             chips: files.items().iter().map(|f| f.chip.clone()).collect(),
             files,
@@ -817,6 +827,20 @@ impl Deck {
     pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
         let kind = msg["type"].as_str().unwrap_or("");
         let id = string(&msg["session_id"]);
+        if matches!(kind, "model:request_manifest" | "provider-recovery:offer") {
+            if self.recovery.native
+                && self.epoch != 0
+                && self.switching.is_none()
+                && self.active == id
+                && let Some(chat) = self
+                    .chats
+                    .get(&id)
+                    .filter(|c| c.loaded && !c.history_unavailable)
+            {
+                self.suggestions.receive(&msg, chat.pending.as_ref());
+            }
+            return vec![];
+        }
         if kind.starts_with("children:") {
             if self.epoch != 0 && self.switching.is_none() && id == self.active {
                 self.agents.receive(&msg, self.epoch, Instant::now());
@@ -929,6 +953,7 @@ impl Deck {
                             self.setting = None;
                         }
                         if target != self.active {
+                            self.suggestions.clear();
                             self.agents.clear();
                             self.clear_catalog();
                             if let Some(chat) = self.chats.get_mut(&target) {
@@ -959,6 +984,7 @@ impl Deck {
                     self.switching = None;
                     self.recovery.reset();
                     self.agents.clear();
+                    self.suggestions.clear();
                     self.active = session_id.clone();
                     self.clear_catalog();
                     self.notice.clear();
@@ -970,6 +996,10 @@ impl Deck {
                     let hydrated = chat.hydrate(s);
                     if self.active == session_id {
                         self.history.clear();
+                        if !hydrated || chat.pending.is_some() && self.suggestions.visible.is_some()
+                        {
+                            self.suggestions.clear();
+                        }
                         if chat.history_unavailable {
                             self.agents.clear();
                             self.recovery.reset();
@@ -1100,6 +1130,7 @@ impl Deck {
                 self.notice = string(&msg["error"]);
             }
             "chat:session:error" if id == self.active => {
+                self.suggestions.clear();
                 self.agents.clear();
                 self.clear_catalog();
                 self.recovery.reset();
@@ -1173,6 +1204,9 @@ impl Deck {
                 };
                 match kind {
                     "start" => {
+                        if id == self.active {
+                            self.suggestions.clear();
+                        }
                         turn.run = string(&msg["run_id"]);
                         turn.files = Default::default();
                         turn.admission = string(&msg["admission_id"]);
@@ -1203,6 +1237,9 @@ impl Deck {
                         .reply
                         .push_str(msg["token"].as_str().unwrap_or_default()),
                     "done" if !turn.run.is_empty() && msg["run_id"] == turn.run => {
+                        if id == self.active {
+                            self.suggestions.finish(&msg, turn);
+                        }
                         turn.finalize_summaries(
                             msg["status"] == "ok"
                                 && msg["durable"] != false

@@ -9,6 +9,9 @@ use variant1_host::workspace::{
 use variant1_runtime::execution_store::normalize_scope;
 use variant1_runtime::extensions::Extensions;
 
+mod review;
+pub(super) use review::PluginReview;
+
 const MANIFEST: &str = "variant1.extension-package-request.v2";
 
 fn boolean(msg: &Value, key: &str) -> Result<bool> {
@@ -279,7 +282,7 @@ impl Native {
             "progress":{"phase":"complete","current":1,"total":1,"message":format!("Extension {action} completed")}}))
     }
 
-    pub(super) async fn extensions(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn extensions(self: &Arc<Self>, peer: &mut Peer, msg: &Value) -> Result<()> {
         let kind = field(msg, "type");
         let operation = if let Some(mcp) = kind.strip_prefix("mcp-v2:") {
             format!("mcp.{mcp}")
@@ -288,6 +291,12 @@ impl Native {
                 .unwrap_or_default()
                 .to_owned()
         };
+        if matches!(
+            operation.as_str(),
+            "review" | "confirm" | "sources" | "install-reviewed"
+        ) {
+            return self.plugin_review(peer, msg, &operation).await;
+        }
         let request = field(msg, "request_id")
             .chars()
             .take(512)
@@ -336,6 +345,7 @@ impl Native {
         ensure!(
             !chat.is_empty()
                 && !*self.stopping.borrow()
+                && (!self.trial || readonly)
                 && (peer.pinned.is_none()
                     || (readonly && op != "status" && peer.pinned.as_deref() == Some(chat)))
                 && ["chat_id", "session_id"]
@@ -391,6 +401,13 @@ impl Native {
         let id = field(msg, "package_id");
         let version = field(msg, "version");
         let cancelled = || *self.stopping.borrow();
+        let list = |query: &str, limit| {
+            let mut rows = ext.plugins(query, limit)?;
+            if !self.trial && msg["guarded_activation"] == true {
+                review::attach(ext, &mut rows)?;
+            }
+            Ok::<_, anyhow::Error>(rows)
+        };
         ensure!(!cancelled(), "scope");
         match op {
             "list" => {
@@ -399,7 +416,7 @@ impl Native {
                     .filter(|n| *n != 0)
                     .unwrap_or(100)
                     .clamp(1, 500);
-                Ok(json!(ext.plugins(field(msg, "query"), limit as usize)?))
+                Ok(json!(list(field(msg, "query"), limit as usize)?))
             }
             "status" => Ok(
                 json!({"schema":"variant1.extension-runtime.v2","started":true,
@@ -410,13 +427,17 @@ impl Native {
             ),
             "rescan" => {
                 let scan = ext.rescan_cancellable(&cancelled)?;
-                Ok(json!({"scan":scan,"plugins":ext.plugins("",500)?}))
+                Ok(json!({"scan":scan,"plugins":list("",500)?}))
             }
             "set-enabled" => {
                 ensure!(
                     !id.is_empty() && !id.starts_with("invalid:"),
                     "a valid package_id is required"
                 );
+                if msg.get("guarded_activation").is_some() || msg.get("activation_review").is_some()
+                {
+                    return review::set_enabled(ext, msg, id, &cancelled);
+                }
                 ext.set_enabled(id, boolean(msg, "enabled")?)
             }
             "get" => {

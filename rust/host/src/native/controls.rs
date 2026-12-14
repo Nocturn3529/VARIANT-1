@@ -3,6 +3,17 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+fn matches_kernel_chat(msg: &Value, chat: &str) -> bool {
+    !chat.is_empty()
+        && chat.trim() == chat
+        && msg["chat_id"] == chat
+        && msg.get("review_id").is_none()
+        && msg.get("approved").is_none()
+        && ["id", "session_id"]
+            .iter()
+            .all(|key| msg.get(key).is_none_or(|v| v == chat))
+}
+
 impl Native {
     pub(super) async fn pause_after_stop(&self, sid: &str) -> Value {
         let view = self
@@ -46,6 +57,13 @@ impl Native {
         }
         let outcome = match action {
             "stop_cell" => {
+                let Some(_control) = self.claim_window(&chat, &peer.id) else {
+                    return send(
+                        &peer.out,
+                        reject("This window no longer controls the chat."),
+                    )
+                    .await;
+                };
                 let run = self.active.lock().unwrap().get(&chat).cloned();
                 let target = run
                     .as_ref()
@@ -79,17 +97,26 @@ impl Native {
                 if !self.interactive_chat(&chat).await || !self.has_session(&chat).await {
                     return send(&peer.out, reject("Session unavailable.")).await;
                 }
-                let generation = self.kernels.generation(&chat)?;
-                if msg
-                    .get("generation")
-                    .is_some_and(|g| g.as_u64() != Some(generation))
+                let state = if let Some(generation) = msg["generation"].as_u64().filter(|n| *n > 0)
                 {
-                    return send(&peer.out, reject("The kernel generation has changed.")).await;
-                }
-                let state = if action == "restart_kernel" {
-                    self.kernels.restart(&chat, Some(generation)).await?
+                    if generation != self.kernels.generation(&chat)? {
+                        return send(&peer.out, reject("The kernel generation has changed.")).await;
+                    }
+                    if action == "restart_kernel" {
+                        self.kernels.restart(&chat, Some(generation)).await?
+                    } else {
+                        self.kernels.release_idle(&chat, generation).await?
+                    }
+                } else if msg.get("generation").is_none()
+                    && self.kernels.status(&chat)?["state"] == "absent"
+                {
+                    json!({"status":"absent"})
                 } else {
-                    self.kernels.release_idle(&chat, generation).await?
+                    return send(
+                        &peer.out,
+                        reject("Refresh the kernel inventory and try again."),
+                    )
+                    .await;
                 };
                 if !matches!(field(&state, "status"), "closed" | "absent") {
                     return send(
@@ -287,7 +314,7 @@ impl Native {
     pub(super) async fn release(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
         let chat = field(msg, "chat_id");
         let generation = msg["generation"].as_u64().filter(|n| *n > 0);
-        let result = if chat.is_empty() || !self.has_session(chat).await {
+        let result = if !matches_kernel_chat(msg, chat) || !self.has_session(chat).await {
             json!({"status":"invalid","error":"invalid_chat_scope"})
         } else if let Some(expected) = generation {
             if let Ok(_guard) = Admission::reserve(self, chat, peer, "") {
@@ -384,10 +411,17 @@ impl Native {
             reply["chat_id"] = supplied.into()
         }
         let generation = msg["generation"].as_u64().filter(|n| *n > 0);
-        if !key.is_empty()
-            && (msg["generation"].is_null() || generation.is_some())
-            && self.has_session(chat).await
-        {
+        let valid = if op == "notebook.export" {
+            msg["generation"].is_null() || generation.is_some()
+        } else {
+            matches_kernel_chat(msg, supplied)
+                && generation.is_some()
+                && (op != "interrupt"
+                    || (!field(msg, "execution_id").is_empty()
+                        && msg["execution_id"] == field(msg, "execution_id")))
+                && self.interactive_chat(chat).await
+        };
+        if !key.is_empty() && valid && self.has_session(chat).await {
             let result = if op == "notebook.export" {
                 let manager = self.kernels.clone();
                 let after = msg["after_sequence"].as_u64().unwrap_or_default();
@@ -396,7 +430,14 @@ impl Native {
                 tokio::task::spawn_blocking(move || manager.export_notebook(&target, after, limit))
                     .await?
             } else if op == "interrupt" {
-                self.kernels.interrupt(chat, generation, "stop")
+                if let (Some(_control), Some(generation)) =
+                    (self.claim_window(chat, &peer.id), generation)
+                {
+                    self.kernels
+                        .interrupt_execution(chat, generation, field(msg, "execution_id"))
+                } else {
+                    Err(anyhow::anyhow!("current kernel owner required"))
+                }
             } else if let Ok(_guard) = Admission::reserve(self, chat, peer, "") {
                 self.kernels.restart(chat, generation).await.map(|mut r| {
                     r["requested_reason"] = field(msg, "reason")

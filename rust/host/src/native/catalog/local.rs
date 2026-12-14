@@ -2,7 +2,8 @@ use super::{document, field, Catalog};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use variant1_host::models::LocalEngine;
+use std::sync::Weak;
+use variant1_host::models::{LocalEngine, LocalPrewarm, ModelCatalog};
 
 pub(super) fn digest(settings: &Value) -> Result<[u8; 32]> {
     let mut hash = Sha256::new();
@@ -50,7 +51,102 @@ pub(super) fn requested(route: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty() && s.trim() == *s)
 }
 
+pub(in crate::native) struct PrewarmChoice {
+    local: LocalPrewarm,
+    binding: [u8; 32],
+    models: Weak<ModelCatalog>,
+    pub(in crate::native) enabled: bool,
+    eligible: bool,
+}
+
+impl PrewarmChoice {
+    pub(in crate::native) fn paths(&self) -> Option<(&str, &str, &str)> {
+        self.local.paths().filter(|_| self.eligible)
+    }
+}
+
+fn managed_paths(local: &Value) -> Result<(&str, &str)> {
+    let binary = field(local, "binary");
+    let model = field(local, "model");
+    ensure!(
+        local["autostart"] == true
+            && local.get("enabled").is_none_or(|v| v == true)
+            && local["binary"] == binary
+            && local["model"] == model
+            && (std::path::Path::new(binary).is_absolute()
+                || matches!(binary, "bin/llama-server" | "bin/llama-server.exe"))
+            && std::path::Path::new(model).is_absolute()
+            && local.get("mmproj").is_none_or(Value::is_string),
+        "background startup unavailable"
+    );
+    Ok((model, field(local, "mmproj")))
+}
+
 impl Catalog {
+    pub(in crate::native) fn review_prewarm(&self) -> Result<PrewarmChoice> {
+        let _writer = self.writer.lock().ok().context("settings busy")?;
+        let settings = document::load(&self.dir)?;
+        self.verify_cloud(&settings)?;
+        let binding = digest(&settings)?;
+        ensure!(
+            binding == *self.local_settings.lock().unwrap(),
+            "local settings changed"
+        );
+        let config = &settings["local"];
+        ensure!(
+            config.get("prewarm").is_none_or(Value::is_boolean),
+            "invalid prewarm setting"
+        );
+        let local = self.local.prewarm_target()?;
+        let eligible = local.paths().is_some_and(|(model, projector, _)| {
+            managed_paths(config).is_ok_and(|saved| saved == (model, projector))
+        });
+        Ok(PrewarmChoice {
+            local,
+            binding,
+            models: self.model_generation(),
+            enabled: config["prewarm"] == true,
+            eligible,
+        })
+    }
+
+    pub(in crate::native) fn confirm_prewarm(
+        &self,
+        reviewed: &PrewarmChoice,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let _writer = self.writer.lock().ok().context("settings busy")?;
+        let mut current = self
+            .local_settings
+            .lock()
+            .ok()
+            .context("local settings unavailable")?;
+        ensure!(
+            *current == reviewed.binding
+                && reviewed.models.ptr_eq(&self.model_generation())
+                && (reviewed.enabled || reviewed.eligible)
+                && self.local.prewarm_target()? == reviewed.local,
+            "selection changed"
+        );
+        let enabled = !reviewed.enabled;
+        *current = document::update_then(
+            &self.dir,
+            |settings| {
+                check()?;
+                self.verify_cloud(settings)?;
+                ensure!(digest(settings)? == reviewed.binding, "settings changed");
+                settings["local"]["prewarm"] = enabled.into();
+                digest(settings)
+            },
+            || {
+                check()?;
+                self.local
+                    .publish_reviewed_prewarm(&reviewed.local, enabled)
+            },
+        )?;
+        Ok(())
+    }
+
     pub(in crate::native) fn inspect_runtime<T>(
         &self,
         read: impl FnOnce(&Value) -> Result<T>,
@@ -102,20 +198,8 @@ impl Catalog {
             if !enabled {
                 return Ok((cloud, String::new(), String::new()));
             }
-            let binary = field(local, "binary");
-            let model = field(local, "model");
-            ensure!(
-                local["autostart"] == true
-                    && local.get("enabled").is_none_or(|v| v == true)
-                    && local["binary"] == binary
-                    && local["model"] == model
-                    && (std::path::Path::new(binary).is_absolute()
-                        || matches!(binary, "bin/llama-server" | "bin/llama-server.exe"))
-                    && std::path::Path::new(model).is_absolute()
-                    && local.get("mmproj").is_none_or(Value::is_string),
-                "background startup unavailable"
-            );
-            Ok((cloud, model.to_owned(), field(local, "mmproj").to_owned()))
+            let (model, projector) = managed_paths(local)?;
+            Ok((cloud, model.to_owned(), projector.to_owned()))
         })
     }
 

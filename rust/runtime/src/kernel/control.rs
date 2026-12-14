@@ -50,6 +50,29 @@ impl KernelManager {
         expected_generation: Option<u64>,
         intent: &str,
     ) -> Result<Value> {
+        self.interrupt_current(chat_id, expected_generation, None, intent)
+    }
+
+    pub fn interrupt_execution(
+        &self,
+        chat_id: &str,
+        generation: u64,
+        execution_id: &str,
+    ) -> Result<Value> {
+        ensure!(
+            generation > 0 && !execution_id.is_empty(),
+            "invalid cell identity"
+        );
+        self.interrupt_current(chat_id, Some(generation), Some(execution_id), "stop")
+    }
+
+    fn interrupt_current(
+        &self,
+        chat_id: &str,
+        expected_generation: Option<u64>,
+        expected_execution: Option<&str>,
+        intent: &str,
+    ) -> Result<Value> {
         ensure!(
             matches!(intent, "stop" | "steer"),
             "invalid kernel interrupt intent"
@@ -66,7 +89,14 @@ impl KernelManager {
             return Ok(reply);
         }
         reply["kernel_generation"] = json!(session.generation);
-        if expected_generation.is_some_and(|v| v != session.generation) {
+        if expected_generation.is_some_and(|v| v != session.generation)
+            || expected_execution.is_some_and(|expected| {
+                session
+                    .interrupt
+                    .as_ref()
+                    .is_none_or(|(id, _)| id != expected)
+            })
+        {
             reply["status"] = json!("stale");
         } else if let Some((id, control)) = &session.interrupt {
             let level = if intent == "steer" { 1 } else { 2 };

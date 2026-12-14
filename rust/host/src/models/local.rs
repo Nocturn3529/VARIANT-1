@@ -4,6 +4,7 @@ mod installation;
 mod library;
 mod options;
 mod prewarm;
+pub use prewarm::LocalPrewarm;
 mod server;
 
 use super::ChatProfile;
