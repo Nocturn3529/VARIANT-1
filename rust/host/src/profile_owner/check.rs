@@ -164,6 +164,16 @@ impl Check {
             if let Some(astb) = child(data, "astb")? {
                 self.retain(&astb, "kernel-cells.sqlite3.owner.lock")?;
                 self.retain(&astb, "kernels.owner.lock")?;
+                self.retain(&astb, "kernel-tool-receipts.sqlite3.owner.lock")?;
+            }
+            if let Some(execution) = child(data, "execution")? {
+                self.retain(&execution, "execution.sqlite3.owner.lock")?;
+            }
+            if let Some(coding) = child(data, "coding")? {
+                self.retain(&coding, "coding.sqlite3.owner.lock")?;
+                if let Some(managed) = child(&coding, "worktrees")? {
+                    self.retain(&managed, ".variant1.owner.lock")?;
+                }
             }
         }
         if !guarded {
@@ -275,8 +285,16 @@ impl Check {
         let mut report = self.run(root, key)?;
         if let Some(path) = backup {
             self.step = "copy_unavailable";
-            let mut other = Check::default();
-            other.run(path, None)?;
+            let mut other = Check {
+                verify_upgrade: self.verify_upgrade,
+                ..Check::default()
+            };
+            if let Err(e) = other.run(path, None) {
+                if other.step == "coding_worktree_location_conflict" {
+                    self.step = "copy_worktree_location_conflict";
+                }
+                return Err(e);
+            }
             self.step = "copy_unverified";
             report["verified_copy"] = copy::verify(root, path)?;
             self.step = "profile_changed";

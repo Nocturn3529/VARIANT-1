@@ -22,6 +22,7 @@ mod helper;
 mod keys;
 mod local_models;
 mod mcp;
+mod peers;
 mod recipes;
 mod recovery;
 mod review;
@@ -871,6 +872,9 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_TERMINAL").as_deref() == Ok("1") && self.terminal(app, ctx) {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_PEERS").as_deref() == Ok("1") && self.peers(app, ctx) {
             return;
         }
         if env::var("VARIANT1_NATIVE_CONTINUITY").as_deref() == Ok("1") && self.continuity(app, ctx)

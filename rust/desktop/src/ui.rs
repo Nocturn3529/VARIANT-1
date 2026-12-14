@@ -202,7 +202,7 @@ impl Desktop {
         #[cfg(feature = "smoke")]
         if matches!(
             value["type"].as_str(),
-            Some("inference:install" | "inference:install:cancel")
+            Some("inference:install" | "inference:install:cancel" | "peers:grok:delivery")
         ) {
             assert_ne!(std::env::var("VARIANT1_NATIVE_SMOKE").as_deref(), Ok("1"));
         }
@@ -226,6 +226,7 @@ impl Desktop {
                     | "kernel:capsule:inspect"
                     | "kernel:capsule:restore"
                     | "terminal:write"
+                    | "peers:grok:delivery"
                     | "cloud:credential:set"
                     | "cloud:credential:apply"
                     | "cloud:custom-endpoint:apply"
@@ -407,6 +408,34 @@ impl Desktop {
                         if value["type"] == "error" && panel.failed(&value) {
                             continue;
                         }
+                    }
+                    if matches!(
+                        value["type"].as_str(),
+                        Some("peers:result" | "peer:changed")
+                    ) {
+                        let next = self
+                            .settings
+                            .peers
+                            .as_mut()
+                            .filter(|_| !self.pinned && !self.windows.contains(&self.deck.active))
+                            .and_then(|panel| {
+                                panel.receive(&self.deck, &value, std::time::Instant::now())
+                            });
+                        if let Some(Value::String(token)) = value.pointer_mut("/result/review_id") {
+                            zeroize::Zeroize::zeroize(token);
+                        }
+                        if let Some(rows) = value
+                            .pointer_mut("/result/items")
+                            .and_then(Value::as_array_mut)
+                        {
+                            for row in rows {
+                                if let Some(Value::String(token)) = row.get_mut("review_id") {
+                                    zeroize::Zeroize::zeroize(token);
+                                }
+                            }
+                        }
+                        self.post(next);
+                        continue;
                     }
                     if value["type"] == "transcript" {
                         continue;

@@ -279,7 +279,11 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
     let (labels, next) = draw(None, false, &deck);
     assert!(next.is_none());
     assert!(labels.contains_key("General") && labels.contains_key("Desktop control"));
-    assert!(!labels.contains_key("Accounts") && !labels.contains_key("Get started"));
+    assert!(
+        !labels.contains_key("Accounts")
+            && !labels.contains_key("Get started")
+            && !labels.contains_key("Peers")
+    );
     let (labels, _) = draw(None, true, &deck);
     assert!(draw(Some(labels["Accounts"]), true, &deck).1.is_none());
     deck.online(1);
@@ -292,10 +296,17 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
     ] {
         assert_eq!(draw(Some(labels[title]), true, &deck).1, Some(page));
     }
-    assert!(!Page::Mcp.enabled(&deck) && !Page::Voice.enabled(&deck));
+    assert!(
+        !Page::Mcp.enabled(&deck) && !Page::Voice.enabled(&deck) && !Page::Peers.enabled(&deck)
+    );
     deck.active = "a".into();
     deck.ingest(json!({"type":"chat:session","session":{"id":"a","messages":[]}}));
-    assert!(Page::Mcp.enabled(&deck) && Page::Voice.enabled(&deck));
+    assert!(Page::Mcp.enabled(&deck) && Page::Voice.enabled(&deck) && Page::Peers.enabled(&deck));
+    let (labels, _) = draw(None, true, &deck);
+    assert_eq!(
+        draw(Some(labels["Peers"]), true, &deck).1,
+        Some(Page::Peers)
+    );
 }
 
 #[test]
@@ -316,5 +327,36 @@ fn narrow_windows_keep_the_current_section_and_use_the_full_body_width() {
         });
         assert!(labels.contains_key("Get started"));
         assert!(!labels.contains_key("General"));
+    }
+}
+
+#[test]
+fn peers_requires_a_separate_click_to_save_the_reviewed_preference() {
+    for width in [280., 550.] {
+        let ctx = Context::default();
+        let (deck, mut panel) = crate::peers::tests::connected(Instant::now());
+        let mut draw = |hit| {
+            render(&ctx, hit, width, |ui| {
+                peers::draw(ui, &mut panel, &deck, &mut sidebar::Manager::default())
+            })
+        };
+        for cancel in [true, false] {
+            let (labels, command) = draw(None);
+            assert!(command.is_none() && !labels.contains_key("Save inbox only"));
+            assert!(draw(Some(labels["Review inbox only…"])).1.is_none());
+            let (labels, command) = draw(None);
+            assert!(command.is_none() && labels.contains_key("grok:demo"));
+            assert!(labels.keys().all(|s| !s.contains(&"d".repeat(64))));
+            let maybe = draw(Some(
+                labels[if cancel { "Cancel" } else { "Save inbox only" }],
+            ))
+            .1;
+            if cancel {
+                assert!(maybe.is_none());
+            } else {
+                assert_eq!(maybe.unwrap()["type"], "peers:grok:delivery");
+                assert!(draw(None).1.is_none());
+            }
+        }
     }
 }

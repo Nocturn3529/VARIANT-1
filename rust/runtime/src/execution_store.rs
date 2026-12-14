@@ -117,9 +117,7 @@ impl ExecutionStore {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
         )?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(include_str!("execution_store/schema.sql"))?;
-        tx.commit()?;
+        Self::install_schema(&mut conn)?;
         Ok(Self {
             path,
             id,
@@ -128,6 +126,13 @@ impl ExecutionStore {
             artifacts,
             live_spool_bytes: live_spool_bytes.clamp(64, 256 * 1024 * 1024) as i64,
         })
+    }
+
+    fn install_schema(conn: &mut Connection) -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("execution_store/schema.sql"))?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

@@ -141,75 +141,11 @@ impl ExecutionStore {
         ensure!(!backend.trim().is_empty(), "missing backend instance ID");
         let mut result = json!({});
         for (kind, plural) in [(Kind::Terminal, "terminals"), (Kind::Process, "processes")] {
-            let ids = self.read(|db| {
-                let key = kind.key();
-                let mut stmt = db.prepare(&format!("SELECT {key} FROM {} WHERE state IN {} AND backend_instance_id!=? ORDER BY {key}", kind.table(), kind.live_states()))?;
-                let rows = stmt.query_map([backend], |r| r.get::<_, String>(0))?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-            })?;
+            let ids = self.read(|db| Self::stale_ids(db, kind, backend))?;
             let mut changed = Vec::new();
             for id in ids {
-                let fenced = self.write(|db| {
-                    let Some(prior) = kind.stale(db, &id, backend)? else {
-                        return Ok(false);
-                    };
-                    let pid = u32::try_from(prior["pid"].as_u64().unwrap_or(0))?;
-                    let started = prior["pid_started_at"].as_f64().unwrap_or(0.0);
-                    let unsupported = prior["recipe_status"] == "unsupported_health_check";
-                    let observation = if unsupported { Value::Null } else { probe(pid, started) };
-                    let mut recovery = prior["recovery"].clone();
-                    if matches!(prior["state"].as_str(), Some("starting" | "restarting")) {
-                        recovery["dispatch_unconfirmed"] = true.into();
-                    }
-                    let unresolved = unsupported || unresolved_tree(&recovery, &prior["health"]);
-                    let seen = identity(pid, started, &observation);
-                    let uncertain = unresolved || seen == Identity::Unverified;
-                    let terminated = !unresolved && prior["health"]["leader_alive"] != false
-                        && seen == Identity::Matched && terminate(pid, started);
-                    let status = if terminated {
-                        "pid_terminated_on_reconcile"
-                    } else if uncertain {
-                        "ownership_unconfirmed"
-                    } else if seen == Identity::Matched {
-                        "pid_alive_unattached"
-                    } else {
-                        "pid_not_observed"
-                    };
-                    recovery["status"] = status.into();
-                    recovery["process_observation"] = observation;
-                    recovery["terminated"] = terminated.into();
-                    recovery["survives_backend_restart"] = false.into();
-                    recovery["controllable"] = false.into();
-                    if kind == Kind::Process {
-                        recovery["automatic_restart_suppressed"] = true.into();
-                        recovery["reason"] = "The prior backend owned the process pipes. The previous effect may still be alive.".into();
-                    } else {
-                        recovery["reason"] = "The prior backend owned the terminal handles. A PID cannot reconstruct the PTY or its streams.".into();
-                    }
-                    let fenced = Self::transition_locked(
-                        db,
-                        kind,
-                        &id,
-                        &prior,
-                        "unknown_effect",
-                        Transition {
-                            exit_code: prior["exit_code"].as_i64(),
-                            recovery: Some(recovery),
-                            event_type: format!("{}.recovery_unavailable", kind.name()),
-                            ..Transition::default()
-                        },
-                    )?;
-                    let revision = fenced["revision"].as_i64().context("missing recovery revision")?;
-                    let receipts = Self::recent_inputs(db, kind.name(), &id, 64)?;
-                    for mut receipt in receipts.into_iter().rev() {
-                        if matches!(receipt["state"].as_str(), Some("queued" | "writing" | "cancel_requested")) {
-                            receipt["state"] = "unknown_effect".into();
-                            receipt["written_bytes"] = Value::Null;
-                            event(db, kind, &id, &format!("{}.input_unknown_effect",kind.name()), revision, &receipt, now()?)?;
-                        }
-                    }
-                    Ok(true)
-                })?;
+                let fenced = self
+                    .write(|db| Self::mark_unowned(db, kind, &id, backend, &probe, &terminate))?;
                 if fenced {
                     changed.push(id);
                 }
@@ -217,5 +153,145 @@ impl ExecutionStore {
             result[plural] = changed.into();
         }
         Ok(result)
+    }
+
+    fn stale_ids(db: &Connection, kind: Kind, backend: &str) -> Result<Vec<String>> {
+        let key = kind.key();
+        let mut stmt = db.prepare(&format!(
+            "SELECT {key} FROM {} WHERE state IN {} AND backend_instance_id!=? ORDER BY {key}",
+            kind.table(),
+            kind.live_states()
+        ))?;
+        let rows = stmt.query_map([backend], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn mark_unowned(
+        db: &Connection,
+        kind: Kind,
+        id: &str,
+        backend: &str,
+        probe: impl Fn(u32, f64) -> Value,
+        terminate: impl Fn(u32, f64) -> bool,
+    ) -> Result<bool> {
+        let Some(prior) = kind.stale(db, id, backend)? else {
+            return Ok(false);
+        };
+        let pid = u32::try_from(prior["pid"].as_u64().unwrap_or(0))?;
+        let started = prior["pid_started_at"].as_f64().unwrap_or(0.0);
+        let unsupported = prior["recipe_status"] == "unsupported_health_check";
+        let observation = if unsupported {
+            Value::Null
+        } else {
+            probe(pid, started)
+        };
+        let mut recovery = prior["recovery"].clone();
+        if matches!(prior["state"].as_str(), Some("starting" | "restarting")) {
+            recovery["dispatch_unconfirmed"] = true.into();
+        }
+        let unresolved = unsupported || unresolved_tree(&recovery, &prior["health"]);
+        let seen = identity(pid, started, &observation);
+        let uncertain = unresolved || seen == Identity::Unverified;
+        let terminated = !unresolved
+            && prior["health"]["leader_alive"] != false
+            && seen == Identity::Matched
+            && terminate(pid, started);
+        let status = if terminated {
+            "pid_terminated_on_reconcile"
+        } else if uncertain {
+            "ownership_unconfirmed"
+        } else if seen == Identity::Matched {
+            "pid_alive_unattached"
+        } else {
+            "pid_not_observed"
+        };
+        recovery["status"] = status.into();
+        recovery["process_observation"] = observation;
+        recovery["terminated"] = terminated.into();
+        recovery["survives_backend_restart"] = false.into();
+        recovery["controllable"] = false.into();
+        if kind == Kind::Process {
+            recovery["automatic_restart_suppressed"] = true.into();
+            recovery["reason"] = "The prior backend owned the process pipes. The previous effect may still be alive.".into();
+        } else {
+            recovery["reason"] = "The prior backend owned the terminal handles. A PID cannot reconstruct the PTY or its streams.".into();
+        }
+        let fenced = Self::transition_locked(
+            db,
+            kind,
+            id,
+            &prior,
+            "unknown_effect",
+            Transition {
+                exit_code: prior["exit_code"].as_i64(),
+                recovery: Some(recovery),
+                event_type: format!("{}.recovery_unavailable", kind.name()),
+                ..Transition::default()
+            },
+        )?;
+        let revision = fenced["revision"]
+            .as_i64()
+            .context("missing recovery revision")?;
+        let receipts = Self::recent_inputs(db, kind.name(), id, 64)?;
+        for mut receipt in receipts.into_iter().rev() {
+            if matches!(
+                receipt["state"].as_str(),
+                Some("queued" | "writing" | "cancel_requested")
+            ) {
+                receipt["state"] = "unknown_effect".into();
+                receipt["written_bytes"] = Value::Null;
+                event(
+                    db,
+                    kind,
+                    id,
+                    &format!("{}.input_unknown_effect", kind.name()),
+                    revision,
+                    &receipt,
+                    now()?,
+                )?;
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn pending_recovery(db: &Connection) -> Result<i64> {
+        let mut total = 0;
+        for kind in [Kind::Terminal, Kind::Process] {
+            let sql = format!(
+                "SELECT count(*) FROM {} WHERE state IN {}",
+                kind.table(),
+                kind.live_states()
+            );
+            total += db.query_row(&sql, [], |r| r.get::<_, i64>(0))?;
+        }
+        Ok(total)
+    }
+
+    pub fn rehearse_upgrade(copy: &mut Connection) -> Result<()> {
+        ensure!(
+            copy.path().is_none_or(str::is_empty),
+            "expected a temporary database"
+        );
+        ensure!(
+            paths::check_schema(copy, EXECUTION_TABLES)?,
+            "missing execution schema"
+        );
+        Self::install_schema(copy)?;
+        let backend = new_execution_id("trial")?;
+        let tx = copy.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for kind in [Kind::Terminal, Kind::Process] {
+            for id in Self::stale_ids(&tx, kind, &backend)? {
+                ensure!(
+                    Self::mark_unowned(&tx, kind, &id, &backend, |_, _| Value::Null, |_, _| false)?,
+                    "execution recovery skipped a saved row"
+                );
+            }
+        }
+        ensure!(
+            Self::pending_recovery(&tx)? == 0,
+            "unfinished execution recovery"
+        );
+        tx.rollback()?;
+        Ok(())
     }
 }

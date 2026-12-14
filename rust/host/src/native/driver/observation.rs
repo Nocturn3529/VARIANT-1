@@ -1,6 +1,40 @@
-use serde_json::Value;
+use serde_json::{json, Value};
+
+const SELECTION: &str = "variant1.astb.mount-selection.v1";
+
+pub(super) fn mounted(doc: &Value) -> Value {
+    let (chat, category) = if doc["schema"] == SELECTION {
+        (&doc["chat_id"], &doc["category_id"])
+    } else {
+        (&doc["session"]["chat_id"], &doc["selected_category_id"])
+    };
+    let unchanged = doc["unchanged"] == true;
+    let mut result = json!({
+        "schema":SELECTION, "chat_id":chat, "category_id":category,
+        "catalog_release_id":doc["catalog_release_id"], "mount_revision":doc["mount_revision"],
+        "unchanged":unchanged,
+    });
+    if unchanged {
+        result["guidance"] =
+            "This category is already mounted. Execute Python code now or choose another category."
+                .into();
+        return result;
+    }
+    let enabled = doc["mutation"]["authority"]["effective_write_enabled"] == true;
+    result["mount_card"] = doc["mount_card"].clone();
+    result["mutation"] = json!({"authority":{"effective_write_enabled":enabled}});
+    result["guidance"] = if enabled {
+        "Mutation is on. Correct ordinary argument errors directly. Adapt a failed callable with `toolbelt.mutate(toolbelt.last_failure(), using=helper, invoke={...})` or retain a helper with `toolbelt.synthesize(helper, invoke={...})`."
+    } else {
+        "Mutation is off."
+    }.into();
+    result
+}
 
 pub(super) fn for_model(mut result: Value) -> Value {
+    if result["schema"] == SELECTION {
+        return mounted(&result);
+    }
     if result["schema"] != "variant1.kernel-execution.v1" {
         return result;
     }
@@ -17,6 +51,17 @@ pub(super) fn for_model(mut result: Value) -> Value {
     if !result["ledger"]["error"].is_null() {
         result["history_available"] = false.into();
     }
+    let mount = result
+        .get("mount")
+        .filter(|selection| {
+            selection["schema"] == SELECTION
+                && selection["unchanged"] == false
+                && selection["mount_card"].is_string()
+                && selection["chat_id"].is_string()
+                && selection["chat_id"] == result["chat_id"]
+                && result["terminate"] != true
+        })
+        .map(mounted);
     if let Some(fields) = result.as_object_mut() {
         fields.retain(|key, value| match key.as_str() {
             "schema" | "status" | "execution_id" | "chat_id" | "kernel_generation" | "text"
@@ -27,6 +72,9 @@ pub(super) fn for_model(mut result: Value) -> Value {
             "truncation" | "output_evidence" => shortened,
             _ => false,
         });
+        if let Some(mount) = mount {
+            fields.insert("mount".into(), mount);
+        }
     }
     result
 }
@@ -54,7 +102,44 @@ mod tests {
             })
         );
         let mount = json!({"schema":"variant1.astb.mount-selection.v1","category_id":"build"});
-        assert_eq!(for_model(mount.clone()), mount);
+        assert_eq!(for_model(mount)["category_id"], "build");
+    }
+
+    #[test]
+    fn only_changed_authorized_cards_accompany_cell_replies() {
+        let mut value = json!({
+            "schema":"variant1.kernel-execution.v1","chat_id":"c","status":"error",
+            "mount":{"schema":SELECTION,"chat_id":"c","category_id":"build",
+                "mount_card":"Build mounted","unchanged":false,
+                "mutation":{"authority":{"effective_write_enabled":true,"revision":"private"},
+                            "drafts":"private"},"other":"private"}
+        });
+        let reply = for_model(value.clone());
+        assert_eq!(reply["mount"]["mount_card"], "Build mounted");
+        assert_eq!(
+            reply["mount"]["mutation"]["authority"]["effective_write_enabled"],
+            true
+        );
+        assert!(!reply.to_string().contains("private"));
+        for (field, invalid) in [
+            ("chat_id", json!("other")),
+            ("schema", json!("other")),
+            ("unchanged", json!(true)),
+            ("mount_card", json!({"path":"private"})),
+        ] {
+            let mut bad = value.clone();
+            bad["mount"][field] = invalid;
+            assert!(for_model(bad).get("mount").is_none());
+        }
+        value["terminate"] = true.into();
+        assert!(for_model(value.clone()).get("mount").is_none());
+        value["mount"]["unchanged"] = true.into();
+        let repeat = for_model(value["mount"].take());
+        assert!(repeat["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("already mounted"));
+        assert!(repeat.get("mount_card").is_none() && repeat.get("mutation").is_none());
     }
 
     #[test]

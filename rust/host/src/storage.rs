@@ -4,6 +4,8 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use variant1_runtime::artifacts::files::Directory;
 
+mod reserved;
+
 const BAD: &str = "Check the native database locations. Use separate files inside the selected profile without links.";
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -103,7 +105,7 @@ pub(crate) fn check_work_lock(path: &Path) -> Result<()> {
     regular(path).map(|_| ()).context(BAD)
 }
 
-pub fn check_native_databases(profile: &Path) -> Result<()> {
+pub fn check_native_databases(profile: &Path, record: &Path, packaged: bool) -> Result<()> {
     let chat = location(
         profile,
         &SessionReader::from_profile(profile).conversations,
@@ -114,28 +116,13 @@ pub fn check_native_databases(profile: &Path) -> Result<()> {
         location(profile, &WorkReader::from_profile(profile).database, false).context(BAD)?;
     let lock = work.parent().context(BAD)?.join(".native-work.lock");
     check_work_lock(&lock)?;
-    let data = profile.canonicalize()?.join("data");
-    let mut reserved = std::collections::HashSet::new();
-    let mut reserve = |path: PathBuf| -> Result<()> {
-        let mut key = path.into_os_string();
-        if cfg!(any(windows, target_os = "macos")) {
-            key.make_ascii_lowercase();
-        }
-        ensure!(reserved.insert(key), BAD);
-        Ok(())
-    };
-    reserve(lock)?;
-    for path in [
+    let root = Directory::open(profile, false)?;
+    reserved::check(
+        &root.path,
+        record,
+        packaged,
         chat,
         work,
         checkpoint_location(profile)?,
-        data.join("astb/astb.sqlite3"),
-        data.join("astb/kernel-cells.sqlite3"),
-    ] {
-        for suffix in SIDECARS {
-            reserve(sidecar(&path, suffix))?;
-        }
-        reserve(path)?;
-    }
-    Ok(())
+    )
 }

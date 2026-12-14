@@ -59,6 +59,7 @@ const {values} = parseArgs({
     'get-started': {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
+    peers: {type: 'boolean'},
     'checkpoint-restore': {type: 'boolean'},
     automations: {type: 'boolean'},
     'worker-review': {type: 'boolean'},
@@ -1189,12 +1190,12 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const setup = !!values['get-started'];
-  const scenario = ['get-started', 'recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['get-started', 'recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!setup && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!setup && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1363,6 +1364,7 @@ async function main() {
       env.VARIANT1_NATIVE_TERMINAL = '1';
       await fs.mkdir(path.join(out, 'Console 東京'));
     }
+    if (values.peers) env.VARIANT1_NATIVE_PEERS = '1';
     if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
     if (checkpointRestore) env.VARIANT1_NATIVE_CHECKPOINT_RESTORE = '1';
     if (values.files) {
@@ -1689,6 +1691,7 @@ async function main() {
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
+          ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
           ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
@@ -1818,12 +1821,13 @@ async function main() {
         chatWindows: !!values['chat-windows'],
         terminal: !!values.terminal,
         continuity: !!values.continuity,
+        peers: !!values.peers,
         checkpointRestore,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

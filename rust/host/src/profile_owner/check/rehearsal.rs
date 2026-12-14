@@ -7,7 +7,9 @@ use variant1_host::{
     sessions::{interactive::Ledger, SessionStore},
     workspace::WorkService,
 };
-use variant1_runtime::kernel::KernelManager;
+use variant1_runtime::{
+    coding::CodingRuntime, execution_store::ExecutionStore, kernel::KernelManager,
+};
 
 pub(super) fn failure(key: &str) -> &'static str {
     match key {
@@ -15,6 +17,9 @@ pub(super) fn failure(key: &str) -> &'static str {
         "astb" => "session_upgrade_failed",
         "work" => "work_upgrade_failed",
         "snapshots" => "snapshot_upgrade_failed",
+        "execution" => "execution_upgrade_failed",
+        "coding" => "coding_upgrade_failed",
+        "tools" => "tool_upgrade_failed",
         _ => "cell_upgrade_failed",
     }
 }
@@ -100,6 +105,91 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<()> {
                 ("work_operation", "operation_id,kind,status,scope_json,request_json FROM work_operation ORDER BY operation_id"),
                 ("work_event", "sequence,payload_json FROM work_event ORDER BY sequence"),
                 ("work_outbox", "* FROM work_outbox ORDER BY outbox_id"),
+            ]
+        }
+        "tools" => {
+            variant1_runtime::broker::ToolRuntime::rehearse_receipt_upgrade(&mut copy)?;
+            &[
+                (
+                    "kernel_worker_binding",
+                    "* FROM kernel_worker_binding ORDER BY chat_id",
+                ),
+                (
+                    "kernel_worker_profile",
+                    "* FROM kernel_worker_profile ORDER BY chat_id",
+                ),
+                (
+                    "kernel_tool_admission",
+                    "* FROM kernel_tool_admission ORDER BY id",
+                ),
+                (
+                    "kernel_tool_outcome",
+                    "* FROM kernel_tool_outcome ORDER BY id",
+                ),
+            ]
+        }
+        "execution" => {
+            ExecutionStore::rehearse_upgrade(&mut copy)?;
+            &[
+                (
+                    "execution_terminal",
+                    "* FROM execution_terminal ORDER BY terminal_id",
+                ),
+                (
+                    "execution_process",
+                    "* FROM execution_process ORDER BY process_id",
+                ),
+                (
+                    "execution_event",
+                    "* FROM execution_event ORDER BY sequence",
+                ),
+                (
+                    "execution_output_chunk",
+                    "* FROM execution_output_chunk ORDER BY entity_kind,entity_id,start_cursor",
+                ),
+                (
+                    "execution_output_segment",
+                    "* FROM execution_output_segment ORDER BY entity_kind,entity_id,start_cursor",
+                ),
+                (
+                    "execution_chat_tombstone",
+                    "* FROM execution_chat_tombstone ORDER BY chat_id",
+                ),
+            ]
+        }
+        "coding" => {
+            CodingRuntime::install_schema(&copy)?;
+            &[
+                (
+                    "coding_schema_migration",
+                    "* FROM coding_schema_migration ORDER BY version",
+                ),
+                (
+                    "coding_repository",
+                    "* FROM coding_repository ORDER BY repository_id",
+                ),
+                (
+                    "coding_worktree",
+                    "* FROM coding_worktree ORDER BY worktree_id",
+                ),
+                (
+                    "coding_operation",
+                    "* FROM coding_operation ORDER BY operation_id",
+                ),
+                ("coding_review", "* FROM coding_review ORDER BY review_id"),
+                (
+                    "coding_review_file",
+                    "* FROM coding_review_file ORDER BY review_id,position",
+                ),
+                (
+                    "coding_review_finding",
+                    "* FROM coding_review_finding ORDER BY finding_id",
+                ),
+                (
+                    "coding_check_run",
+                    "* FROM coding_check_run ORDER BY check_run_id",
+                ),
+                ("coding_event", "* FROM coding_event ORDER BY sequence"),
             ]
         }
         "snapshots" => {

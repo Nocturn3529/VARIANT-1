@@ -48,7 +48,7 @@ pub struct CodingConfig {
 }
 
 impl CodingConfig {
-    pub(crate) fn check_bindings(&self, db: &Connection) -> Result<()> {
+    pub fn check_bindings(&self, db: &Connection) -> Result<()> {
         if !paths::check_schema(
             db,
             &[
@@ -218,6 +218,12 @@ fn visible(record: &Value, requested: &Value) -> bool {
 }
 
 impl CodingRuntime {
+    pub fn install_schema(db: &Connection) -> Result<()> {
+        db.execute_batch(include_str!("coding/store/schema.sql"))?;
+        db.execute("INSERT OR IGNORE INTO coding_schema_migration VALUES(1,?,'coding repositories, worktrees, reviews, checks')", [now()])?;
+        Ok(())
+    }
+
     pub fn open(
         data_root: &Path,
         artifacts: Arc<ArtifactStore>,
@@ -246,8 +252,7 @@ impl CodingRuntime {
         db.execute_batch(
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA foreign_keys=ON;",
         )?;
-        db.execute_batch(include_str!("coding/store/schema.sql"))?;
-        db.execute("INSERT OR IGNORE INTO coding_schema_migration VALUES(1,?,'coding repositories, worktrees, reviews, checks')", [now()])?;
+        Self::install_schema(&db)?;
         Ok(Self(Arc::new(Inner {
             git: Git::new(config.git_executable, config.git_timeout)?,
             database: config.database,

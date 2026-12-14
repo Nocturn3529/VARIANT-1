@@ -57,7 +57,7 @@ impl Drop for Outbound {
         {
             input.zeroize();
         }
-        for key in ["recovery_proof", "review_id"] {
+        for key in ["recovery_proof", "review_id", "expected_review_id"] {
             if let Some(Value::String(token)) = self.0.get_mut(key) {
                 token.zeroize();
             }

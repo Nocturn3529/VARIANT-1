@@ -11,6 +11,7 @@ pub(super) enum Page {
     #[cfg(target_os = "macos")]
     Browser,
     Mcp,
+    Peers,
     Control,
 }
 
@@ -24,6 +25,7 @@ const GROUPS: &[(&str, &[Page])] = &[
             #[cfg(target_os = "macos")]
             Page::Browser,
             Page::Mcp,
+            Page::Peers,
             Page::Control,
         ],
     ),
@@ -41,6 +43,7 @@ impl Page {
             #[cfg(target_os = "macos")]
             Self::Browser => "Browser",
             Self::Mcp => "MCP",
+            Self::Peers => "Peers",
             Self::Control => "Desktop control",
         }
     }
@@ -62,7 +65,7 @@ impl Page {
 
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
-            Self::Voice | Self::Mcp => deck.ready(),
+            Self::Voice | Self::Mcp | Self::Peers => deck.ready(),
             Self::Accounts | Self::Local | Self::Recipes => deck.epoch > 0,
             _ => true,
         }
@@ -78,7 +81,9 @@ impl Settings {
         if self.browser {
             return Page::Browser;
         }
-        if self.mcp.is_some() {
+        if self.peers.is_some() {
+            Page::Peers
+        } else if self.mcp.is_some() {
             Page::Mcp
         } else if self.accounts {
             Page::Accounts

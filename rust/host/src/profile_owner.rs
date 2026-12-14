@@ -94,7 +94,11 @@ fn check_legacy_owner(data: &Path) -> Result<()> {
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.into()),
     }
-    for name in ["kernel-cells.sqlite3.owner.lock", "kernels.owner.lock"] {
+    for name in [
+        "kernel-cells.sqlite3.owner.lock",
+        "kernels.owner.lock",
+        "kernel-tool-receipts.sqlite3.owner.lock",
+    ] {
         let path = astb.join(name);
         match path.symlink_metadata() {
             Err(err) if err.kind() == ErrorKind::NotFound => continue,

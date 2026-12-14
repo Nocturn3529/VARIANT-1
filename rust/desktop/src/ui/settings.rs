@@ -1,4 +1,5 @@
 mod navigation;
+mod peers;
 mod setup;
 use super::*;
 use navigation::Page;
@@ -17,6 +18,7 @@ pub(crate) struct Settings {
     pub(crate) recipes: Option<crate::recipes::Panel>,
     pub(crate) voice: Option<Box<crate::voice::Panel>>,
     pub(super) mcp: Option<mcp::Panel>,
+    pub(crate) peers: Option<Box<crate::peers::Panel>>,
 }
 
 #[derive(Default)]
@@ -186,6 +188,7 @@ impl Settings {
         self.local = None;
         self.recipes = None;
         self.mcp = None;
+        self.peers = None;
         if let Some(c) = &mut self.control {
             *c = Control::default();
         }
@@ -215,6 +218,7 @@ impl Settings {
             || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
             || self.mcp.as_mut().is_some_and(|p| p.failed(value))
+            || self.peers.as_mut().is_some_and(|p| p.failed(value))
         {
             return true;
         }
@@ -368,6 +372,14 @@ impl Desktop {
             Page::Accounts => self.settings.accounts = true,
             Page::Control => self.settings.control = Some(Control::default()),
             Page::Mcp => self.settings.mcp = mcp::Panel::open(&self.deck),
+            Page::Peers => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, command) = crate::peers::Panel::open(&self.deck, now)?;
+                self.settings.peers = Some(panel);
+                return Some(command);
+            }
             #[cfg(target_os = "macos")]
             Page::Browser => {
                 self.settings.browser = true;
@@ -389,6 +401,11 @@ impl Desktop {
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
+        }
+        if self.settings.peers.is_some()
+            && (self.pinned || self.windows.contains(&self.deck.active))
+        {
+            self.settings.peers = None;
         }
         let mut close = false;
         let mut next = None;
@@ -435,6 +452,7 @@ impl Desktop {
                         self.settings.voice.as_ref().map(|p| p.review().is_some()),
                         current,
                         self.settings.mcp.is_some(),
+                        self.settings.peers.as_ref().map(|panel| panel.serial),
                         self.accounts
                             .as_ref()
                             .map(|panel| std::mem::discriminant(&panel.stage)),
@@ -460,6 +478,8 @@ impl Desktop {
                             }
                         } else if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
+                        } else if let Some(panel) = &mut self.settings.peers {
+                            command = peers::draw(ui, panel, &self.deck, &mut self.manager);
                         } else if let Some(mcp) = &mut self.settings.mcp {
                             command = mcp.draw(ui, &self.deck, &mut self.manager);
                         } else if let Some(panel) = self.settings.local.as_mut() {

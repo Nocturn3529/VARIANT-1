@@ -242,6 +242,11 @@ impl Host {
 #[derive(Clone)]
 pub struct ToolRuntime(Arc<Host>);
 
+pub struct PreparedCell {
+    pub handler: Arc<dyn InvokeHandler>,
+    pub category_changed: bool,
+}
+
 impl ToolRuntime {
     pub fn open(root: &Path, instance_id: &str, manager: &KernelManager) -> Result<Self> {
         Self::with_registry(root, instance_id, manager, ToolRegistry::default())
@@ -404,6 +409,10 @@ impl ToolRuntime {
         request: &mut CellRequest,
         category: &str,
     ) -> Result<Arc<dyn InvokeHandler>> {
+        Ok(self.prepare_cell(request, category)?.handler)
+    }
+
+    pub fn prepare_cell(&self, request: &mut CellRequest, category: &str) -> Result<PreparedCell> {
         headless::interactive(&request.chat_id)?;
         self.prepare_in(request, category, &self.0.catalog, None)
     }
@@ -414,7 +423,7 @@ impl ToolRuntime {
         category: &str,
         catalog: &Catalog,
         source: Option<&str>,
-    ) -> Result<Arc<dyn InvokeHandler>> {
+    ) -> Result<PreparedCell> {
         ensure!(
             !self.0.closing.load(Ordering::Acquire),
             "tool runtime closed"
@@ -496,6 +505,7 @@ impl ToolRuntime {
                 .as_u64()
                 .unwrap_or(0),
         };
+        let category_changed = mount.category_changed;
         let grant = Arc::new(Grant {
             host: self.0.clone(),
             context,
@@ -505,7 +515,10 @@ impl ToolRuntime {
             gate: RwLock::new(()),
             limit,
         });
-        Ok(Arc::new(Invocation(grant)))
+        Ok(PreparedCell {
+            handler: Arc::new(Invocation(grant)),
+            category_changed,
+        })
     }
 
     pub fn shutdown(&self) -> Result<()> {

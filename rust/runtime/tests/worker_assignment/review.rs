@@ -313,3 +313,39 @@ async fn interrupted_profile_write_requires_fresh_consent_without_advancing_the_
     assert_eq!(state, (1, 4, 4));
     Ok(())
 }
+
+#[tokio::test]
+async fn inventory_and_operator_reviews_share_an_idle_worker_without_applying_changes() -> Result<()>
+{
+    let Some(fixture) = Fixture::create().await? else {
+        return Ok(());
+    };
+    let root = fixture.temp.path();
+    let host = Host::open(root)?;
+    // A cold review establishes the generation and opens the legacy WAL.
+    let expected = host.tools.automation_review(MOUNTED)?;
+    assert!(host.manager.live_inventory()?.is_empty());
+    let before = snapshot(root)?;
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| -> Result<()> {
+        let mut readers = Vec::new();
+        for _ in 0..8 {
+            readers.push(scope.spawn(|| {
+                start.wait();
+                host.tools.automation_review(MOUNTED)
+            }));
+        }
+        for reader in readers {
+            assert_eq!(reader.join().expect("review panicked")?, expected);
+        }
+        Ok(())
+    })?;
+    assert_eq!(snapshot(root)?, before);
+    let id = worker_runtime_id("automation", MOUNTED)?;
+    let pin = host.manager.pin_chat(&id)?;
+    assert!(host.tools.automation_review(MOUNTED).is_err());
+    drop(pin);
+    host.tools.confirm_automation(MOUNTED, &expected)?;
+    assert!(host.tools.confirm_automation(MOUNTED, &expected).is_err());
+    host.close().await
+}

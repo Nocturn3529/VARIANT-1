@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import time
 
 import pytest
@@ -85,6 +86,60 @@ def test_override_cannot_share_a_writer_or_its_recovery_files(tmp_path, target):
                                     "work/.native-work.lock", "astb/astb.sqlite3"])
 def test_agent_snapshot_must_not_overlap_other_stores(tmp_path, target):
     rejected(tmp_path, VARIANT1_AGENT_SNAPSHOT_DB=str(tmp_path / "data" / target))
+
+
+@pytest.mark.parametrize("target", [
+    "model-usage.sqlite3", "session-context.sqlite3-wal", "astb/kernel-mounts.sqlite3",
+    "astb/kernel-tool-receipts.sqlite3", "astb/artifacts/artifact-grants.sqlite3",
+    "astb/catalog-releases/artifact-grants.sqlite3", "extensions/extensions.sqlite3",
+    "extensions/mcp-requests.sqlite3", "execution/execution.sqlite3",
+    "execution/execution.sqlite3.owner.lock", "coding/coding.sqlite3-journal",
+    "coding/worktrees/.variant1.owner.lock", "browser/browser-fabric.sqlite3",
+    "browser/operations/journal.sqlite3", "browser/operations/profile.key",
+    "browser/operations.identity", "astb/kernel-cells.sqlite3.owner.lock",
+    "astb/kernels.owner.lock", ".host-writer.lock", ".host-lifecycle.lock",
+    "astb/kernel-tool-receipts.sqlite3.owner.lock",
+])
+def test_chat_location_cannot_alias_a_native_service(tmp_path, target):
+    rejected(tmp_path, VARIANT1_CONVERSATION_DB=str(tmp_path / "data" / target))
+
+
+@pytest.mark.parametrize("alternate", ["VARIANT1_EXECUTION_DB", "VARIANT1_CODING_DB",
+                                      "VARIANT1_BROWSER_FABRIC_DB"])
+def test_service_overrides_reserve_files_and_sidecars_before_any_setup(tmp_path, alternate):
+    shared = tmp_path / "private-sentinel" / "jobs.sqlite3"
+    rejected(tmp_path, **{alternate: str(shared), "VARIANT1_WORK_DB": str(shared) + "-shm"})
+    assert not shared.parent.exists()
+
+
+@pytest.mark.parametrize("target", ["backend.json", "data/agent/snapshots.sqlite3/substore", "data/work",
+                                    "private/secretstore.key", "private/credential-access", "config/tools.json"])
+def test_writer_cannot_occupy_a_directory_or_the_connection_record(tmp_path, target):
+    rejected(tmp_path, VARIANT1_CONVERSATION_DB=str(tmp_path / target))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac filenames share canonical Unicode spellings")
+def test_mac_composed_and_decomposed_names_cannot_hide_a_shared_database(tmp_path):
+    rejected(tmp_path, VARIANT1_CONVERSATION_DB=str(tmp_path / "data/Café.sqlite3"),
+             VARIANT1_WORK_DB=str(tmp_path / "data/CAFE\u0301.sqlite3"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need additional Windows privileges")
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_native_tool_receipts_never_write_through_a_link(tmp_path, link):
+    other = tmp_path / "private-sentinel"
+    other.touch()
+    profile = tmp_path / "trial"
+    ledger = profile / "data/astb/kernel-tool-receipts.sqlite3"
+    ledger.parent.mkdir(parents=True)
+    if link == "symlink":
+        ledger.symlink_to(other)
+    else:
+        ledger.hardlink_to(other)
+    try:
+        rejected(profile)
+    finally:
+        assert other.read_bytes() == b""
 
 
 @pytest.mark.parametrize("area", ["work", "conversations", "agent"])

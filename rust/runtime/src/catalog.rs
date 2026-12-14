@@ -48,6 +48,7 @@ pub struct Catalog(Arc<Inner>);
 
 #[derive(Clone)]
 pub struct Mount {
+    pub(crate) category_changed: bool,
     pub document: Value,
     pub dispatch: Value,
     catalog: Catalog,
@@ -238,6 +239,7 @@ impl Catalog {
             "mutation":mutation(),"worker":{"source":null,"restricted":false},
         });
         Mount {
+            category_changed: !state.unchanged,
             document,
             dispatch,
             catalog: self.clone(),

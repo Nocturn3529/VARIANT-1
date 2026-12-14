@@ -46,6 +46,7 @@ impl ToolRuntime {
         );
         let chat = worker_runtime_id("automation", key)?;
         let link = fingerprint(&json!(["automation", key]))?;
+        let _review = self.0.receipts.review_gate.lock().ok().context(INVALID)?;
         let generation = self.0.manager.generation(&chat)?;
         self.0
             .manager
@@ -72,7 +73,7 @@ impl ToolRuntime {
             INVALID
         );
         let current = headless::identity("automation", chat, &legacy);
-        let mut db = self.0.receipts.0.lock().ok().context(INVALID)?;
+        let mut db = self.0.receipts.db.lock().ok().context(INVALID)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let saved:String=tx.query_row(
                 "SELECT p.identity_json FROM kernel_worker_binding b JOIN kernel_worker_profile p USING(chat_id)

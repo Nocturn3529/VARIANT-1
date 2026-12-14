@@ -15,6 +15,7 @@ mod library;
 mod local_models;
 mod models;
 mod mutation;
+mod peers;
 mod questions;
 mod recipes;
 mod review;

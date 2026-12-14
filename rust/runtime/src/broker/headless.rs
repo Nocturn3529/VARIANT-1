@@ -357,6 +357,18 @@ impl ToolRuntime {
         source: &str,
         key: &str,
     ) -> Result<Arc<dyn InvokeHandler>> {
+        Ok(self
+            .prepare_worker_cell(request, category_name, source, key)?
+            .handler)
+    }
+
+    pub fn prepare_worker_cell(
+        &self,
+        request: &mut CellRequest,
+        category_name: &str,
+        source: &str,
+        key: &str,
+    ) -> Result<super::PreparedCell> {
         category(category_name, true)?;
         ensure!(
             !request.run_id.is_empty()

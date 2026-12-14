@@ -470,7 +470,7 @@ impl<'a> Driver<'a> {
         let outer_tool_call_id = call.id.clone();
         let execution_id = execution.to_owned();
         let code = code.to_owned();
-        let (request, handler) = tokio::task::spawn_blocking(move || {
+        let (request, handler, mount) = tokio::task::spawn_blocking(move || {
             let generation = manager.generation(&chat_id)?;
             namespace["work_scope"]["kernel_generation"] = generation.into();
             let mut request = CellRequest {
@@ -484,13 +484,16 @@ impl<'a> Driver<'a> {
                 timeout: None,
                 namespace,
             };
-            let handler = match assignment {
-                None => tools.prepare(&mut request, &category)?,
+            let cell = match assignment {
+                None => tools.prepare_cell(&mut request, &category)?,
                 Some((source, key)) => {
-                    tools.prepare_worker(&mut request, &category, source, &key)?
+                    tools.prepare_worker_cell(&mut request, &category, source, &key)?
                 }
             };
-            Ok::<_, anyhow::Error>((request, handler))
+            let mount = cell
+                .category_changed
+                .then(|| observation::mounted(&request.namespace));
+            Ok::<_, anyhow::Error>((request, cell.handler, mount))
         })
         .await??;
         ensure!(!*self.cancel.borrow(), "request cancelled");
@@ -522,10 +525,14 @@ impl<'a> Driver<'a> {
         let (result, _) = tokio::join!(cell, progress);
         eprintln!("[op] level=info source=kernel event=kernel:execution_result");
         let result = result?;
-        Ok((
-            result.to_dict(),
-            result.conclusion(self.sid, execution).map(str::to_owned),
-        ))
+        let conclusion = result.conclusion(self.sid, execution).map(str::to_owned);
+        let mut body = result.to_dict();
+        if conclusion.is_none() && body["terminate"] != true {
+            if let Some(mount) = mount {
+                body["mount"] = mount;
+            }
+        }
+        Ok((body, conclusion))
     }
 
     async fn execute(

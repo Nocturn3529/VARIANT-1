@@ -203,7 +203,9 @@ fn run(config: Config) -> Result<ExitCode> {
         );
     }
     let _ownership = profile_owner::acquire(&data, native)?;
-    if native && variant1_host::check_native_databases(&data).is_err() {
+    if native
+        && variant1_host::check_native_databases(&data, &config.port_file, config.packaged).is_err()
+    {
         eprintln!("Check the native database locations. Use separate files inside the selected profile without links.");
         return Ok(ExitCode::from(78));
     }

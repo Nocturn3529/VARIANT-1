@@ -2,6 +2,7 @@ use super::{child, Check, Directory, Entry};
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use variant1_runtime::{coding::CodingConfig, execution_store::ExecutionStore};
 
 type Probe = fn(&Connection) -> Result<Value>;
 
@@ -149,6 +150,64 @@ fn cells(db: &Connection) -> Result<Value> {
     }))
 }
 
+fn tools(db: &Connection) -> Result<Value> {
+    require(db, &["kernel_tool_admission", "kernel_tool_outcome"])?;
+    Ok(json!({
+        "admitted":scalar(db,"SELECT count(*) FROM kernel_tool_admission")?,
+        "unfinished":scalar(db,"SELECT count(*) FROM kernel_tool_admission a WHERE NOT EXISTS
+              (SELECT 1 FROM kernel_tool_outcome o WHERE o.id=a.id)")?,
+        "unknown_effects":scalar(db,"SELECT count(*) FROM kernel_tool_outcome WHERE status='unknown_effect'")?
+    }))
+}
+
+fn execution(db: &Connection) -> Result<Value> {
+    require(
+        db,
+        &[
+            "execution_terminal",
+            "execution_process",
+            "execution_event",
+            "execution_output_chunk",
+            "execution_output_segment",
+        ],
+    )?;
+    Ok(json!({
+        "terminals":scalar(db,"SELECT count(*) FROM execution_terminal")?,
+        "processes":scalar(db,"SELECT count(*) FROM execution_process")?,
+        "unfinished":ExecutionStore::pending_recovery(db)?,
+        "unknown_effects":scalar(db,"SELECT (SELECT count(*) FROM execution_terminal WHERE state='unknown_effect')
+            + (SELECT count(*) FROM execution_process WHERE state='unknown_effect')")?
+    }))
+}
+
+fn coding(db: &Connection) -> Result<Value> {
+    require(
+        db,
+        &[
+            "coding_schema_migration",
+            "coding_repository",
+            "coding_worktree",
+            "coding_operation",
+            "coding_review",
+            "coding_review_file",
+            "coding_review_finding",
+            "coding_check_run",
+            "coding_event",
+        ],
+    )?;
+    let version = scalar(db, "SELECT max(version) FROM coding_schema_migration")?;
+    ensure!(version == 1, "unsupported coding store");
+    Ok(json!({
+        "version":version, "repositories":scalar(db,"SELECT count(*) FROM coding_repository")?,
+        "bound_worktrees":scalar(db,"SELECT count(*) FROM coding_worktree WHERE state<>'retired'")?,
+        "reviews":scalar(db,"SELECT count(*) FROM coding_review")?,
+        "unfinished":scalar(db,"SELECT (SELECT count(*) FROM coding_check_run WHERE state IN ('running','queued'))
+            + (SELECT count(*) FROM coding_operation WHERE state='running')")?,
+        "unknown_effects":scalar(db,"SELECT (SELECT count(*) FROM coding_check_run WHERE state='unknown_effect')
+            + (SELECT count(*) FROM coding_operation WHERE state='unknown_effect')")?
+    }))
+}
+
 impl Check {
     pub(super) fn stores(&mut self, data: &Directory) -> Result<()> {
         for (scope, key, filename, error, probe) in [
@@ -160,6 +219,27 @@ impl Check {
                 conversations as Probe,
             ),
             ("work", "work", "work.sqlite3", "check_work_store", work),
+            (
+                "astb",
+                "tools",
+                "kernel-tool-receipts.sqlite3",
+                "check_tool_store",
+                tools,
+            ),
+            (
+                "execution",
+                "execution",
+                "execution.sqlite3",
+                "check_execution_store",
+                execution,
+            ),
+            (
+                "coding",
+                "coding",
+                "coding.sqlite3",
+                "check_coding_store",
+                coding,
+            ),
             (
                 "agent",
                 "snapshots",
@@ -218,6 +298,13 @@ impl Check {
             let valid: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             ensure!(valid == "ok", "invalid sqlite");
             let report = probe(&db)?;
+            if report["bound_worktrees"].as_i64().is_some_and(|n| n > 0) {
+                self.warnings.push("managed_worktree_paths");
+                if self.verify_upgrade {
+                    self.step = "coding_worktree_location_conflict";
+                    CodingConfig::new(&data.path).check_bindings(&db)?;
+                }
+            }
             if self.verify_upgrade {
                 self.step = super::rehearsal::failure(key);
                 super::rehearsal::verify(&db, key)?;

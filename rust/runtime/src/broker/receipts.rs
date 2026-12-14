@@ -1,12 +1,12 @@
 mod review;
+mod storage;
 use super::{ReceiptMetadata, ToolCall};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use variant1_kernel_supervisor::bridge::canonicalize;
 
 fn now() -> f64 {
@@ -29,39 +29,15 @@ pub(super) enum WorkerAccess<'a> {
     Assign(Option<&'a str>),
 }
 
-pub(super) struct Receipts(Mutex<Connection>);
+pub(super) struct Receipts {
+    db: Mutex<Connection>,
+    review_gate: Mutex<()>,
+}
 
 impl Receipts {
-    pub fn open(path: &Path) -> Result<Self> {
-        let connection = Connection::open(path)?;
-        connection.busy_timeout(Duration::from_secs(10))?;
-        connection.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=FULL;
-             CREATE TABLE IF NOT EXISTS kernel_worker_binding(
-                chat_id TEXT PRIMARY KEY, source TEXT NOT NULL, key_hash TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS kernel_worker_profile(
-                chat_id TEXT PRIMARY KEY REFERENCES kernel_worker_binding(chat_id),
-                parent_chat_id TEXT NOT NULL, identity_json TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS kernel_tool_admission(
-                id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, run_id TEXT NOT NULL, generation INTEGER NOT NULL,
-                origin TEXT NOT NULL, capability TEXT NOT NULL, request_sha256 TEXT NOT NULL,
-                admitted_at REAL NOT NULL);
-             CREATE INDEX IF NOT EXISTS kernel_tool_origin ON kernel_tool_admission(chat_id,run_id);
-             CREATE TABLE IF NOT EXISTS kernel_tool_outcome(
-                id TEXT PRIMARY KEY REFERENCES kernel_tool_admission(id),
-                status TEXT NOT NULL, code TEXT NOT NULL, result_sha256 TEXT NOT NULL,
-                metadata TEXT NOT NULL, settled_at REAL NOT NULL);
-             INSERT OR IGNORE INTO kernel_tool_outcome
-                SELECT id,'unknown_effect','kernel_host_interrupted','','{}',unixepoch()
-                FROM kernel_tool_admission WHERE id NOT IN (SELECT id FROM kernel_tool_outcome);"
-        )?;
-        Ok(Self(Mutex::new(connection)))
-    }
-
     pub(super) fn child_context(&self, chat: &str) -> Result<Option<bool>> {
         let db = self
-            .0
+            .db
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
         Ok(db
@@ -84,7 +60,7 @@ impl Receipts {
         profile: &Value,
     ) -> Result<Option<String>> {
         let mut db = self
-            .0
+            .db
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
         let hash = fingerprint(&json!([source, key]))?;
@@ -159,7 +135,7 @@ impl Receipts {
 
     pub(super) fn pending_chat(&self, chat: &str) -> Result<usize> {
         let db = self
-            .0
+            .db
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
         Ok(db.query_row(
@@ -174,7 +150,7 @@ impl Receipts {
         let id = fingerprint(&call.origin)?;
         let request = fingerprint(&call.args)?;
         let count = self
-            .0
+            .db
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?
             .execute(
@@ -207,7 +183,7 @@ impl Receipts {
         };
         let digest = fingerprint(reply)?;
         let written = self
-            .0
+            .db
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?
             .execute(
