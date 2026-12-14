@@ -1,5 +1,6 @@
 mod access;
 pub(crate) mod accounts;
+mod attachments;
 #[cfg(target_os = "macos")]
 mod browser_settings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -13,6 +14,8 @@ mod endpoints;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod foundry;
+#[cfg(all(unix, not(feature = "bundled")))]
+mod google;
 mod helper;
 mod keys;
 mod local_models;
@@ -35,6 +38,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Smoke {
+    dropped: Vec<PathBuf>,
     pub input: Vec<Event>,
     output: PathBuf,
     step: u8,
@@ -732,6 +736,15 @@ impl Smoke {
             return;
         }
         if access::enabled() && self.access(app, ctx) {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_ATTACHMENTS").as_deref() == Ok("1")
+            && self.attachments(app, ctx)
+        {
+            return;
+        }
+        #[cfg(all(unix, not(feature = "bundled")))]
+        if google::enabled() && self.google_account(app, ctx) {
             return;
         }
         if workspace::enabled() && self.workspace_account(app, ctx) {

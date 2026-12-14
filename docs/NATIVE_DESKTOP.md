@@ -14,6 +14,16 @@ Use **Goal** beside the send button or in Conversation details to set an objecti
 
 For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
 
+## Attach files to a message
+
+Drop UTF-8 text files, PNGs or JPEGs into an idle chat. On macOS, you can also use **+** to choose files or paste a PNG from the clipboard. Review the filenames and remove any file by clicking its chip. Send with a prompt or send the files alone. The draft stays with its chat until you send it or quit. The app reads each file when you add it. Remove and add it again to pick up edits.
+
+The selected model receives the file contents. Check that you can share them with that provider. This flow keeps the file path local and sends the contents inline, without placing a copy in the project. Chat history shows the filenames. Normal provider and logging policies still apply.
+
+Choose up to eight files with distinct names, including up to four images of 6 MB each. Each image must fit within 16,384 pixels per side and 48 megapixels. The combined text allowance is 100,000 characters including file labels, with 512 characters reserved per image. The entire encoded message must fit within 16 MiB.
+
+This requires a native host that advertises inline attachments for the session. Send files in a new turn. Local commands, queued messages and steering do not accept them.
+
 ## Finish saving an interrupted reply
 
 If the host kept a completed reply after an interruption, open that chat and choose **Review reply**. The review explains whether the reply needs to be added to the conversation or is already visible. **Finish saving** completes the original save without resending your message or running tools. **Later** leaves it pending. You can keep editing a draft during review.
@@ -135,6 +145,14 @@ When the host supports workspace sign-in and model credential access is enabled,
 
 You can select supported workspace models for an individual chat. A saved sign-in may have no eligible models. **Disconnect workspace** removes the local sign-in and asks OpenCode to revoke the token. If revocation is unconfirmed, check the workspace in OpenCode Console.
 
+### Google AI on Unix source builds
+
+**Google AI (Antigravity)** appears only when the source host has an explicitly configured OAuth client and allows sign-in for this profile. Bundled builds omit these controls. In **Settings → Accounts**, review the client ID and requested access. Free-tier enrollment is optional and starts unchecked each time. Only enable it if you want Google to enroll an eligible account. Closing the window can’t reverse an enrollment that Google has already accepted.
+
+Choose **Get private sign-in link**, open it yourself on this computer and keep the app open to receive Google’s reply. The link expires within ten minutes. Keep it private. If sign-in is interrupted after requesting enrollment, check your account before trying again.
+
+After sign-in, **Check Google AI…** lets you review a separate request for a model list. This may refresh the saved sign-in. Choose a supported model for a chat separately. **Disconnect Google AI** removes this profile’s local sign-in. Manage account permissions and enrollment at Google.
+
 ### Personal xAI sign-in
 
 When running the desktop from source, **Settings → Accounts** also shows xAI if the host allows a personal subscription and this profile has credential storage. This sign-in is for personal use only. Packaged builds omit this control.
@@ -142,6 +160,8 @@ When running the desktop from source, **Settings → Accounts** also shows xAI i
 Review how this profile uses the subscription and any saved API key. Choose **Get my personal sign-in link** and open the entire private link yourself in a browser on the same computer. Keep the panel open while you finish. The link expires within five minutes. Closing the panel requests cancellation.
 
 Disconnecting removes the subscription sign-in. When the current policy allows a saved API key to take over, **Disconnect and allow API key** confirms that future xAI requests may incur charges.
+
+Google AI and OpenCode Go Workspace model choices apply to one chat. If the signed-in account changes while the picker is open, refresh the list and select the model again. Favorites retain the model name and provider only.
 
 ## Set up Azure AI Foundry
 
@@ -238,6 +258,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--ollama` | Read the desktop provider settings, intercept both explicit checks, and verify the model picker refresh and passive relaunch. No Ollama process or account is used. |
 | `--reply-recovery` | Interrupt the transcript write in one chat and final settlement in another. Relaunch, defer both offers and confirm each fresh review. Verify one copy of each answer and one usage record per original turn with no extra provider request. |
 | `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
+| `--attachments` | Drop text and a PNG, remove one file, send a separate file without a prompt and check chat isolation and restored labels. The fixtures run against a local synthetic provider without file picker or clipboard access. |
+| `--google-account` | On Unix source builds, read passive Google client metadata, verify separate enrollment choices, cancel a private link and review model listing and local disconnect. All account actions use synthetic replies. No links are opened. |
 | `--workspace-account` | Check the workspace sign-in review, device code, cancellation, disconnect and unconfirmed revocation. Source builds read passive metadata from a disposable host. Account actions are intercepted and the test never opens a sign-in address. |
 | `--custom-endpoints` | Read the local host’s reserved test endpoint, then intercept creation, editing, key changes and removal. Verify that provider settings stay unchanged across relaunch. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
@@ -394,7 +416,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

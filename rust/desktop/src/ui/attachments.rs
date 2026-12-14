@@ -1,0 +1,386 @@
+use super::*;
+use crate::deck::attachments::{Chip, File, MAX_FILES};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+};
+
+type Selected = Result<Vec<File>, &'static str>;
+struct Batch {
+    epoch: u64,
+    owner: String,
+    files: Receiver<Selected>,
+}
+
+#[derive(Default)]
+pub(super) struct Picker {
+    loading: Option<Batch>,
+}
+
+fn read_files(paths: Vec<PathBuf>, tx: Sender<Selected>, ctx: Context) {
+    std::thread::spawn(move || {
+        let files = if paths.len() > MAX_FILES {
+            Err("Choose at most eight files.")
+        } else {
+            paths.iter().map(|p| File::load(p)).collect()
+        };
+        let _ = tx.send(files);
+        ctx.request_repaint();
+    });
+}
+
+impl Picker {
+    pub(super) fn busy(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    fn begin(&mut self, deck: &Deck) -> Option<Sender<Selected>> {
+        if !deck.can_attach() || self.busy() {
+            return None;
+        }
+        let (tx, files) = mpsc::channel();
+        self.loading = Some(Batch {
+            epoch: deck.epoch,
+            owner: deck.active.clone(),
+            files,
+        });
+        Some(tx)
+    }
+
+    pub(super) fn poll(&mut self, deck: &mut Deck) {
+        let Some(batch) = &self.loading else {
+            return;
+        };
+        if batch.epoch != deck.epoch || batch.owner != deck.active || !deck.can_attach() {
+            self.loading = None;
+            return;
+        }
+        let result = match batch.files.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Could not prepare the selected files."),
+        };
+        self.loading = None;
+        let chat = deck.chats.get_mut(&deck.active).unwrap();
+        if let Err(message) = result.and_then(|files| {
+            if files.is_empty() {
+                Ok(())
+            } else {
+                chat.files.add(files)
+            }
+        }) {
+            chat.notice = message.into();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pick(tx: Sender<Selected>, ctx: Context) {
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    let picker = NSOpenPanel::openPanel(objc2::MainThreadMarker::new().expect("Main thread"));
+    picker.setCanChooseDirectories(false);
+    picker.setCanChooseFiles(true);
+    picker.setAllowsMultipleSelection(true);
+    picker.setResolvesAliases(false);
+    let selected = picker.clone();
+    let done = block2::RcBlock::new(move |code| {
+        if code != NSModalResponseOK {
+            let _ = tx.send(Ok(Vec::new()));
+            ctx.request_repaint();
+            return;
+        }
+        let paths = selected.URLs();
+        let count = paths.count();
+        let files = (0..count.min(MAX_FILES + 1))
+            .map(|i| {
+                let url = paths.objectAtIndex(i);
+                if !url.isFileURL() {
+                    return None;
+                }
+                Some(PathBuf::from(url.path()?.to_string()))
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(files) = files {
+            read_files(files, tx.clone(), ctx.clone());
+        } else {
+            let _ = tx.send(Err("Choose files stored on this computer."));
+            ctx.request_repaint();
+        }
+    });
+    picker.beginWithCompletionHandler(&done);
+}
+
+#[cfg(target_os = "macos")]
+fn paste(tx: Sender<Selected>, ctx: Context) {
+    let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+    let kind = objc2_foundation::NSString::from_str("public.png");
+    let bytes = board
+        .dataForType(&kind)
+        .filter(|v| v.length() <= crate::deck::attachments::MAX_BYTES)
+        .map(|data| data.to_vec());
+    std::thread::spawn(move || {
+        let result = bytes
+            .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
+            .ok_or("Copy a PNG image of up to 6 MB before pasting.")
+            .and_then(|b| File::from_bytes("Pasted image.png", b))
+            .map(|f| vec![f]);
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+}
+
+pub(super) fn chips(ui: &mut Ui, items: &[Chip], width: f32, standalone: bool) {
+    for item in items {
+        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+            Frame::NONE
+                .fill(Color32::from_gray(27))
+                .corner_radius(7)
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.set_max_width((width * 0.8 - 20.).max(1.));
+                    let kind = if item.image { "Image" } else { "File" };
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!("{kind}  ·  {}", item.name))
+                                .size(12.5)
+                                .color(PAPER),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                });
+        });
+    }
+    if !items.is_empty() {
+        ui.add_space(if standalone { 18. } else { 3. });
+    }
+}
+
+impl Desktop {
+    fn attachments_allowed(&self) -> bool {
+        self.deck.can_attach()
+            && !self.menu
+            && !self.settings.open
+            && !self.tasks.open
+            && self.deck.library.edit.is_none()
+            && self.reviews.pending.is_none()
+            && self.computer.pending.is_none()
+    }
+
+    fn drop_position(&self, ui: &Ui) -> Option<Pos2> {
+        #[cfg(target_os = "macos")]
+        {
+            #[cfg(feature = "smoke")]
+            if self.smoke.is_some() {
+                return ui.input(|i| i.pointer.latest_pos());
+            }
+            let app =
+                objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+            let window = app.mainWindow()?;
+            let view = window.contentView()?;
+            let p = view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+            let bounds = view.bounds();
+            let x = p.x - bounds.origin.x;
+            let y = p.y - bounds.origin.y;
+            let y = if view.isFlipped() {
+                y
+            } else {
+                bounds.size.height - y
+            };
+            let zoom = ui.ctx().zoom_factor();
+            Some(pos2(x as f32 / zoom, y as f32 / zoom))
+        }
+        #[cfg(not(target_os = "macos"))]
+        ui.input(|i| i.pointer.latest_pos())
+    }
+
+    pub(super) fn attachment_input(&mut self, ui: &mut Ui, rect: Rect) {
+        if !ui.is_enabled() || !self.attachments_allowed() || self.attachments.busy() {
+            return;
+        }
+        let dropped = ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        if dropped.is_empty()
+            || !self
+                .drop_position(ui)
+                .map_or_else(|| !self.has_panels(), |p| rect.contains(p))
+        {
+            return;
+        }
+        if let Some(tx) = self.attachments.begin(&self.deck) {
+            let paths = dropped
+                .into_iter()
+                .take(MAX_FILES + 1)
+                .map(|f| f.path().to_path_buf())
+                .collect();
+            read_files(paths, tx, ui.ctx().clone());
+        }
+    }
+
+    pub(super) fn attach_button(&mut self, ui: &mut Ui, rect: Rect) -> f32 {
+        if !self
+            .deck
+            .current()
+            .is_some_and(|c| c.inline_attachments && c.pending.is_none())
+        {
+            return 0.;
+        }
+        let bounds = Rect::from_center_size(rect.left_bottom() + vec2(29., -28.), Vec2::splat(31.));
+        if self.attachments.busy() {
+            ui.put(bounds, Spinner::new().size(15.).color(GREEN));
+            return 38.;
+        }
+        let allowed = self.attachments_allowed();
+        let plus = ui.interact(
+            bounds,
+            Id::unique(("attach", &self.deck.active)),
+            if allowed {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        plus.widget_info(|| WidgetInfo::labeled(Role::Button, allowed, "Attach files"));
+        let p = ui.painter();
+        p.circle_filled(
+            bounds.center(),
+            15.5,
+            Color32::from_gray(if plus.hovered() { 50 } else { 34 }),
+        );
+        symbol(
+            p,
+            bounds.center(),
+            Icon::Plus,
+            if allowed { PAPER } else { MUTED },
+        );
+        self.manager.watch("Attach files", &plus);
+        if allowed {
+            Popup::menu(&plus).show(|ui|{
+                ui.set_max_width(250.);
+                #[cfg(target_os="macos")]
+                {
+                    if ui.button("Choose files…").clicked() && let Some(tx)=self.attachments.begin(&self.deck){
+                        pick(tx,ui.ctx().clone());
+                    }
+                    if ui.button("Paste PNG image").clicked() && let Some(tx)=self.attachments.begin(&self.deck){
+                        paste(tx,ui.ctx().clone());
+                    }
+                    ui.separator();
+                }
+                ui.weak("Drop text, PNG or JPEG files into this chat. You can attach up to eight files, including four images.");
+            });
+            plus.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Attach files");
+        }
+        38.
+    }
+
+    pub(super) fn draft_files(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(chat) = self.deck.chats.get_mut(&self.deck.active) else {
+            return;
+        };
+        let area = Rect::from_min_size(rect.min + vec2(13., 7.), vec2(rect.width() - 26., 50.));
+        let mut strip = sub(ui, area, ("attachments", &self.deck.active));
+        let mut remove = None;
+        let mut row = sub(
+            &mut strip,
+            Rect::from_min_size(area.min, vec2(area.width(), 29.)),
+            "chips",
+        );
+        ScrollArea::horizontal()
+            .id_salt("files")
+            .auto_shrink([false, true])
+            .show(&mut row, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, file) in chat.files.items().iter().enumerate() {
+                        let name = &file.chip.name;
+                        let width = (name.chars().count() as f32 * 7. + 34.)
+                            .clamp(80., 188.)
+                            .min(area.width());
+                        let (tile, hit) = ui.allocate_exact_size(vec2(width, 26.), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(
+                            tile,
+                            6.,
+                            Color32::from_gray(if hit.hovered() { 57 } else { 39 }),
+                        );
+                        fit(
+                            p,
+                            Rect::from_min_max(tile.min + vec2(8., 0.), tile.max - vec2(24., 0.)),
+                            name,
+                            12.,
+                            PAPER,
+                        );
+                        symbol(p, tile.right_center() - vec2(13., 0.), Icon::Close, MUTED);
+                        let title = format!("Remove {name}");
+                        hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &title));
+                        self.manager.watch(&title, &hit);
+                        if hit
+                            .on_hover_text(title)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    }
+                });
+            });
+        let hint = if chat.inline_attachments {
+            "Files go to the selected model."
+        } else {
+            "Remove files to use this host."
+        };
+        fit(
+            strip.painter(),
+            Rect::from_min_max(area.min + vec2(0., 30.), area.max),
+            hint,
+            11.5,
+            MUTED,
+        );
+        if let Some(i) = remove {
+            chat.files.remove(i);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn delayed_picker_results_cannot_land_after_a_switch_or_reconnect() {
+        let mut deck = Deck::default();
+        deck.recovery.native = true;
+        deck.online(1);
+        deck.ingest(
+            json!({"type":"chat:sessions","active_id":"a","items":[{"id":"a"},{"id":"b"}]}),
+        );
+        deck.ingest(json!({"type":"chat:session","inline_attachments":true,"session":{"id":"a","messages":[],"runtime":{"active_run_id":""}}}));
+        let switch = |deck: &mut Deck, id: &str| {
+            let req = deck.navigate(Some(id)).unwrap();
+            deck.ingest(json!({"type":"chat:session","navigation":{"request_id":req["request_id"],"effective_id":id},"inline_attachments":true,"session":{"id":id,"messages":[],"runtime":{"active_run_id":""}}}));
+            assert_eq!(deck.active, id);
+            assert!(deck.can_attach());
+        };
+        switch(&mut deck, "b");
+        switch(&mut deck, "a");
+        let mut picker = Picker::default();
+        for step in 0..3 {
+            let tx = picker.begin(&deck).unwrap();
+            assert!(picker.begin(&deck).is_none());
+            let file = File::from_bytes("new.txt", b"fixture".to_vec()).unwrap();
+            assert!(tx.send(Ok(vec![file])).is_ok());
+            match step {
+                0 => deck.epoch += 1,
+                1 => switch(&mut deck, "b"),
+                _ => {}
+            }
+            picker.poll(&mut deck);
+            assert!(!picker.busy());
+            assert_eq!(deck.chats["a"].files.items().len(), usize::from(step == 2));
+            assert!(deck.chats["b"].files.is_empty());
+            if step == 1 {
+                switch(&mut deck, "a");
+            }
+        }
+    }
+}

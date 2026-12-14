@@ -77,7 +77,7 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
                 .filter_map(Value::as_str),
         )
         .chain(registered)
-        .filter(|name| !name.trim().eq_ignore_ascii_case(subscription::WORKSPACE))
+        .filter(|name| !subscription::chat_scoped(name))
         .find_map(|name| {
             let id = ChatProfile::builtin_providers()
                 .chain(ChatProfile::subscription_providers())
@@ -109,9 +109,13 @@ pub(super) struct Generation {
 }
 
 impl Generation {
-    pub(super) fn load(settings: &Value, key: Option<&Path>) -> Result<Self> {
+    pub(super) fn load(
+        settings: &Value,
+        key: Option<&Path>,
+        google: Option<&subscription::google::Source>,
+    ) -> Result<Self> {
         let access = key
-            .map(|p| ModelAccess::open(settings, p))
+            .map(|p| ModelAccess::with_google(settings, p, google))
             .transpose()?
             .map(Arc::new);
         let models = Arc::new(build(settings, access.as_deref())?);
@@ -152,6 +156,7 @@ impl Generation {
         settings: &Value,
         route: Value,
         key: Option<&Path>,
+        google: Option<&subscription::google::Source>,
     ) -> Result<Self> {
         if route["mode"] == "cloud" {
             let id = field(&route, "provider");
@@ -165,7 +170,7 @@ impl Generation {
                 && self.authority.resolve(&route).is_none()
             {
                 ensure!(binding(settings)? == self.binding, "model settings changed");
-                let mut next = Self::load(settings, key)?;
+                let mut next = Self::load(settings, key, google)?;
                 next.reported = self.reported.clone();
                 next.connections = self.connections.clone();
                 next.models = Arc::new(next.effective(settings)?);
@@ -251,7 +256,7 @@ impl Catalog {
         let (value, next) = document::update(&self.dir, |settings| {
             self.verify_cloud(settings)?;
             let value = edit(settings)?;
-            let mut next = Generation::load(settings, self.credential_path())?;
+            let mut next = Generation::load(settings, self.credential_path(), self.google())?;
             let previous = self.snapshot().state;
             for (id, status) in previous.connections.iter() {
                 if next.stamps.contains_key(id) && next.stamps.get(id) == previous.stamps.get(id) {
@@ -326,7 +331,7 @@ impl Catalog {
         let current = || connected() && self.current_probe(probe);
         let ready = status["state"] == "ready";
         ensure!(ready != details.is_empty(), "invalid workspace check");
-        let id = subscription::WORKSPACE;
+        let id = probe.provider.as_str();
         self.publish_cloud(
             |settings| {
                 let cloud = &mut settings["cloud"];
@@ -336,7 +341,16 @@ impl Catalog {
                 );
                 let row = &mut cloud["oauth"][id];
                 ensure!(subscription::owned(id, row), "unverified workspace");
-                if ready {
+                if id == subscription::google::PROVIDER {
+                    self.google()
+                        .context("client unavailable")?
+                        .update_listing(
+                            self.credential_path()
+                                .context("credential store unavailable")?,
+                            row,
+                            details,
+                        )?;
+                } else if ready {
                     row["workspace_models"] = Value::Array(details.to_vec());
                     row.as_object_mut().unwrap().remove("listing_unavailable");
                     ensure!(subscription::owned(id, row), "invalid workspace listing");
@@ -367,7 +381,7 @@ impl Catalog {
         connected: impl Fn() -> bool,
         sessions: Option<&variant1_host::sessions::SessionStore>,
     ) -> Result<()> {
-        if probe.provider == subscription::WORKSPACE {
+        if subscription::chat_scoped(&probe.provider) {
             if let Some(store) = sessions {
                 return self.finish_workspace(&probe, &details, status, connected, store);
             }
@@ -390,7 +404,7 @@ impl Catalog {
             };
             if !details.is_empty() && ready {
                 records.insert(probe.provider.clone(), details);
-            } else if probe.provider != subscription::WORKSPACE {
+            } else if !subscription::chat_scoped(&probe.provider) {
                 records.remove(&probe.provider);
             }
             next.models = Arc::new(next.effective(settings)?);

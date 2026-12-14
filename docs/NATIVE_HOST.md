@@ -2,6 +2,21 @@
 
 The standard app still launches Electron and the Python server. A development build can move the listener, storage, model loop and worker management to Rust in stages. The model continues to call `ipython(category, code)` in a persistent CPython interpreter for its chat. Python code runs with the local user's privileges. Use trusted test inputs and a separate profile and project for experiments.
 
+## Launch the native development app
+
+Set up the [backend virtual environment](SETUP.md) and [Rust toolchain](VALIDATION.md#rust-kernel-supervisor) first. The two Rust workspaces have separate lockfiles. If the dependency cache is empty, populate it once from the repository root.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+```
+
+Run `cargo native --check` to verify the checkout offline. It checks the worker entry points, protocol and dependency versions with the backend's isolated CPython interpreter, then builds the Rust host and desktop. It does not start a server, open the desktop, select an account or create the application profile. Optional browser components and platform permissions have separate checks.
+
+Use `cargo native` to start the same pair, or `cargo native --release` for optimized builds. The launcher uses the executables reported by Cargo for the requested manifests. A build or worker check failure stops the launch. The desktop starts the native host, and the host starts a persistent CPython worker when a chat needs a cell.
+
+For a disposable profile, supply `--profile-dir` with an absolute path outside the checkout. This overrides `VARIANT1_NATIVE_DATA_DIR` for the current launch. Otherwise the desktop uses its [dedicated profile](NATIVE_DESKTOP.md). Keep the regular app profile separate. To return to the regular desktop, quit the native app and run `npm start` from a shell with the Rust selectors unset.
+
 ## Choose the host
 
 | Development launch | What runs |
@@ -315,7 +330,9 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 
 ### Native services
 
-- Desktop attachments use bounded image decoding and file preparation. The provider sees the prepared input for the current turn. Saved chat history keeps the display text and attachment labels. A large document can leave a staged file in the profile. Browser references are checked against the current tab, owning chat, URL and title.
+- On a main window with `chat:session.inline_attachments` set to true, an idle chat can receive up to eight named snapshots in `chat.attachments`. Set `inline_only` to true on every entry. Text entries use `kind` set to `text`, `name` and `text`. Images use `kind` set to `image`, `name`, `mime` and standard base64 `data` for PNG or JPEG. The limit is four images, eight million base64 bytes per image, 100,000 characters of combined text including attachment labels, and 16 MiB for the whole WebSocket message.
+- The host rejects the entire inline batch before generation if a name is duplicated, a file path is supplied, an image fails validation or the input exceeds a limit. It forwards the prepared contents to the selected model for that turn. The native transcript keeps the message and labels. Inline mode skips file staging. The model can quote file contents in its reply, and the provider’s own retention rules apply.
+- Legacy clients can still send file paths or staged documents. Large text sent through that interface can leave a staged file in the profile. Browser references are checked against the current tab, owning chat, URL and title.
 - Use `browser.screenshot(tab_id=...)` or `page.screenshot()` to capture one owned browser viewport. A successful capture places a PNG in the chat’s artifact store and attaches the last capture in the cell to its linked tool response. The tool receipt and saved history omit the image bytes. A changed document or owner invalidates the capture.
 - A completed chat reply and its receipt commit together. The host can rebuild model input from the transcript when a checkpoint is missing or incomplete. It verifies the original sender and branch for recorded peer turns, including inherited turns. A prompt that quotes a peer envelope remains ordinary user text.
 - A pending question belongs to its original chat. A detached view of that chat can answer or skip it. Cancelling the turn closes the question. Reopening the profile retires abandoned questions.

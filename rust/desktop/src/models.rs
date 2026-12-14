@@ -135,6 +135,7 @@ fn normalize(text: &str) -> String {
 #[derive(Clone)]
 pub struct Choice {
     pub key: ModelKey,
+    pub(crate) account_binding: Option<String>,
     pub provider_name: String,
     pub label: String,
     pub efforts: Vec<String>,
@@ -158,6 +159,35 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
         };
         let Some(mode @ ("cloud" | "local")) = provider["mode"].as_str() else {
             continue;
+        };
+        let scoped = matches!(
+            source,
+            "google-antigravity-native" | "opencode-go-workspace"
+        );
+        if scoped
+            && (mode != "cloud"
+                || provider["configured"] != true
+                || frame["providers"]
+                    .as_array()
+                    .is_none_or(|groups| groups.iter().filter(|g| g["id"] == source).count() != 1))
+        {
+            continue;
+        }
+        if source == "google-antigravity-native" && !cfg!(all(unix, not(feature = "bundled"))) {
+            continue;
+        }
+        let binding = if scoped {
+            let Some(key) = provider["account_binding"].as_str().filter(|key| {
+                key.len() == 64
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            }) else {
+                continue;
+            };
+            Some(key)
+        } else {
+            None
         };
         let provider_name = provider["name"]
             .as_str()
@@ -219,6 +249,7 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
                 });
             entries.push(Choice {
                 key,
+                account_binding: binding.map(str::to_owned),
                 provider_name: provider_name.into(),
                 label: label.into(),
                 detail: detail.into(),
@@ -275,7 +306,9 @@ impl Change {
 
 impl Choice {
     pub fn unavailable(&self, future: bool, local: &str) -> Option<&str> {
-        if future && self.key.mode == "local" && self.key.model != local {
+        if future && self.account_binding.is_some() {
+            Some("Available for individual chats only")
+        } else if future && self.key.mode == "local" && self.key.model != local {
             Some("Load this local model first")
         } else {
             self.disabled_reason.as_deref()
@@ -292,6 +325,9 @@ impl Choice {
             "mode":self.key.mode,"request_id":request});
         if !future {
             cmd["id"] = json!(owner);
+            if let Some(binding) = &self.account_binding {
+                cmd["expected_account_binding"] = json!(binding);
+            }
         }
         if !future || self.key.mode == "cloud" {
             cmd["provider"] = json!(self.key.provider);

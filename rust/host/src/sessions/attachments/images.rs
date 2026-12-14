@@ -53,6 +53,20 @@ impl Output {
     }
 }
 
+pub(super) fn snapshot(raw: &str, mime: &str, tiles: bool) -> Result<Vec<Observation>> {
+    ensure!(
+        !raw.is_empty() && raw.len() <= MAX_INLINE_B64,
+        "invalid image size"
+    );
+    let bytes = STANDARD.decode(raw).context("invalid image encoding")?;
+    let format = image::guess_format(&bytes)?;
+    ensure!(
+        matches!(format, ImageFormat::Png | ImageFormat::Jpeg) && mime == format.to_mime_type(),
+        "invalid image type"
+    );
+    prepare(&bytes, mime, tiles)
+}
+
 pub(super) fn inline(raw: &str) -> Result<Vec<u8>> {
     let mut data = raw.trim();
     if data

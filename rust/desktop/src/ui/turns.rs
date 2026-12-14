@@ -64,7 +64,7 @@ impl Desktop {
                         Action::Resume
                     });
                 }
-                let typed = ready && !chat.draft.trim().is_empty();
+                let typed = ready && chat.files.is_empty() && !chat.draft.trim().is_empty();
                 if button(row, &mut self.manager, "Steer", typed) {
                     action = Some(Action::Steer);
                 }

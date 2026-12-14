@@ -2694,6 +2694,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "variant1-native-dev"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "variant1-runtime"
 version = "0.1.0"
 dependencies = [

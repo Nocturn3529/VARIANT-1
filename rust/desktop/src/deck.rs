@@ -6,6 +6,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod attachments;
 pub mod recovery;
 mod summaries;
 use summaries::PublicSummary;
@@ -34,6 +35,7 @@ pub struct Summary {
 }
 #[derive(Default, Clone)]
 pub struct Line {
+    pub chips: Vec<attachments::Chip>,
     pub user: bool,
     pub text: String,
     pub steps: Vec<Step>,
@@ -134,6 +136,8 @@ fn record_step(steps: &mut Vec<Step>, item: &Value) {
 
 #[derive(Default)]
 pub struct PendingTurn {
+    pub chips: Vec<attachments::Chip>,
+    pub(crate) files: attachments::Files,
     pub text: String,
     pub ticket: String,
     pub run: String,
@@ -201,6 +205,8 @@ pub fn settlement_unknown(msg: &Value) -> bool {
 
 #[derive(Default)]
 pub struct Chat {
+    pub inline_attachments: bool,
+    pub files: attachments::Files,
     pub lines: Vec<Line>,
     pub pending: Option<PendingTurn>,
     pub draft: String,
@@ -294,6 +300,12 @@ impl Chat {
     fn recover(&mut self, reason: &str) {
         if let Some(turn) = self.pending.take() {
             self.notice = reason.to_owned();
+            if !turn.files.is_empty() && self.files.is_empty() && self.draft.is_empty() {
+                self.files = turn.files;
+            } else if !turn.chips.is_empty() {
+                self.notice
+                    .push_str(" Reselect the files if you need to send them again.");
+            }
             if !turn.text.is_empty() {
                 if self.draft.is_empty() {
                     self.draft = turn.text
@@ -338,6 +350,7 @@ impl Chat {
                     }
                 }
                 Line {
+                    chips: attachments::history(row),
                     user: row["role"] == "user",
                     text: string(&row["text"]),
                     steps,
@@ -353,6 +366,8 @@ impl Chat {
                     .any(|r| r["role"] == "assistant" && r["run_id"] == turn.run);
             if admitted {
                 turn.text.clear();
+                turn.chips.clear();
+                turn.files = Default::default();
             }
             let reconcile = !self.loaded || self.ended.contains(&turn.run);
             if (answered && current != turn.run)
@@ -490,6 +505,7 @@ impl Deck {
         self.applied = None;
         for c in self.chats.values_mut() {
             c.loaded = false;
+            c.inline_attachments = false;
             if let Some(pending) = &mut c.pending {
                 pending.finalize_summaries(false);
             }
@@ -538,17 +554,25 @@ impl Deck {
         }
         let ticket = self.ticket();
         let chat = self.chats.get_mut(&self.active)?;
-        if chat.pending.is_some() || !chat.controls_idle() || chat.draft.trim().is_empty() {
+        if chat.pending.is_some() || !chat.controls_idle() || !chat.has_input() {
             return None;
         }
-        if chat.draft.len() > 16 * 1024 * 1024 {
+        if chat.draft.len() > 8 * 1024 * 1024 {
             chat.notice = "Shorten this message before sending.".into();
             return None;
         }
-        let text = std::mem::take(&mut chat.draft);
-        let cmd = json!({"type":"chat","session_id":self.active,"client_id":self.client,"text":text,"ticket_id":ticket,"request_id":ticket});
+        let mut cmd = json!({"type":"chat","session_id":self.active,"client_id":self.client,"text":chat.draft,"ticket_id":ticket,"request_id":ticket});
+        let files = match chat.files.take_for_send(&mut cmd) {
+            Ok(files) => files,
+            Err(reason) => {
+                chat.notice = reason.into();
+                return None;
+            }
+        };
         chat.pending = Some(PendingTurn {
-            text,
+            chips: files.items().iter().map(|f| f.chip.clone()).collect(),
+            files,
+            text: std::mem::take(&mut chat.draft),
             ticket,
             ..Default::default()
         });
@@ -835,7 +859,10 @@ impl Deck {
                     self.notice.clear();
                 }
                 if self.active == session_id || self.chats.contains_key(&session_id) {
-                    self.chats.entry(session_id.clone()).or_default().hydrate(s);
+                    let chat = self.chats.entry(session_id.clone()).or_default();
+                    chat.inline_attachments =
+                        self.recovery.native && msg["inline_attachments"] == true;
+                    chat.hydrate(s);
                     if self.active == session_id {
                         if self.recovery.status() != Some(recovery::Status::Saving) {
                             self.recovery.reset();
@@ -1005,6 +1032,7 @@ impl Deck {
                 match kind {
                     "start" => {
                         turn.run = string(&msg["run_id"]);
+                        turn.files = Default::default();
                         turn.admission = string(&msg["admission_id"]);
                         if !self.origin.is_empty() {
                             chat.controls.bind(Some(turn));
@@ -1040,8 +1068,9 @@ impl Deck {
                                 && !turn.stopping,
                         );
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
-                        if !turn.text.is_empty() {
+                        if !turn.text.is_empty() || !turn.chips.is_empty() {
                             chat.lines.push(Line {
+                                chips: std::mem::take(&mut turn.chips),
                                 user: true,
                                 text: turn.display_text().into(),
                                 steps: Vec::new(),
@@ -1056,6 +1085,7 @@ impl Deck {
                                 }
                             }
                             chat.lines.push(Line {
+                                chips: Vec::new(),
                                 user: false,
                                 text: reply.into(),
                                 steps: std::mem::take(&mut turn.steps),

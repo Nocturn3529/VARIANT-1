@@ -214,7 +214,7 @@ impl Native {
             let mut credentials = onboarding::prepare(&profile)?;
             let access = onboarding::Access::open(&profile, &mut credentials)?;
             let mut catalog =
-                Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
+                Catalog::open_native(&profile, &app_root, credentials.models.as_deref(), packaged)?;
             let recovery = recovery::Recovery::open(&profile, catalog.settings_writer())?;
             let interpreter = kernel
                 .command
@@ -654,7 +654,8 @@ impl Native {
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
         let notice = self.reply_notice(peer, sid).await;
-        let mut frame = json!({"type":"chat:session","session":current});
+        let mut frame = json!({"type":"chat:session","session":current,
+            "inline_attachments":peer.pinned.is_none()});
         if let Some(nav) = navigation {
             frame["navigation"] = nav.outcome(sid)
         }

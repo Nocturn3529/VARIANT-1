@@ -18,11 +18,15 @@ pub(super) enum Body {
     Key(super::keys::Receipt),
     Foundry(super::foundry::Receipt),
     HelperChecked(Helper, Connection),
+    #[cfg(all(unix, not(feature = "bundled")))]
+    GoogleChecked(bool),
     Challenge(Verification),
     Complete,
     Disconnected,
     RevocationUnconfirmed,
     Canceled(bool),
+    #[cfg(all(unix, not(feature = "bundled")))]
+    EnrollmentUnconfirmed,
     Busy,
     Error,
     Invalid,
@@ -87,6 +91,12 @@ fn status(frame: &Value, provider: Provider) -> Option<Status> {
         _ => {}
     }
     let status = Status {
+        #[cfg(all(unix, not(feature = "bundled")))]
+        google_client: if provider == Provider::Google {
+            Some(super::google::client(row, view)?)
+        } else {
+            None
+        },
         #[cfg(not(feature = "bundled"))]
         personal: if provider == Provider::Xai {
             Some(super::personal::Personal::parse(row, view)?)
@@ -126,6 +136,21 @@ fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Veri
             || frame["auth_flow"] != "pkce"
             || !(1..=300).contains(&seconds)
             || !super::personal::valid_address(&address)
+        {
+            return None;
+        }
+        return Some(Verification {
+            code: None,
+            address,
+            expires: now + Duration::from_secs(seconds),
+        });
+    }
+    #[cfg(all(unix, not(feature = "bundled")))]
+    if provider == Provider::Google {
+        if has_code
+            || frame["auth_flow"] != super::google::FLOW
+            || !(1..=600).contains(&seconds)
+            || address.len() > 2048
         {
             return None;
         }
@@ -221,6 +246,16 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         "cloud:foundry:saved" | "cloud:credential:accepted" | "cloud:credential:rejected" => {
             Body::Foundry(super::foundry::Receipt::parse(&frame)?)
         }
+        #[cfg(all(unix, not(feature = "bundled")))]
+        "cloud:provider:checked" if provider == Some(Provider::Google) => {
+            let status = &frame["connection"];
+            Body::GoogleChecked(
+                status["state"] == "ready"
+                    && status["checked_at"]
+                        .as_f64()
+                        .is_some_and(|time| time.is_finite() && time > 0.),
+            )
+        }
         "cloud:provider:checked" => {
             let helper = Helper::ALL
                 .into_iter()
@@ -245,6 +280,12 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
             Body::RevocationUnconfirmed
         }
         "cloud:oauth:disconnected" => Body::Disconnected,
+        #[cfg(all(unix, not(feature = "bundled")))]
+        "cloud:oauth:cancelled" | "cloud:oauth:error"
+            if provider == Some(Provider::Google) && frame["may_have_applied"] == true =>
+        {
+            Body::EnrollmentUnconfirmed
+        }
         "cloud:oauth:cancelled" => Body::Canceled(frame["cancelled"].as_bool()?),
         "cloud:oauth:busy" => Body::Busy,
         "cloud:oauth:error" | "cloud:oauth:disconnect:error" => Body::Error,

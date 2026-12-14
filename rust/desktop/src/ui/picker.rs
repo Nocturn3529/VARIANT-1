@@ -70,7 +70,7 @@ enum Page {
     #[default]
     Models,
     Providers,
-    Reasoning(ModelKey),
+    Reasoning(ModelKey, Option<u64>),
 }
 
 #[derive(Default)]
@@ -324,6 +324,13 @@ impl Picker {
         } else {
             deck.current().map_or(&Value::Null, |c| &c.route)
         };
+        let changed = self
+            .results
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision != deck.catalog_revision);
+        if changed {
+            self.highlight = None;
+        }
         let result = match self.results.take() {
             Some((revision, rows)) if revision == deck.catalog_revision && !self.reset => rows,
             _ => self
@@ -362,7 +369,7 @@ impl Picker {
                 let y = row as f32 * ROW;
                 let offset = if self.reset { 0. } else { self.offset };
                 list = list.vertical_scroll_offset(offset.clamp((y + ROW - height).max(0.), y));
-                if enter {
+                if enter && !changed {
                     choose = Some((idx, self.pick()));
                 }
             }
@@ -436,7 +443,11 @@ impl Picker {
             end
         };
         let rect = Rect::from_min_max(region.min, pos2(right, region.bottom()));
-        let id = Id::unique(("model-choice", &c.key));
+        let id = Id::unique((
+            "model-choice",
+            &c.key,
+            c.account_binding.is_some().then_some(deck.catalog_revision),
+        ));
         let item = ui.interact(
             rect,
             id,
@@ -579,7 +590,10 @@ impl Picker {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
             {
-                self.page = Page::Reasoning(c.key.clone());
+                self.page = Page::Reasoning(
+                    c.key.clone(),
+                    c.account_binding.is_some().then_some(deck.catalog_revision),
+                );
             }
         } else if !self.future
             && let Some(label) = c.managed
@@ -689,7 +703,10 @@ impl Picker {
         match &self.page {
             Page::Models => {}
             Page::Providers => self.providers(ui, deck, height - 75.),
-            Page::Reasoning(key) => return self.reasoning(ui, deck, key, height - 75.),
+            Page::Reasoning(_, Some(revision)) if *revision != deck.catalog_revision => {
+                ui.weak("The account list changed. Go back and select the model again.");
+            }
+            Page::Reasoning(key, _) => return self.reasoning(ui, deck, key, height - 75.),
         }
         None
     }

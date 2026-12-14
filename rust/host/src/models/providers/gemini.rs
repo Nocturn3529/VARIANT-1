@@ -1,13 +1,13 @@
 use super::{
     activity, json, text, tool_call, usage, ChatEvent, Disposition, StreamError, ToolCalls, Value,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct GenerateContent {
     pub(super) finish: Option<Disposition>,
     identified: HashMap<String, Value>,
-    anonymous: HashSet<(usize, String)>,
+    anonymous: HashMap<(usize, String), Value>,
 }
 
 impl GenerateContent {
@@ -27,6 +27,11 @@ impl GenerateContent {
         let ordinal = self.identified.len() + self.anonymous.len();
         let mut call = tool_call(raw, "args", format!("gemini_{ordinal}"))?;
         let mut replay = json!({"candidate_index":0,"part_index":index});
+        if let (Some(a), Some(b)) = (part.get("thoughtSignature"), part.get("thought_signature")) {
+            if a != b {
+                return Err(StreamError::MalformedToolStream);
+            }
+        }
         if let Some(value) = part
             .get("thoughtSignature")
             .or_else(|| part.get("thought_signature"))
@@ -47,10 +52,15 @@ impl GenerateContent {
             }
             self.identified.insert(call.id.clone(), fingerprint);
         } else {
-            let fingerprint = json!([call.tool, call.args]).to_string();
-            if !self.anonymous.insert((index, fingerprint)) {
+            let fingerprint = (index, json!([call.tool, call.args]).to_string());
+            if let Some(previous) = self.anonymous.get(&fingerprint) {
+                if *previous != replay["thought_signature"] {
+                    return Err(StreamError::MalformedToolStream);
+                }
                 return Ok(());
             }
+            self.anonymous
+                .insert(fingerprint, replay["thought_signature"].clone());
         }
         call.provider_replay.insert("gemini".into(), replay);
         tools.start(ordinal as u64, call, 0)?;

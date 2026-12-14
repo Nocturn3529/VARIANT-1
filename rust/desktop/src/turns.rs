@@ -435,7 +435,7 @@ impl Deck {
                         cmd["type"] = "chat:resume".into()
                     }
                     Action::Steer | Action::FollowUp => {
-                        if chat.draft.trim().is_empty() {
+                        if !chat.files.is_empty() || chat.draft.trim().is_empty() {
                             return None;
                         }
                         if chat.draft.len() > 8 * 1024 * 1024 {

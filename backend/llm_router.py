@@ -80,7 +80,7 @@ from model_runtime.provider_recovery import (
 _BOUND_MODEL_ROUTE: ContextVar[dict | None] = ContextVar(
     "variant1_bound_model_route", default=None)
 
-_NATIVE_WORKSPACE = "opencode-go-workspace"
+_NATIVE_ONLY_ACCOUNTS = frozenset({"opencode-go-workspace", "google-antigravity-native"})
 _NATIVE_OAUTH_PROVIDERS = frozenset({
     "openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn",
     "google-antigravity",
@@ -548,8 +548,8 @@ class LLMRouter:
 
         from llm_recovery import initial_effective_route
         primary = normalize_model_route(self, route)
-        if primary.get("provider") == _NATIVE_WORKSPACE:
-            raise LocalEngineError("This workspace needs the native host. Choose a different model to continue here.")
+        if primary.get("provider") in _NATIVE_ONLY_ACCOUNTS:
+            raise LocalEngineError("This account needs the native host. Choose a different model to continue here.")
         if primary.get("provider") in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             raise LocalEngineError("This Google sign-in was removed. Choose a model in the picker.")
         policy = _cfg_provider_recovery(self.cfg)
@@ -757,15 +757,16 @@ class LLMRouter:
         return self.save_config(strict=strict)
 
     def _kn(self, provider: str) -> str:
-        if str(provider or "").strip().lower().replace("_", "-") == _NATIVE_WORKSPACE:
-            return _NATIVE_WORKSPACE
+        native_id = str(provider or "").strip().lower().replace("_", "-")
+        if native_id in _NATIVE_ONLY_ACCOUNTS:
+            return native_id
         name = self.provider_registry.canonical_name(provider)
         return "google-antigravity" if name in {"google-ai", "antigravity"} else name
 
     def provider_profile(self, provider: str = None):
         """Resolved profile, including safe per-install declarative overrides."""
         name = self._kn(provider or self.cloud_provider)
-        if name == _NATIVE_WORKSPACE:
+        if name in _NATIVE_ONLY_ACCOUNTS:
             return None
         profile = self.provider_registry.get(name)
         if profile is None:
@@ -1094,8 +1095,8 @@ class LLMRouter:
         return self.credential_pools.public_records(provider)
 
     def _require_writable_provider(self, provider: str) -> None:
-        if self._kn(provider) == _NATIVE_WORKSPACE:
-            raise ValueError("Manage this workspace in the native host.")
+        if self._kn(provider) in _NATIVE_ONLY_ACCOUNTS:
+            raise ValueError("Manage this account in the native host.")
 
     def add_cloud_credential(self, provider: str, secret: str, **fields) -> dict:
         self._require_writable_provider(provider)
@@ -1175,7 +1176,7 @@ class LLMRouter:
 
     def has_cloud_key(self, provider: str) -> bool:
         name = self._kn(provider)
-        if name == _NATIVE_WORKSPACE or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if name in _NATIVE_ONLY_ACCOUNTS or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             return False
         if name in {"anthropic", "gemini"}:
             profile = self.provider_profile(name)
@@ -1199,7 +1200,7 @@ class LLMRouter:
 
     def _oauth_rec(self, provider: str) -> dict:
         name = self._kn(provider)
-        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS or name in {"anthropic", "gemini", _NATIVE_WORKSPACE}:
+        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS or name in _NATIVE_ONLY_ACCOUNTS or name in {"anthropic", "gemini"}:
             return {}
         return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(name) or {}
 
@@ -1401,7 +1402,7 @@ class LLMRouter:
         expires? Never returns token material."""
         import time
         name = self._kn(provider)
-        if name == _NATIVE_WORKSPACE or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if name in _NATIVE_ONLY_ACCOUNTS or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             stored = bool((self.cfg.get("cloud", {}).get("oauth") or {}).get(name))
             return {"provider": name, "stored": stored, "connected": False}
         if self._kn(provider) == "hermes":
@@ -1669,7 +1670,7 @@ class LLMRouter:
         access under this provider identity.
         """
         name = self._kn(provider)
-        if name == _NATIVE_WORKSPACE or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if name in _NATIVE_ONLY_ACCOUNTS or name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
             return []
         policy = "try_both"
         if name == "xai":

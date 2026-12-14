@@ -2,8 +2,10 @@ use super::access::Grant;
 use super::builtin::{codex_model, CODEX, CODEX_MODELS};
 use super::catalog::{valid_name, MAX_MODELS};
 use super::{ChatProfile, DesktopProvider, Endpoint, ResponseError};
-use crate::credentials::subscription::{workspace_listing, WORKSPACE, WORKSPACE_LIST};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
+use crate::credentials::subscription::{
+    google as google_ai, workspace_listing, WORKSPACE, WORKSPACE_LIST,
+};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -11,6 +13,8 @@ use std::time::Duration;
 use variant1_kernel_supervisor::bridge::parse_payload;
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+mod google;
 #[cfg(test)]
 mod tests;
 
@@ -129,6 +133,9 @@ impl Discovery {
 
     pub(super) fn target(profile: &ChatProfile) -> String {
         let base = profile.base_url();
+        if profile.builtin == Some(google_ai::PROVIDER) {
+            return google_ai::LIST.to_owned();
+        }
         if profile.builtin == Some(WORKSPACE) {
             return WORKSPACE_LIST.to_owned();
         }
@@ -172,21 +179,63 @@ impl Discovery {
         };
         let target = Self::target(&profile);
         let endpoint = profile.endpoint();
+        let google = profile.builtin == Some(google_ai::PROVIDER);
+        if google
+            && (profile.base_url() != google_ai::BASE
+                || profile.url() != google_ai::STREAM
+                || profile.grant.is_some()
+                || profile.headers.len() != 3)
+        {
+            return Err(ResponseError::Configuration);
+        }
         let mut headers = profile.headers;
         if profile.builtin == Some(WORKSPACE) {
             headers.remove("anthropic-version");
         }
-        if profile.builtin != Some(CODEX) {
+        if !google && profile.builtin != Some(CODEX) {
             headers.remove(CONTENT_TYPE);
         }
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        Ok(Self {
+        let request = Self {
             target,
             headers,
             endpoint,
             builtin: profile.builtin,
             grant: None,
-        })
+        };
+        if google && request.google_bearer().is_none() {
+            return Err(ResponseError::Configuration);
+        }
+        Ok(request)
+    }
+
+    fn google_bearer(&self) -> Option<&str> {
+        if self.builtin != Some(google_ai::PROVIDER)
+            || self.endpoint != Endpoint::Gemini
+            || self.target != google_ai::LIST
+            || self.headers.len() != 4
+            || self.headers.get(CONTENT_TYPE)? != "application/json"
+            || self.headers.get(ACCEPT)? != "application/json"
+            || self.headers.get(USER_AGENT)? != google_ai::AGENT
+        {
+            return None;
+        }
+        let auth = self.headers.get(AUTHORIZATION)?;
+        let token = auth.to_str().ok()?.strip_prefix("Bearer ")?;
+        (auth.is_sensitive()
+            && (1..=32 * 1024).contains(&token.len())
+            && token.bytes().all(|b| b.is_ascii_graphic()))
+        .then_some(token)
+    }
+
+    fn request(&self, client: &Client) -> Option<reqwest::RequestBuilder> {
+        let request = if self.builtin == Some(google_ai::PROVIDER) {
+            self.google_bearer()?;
+            client.post(google_ai::LIST).body("{}")
+        } else {
+            client.get(&self.target)
+        };
+        Some(request.headers(self.headers.clone()))
     }
 
     fn row_id<'a>(&self, row: &'a Value) -> Option<&'a str> {
@@ -252,14 +301,18 @@ impl Discovery {
     }
 
     fn details(&self, data: &[u8]) -> Option<Vec<Value>> {
-        if self.builtin == Some(WORKSPACE) {
-            let bearer = self
-                .headers
-                .get(reqwest::header::AUTHORIZATION)?
-                .to_str()
-                .ok()?
-                .strip_prefix("Bearer ")?;
-            let rows = workspace_listing(data)?;
+        if matches!(self.builtin, Some(WORKSPACE | google_ai::PROVIDER)) {
+            let (bearer, rows) = if self.builtin == Some(google_ai::PROVIDER) {
+                (self.google_bearer()?, google_ai::listing(data)?)
+            } else {
+                let bearer = self
+                    .headers
+                    .get(AUTHORIZATION)?
+                    .to_str()
+                    .ok()?
+                    .strip_prefix("Bearer ")?;
+                (bearer, workspace_listing(data)?)
+            };
             return (!bearer.is_empty()
                 && rows
                     .iter()
@@ -303,6 +356,16 @@ impl Discovery {
             details: Vec::new(),
             status: 0,
         };
+        let google = self.builtin == Some(google_ai::PROVIDER);
+        if google
+            && self
+                .grant
+                .as_ref()
+                .and_then(|grant| grant.principal.as_deref())
+                .is_none_or(str::is_empty)
+        {
+            return result;
+        }
         let Ok(client) = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -331,17 +394,19 @@ impl Discovery {
             }
             return helper.discover(&client, &self.target, bearer).await;
         }
-        let Ok(mut response) = client
-            .get(&self.target)
-            .headers(self.headers.clone())
-            .send()
-            .await
-        else {
+        let Some(request) = self.request(&client) else {
             return result;
         };
+        let Ok(mut response) = request.send().await else {
+            return result;
+        };
+        let current = || !google || self.grant.as_ref().is_some_and(Grant::current);
+        if !current() {
+            return result;
+        }
         result.status = response.status().as_u16();
         if !response.status().is_success()
-            || (self.builtin == Some(CODEX) && result.status != 200)
+            || ((google || self.builtin == Some(CODEX)) && result.status != 200)
             || response
                 .content_length()
                 .is_some_and(|n| n > BODY_LIMIT as u64)
@@ -356,6 +421,10 @@ impl Discovery {
                 }
                 Ok(None) => {
                     if let Some(details) = self.details(&body) {
+                        if !current() {
+                            result.status = 0;
+                            return result;
+                        }
                         result.models = Some(
                             details
                                 .iter()

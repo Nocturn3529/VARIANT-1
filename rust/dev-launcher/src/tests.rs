@@ -1,0 +1,150 @@
+use super::*;
+use serde_json::{json, Value};
+
+#[test]
+fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
+    let args = Args::parse(
+        ["--check", "--profile-dir", "manual Ω", "--release"].map(Into::into),
+        Some("ignored".into()),
+    )?;
+    assert!(args.check && args.release);
+    assert_eq!(args.data.as_deref(), Some(Path::new("manual Ω")));
+    let defaults = Args::parse([], Some("test environment".into()))?;
+    assert!(!defaults.release && !defaults.check);
+    assert_eq!(
+        defaults.data.as_deref(),
+        Some(Path::new("test environment"))
+    );
+    for bad in [
+        vec!["--profile-dir"],
+        vec!["--check", "--check"],
+        vec!["--release", "--release"],
+        vec!["--adapter"],
+        vec!["--profile-dir", "abc", "--profile-dir", "def"],
+    ] {
+        assert!(Args::parse(bad.into_iter().map(Into::into), None).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn profiles_cannot_contain_the_checkout_or_live_inside_it() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let root = work.path().join("source");
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let profile = work.path().join("test Ω").join("child");
+    check_profile(&root, &profile)?;
+    assert!(!profile.exists());
+    for path in [
+        &root,
+        work.path(),
+        &root.join("config"),
+        &work.path().join("..").join("x"),
+        Path::new("relative"),
+    ] {
+        assert!(check_profile(&root, path).is_err());
+    }
+    #[cfg(unix)]
+    {
+        let link = work.path().join("link");
+        std::os::unix::fs::symlink(&root, &link)?;
+        assert!(check_profile(&root, &link.join("child")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn emitted_target_must_match_manifest_name_and_mode() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = |name: &str| -> Result<PathBuf> {
+        let path = dir.path().join(name);
+        fs::write(&path, [])?;
+        Ok(path)
+    };
+    let manifest = file("Cargo.toml")?;
+    let name = "variant1-desktop";
+    let exe = file(&format!("{name}{}", env::consts::EXE_SUFFIX))?;
+    let log = json!({"reason":"compiler-artifact","manifest_path":manifest,"target":{"kind":["bin"],"name":name},
+        "profile":{"test":false},"features":[],"executable":exe});
+    let parse = |row: Value| build::executable(row.to_string().as_bytes(), &manifest, name);
+    assert_eq!(parse(log.clone())?, exe);
+    let repeated = format!("{log}\n{log}\n");
+    assert!(build::executable(repeated.as_bytes(), &manifest, name).is_err());
+    for (key, value) in [
+        ("features", json!(["smoke"])),
+        ("features", json!(["bundled"])),
+        ("manifest_path", json!(file("different")?)),
+        ("profile", json!({"test":true})),
+        ("executable", json!(manifest)),
+        ("target", json!({"kind":["bin"],"name":"variant1-host"})),
+        ("target", json!({"kind":["test"],"name":name})),
+    ] {
+        let mut bad = log.clone();
+        bad[key] = value;
+        assert!(parse(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn source_starts_native_and_passes_the_approved_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ui = dir.path().join("desktop");
+    let host = dir.path().join("host");
+    let data = dir.path().join("profile Ω");
+    let command = desktop(
+        dir.path(),
+        &ui,
+        &host,
+        &Args {
+            data: Some(data.clone()),
+            ..Args::default()
+        },
+    );
+    let value = |name| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new(name))
+            .unwrap()
+            .1
+    };
+    assert_eq!(command.get_program(), ui);
+    assert_eq!(command.get_current_dir(), Some(dir.path()));
+    assert_eq!(value("VARIANT1_NATIVE_DATA_DIR"), Some(data.as_os_str()));
+    assert_eq!(value("VARIANT1_RUST_HOST"), Some(host.as_os_str()));
+    assert_eq!(
+        value("VARIANT1_RUST_HOST_MODE"),
+        Some(std::ffi::OsStr::new("native"))
+    );
+    assert!(value("VARIANT1_RUST_PACKAGED").is_none());
+    assert!(value("VARIANT1_NATIVE_SMOKE").is_none());
+    assert!(!data.exists());
+    Ok(())
+}
+
+#[test]
+fn incomplete_checkout_fails_before_launch() -> Result<()> {
+    let missing = tempfile::tempdir()?;
+    assert!(worker::check(missing.path()).is_err());
+    assert_eq!(fs::read_dir(missing.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_stalled_worker_probe_is_reaped() -> Result<()> {
+    use std::time::Duration;
+    const WAIT: &str = "VARIANT1_DEV_TEST_STALLED_PROBE";
+    if env::var_os(WAIT).is_some() {
+        std::thread::sleep(Duration::from_secs(10));
+        return Ok(());
+    }
+    let mut process = Command::new(env::current_exe()?)
+        .args(["--exact", "tests::a_stalled_worker_probe_is_reaped"])
+        .env(WAIT, "1")
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    assert!(worker::wait(&mut process, Duration::from_millis(40)).is_err());
+    assert!(process.try_wait()?.is_some_and(|status| !status.success()));
+    Ok(())
+}

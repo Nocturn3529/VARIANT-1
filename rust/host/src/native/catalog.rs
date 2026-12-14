@@ -12,6 +12,7 @@ use cloud::Generation;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use variant1_host::credentials::subscription::{self, google};
 use variant1_host::gateway::CredentialResolver;
 use variant1_host::models::{
     foundry, AdmittedRequest, CatalogModel, ChatClient, ChatProfile, DesktopProvider, LocalEngine,
@@ -30,6 +31,7 @@ pub(super) struct Catalog {
     live: RwLock<Arc<Generation>>,
     checks: Mutex<std::collections::HashMap<String, std::sync::Weak<()>>>,
     key: Option<PathBuf>,
+    google: Option<google::Source>,
     services: Option<(PathBuf, CredentialResolver)>,
     action_surface: Value,
     dir: PathBuf,
@@ -49,10 +51,25 @@ impl Catalog {
         Self::open_from(profile, profile, key)
     }
 
+    #[cfg(test)]
     pub(super) fn open_from(profile: &Path, app_root: &Path, key: Option<&Path>) -> Result<Self> {
+        Self::open_native(profile, app_root, key, true)
+    }
+
+    pub(super) fn google(&self) -> Option<&google::Source> {
+        self.google.as_ref().filter(|source| source.current())
+    }
+
+    pub(super) fn open_native(
+        profile: &Path,
+        app_root: &Path,
+        key: Option<&Path>,
+        packaged: bool,
+    ) -> Result<Self> {
+        let google = key.and_then(|_| google::Source::selected(packaged));
         let dir = profile.canonicalize()?.join("config");
         let mut settings = document::load(&dir)?;
-        let live = RwLock::new(Arc::new(Generation::load(&settings, key)?));
+        let live = RwLock::new(Arc::new(Generation::load(&settings, key, google.as_ref())?));
         let local = LocalEngine::new(&settings, app_root, profile)
             .or_else(|_| LocalEngine::unavailable(profile))?;
         Ok(Self {
@@ -61,6 +78,7 @@ impl Catalog {
             local_settings: Arc::new(Mutex::new(local::digest(&settings)?)),
             live,
             key: key.map(PathBuf::from),
+            google,
             services: None,
             writer: Arc::default(),
             action_surface: settings["action_surface"].take(),
@@ -158,7 +176,7 @@ impl Catalog {
 
     #[cfg(test)]
     fn providers_for(&self, route: &Value) -> Value {
-        self.snapshot().providers_for(route)
+        self.snapshot().providers_for(route, None)
     }
 
     pub(super) fn normalized_route(&self, route: &Value) -> Option<Value> {
@@ -266,7 +284,7 @@ impl Catalog {
             let selected = self.select(settings, &route, &previous.state)?;
             previous
                 .state
-                .select(settings, selected, self.credential_path())
+                .select(settings, selected, self.credential_path(), self.google())
         })
         .map_err(|_| SAVE_FAILED)?;
         if !Arc::ptr_eq(&next.authority, &previous.state.authority) {
@@ -292,7 +310,7 @@ impl Catalog {
         ensure!(settings["cloud"].is_object(), "invalid cloud settings");
         let provider = field(route, "provider");
         ensure!(
-            provider != variant1_host::credentials::subscription::WORKSPACE,
+            !subscription::chat_scoped(provider),
             "Choose this workspace model for an individual chat."
         );
         let effective = state.effective(settings)?;
@@ -374,6 +392,7 @@ impl Snapshot<'_> {
         let access = self.state.access.clone();
         let models = self.catalog.key.clone();
         let services = self.catalog.services.clone();
+        let google = self.catalog.google.clone();
         let dir = self.catalog.dir.clone();
         let writer = self.catalog.settings_writer();
         let route = route.clone();
@@ -396,11 +415,12 @@ impl Snapshot<'_> {
                 } else {
                     profile
                 };
-                Ok(profile.with_cloud_checks(
+                Ok(profile.with_source_checks(
                     settings,
                     models.as_deref(),
                     services.as_ref().map(|(key, _)| key.as_path()),
                     services.as_ref().map(|(_, resolve)| resolve),
+                    google.as_ref(),
                 )?)
             })
         })
@@ -471,6 +491,9 @@ impl Snapshot<'_> {
     }
 
     pub(super) fn provider_profile(&self, id: &str) -> Option<&Value> {
+        if id == google::PROVIDER {
+            self.catalog.google()?;
+        }
         self.state
             .models
             .providers
@@ -479,8 +502,21 @@ impl Snapshot<'_> {
             .find(|row| row["id"] == id)
     }
 
-    pub(super) fn providers_for(&self, route: &Value) -> Value {
+    pub(super) fn providers_for(&self, route: &Value, owner: Option<&str>) -> Value {
         let mut providers = self.state.models.providers_for(route);
+        if let Some(rows) = providers.as_array_mut() {
+            rows.retain_mut(|group| {
+                let provider = field(group, "id");
+                if !subscription::chat_scoped(provider) {
+                    return true;
+                }
+                let Some(binding) = owner.and_then(|chat| self.binding(chat, provider)) else {
+                    return false;
+                };
+                group["account_binding"] = binding.into();
+                true
+            });
+        }
         if let (Some(rows), Some(local)) = (
             providers.as_array_mut(),
             self.catalog.local.provider(field(route, "model")),

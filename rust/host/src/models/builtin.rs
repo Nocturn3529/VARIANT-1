@@ -1,5 +1,5 @@
 use super::{ChatOptions, ChatProfile, Endpoint, ResponseError};
-use crate::credentials::subscription::{WORKSPACE, WORKSPACE_BASE};
+use crate::credentials::subscription::{google, WORKSPACE, WORKSPACE_BASE};
 use reqwest::header::HeaderValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -58,6 +58,13 @@ const fn provider(
 }
 
 pub(super) const SUBSCRIPTIONS: &[Builtin] = &[
+    provider(
+        google::PROVIDER,
+        google::BASE,
+        "Google AI (Antigravity)",
+        true,
+        true,
+    ),
     provider(
         WORKSPACE,
         WORKSPACE_BASE,
@@ -408,7 +415,7 @@ impl ChatProfile {
     }
 
     pub fn subscription_default(provider: &str) -> Option<&'static str> {
-        if provider == WORKSPACE {
+        if matches!(provider, WORKSPACE | google::PROVIDER) {
             return None;
         }
         Self::subscription_base(provider).map(|_| {
@@ -448,7 +455,17 @@ impl ChatProfile {
         if !super::catalog::valid_name(model) {
             return Err(ResponseError::Configuration);
         }
-        let mut profile = if provider == WORKSPACE {
+        let mut profile = if provider == google::PROVIDER {
+            if !google::model(model) {
+                return Err(ResponseError::Configuration);
+            }
+            let mut profile = Self::new(Endpoint::Gemini, google::BASE, model, None)?;
+            profile.url = google::STREAM.into();
+            profile
+                .headers
+                .insert("user-agent", HeaderValue::from_static(google::AGENT));
+            profile
+        } else if provider == WORKSPACE {
             let endpoint = wire("opencode-go", model)?;
             let suffix = match endpoint {
                 Endpoint::Cloud | Endpoint::Responses => "openai/v1",
@@ -564,6 +581,22 @@ impl ChatProfile {
         if self.grant.is_some() {
             return Err(ResponseError::Configuration);
         }
+        if self.builtin == Some(google::PROVIDER) {
+            if chat_id.is_empty()
+                || chat_id != chat_id.trim()
+                || chat_id.chars().any(char::is_control)
+                || self.google_chat.is_some()
+            {
+                return Err(ResponseError::Configuration);
+            }
+            self.google_chat = Some(format!(
+                "{:x}",
+                Sha256::digest(
+                    format!("variant1.prompt-cache.v1\0durable_chat\0{chat_id}").as_bytes()
+                )
+            ));
+            return Ok(self);
+        }
         let name = match self.builtin {
             Some(CODEX) => "session_id",
             Some(XAI) => "x-grok-conv-id",
@@ -586,6 +619,9 @@ impl ChatProfile {
     }
 
     pub(super) fn policy(&self) -> &'static str {
+        if self.builtin == Some(google::PROVIDER) {
+            return "gemini";
+        }
         if self.builtin == Some(WORKSPACE) {
             return "opencode-go";
         }

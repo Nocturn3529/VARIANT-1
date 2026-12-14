@@ -1,5 +1,6 @@
 mod files;
 mod images;
+mod inline;
 mod tabs;
 
 use super::{trimmed, SessionHead, SessionStore};
@@ -392,6 +393,9 @@ impl SessionStore {
     ) -> Result<ChatInput> {
         let rows = envelope(text, attachments)?;
         ensure!(self.head(&head.session_id)? == *head, "chat head changed");
+        if ChatInput::requires_inline(attachments) {
+            return inline::compose(rows, &head.session_id, text);
+        }
         let mut composer = Composer::default();
         for row in rows {
             composer.attach(row, &self.attachment_root)?;

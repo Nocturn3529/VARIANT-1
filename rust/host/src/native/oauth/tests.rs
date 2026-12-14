@@ -16,11 +16,11 @@ async fn only_the_owning_socket_can_cancel_and_an_old_guard_cannot_retire_its_su
     let original = owners.claim("a", &first, out.clone()).unwrap().unwrap();
     let region = owners.claim("b", &other, out.clone()).unwrap().unwrap();
     assert!(owners.claim("b", &next, out.clone()).unwrap().is_none());
-    assert!(!owners.cancel("b", &first));
-    assert!(!owners.cancel("a", &next));
+    assert_eq!(owners.cancel("b", &first), None);
+    assert_eq!(owners.cancel("a", &next), None);
     assert!(original.live());
     let mut signal = original.cancellation();
-    assert!(owners.cancel("a", &first));
+    assert_eq!(owners.cancel("a", &first), Some(false));
     assert!(*signal.wait_for(|v| *v).await.unwrap());
     assert!(!original.live());
     assert!(owners.claim("a", &first, out.clone()).is_err());

@@ -7,5 +7,6 @@ members = [
     "rust/runtime",
     "rust/desktop-control",
     "rust/workbench-files",
+    "rust/dev-launcher",
 ]
 resolver = "2"

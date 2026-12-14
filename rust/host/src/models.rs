@@ -101,6 +101,7 @@ pub struct Completion {
 
 pub struct ChatStream {
     max_chars: usize,
+    google: bool,
     line: Vec<u8>,
     diagnostics: Diagnostics,
     finish: Option<Disposition>,
@@ -121,6 +122,7 @@ impl ChatStream {
     pub fn new(max_chars: usize) -> Self {
         Self {
             max_chars: max_chars.clamp(1, MAX_FRAME_CHARS),
+            google: false,
             line: Vec::new(),
             diagnostics: Diagnostics::default(),
             finish: None,
@@ -219,6 +221,9 @@ impl ChatStream {
             return Ok(None);
         };
         self.diagnostics.json_events += 1;
+        if self.google {
+            payload = response::failure::google_frame(payload)?;
+        }
         if let Some(receipt) = self.receipt.as_ref() {
             if let Some(event) = response::failure::capture(receipt, &mut payload) {
                 self.failed = Some(StreamError::ProviderError);

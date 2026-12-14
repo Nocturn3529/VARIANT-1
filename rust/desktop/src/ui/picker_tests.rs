@@ -144,3 +144,31 @@ fn lm_studio_rows_keep_exact_quantization_and_instance_ids() {
         }
     }
 }
+
+#[test]
+fn a_replaced_subscription_cannot_receive_a_click_from_an_old_reasoning_menu() {
+    let ctx = Context::default();
+    let mut picker = Picker::default();
+    let mut d = Deck::default();
+    let options = |value: &str| {
+        crate::models::catalog(&json!({"providers":[{
+            "id":"opencode-go-workspace","name":"Workspace","mode":"cloud","configured":true,
+            "account_binding":value.repeat(64),
+            "models":[{"id":"Kimi","reasoning_efforts":["high","max"],"default_reasoning_effort":"max"}]
+        }]}))
+    };
+    d.catalog = options("1");
+    let (buttons, _) = frame(&ctx, &mut picker, &d, None, 440.);
+    let (_, pick) = frame(&ctx, &mut picker, &d, Some(buttons["Effort"]), 440.);
+    assert!(pick.is_none());
+    let (reasons, _) = frame(&ctx, &mut picker, &d, None, 440.);
+    d.catalog = options("2");
+    d.catalog_revision += 1;
+    let (now, pick) = frame(&ctx, &mut picker, &d, Some(reasons["High"]), 440.);
+    assert!(pick.is_none());
+    assert!(!now.contains_key("High"));
+    assert!(
+        now.keys()
+            .any(|label| label.contains("account list changed"))
+    );
+}

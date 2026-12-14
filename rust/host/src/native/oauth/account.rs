@@ -55,7 +55,18 @@ impl Original {
             };
             let original = Self::read(catalog, cloud, &request.provider, personal)?;
             let stored = subscription::owned(&original.provider, &original.previous);
-            if request.provider == subscription::WORKSPACE {
+            if request.provider == subscription::google::PROVIDER {
+                let source = catalog.google().context(FAILED)?;
+                ensure!(
+                    !stored
+                        || source.verifies(
+                            catalog.credential_path().context(FAILED)?,
+                            &original.previous
+                        ),
+                    FAILED
+                );
+            }
+            if subscription::chat_scoped(&request.provider) {
                 ensure!(request.expected.is_some() && stored == disconnect, FAILED);
             }
             ensure!(
@@ -109,7 +120,21 @@ impl Original {
         Account::open(&self.provider, catalog.credential_path().context(FAILED)?)
     }
 
-    pub(super) async fn refresh(&self, account: Account) -> Result<Change> {
+    pub(super) async fn refresh(
+        &self,
+        account: Account,
+        catalog: &Catalog,
+        idle: impl Fn() -> bool + Send + Sync,
+    ) -> Result<Change> {
+        if self.provider == subscription::google::PROVIDER {
+            return account
+                .refresh_google(
+                    catalog.google().context(FAILED)?,
+                    self.previous.clone(),
+                    || idle() && self.permitted(catalog),
+                )
+                .await;
+        }
         account.refresh(self.previous.clone()).await
     }
 
@@ -161,6 +186,14 @@ impl Original {
                     .context(FAILED)?
                     .remove(provider)
                     .context(FAILED)?;
+            }
+            if provider == subscription::google::PROVIDER {
+                let source = catalog.google().context(FAILED)?;
+                let row = cloud["oauth"].get(provider).unwrap_or(&self.previous);
+                ensure!(
+                    source.verifies(catalog.credential_path().context(FAILED)?, row),
+                    FAILED
+                );
             }
             if !renew {
                 cloud["credential_revisions"][provider] = (self.revision + 1).into();

@@ -341,3 +341,92 @@ fn losing_the_owner_during_preparation_releases_the_new_chat() {
         "code":"context_compaction_failed","error":"Old model"});
     assert!(deck.ingest(ack).is_empty() && deck.notice.is_empty());
 }
+
+fn bound_options(provider: &str, binding: &str) -> Value {
+    json!({"providers":[{"id":provider,"mode":"cloud","configured":true,"account_binding":binding,"models":[{"id":"A","reasoning_efforts":["low","high"]},{"id":"B","reasoning_toggle":true}]}]})
+}
+
+#[test]
+fn session_choices_bind_the_reviewed_subscription_without_persisting_it() {
+    let token = "5b".repeat(32);
+    for id in ["opencode-go-workspace", "google-antigravity-native"] {
+        let frame = bound_options(id, &token);
+        let rows = catalog(&frame);
+        if id == "google-antigravity-native" && !cfg!(all(unix, not(feature = "bundled"))) {
+            assert!(rows.is_empty());
+            continue;
+        }
+        assert_eq!(rows.len(), 2);
+        for (slot, pick) in [
+            (0, Pick::Session),
+            (0, Pick::Effort("high".into())),
+            (1, Pick::Toggle(true)),
+        ] {
+            let (choice, cmd) = rows[slot].request("chat", pick, "").unwrap();
+            assert_eq!(cmd["scope"], "session");
+            assert_eq!(cmd["id"], "chat");
+            assert_eq!(cmd["provider"], id);
+            assert_eq!(cmd["expected_account_binding"], token);
+            assert!(
+                !serde_json::to_string(&choice.target)
+                    .unwrap()
+                    .contains(&token)
+            );
+            assert!(rows[slot].request("chat", Pick::Default, "").is_none());
+        }
+        let mut changed = frame.clone();
+        changed["providers"][0]["account_binding"] = "c".repeat(64).into();
+        let latest = catalog(&changed);
+        assert_ne!(rows[0].account_binding, latest[0].account_binding);
+        assert_eq!(rows[0].key, latest[0].key);
+        let mut prefs = Preferences::default();
+        prefs.remember(rows[0].key.clone());
+        prefs.toggle(&rows[0].key);
+        let dir = tempfile::tempdir().unwrap();
+        prefs.save(dir.path()).unwrap();
+        let saved = std::fs::read_to_string(dir.path().join(PICKER)).unwrap();
+        assert!(
+            saved.contains(id) && !saved.contains(&token) && !saved.contains("account_binding")
+        );
+    }
+    let normal = catalog(&bound_options("ordinary", &token));
+    assert!(
+        normal[0]
+            .request("chat", Pick::Default, "")
+            .unwrap()
+            .1
+            .get("expected_account_binding")
+            .is_none()
+    );
+}
+
+#[test]
+fn missing_duplicate_or_malformed_subscription_authority_is_not_selectable() {
+    for id in ["opencode-go-workspace", "google-antigravity-native"] {
+        for invalid in [
+            "".into(),
+            "5".repeat(63),
+            "A".repeat(64),
+            "0".repeat(65),
+            "z".repeat(64),
+        ] {
+            assert!(catalog(&bound_options(id, &invalid)).is_empty());
+        }
+        let frame = bound_options(id, &"a".repeat(64));
+        let mut changed = frame.clone();
+        changed["providers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("account_binding");
+        assert!(catalog(&changed).is_empty());
+        let mut changed = frame.clone();
+        changed["providers"][0]["mode"] = "local".into();
+        assert!(catalog(&changed).is_empty());
+        let mut changed = frame.clone();
+        changed["providers"]
+            .as_array_mut()
+            .unwrap()
+            .push(frame["providers"][0].clone());
+        assert!(catalog(&changed).is_empty());
+    }
+}

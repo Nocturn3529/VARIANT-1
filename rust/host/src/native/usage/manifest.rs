@@ -109,6 +109,9 @@ pub(super) fn build(input: &Request<'_>, local_model: Option<&str>) -> Value {
     };
     let model = route_name(local_model.unwrap_or_else(|| input.profile.model()), local);
     let transport = match input.prepared.endpoint {
+        Endpoint::Gemini if input.profile.wire_transport() == "cloud_code_assist" => {
+            "cloud_code_assist"
+        }
         Endpoint::Gemini => "gemini",
         Endpoint::Responses => "responses",
         Endpoint::Anthropic => "anthropic",

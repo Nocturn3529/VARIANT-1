@@ -1,5 +1,7 @@
+mod google_ai;
 use super::access::Grant;
 use super::{response, AssistantTurn, DesktopProvider, Endpoint, ModelEvent, ResponseError};
+use crate::credentials::subscription::google;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Url};
 use serde_json::Value;
@@ -26,6 +28,7 @@ pub struct PreparedChatRequest {
 }
 
 struct Destination {
+    google: Option<google_ai::GoogleRequest>,
     contract: Option<Arc<super::desktop::Contract>>,
     helper: Option<DesktopProvider>,
     endpoint: Endpoint,
@@ -38,6 +41,8 @@ struct Destination {
 
 #[derive(Clone)]
 pub struct ChatProfile {
+    pub(super) google_project: Option<Arc<zeroize::Zeroizing<String>>>,
+    pub(super) google_chat: Option<String>,
     pub(super) contract: Option<Arc<super::desktop::Contract>>,
     pub(super) workspace_reasoning: Option<Arc<super::efforts::Workspace>>,
     endpoint: Endpoint,
@@ -360,6 +365,8 @@ impl ChatProfile {
             grant: None,
             egress: None,
             workspace_reasoning: None,
+            google_project: None,
+            google_chat: None,
             contract: None,
         })
     }
@@ -370,7 +377,12 @@ impl ChatProfile {
         }
         if matches!(
             self.builtin,
-            Some("opencode-go" | "opencode-zen" | crate::credentials::subscription::WORKSPACE)
+            Some(
+                "opencode-go"
+                    | "opencode-zen"
+                    | crate::credentials::subscription::WORKSPACE
+                    | google::PROVIDER
+            )
         ) {
             return self.with_bearer(credential);
         }
@@ -399,6 +411,7 @@ impl ChatProfile {
                         "opencode-go"
                             | "opencode-zen"
                             | crate::credentials::subscription::WORKSPACE
+                            | google::PROVIDER
                     )
                 )
                 && matches!(self.endpoint, Endpoint::Gemini | Endpoint::Anthropic))
@@ -482,7 +495,9 @@ impl ChatProfile {
                 return Err(ResponseError::Configuration);
             }
         }
-        let bound = helper.is_some()
+        let google = self.google_request(messages, &payload, continuation.as_ref())?;
+        let bound = google.is_some()
+            || helper.is_some()
             || self.builtin == Some(super::foundry::ID)
             || self.builtin == Some(super::builtin::CODEX)
             || self.builtin == Some(crate::credentials::subscription::WORKSPACE)
@@ -495,6 +510,7 @@ impl ChatProfile {
             url: self.url.clone(),
             headers: self.headers.clone(),
             destination: Destination {
+                google,
                 helper,
                 contract: self.contract.clone(),
                 url: self.url.clone(),
@@ -564,16 +580,18 @@ impl ChatClient {
         let url = request.validated_url(self.identity.as_ref())?;
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();
-        if let Some(pending) = &request.continuation {
-            pending.apply(&mut request.payload)?;
+        let google = request.destination.google.is_some();
+        let builder = self.client.post(url).headers(request.headers);
+        let outbound = if let Some(wire) = request.destination.google {
+            builder.body(wire.into_body()?)
+        } else {
+            if let Some(pending) = &request.continuation {
+                pending.apply(&mut request.payload)?;
+            }
+            builder.json(&request.payload)
         }
-        let outbound = self
-            .client
-            .post(url)
-            .headers(request.headers)
-            .json(&request.payload)
-            .build()
-            .map_err(|_| ResponseError::Transport)?;
+        .build()
+        .map_err(|_| ResponseError::Transport)?;
         if let Some(bytes) = outbound.body().and_then(reqwest::Body::as_bytes) {
             request.receipt.send_modify(|data| {
                 data["wire_body_bytes"] = bytes.len().into();
@@ -606,6 +624,8 @@ impl ChatClient {
                 return Err(ResponseError::Configuration);
             }
             current()?;
+        } else if google {
+            current()?;
         }
         let send = self.client.execute(outbound);
         let response = tokio::select! {
@@ -614,18 +634,38 @@ impl ChatClient {
             _ = events.closed() => return Err(ResponseError::Cancelled),
             result = send => result.map_err(|_| ResponseError::Transport)?,
         };
-        let mut result = response::read_observed(
-            response,
-            request.endpoint,
-            events,
-            cancelled,
-            request.receipt,
-        )
-        .await?;
+        let mut result = if google {
+            response::read_google(
+                response,
+                request.endpoint,
+                events,
+                cancelled,
+                request.receipt,
+            )
+            .await?
+        } else {
+            response::read_observed(
+                response,
+                request.endpoint,
+                events,
+                cancelled,
+                request.receipt,
+            )
+            .await?
+        };
+        if google
+            && request
+                .destination
+                .grant
+                .as_ref()
+                .is_none_or(|grant| !grant.current())
+        {
+            return Err(ResponseError::Configuration);
+        }
         if !tools && !result.tool_calls.is_empty() {
             return Err(ResponseError::UnsolicitedTools);
         }
-        if request.endpoint == Endpoint::Gemini && !prior.is_empty() {
+        if !google && request.endpoint == Endpoint::Gemini && !prior.is_empty() {
             for call in &result.tool_calls {
                 if call.provider_replay["gemini"]["id"].is_string() {
                     prior.insert(call.id.clone());

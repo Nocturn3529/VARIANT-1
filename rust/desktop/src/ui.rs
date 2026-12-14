@@ -1,4 +1,5 @@
 mod accounts;
+mod attachments;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
@@ -55,6 +56,7 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
 }
 
 pub struct Desktop {
+    attachments: attachments::Picker,
     dock: Dock,
     pub deck: Deck,
     link: Option<Link>,
@@ -132,6 +134,7 @@ impl Desktop {
             menu: false,
             settings: settings::Settings::default(),
             accounts: None,
+            attachments: Default::default(),
             manager: sidebar::Manager::default(),
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
@@ -193,6 +196,16 @@ impl Desktop {
                 && !self.console.failed(&receipt)
             {
                 self.settings.failed(&receipt);
+            }
+            return;
+        }
+        if value["type"] == "chat" && value.get("attachments").is_some() {
+            let receipt = serde_json::json!({"type":"chat","session_id":value["session_id"],"ticket_id":value["ticket_id"]});
+            if Link::send(self.link.as_ref(), self.deck.epoch, value) {
+                #[cfg(target_os = "macos")]
+                self.speech.posted(&self.deck, &receipt);
+            } else {
+                self.deck.failed_send(&receipt);
             }
             return;
         }
@@ -996,7 +1009,16 @@ impl Desktop {
     fn conversation(&mut self, ui: &mut Ui, r: Rect) {
         let rect = r.shrink2(vec2(16., 0.));
         let w = rect.width().min(760.);
-        let box_rect = Rect::from_center_size(rect.center_bottom() - vec2(0., 68.), vec2(w, 108.));
+        self.attachment_input(ui, r);
+        let files_height = if self.deck.current().is_some_and(|c| !c.files.is_empty()) {
+            56.
+        } else {
+            0.
+        };
+        let box_rect = Rect::from_center_size(
+            rect.center_bottom() - vec2(0., 68. + files_height / 2.),
+            vec2(w, 108. + files_height),
+        );
         let active = self.deck.active.clone();
         let mut top = box_rect.top() - 10.;
         #[cfg(target_os = "macos")]
@@ -1099,9 +1121,16 @@ impl Desktop {
                             ui.set_width(width);
                             for line in &chat.lines {
                                 activity(ui, &line.steps, &mut self.manager);
+                                attachments::chips(ui, &line.chips, width, line.text.is_empty());
                                 bubble(ui, line.user, &line.text, width);
                             }
                             if let Some(turn) = &chat.pending {
+                                attachments::chips(
+                                    ui,
+                                    &turn.chips,
+                                    width,
+                                    turn.display_text().is_empty(),
+                                );
                                 bubble(ui, true, turn.display_text(), width);
                                 activity(ui, &turn.steps, &mut self.manager);
                                 bubble(ui, false, &turn.reply, width);
@@ -1147,20 +1176,25 @@ impl Desktop {
             Stroke::new(1., Color32::from_gray(if engaged { 79 } else { 54 })),
             StrokeKind::Inside,
         );
+        if files_height > 0. {
+            self.draft_files(ui, box_rect);
+        }
         let input = Rect::from_min_max(
-            box_rect.min + vec2(16., 12.),
-            box_rect.right_top() + vec2(-16., 55.),
+            box_rect.min + vec2(16., 12. + files_height),
+            box_rect.right_top() + vec2(-16., 55. + files_height),
         );
         let ready = self.deck.ready();
         let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
         let send_enabled = ready
+            && !self.attachments.busy()
             && self.deck.recovery.status().is_none()
             && !self.deck.questions.pending(&active)
             && self
                 .deck
                 .current()
-                .is_some_and(|c| c.controls_idle() && !c.draft.trim().is_empty());
+                .is_some_and(|c| c.controls_idle() && c.has_input());
         let enter = engaged
+            && !Popup::is_any_open(ui.ctx())
             && self.reviews.pending.is_none()
             && self.computer.pending.is_none()
             && !self.tasks.open
@@ -1198,14 +1232,15 @@ impl Desktop {
                     );
                 });
         }
-        let center = box_rect.left_bottom() + vec2(14., -28.);
+        let attachment_width = self.attach_button(ui, box_rect);
+        let center = box_rect.left_bottom() + vec2(14. + attachment_width, -28.);
         let label_text = self
             .deck
             .current()
             .map_or_else(|| "Choose model".into(), |c| c.model_label());
         let model_w = (label_text.chars().count() as f32 * 6.4 + 60.)
             .clamp(113., 256.)
-            .min((w - 108.).max(88.));
+            .min((w - 108. - attachment_width).max(72.));
         self.model = Rect::from_center_size(center + vec2(model_w * 0.5, 0.), vec2(model_w, 31.));
         let hit = ui
             .interact(self.model, Id::unique("select-model"), Sense::click())
@@ -1357,7 +1392,11 @@ impl Desktop {
             self.post(cmd);
             ui.memory_mut(|m| m.request_focus(focus));
         } else if enter || hit.clicked() && send_enabled {
-            let cmd = self.deck.submit();
+            let cmd = if self.attachments.busy() {
+                None
+            } else {
+                self.deck.submit()
+            };
             self.post(cmd);
             ui.memory_mut(|m| m.request_focus(focus));
         }
@@ -1473,6 +1512,7 @@ impl eframe::App for Desktop {
             if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some() {
                 input.focused = true;
             }
+            smoke.add_drops(input);
             input.events.append(&mut smoke.input);
         }
     }
@@ -1489,6 +1529,7 @@ impl eframe::App for Desktop {
             self.dock.focus = Pane::Browser;
             self.list_only = false;
         }
+        self.attachments.poll(&mut self.deck);
         self.keyboard(&ctx, r.width());
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
         #[cfg(any(target_os = "macos", target_os = "linux"))]

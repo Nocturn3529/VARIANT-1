@@ -25,6 +25,18 @@ impl Fixture {
     }
 
     pub(crate) fn reply(&mut self, cmd: &Value) -> Option<Value> {
+        #[cfg(all(unix, not(feature = "bundled")))]
+        if cmd["provider"] == crate::accounts::google::ID
+            || super::google::enabled() && crate::accounts::intercept(cmd)
+        {
+            assert!(super::google::enabled());
+            Smoke::load()
+                .expect("Isolated Google fixture")
+                .fixture_root();
+            let step = self.step;
+            self.step += 1;
+            return super::google::reply(cmd, step, &mut self.pending);
+        }
         if cmd["type"] == "cloud:provider:check"
             || cmd.get("check_desktop").is_some()
             || cmd.get("use_saved_key").is_some()
@@ -241,6 +253,11 @@ impl Smoke {
             (_, 2) if ready => {
                 for provider in Provider::ALL {
                     if provider==Provider::Workspace {continue;}
+                    #[cfg(all(unix, not(feature = "bundled")))]
+                    if provider==Provider::Google {
+                        assert!(panel.unwrap().status(provider).is_none());
+                        continue;
+                    }
                     let status = panel
                         .unwrap()
                         .status(provider)

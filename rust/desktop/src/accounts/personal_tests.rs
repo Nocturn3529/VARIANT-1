@@ -42,6 +42,8 @@ fn personal_confirmation_is_scoped_to_one_operation_and_policy() {
             let mut expected = json!({"provider":"xai","request_id":cmd["request_id"],
                 "personal_use_confirmed":true,"expected_revision":37,"expected_policy":policy});
             match action {
+                #[cfg(unix)]
+                Action::CheckGoogle => unreachable!(),
                 Action::Connect => {
                     expected["type"] = "cloud:oauth:start".into();
                     expected["open_browser"] = false.into();

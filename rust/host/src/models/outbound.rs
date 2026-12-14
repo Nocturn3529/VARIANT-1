@@ -69,6 +69,9 @@ impl Guard {
             if row["managed_external"] == true || row["auth_flow"] == "codex_cli" {
                 continue;
             }
+            if id == crate::credentials::subscription::google::PROVIDER {
+                include(id, "oauth", &row["google_project"])?;
+            }
             for field in ["access_token", "refresh_token", "client_secret"] {
                 include(id, "oauth", &row[field])?;
             }
@@ -83,16 +86,30 @@ impl Guard {
 
 impl ChatProfile {
     pub fn with_cloud_checks(
-        mut self,
+        self,
         settings: &Value,
         models: Option<&Path>,
         services: Option<&Path>,
         messaging: Option<&CredentialResolver>,
     ) -> Result<Self, ResponseError> {
+        self.with_source_checks(settings, models, services, messaging, None)
+    }
+
+    pub fn with_source_checks(
+        mut self,
+        settings: &Value,
+        models: Option<&Path>,
+        services: Option<&Path>,
+        messaging: Option<&CredentialResolver>,
+        google: Option<&crate::credentials::subscription::google::Source>,
+    ) -> Result<Self, ResponseError> {
         if self.endpoint() == Endpoint::Local || self.egress.is_some() {
             return Err(ResponseError::Configuration);
         }
         let mut guard = Guard::default();
+        if let Some(google) = google {
+            guard.push("oauth", google.guard_secret())?;
+        }
         guard.collect(&settings["cloud"], models, false)?;
         guard.collect(&settings["cloud"], services, true)?;
         if let Some(resolve) = messaging {

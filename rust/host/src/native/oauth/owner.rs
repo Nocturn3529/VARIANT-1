@@ -9,6 +9,7 @@ struct Owner {
     peer: String,
     id: String,
     cancel: watch::Sender<bool>,
+    enrollment: Option<super::subscription::google::Enrollment>,
 }
 
 #[derive(Default)]
@@ -53,6 +54,7 @@ impl Owners {
                 peer: peer.into(),
                 id: request.id.clone(),
                 cancel,
+                enrollment: request.enrollment.clone(),
             },
         );
         Ok(Some(Ticket {
@@ -64,22 +66,16 @@ impl Owners {
         }))
     }
 
-    pub(super) fn cancel(&self, peer: &str, request: &Request) -> bool {
-        let Ok(mut state) = self.0.lock() else {
-            return false;
-        };
-        if !state
-            .waiting
-            .get(&request.provider)
-            .is_some_and(|entry| entry.peer == peer && entry.id == request.id)
-        {
-            return false;
+    pub(super) fn cancel(&self, peer: &str, request: &Request) -> Option<bool> {
+        let mut state = self.0.lock().ok()?;
+        let entry = state.waiting.get(&request.provider)?;
+        if entry.peer != peer || entry.id != request.id {
+            return None;
         }
-        if let Some(owner) = state.waiting.remove(&request.provider) {
-            owner.cancel.send_replace(true);
-            return true;
-        }
-        false
+        let owner = state.waiting.remove(&request.provider)?;
+        let sent = owner.enrollment.is_some_and(|e| e.cancel());
+        owner.cancel.send_replace(true);
+        Some(sent)
     }
 
     pub(super) fn end(&self, peer: Option<&str>) {
@@ -93,6 +89,9 @@ impl Owners {
             state.waiting.retain(|_, entry| {
                 if peer.is_some_and(|id| id != entry.peer) {
                     return true;
+                }
+                if let Some(enrollment) = &entry.enrollment {
+                    enrollment.cancel();
                 }
                 entry.cancel.send_replace(true);
                 false

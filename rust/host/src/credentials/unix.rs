@@ -44,7 +44,7 @@ fn child(parent: &File, name: &OsStr, flags: libc::c_int) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn load(path: &Path) -> Result<(Fernet, [u8; 32])> {
+pub(super) fn read_private(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
     let name = path.file_name().ok_or(UNTRUSTED)?;
     let real = path
         .parent()
@@ -74,16 +74,20 @@ fn load(path: &Path) -> Result<(Fernet, [u8; 32])> {
         Ok((info.len() as usize, info.ctime(), info.ctime_nsec()))
     };
     let before = validate(&file)?;
-    let mut bytes = Zeroizing::new([0u8; 4096]);
-    let data = &mut bytes[..before.0];
-    file.read_exact(data).map_err(|_| UNTRUSTED)?;
+    let mut bytes = Zeroizing::new(vec![0; before.0]);
+    file.read_exact(&mut bytes).map_err(|_| UNTRUSTED)?;
     if validate(&file)? != before {
         return Err(UNTRUSTED);
     }
+    Ok(bytes)
+}
+
+fn load(path: &Path) -> Result<(Fernet, [u8; 32])> {
+    let data = read_private(path)?;
     let key = std::str::from_utf8(data.trim_ascii()).map_err(|_| UNTRUSTED)?;
     Ok((
         Fernet::new(key).ok_or(UNTRUSTED)?,
-        Sha256::digest(data).into(),
+        Sha256::digest(data.as_slice()).into(),
     ))
 }
 

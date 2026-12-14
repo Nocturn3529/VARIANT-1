@@ -14,6 +14,17 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) fn attachment(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::other("Missing parent directory"))?
+        .canonicalize()?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::other("Missing file name"))?;
+    disk::read_regular(&parent, Path::new(name), limit)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Owner {
     chat: String,

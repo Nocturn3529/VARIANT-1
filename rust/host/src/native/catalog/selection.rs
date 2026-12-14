@@ -68,6 +68,9 @@ pub(super) fn stamps(settings: &Value) -> Result<BTreeMap<String, String>> {
         if id == super::foundry::ID {
             serde_json::to_writer(&mut h, &cloud[super::foundry::MODEL])?;
         }
+        if id == subscription::google::PROVIDER {
+            serde_json::to_writer(&mut h, &cloud["provider_options"].get("google-antigravity"))?;
+        }
         if id == "xai" {
             serde_json::to_writer(&mut h, &cloud["xai_credential_policy"])?;
         }
@@ -122,13 +125,37 @@ impl Snapshot<'_> {
         ]))
     }
 
+    pub(super) fn binding(&self, chat: &str, provider: &str) -> Option<String> {
+        if chat.is_empty() || !subscription::chat_scoped(provider) {
+            return None;
+        }
+        let stamp = self.state.stamps.get(provider)?;
+        let group = self.provider_profile(provider)?;
+        let mut hash = Sha256::new();
+        hash.update(b"variant1.account-choice.v1\0");
+        serde_json::to_writer(&mut hash, &(chat, provider, stamp, &group["models"])).ok()?;
+        Some(format!("{:x}", hash.finalize()))
+    }
+
+    fn check_choice(&self, chat: &str, request: &Value) -> Result<()> {
+        let provider = field(request, "provider");
+        if subscription::chat_scoped(provider) {
+            let expected = self.binding(chat, provider).context(STALE)?;
+            ensure!(request["expected_account_binding"] == expected, STALE);
+        } else {
+            ensure!(request.get("expected_account_binding").is_none(), STALE);
+        }
+        Ok(())
+    }
+
     fn evidence(&self, route: &Value) -> Option<Value> {
         let provider = field(route, "provider");
         if route["mode"] != "cloud" || provider.starts_with("custom-") {
             return None;
         }
         let stamp = self.state.stamps.get(provider)?;
-        if provider == subscription::WORKSPACE {
+        if subscription::chat_scoped(provider) {
+            self.provider_profile(provider)?;
             let projection = self.projection_route(route)?;
             return Some(
                 json!({"provider_stamp":stamp,"detail":{"id":route["model"],"wire_identity":projection["wire_identity"]}}),
@@ -155,7 +182,7 @@ impl Snapshot<'_> {
         let options = &settings["cloud"]["provider_options"][provider];
         ensure!(
             route["mode"] == "cloud"
-                && provider != subscription::WORKSPACE
+                && !subscription::chat_scoped(provider)
                 && !provider.starts_with("custom-")
                 && (options.get("models").is_none() || DesktopProvider::named(provider).is_some())
                 && self
@@ -190,7 +217,7 @@ impl Catalog {
         route: &Value,
     ) -> Result<Snapshot<'_>> {
         let mut view = self.snapshot();
-        if route["mode"] == "cloud" && route["provider"] == subscription::WORKSPACE {
+        if route["mode"] == "cloud" && subscription::chat_scoped(field(route, "provider")) {
             let evidence = view.evidence(route).context(STALE)?;
             ensure!(
                 s.model_receipt(id, route)?.as_ref() == Some(&evidence),
@@ -215,7 +242,7 @@ impl Catalog {
         let view = match session {
             Some((s, id)) => self.for_session(s, id, route)?,
             None => {
-                ensure!(route["provider"] != subscription::WORKSPACE, STALE);
+                ensure!(!subscription::chat_scoped(field(route, "provider")), STALE);
                 self.snapshot()
             }
         };
@@ -251,6 +278,10 @@ impl Catalog {
         );
         let mut view = self.snapshot();
         let provider = field(route, "provider");
+        ensure!(
+            provider != subscription::google::PROVIDER || self.google().is_some(),
+            STALE
+        );
         ensure!(pin.stamp.as_ref() == view.state.stamps.get(provider), STALE);
         if Arc::ptr_eq(&view.listing, &pin.listing) {
             if !Arc::ptr_eq(&pin.selected.models, &view.listing) {
@@ -269,7 +300,7 @@ impl Catalog {
             view.projection_route(route).as_ref() == Some(&pin.projection)
                 && view.checked_controls(route)? == pin.controls
                 && ((DesktopProvider::named(provider).is_none()
-                    && provider != subscription::WORKSPACE)
+                    && !subscription::chat_scoped(provider))
                     || view.evidence(route) == pin.receipt),
             STALE
         );
@@ -300,14 +331,20 @@ impl Catalog {
         }
         let (route, evidence) = document::inspect(&self.dir, |settings| {
             self.verify_cloud(settings)?;
+            view.check_choice(id, request)?;
             let route = view.state.models.normalized_route(request).context(STALE)?;
             if request.get("type").is_none() {
-                ensure!(route == *request, "model pin changed");
+                let mut choice = request.clone();
+                choice
+                    .as_object_mut()
+                    .context(STALE)?
+                    .remove("expected_account_binding");
+                ensure!(route == choice, "model pin changed");
             }
             let provider = field(&route, "provider");
             let evidence = view.evidence(&route).filter(|_| {
                 DesktopProvider::named(provider).is_some()
-                    || provider == subscription::WORKSPACE
+                    || subscription::chat_scoped(provider)
                     || settings["cloud"]["provider_options"][provider]
                         .get("models")
                         .is_none()

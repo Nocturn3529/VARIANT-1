@@ -97,6 +97,13 @@ impl ModelCall<'_> {
                 } else {
                     record.output_started = true;
                 }
+                if field(route, "provider")
+                    == variant1_host::credentials::subscription::google::PROVIDER
+                    && self.native.catalog.google().is_none()
+                {
+                    rx.close();
+                    return Err(ResponseError::Configuration);
+                }
                 let latest = self.native.catalog.model_generation();
                 if !generation.ptr_eq(&latest) {
                     if let Err(error) = current() {
@@ -148,6 +155,7 @@ impl ModelCall<'_> {
             None
         };
         let catalog = &self.native.catalog;
+        let epoch = catalog.model_generation();
         let snapshot = catalog.pinned(self.pin, route, self.sid)?;
         let admitted = snapshot.preflight(kind, route, history, None)?;
         let snapshot = if self.chat.is_some()
@@ -160,7 +168,7 @@ impl ModelCall<'_> {
             tokio::select! {
                 biased;
                 _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
-                result = self.native.refresh_account(field(route,"provider")) => result?,
+                result = self.native.refresh_account(field(route,"provider"), &epoch) => result?,
             }
             catalog.pinned(self.pin, route, self.sid)?
         } else {

@@ -1,3 +1,5 @@
+pub(super) mod google;
+
 use super::attachments::{Budget, ToolParts};
 use super::builtin::{CODEX, CODEX_RESPONSES};
 use super::{
@@ -357,6 +359,7 @@ pub(super) fn render(
 impl AssistantTurn {
     pub(super) fn strip_replay(&mut self) {
         for call in &mut self.tool_calls {
+            call.provider_replay.remove("google");
             if let Some(Value::Object(replay)) = call.provider_replay.get_mut("responses") {
                 replay.remove("reasoning_items");
             }
@@ -372,6 +375,9 @@ impl AssistantTurn {
                     "function":{"name":call.tool,"arguments":Value::Object(call.args.clone()).to_string()}
                 });
                 for (key, value) in &call.provider_replay {
+                    if key == "google" {
+                        continue;
+                    }
                     if key != "responses" {
                         row["provider_replay"][key] = value.clone();
                     } else if let Some(id) = value["item_id"].as_str() {
@@ -398,6 +404,7 @@ type Fingerprint = [u8; 32];
 struct Continuation {
     scope: Option<Value>,
     prefix: Option<(usize, Fingerprint)>,
+    google: Option<google::Ledger>,
     items: BTreeMap<usize, Vec<Value>>,
     seen: HashMap<Fingerprint, Fingerprint>,
     bytes: usize,
@@ -432,6 +439,13 @@ impl ResponsesReplay {
         history: &[Value],
         payload: &Value,
     ) -> Result<Option<PendingReplay>, ResponseError> {
+        if profile.builtin == Some(crate::credentials::subscription::google::PROVIDER) {
+            if profile.endpoint() != Endpoint::Gemini {
+                return Err(ResponseError::Configuration);
+            }
+            let scope = profile.google_scope().ok_or(ResponseError::Configuration)?;
+            return self.bind_google(scope, history, payload).map(Some);
+        }
         if profile.builtin != Some(CODEX) {
             let state = self.0.lock().map_err(|_| ResponseError::Configuration)?;
             return if state.as_ref().is_some_and(|s| s.scope.is_none()) {
@@ -460,12 +474,7 @@ impl ResponsesReplay {
         self.bind(scope, history, payload).map(Some)
     }
 
-    fn bind(
-        &self,
-        scope: Value,
-        history: &[Value],
-        payload: &Value,
-    ) -> Result<PendingReplay, ResponseError> {
+    fn stage(&self, scope: Value, history: &[Value]) -> Result<PendingReplay, ResponseError> {
         let mut state = self
             .0
             .lock()
@@ -492,6 +501,22 @@ impl ResponsesReplay {
         for row in rows {
             extend(&mut digest, row)?;
         }
+        Ok(PendingReplay {
+            target: self.0.clone(),
+            state,
+            digest,
+            messages: history.len(),
+            calls: 0,
+        })
+    }
+
+    fn bind(
+        &self,
+        scope: Value,
+        history: &[Value],
+        payload: &Value,
+    ) -> Result<PendingReplay, ResponseError> {
+        let mut pending = self.stage(scope, history)?;
         let input = payload["input"]
             .as_array()
             .ok_or(ResponseError::InvalidMessages)?;
@@ -499,25 +524,25 @@ impl ResponsesReplay {
             .iter()
             .filter(|row| row["type"] == "function_call")
             .count();
-        if state
-            .items
-            .last_key_value()
-            .is_some_and(|(index, _)| *index >= calls)
+        if pending.state.google.is_some()
+            || pending
+                .state
+                .items
+                .last_key_value()
+                .is_some_and(|(index, _)| *index >= calls)
         {
             return Err(ResponseError::InvalidMessages);
         }
-        Ok(PendingReplay {
-            target: self.0.clone(),
-            state,
-            digest,
-            messages: history.len(),
-            calls,
-        })
+        pending.calls = calls;
+        Ok(pending)
     }
 }
 
 impl PendingReplay {
     pub(super) fn apply(&self, payload: &mut Value) -> Result<(), ResponseError> {
+        if let Some(google) = &self.state.google {
+            return google.apply(payload);
+        }
         if self.state.items.is_empty() {
             return Ok(());
         }
@@ -544,6 +569,9 @@ impl PendingReplay {
         if !matches!(turn.disposition, Disposition::Tools | Disposition::Stop) {
             turn.strip_replay();
             return Ok(());
+        }
+        if let Some(google) = &mut self.state.google {
+            google.record(turn)?;
         }
         extend(&mut self.digest, &turn.assistant_message())?;
         self.state.prefix = Some((self.messages + 1, self.digest.finalize().into()));

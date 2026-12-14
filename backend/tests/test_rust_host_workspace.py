@@ -81,9 +81,12 @@ def _setup(tmp_path, selected):
     return path, data
 
 
-def _choose(ws, sid, request, model=MODEL):
-    ws.send(json.dumps({"type": "mode:set", "id": sid, "scope": "session", "mode": "cloud",
-                        "provider": WORKSPACE, "model": model, "request_id": request}))
+def _choose(ws, sid, request, model=MODEL, binding=None):
+    message = {"type": "mode:set", "id": sid, "scope": "session", "mode": "cloud",
+               "provider": WORKSPACE, "model": model, "request_id": request}
+    if binding is not None:
+        message["expected_account_binding"] = binding
+    ws.send(json.dumps(message))
     return safe(frame(ws, "session:settings:ack", request_id=request, session_id=sid))
 
 
@@ -109,8 +112,12 @@ def test_workspace_selection_never_replaces_a_cli_or_discloses_private_identity(
         names = groups[WORKSPACE]["models"]
         assert len(names) == 1 and names[0]["id"] == MODEL and names[0]["context_length"] == 64000
         assert (listing["default"] or {}).get("provider") != WORKSPACE
-        assert _choose(ws, sid, "no-key", "not-in-grant")["status"] == "rejected"
-        assert _choose(ws, sid, "explicit")["status"] == "applied"
+        binding = groups[WORKSPACE]["account_binding"]
+        assert len(binding) == 64 and set(binding) <= set("0123456789abcdef")
+        assert _choose(ws, sid, "no-key", "not-in-grant", binding)["status"] == "rejected"
+        assert _choose(ws, sid, "missing")["status"] == "rejected"
+        chosen = _choose(ws, sid, "explicit", binding=binding)
+        assert chosen["status"] == "applied" and binding not in json.dumps(chosen)
         assert options(ws, sid)["current"]["provider"] == WORKSPACE
         command(ws, "set", "no-edit", WORKSPACE, rejected=True, key="no-key")
         command(ws, "clear", "no-clear", WORKSPACE, rejected=True)
@@ -119,7 +126,7 @@ def test_workspace_selection_never_replaces_a_cli_or_discloses_private_identity(
         send(ws, "start", "error", "bad-revision", provider=WORKSPACE, open_browser=False)
         with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as secondary:
             frame(secondary, "hello")
-            assert _choose(secondary, sid, "detached")["status"] == "rejected"
+            assert _choose(secondary, sid, "detached", binding=binding)["status"] == "rejected"
     assert path.read_bytes() == before
     assert json.loads(before)["cloud"]["oauth"][LEGACY] == data["cloud"]["oauth"][LEGACY]
     with running(tmp_path, mode="native") as host, host.ws() as ws:
@@ -153,3 +160,46 @@ def test_invalid_workspace_cannot_enter_a_listing(tmp_path, selected, conflict):
         assert all(item["id"] != WORKSPACE for item in options(ws, sid)["providers"])
         assert _choose(ws, sid, "unavailable")["status"] == "rejected"
     assert path.read_bytes() == before
+
+
+def _effort(ws, sid, req, binding=None):
+    payload = {"type": "reasoning:effort:set", "id": sid, "request_id": req, "effort": "high"}
+    if binding is not None:
+        payload["expected_account_binding"] = binding
+    ws.send(json.dumps(payload))
+    return safe(frame(ws, "session:settings:ack", request_id=req, session_id=sid))
+
+
+@native
+def test_old_picker_cannot_rebind_account_or_change_reasoning_in_another_chat(tmp_path, selected):
+    path, data = _setup(tmp_path, selected)
+
+    def read_binding(ws, sid):
+        return next(row["account_binding"] for row in options(ws, sid)["providers"] if row["id"] == WORKSPACE)
+
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        first = native_session(ws)
+        previous = read_binding(ws, first)
+        ws.send('{"type":"chat:session:new","request_id":"next"}')
+        second = frame(ws, "chat:session")["session"]["id"]
+        other = read_binding(ws, second)
+        assert previous != other
+        assert _choose(ws, second, "wrong-chat", binding=previous)["status"] == "rejected"
+        assert _choose(ws, second, "choose", binding=other)["status"] == "applied"
+        assert _effort(ws, second, "missing")["status"] == "rejected"
+        assert _effort(ws, second, "wrong", previous)["status"] == "rejected"
+        assert _effort(ws, second, "high", other)["status"] == "applied"
+        current = options(ws, second)["current"]
+        assert current["reasoning_effort"] == "high"
+        assert other not in json.dumps(current)
+
+    data["cloud"]["oauth"][WORKSPACE]["subject"] = "ff" * 32
+    path.write_text(json.dumps(data))
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == second
+        fresh = read_binding(ws, second)
+        assert fresh != other
+        assert _choose(ws, second, "old-account", binding=other)["status"] == "rejected"
+        assert _effort(ws, second, "fresh-effort", fresh)["status"] == "rejected"
+        assert options(ws, second)["current"] == current
+        assert _choose(ws, second, "after-review", binding=fresh)["status"] == "applied"

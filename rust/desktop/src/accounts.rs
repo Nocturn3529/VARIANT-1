@@ -5,6 +5,8 @@ pub(crate) mod endpoints;
 pub(crate) mod foundry;
 #[cfg(test)]
 mod foundry_tests;
+#[cfg(all(unix, not(feature = "bundled")))]
+pub(crate) mod google;
 mod helper;
 #[cfg(test)]
 mod helper_tests;
@@ -43,23 +45,22 @@ pub(crate) enum Provider {
     Workspace,
     #[cfg(not(feature = "bundled"))]
     Xai,
+    #[cfg(all(unix, not(feature = "bundled")))]
+    Google,
 }
 
 impl Provider {
-    #[cfg(not(feature = "bundled"))]
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self;
+        4 + cfg!(not(feature = "bundled")) as usize
+            + cfg!(all(unix, not(feature = "bundled"))) as usize] = [
         Self::MiniMaxGlobal,
         Self::MiniMaxChina,
         Self::Codex,
         Self::Workspace,
+        #[cfg(not(feature = "bundled"))]
         Self::Xai,
-    ];
-    #[cfg(feature = "bundled")]
-    pub const ALL: [Self; 4] = [
-        Self::MiniMaxGlobal,
-        Self::MiniMaxChina,
-        Self::Codex,
-        Self::Workspace,
+        #[cfg(all(unix, not(feature = "bundled")))]
+        Self::Google,
     ];
 
     fn id(self) -> &'static str {
@@ -68,6 +69,8 @@ impl Provider {
             Self::MiniMaxChina => "minimax-oauth-cn",
             Self::Codex => "openai-codex",
             Self::Workspace => workspace::ID,
+            #[cfg(all(unix, not(feature = "bundled")))]
+            Self::Google => google::ID,
             #[cfg(not(feature = "bundled"))]
             Self::Xai => "xai",
         }
@@ -79,6 +82,8 @@ impl Provider {
             Self::MiniMaxChina => "MiniMax China",
             Self::Codex => "OpenAI Codex",
             Self::Workspace => "OpenCode Go Workspace",
+            #[cfg(all(unix, not(feature = "bundled")))]
+            Self::Google => "Google AI (Antigravity)",
             #[cfg(not(feature = "bundled"))]
             Self::Xai => "xAI",
         }
@@ -90,14 +95,18 @@ impl Provider {
             Self::MiniMaxChina => "api.minimaxi.com",
             Self::Codex => "auth.openai.com",
             Self::Workspace => "opencode.ai",
+            #[cfg(all(unix, not(feature = "bundled")))]
+            Self::Google => "accounts.google.com",
             #[cfg(not(feature = "bundled"))]
             Self::Xai => "auth.x.ai · accounts.x.ai",
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Status {
+    #[cfg(all(unix, not(feature = "bundled")))]
+    pub google_client: Option<String>,
     #[cfg(not(feature = "bundled"))]
     pub personal: Option<personal::Personal>,
     revision: u64,
@@ -116,12 +125,16 @@ pub(crate) struct Verification {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
+    #[cfg(all(unix, not(feature = "bundled")))]
+    CheckGoogle,
     Connect,
     Disconnect,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Review {
+    #[cfg(all(unix, not(feature = "bundled")))]
+    pub allow_free_enrollment: bool,
     pub provider: Provider,
     pub action: Action,
     pub status: Status,
@@ -219,7 +232,7 @@ impl Accounts {
                     id,
                     deadline: now + CHECK,
                 },
-                rows: [None; Provider::ALL.len()],
+                rows: [const { None }; Provider::ALL.len()],
                 notice: None,
             },
             get,
@@ -237,12 +250,12 @@ impl Accounts {
         matches!(self.stage, Stage::Ready | Stage::Uncertain).then(|| self.refresh(now, None))
     }
 
-    pub fn status(&self, provider: Provider) -> Option<Status> {
-        self.rows[provider as usize]
+    pub fn status(&self, provider: Provider) -> Option<&Status> {
+        self.rows[provider as usize].as_ref()
     }
 
     pub fn review(&mut self, provider: Provider, action: Action, now: Instant) {
-        let Some(status) = self.status(provider) else {
+        let Some(status) = self.status(provider).cloned() else {
             return;
         };
         if !matches!(self.stage, Stage::Ready)
@@ -251,8 +264,16 @@ impl Accounts {
         {
             return;
         }
+        #[cfg(all(unix, not(feature = "bundled")))]
+        if action == Action::CheckGoogle
+            && (provider != Provider::Google || !status.stored || !status.connected)
+        {
+            return;
+        }
         self.notice = None;
         self.stage = Stage::Review(Review {
+            #[cfg(all(unix, not(feature = "bundled")))]
+            allow_free_enrollment: false,
             provider,
             action,
             status,
@@ -261,10 +282,10 @@ impl Accounts {
     }
 
     pub fn confirm(&mut self, now: Instant) -> Option<Value> {
-        let Stage::Review(review) = self.stage else {
+        let Stage::Review(review) = &self.stage else {
             return None;
         };
-        if review.expires <= now || self.status(review.provider) != Some(review.status) {
+        if review.expires <= now || self.status(review.provider) != Some(&review.status) {
             return Some(self.refresh(
                 now,
                 Some("Review expired. Check the current account first."),
@@ -273,6 +294,8 @@ impl Accounts {
         let id = nonce();
         let mut command = json!({"provider":review.provider.id(),"request_id":id,"expected_revision":review.status.revision});
         match review.action {
+            #[cfg(all(unix, not(feature = "bundled")))]
+            Action::CheckGoogle => command["type"] = "cloud:provider:check".into(),
             Action::Connect => {
                 command["type"] = "cloud:oauth:start".into();
                 command["open_browser"] = false.into();
@@ -288,9 +311,16 @@ impl Accounts {
                 command["accept_key_fallback"] = personal.key_after_disconnect.into();
             }
         }
+        #[cfg(all(unix, not(feature = "bundled")))]
+        if review.provider == Provider::Google {
+            command["expected_client_id"] = json!(review.status.google_client.as_deref()?);
+            if review.action == Action::Connect {
+                command["allow_free_enrollment"] = review.allow_free_enrollment.into();
+            }
+        }
         self.stage = Stage::Waiting {
             id,
-            review,
+            review: review.clone(),
             deadline: now + Duration::from_secs(30),
             verification: None,
         };
@@ -337,7 +367,7 @@ impl Accounts {
         self.foundry = None;
         self.helpers = [None; Helper::ALL.len()];
         self.refresh_models = false;
-        self.rows = [None; Provider::ALL.len()];
+        self.rows = [const { None }; Provider::ALL.len()];
         self.stage = Stage::Uncertain;
         self.notice = Some("Account status is unconfirmed. Refresh before making another change.");
     }
@@ -515,9 +545,39 @@ impl Accounts {
                 ..
             } if reply.provider == Some(review.provider) => {
                 let notice = match (review.action, reply.body) {
+                    #[cfg(all(unix, not(feature = "bundled")))]
+                    (Action::CheckGoogle, Body::GoogleChecked(available)) => {
+                        self.refresh_models = true;
+                        if available {
+                            "Google AI returned a model list. Individual models have not been tested."
+                        } else {
+                            "Google AI access could not be confirmed. Check the sign-in before trying again."
+                        }
+                    }
+                    #[cfg(all(unix, not(feature = "bundled")))]
+                    (Action::Connect, Body::Error) if review.allow_free_enrollment => {
+                        "Sign-in could not be confirmed. Check your Google AI account before requesting enrollment again."
+                    }
+                    #[cfg(all(unix, not(feature = "bundled")))]
+                    (Action::Connect, Body::EnrollmentUnconfirmed) => google::UNCERTAIN,
                     (Action::Connect, Body::Challenge(challenge))
                         if verification.is_none() && challenge.expires > now =>
                     {
+                        #[cfg(all(unix, not(feature = "bundled")))]
+                        if review.provider == Provider::Google
+                            && !review
+                                .status
+                                .google_client
+                                .as_deref()
+                                .is_some_and(|client| {
+                                    google::valid_address(&challenge.address, client)
+                                })
+                        {
+                            self.notice = Some(
+                                "The Google sign-in details did not match the reviewed client. Canceling sign-in.",
+                            );
+                            return self.cancel(now);
+                        }
                         *deadline = challenge.expires;
                         *verification = Some(challenge);
                         return None;
@@ -547,6 +607,8 @@ impl Accounts {
             }
             Stage::Canceling { provider, .. } if reply.provider == Some(*provider) => {
                 let notice = match reply.body {
+                    #[cfg(all(unix, not(feature = "bundled")))]
+                    Body::EnrollmentUnconfirmed => google::UNCERTAIN,
                     Body::Canceled(true) => "Sign-in canceled.",
                     Body::Canceled(false) | Body::Complete | Body::Error => {
                         "Cancellation wasn’t confirmed. Check the account status below."

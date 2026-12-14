@@ -238,6 +238,9 @@ impl Host {
             python.arg(config.root.join("backend/server.py"));
             python
         };
+        if config.runtime != Runtime::Native {
+            command.env_remove("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT");
+        }
         if cfg!(feature = "bundled") {
             bundle::configure(&mut command, env::vars_os());
         } else {

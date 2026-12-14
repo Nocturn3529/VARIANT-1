@@ -12,7 +12,7 @@ fn button(ui: &mut Ui, m: &mut sidebar::Manager, name: &str, enabled: bool) -> b
     response.clicked()
 }
 
-fn status_text(status: Option<Status>) -> (&'static str, Color32) {
+fn status_text(status: Option<&Status>) -> (&'static str, Color32) {
     match status {
         Some(s) if !s.available && s.stored => ("Saved · unavailable", MUTED),
         Some(s) if s.available && s.usable && s.connected => ("Connected", GREEN),
@@ -129,6 +129,10 @@ fn rows(
     let mut disabled = false;
     for provider in Provider::ALL {
         let status = panel.status(provider);
+        #[cfg(all(unix, not(feature = "bundled")))]
+        if provider == Provider::Google && status.is_none() {
+            continue;
+        }
         if provider == Provider::Workspace && status.is_none() {
             continue;
         }
@@ -146,8 +150,11 @@ fn rows(
             });
         });
         if let Some(status) = status.filter(|s| s.available) {
+            let stored = status.stored;
+            #[cfg(all(unix, not(feature = "bundled")))]
+            let can_check = provider == Provider::Google && stored && status.connected;
             let buttons = |ui: &mut Ui| {
-                let connect = ui.button(if status.stored {
+                let connect = ui.button(if stored {
                     "Sign in again…"
                 } else {
                     "Connect…"
@@ -156,7 +163,11 @@ fn rows(
                 if connect.clicked() {
                     panel.review(provider, Action::Connect, now);
                 }
-                if status.stored {
+                #[cfg(all(unix, not(feature = "bundled")))]
+                if can_check && button(ui, manager, "Check Google AI…", true) {
+                    panel.review(provider, Action::CheckGoogle, now);
+                }
+                if stored {
                     let disconnect = ui.button("Disconnect…");
                     manager.watch(&format!("Disconnect {}", provider.label()), &disconnect);
                     if disconnect.clicked() {
@@ -164,7 +175,10 @@ fn rows(
                     }
                 }
             };
-            if ui.available_width() >= 480. {
+            let wide = ui.available_width() >= 480.;
+            #[cfg(all(unix, not(feature = "bundled")))]
+            let wide = wide && (!can_check || ui.available_width() >= 620.);
+            if wide {
                 ui.horizontal(|ui| {
                     ui.small(provider.domain());
                     ui.with_layout(Layout::right_to_left(Align::Center), buttons);
@@ -207,6 +221,25 @@ fn review_text(ui: &mut Ui, review: &crate::accounts::Review) -> &'static str {
             ui.label("Signing in will replace the saved subscription.");
         }
         return "Get my personal sign-in link";
+    }
+    #[cfg(all(unix, not(feature = "bundled")))]
+    if let Some(client) = &review.status.google_client {
+        ui.small("OAuth client");
+        ui.add(Label::new(RichText::new(client).monospace()).wrap());
+        if review.action == Action::CheckGoogle {
+            ui.label("Use this account to check available models at daily-cloudcode-pa.googleapis.com. This may refresh the saved sign-in. No chat messages are sent.");
+            return "Check available models";
+        }
+        if disconnect {
+            ui.label("Remove this sign-in from the profile. Chats using this Google AI account will need a new sign-in. Manage Google permissions and enrollment separately in your Google account.");
+            return "Disconnect Google AI";
+        }
+        ui.label("Sign in with the configured Google client on this computer. Google will ask for offline access to your Cloud Platform resources, email and profile, plus logging and experiment settings.");
+        ui.label("Use the private link within ten minutes. The app listens on a local port for your reply.");
+        if review.status.stored {
+            ui.label("Completing sign-in replaces this profile’s saved Google AI account.");
+        }
+        return "Get private sign-in link";
     }
     if review.provider == Provider::Workspace {
         ui.add(Label::new(RichText::new(crate::accounts::workspace::BASE).monospace()).wrap());
@@ -304,10 +337,29 @@ fn actions(
             } else {
                 "Connect to"
             };
+            #[cfg(all(unix, not(feature = "bundled")))]
+            let title = if review.action == Action::CheckGoogle {
+                "Check"
+            } else {
+                title
+            };
             ui.strong(format!("{title} {}?", provider.label()));
             ui.small(provider.domain());
             ui.add_space(6.);
             let confirm_text = review_text(ui, review);
+            #[cfg(all(unix, not(feature = "bundled")))]
+            if provider == Provider::Google
+                && review.action == Action::Connect
+                && let Stage::Review(choice) = &mut panel.stage
+            {
+                ui.add_space(6.);
+                let enroll = ui.checkbox(
+                    &mut choice.allow_free_enrollment,
+                    "Allow free-tier enrollment if this Google account is eligible",
+                );
+                manager.watch("Google free enrollment", &enroll);
+                ui.small("Optional. Canceling sign-in won’t undo enrollment that Google has already accepted.");
+            }
             ui.add_space(10.);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -335,6 +387,11 @@ fn actions(
             ..
         } => {
             ui.strong(review.provider.label());
+            #[cfg(all(unix, not(feature = "bundled")))]
+            if review.action == Action::CheckGoogle {
+                ui.weak("Checking Google AI models…");
+                return None;
+            }
             if review.action == Action::Disconnect {
                 ui.weak("Disconnecting account…");
                 return None;

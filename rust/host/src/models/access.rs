@@ -37,6 +37,13 @@ fn snapshot(settings: &Value, provider: &str) -> Result<[u8; 32], CredentialErro
         serde_json::to_writer(&mut hash, &cloud[key][provider]).map_err(|_| INVALID)?;
         hash.update([0]);
     }
+    if provider == subscription::google::PROVIDER {
+        serde_json::to_writer(
+            &mut hash,
+            &cloud["provider_options"].get("google-antigravity"),
+        )
+        .map_err(|_| INVALID)?;
+    }
     if provider == "xai" {
         serde_json::to_writer(&mut hash, &cloud["xai_credential_policy"]).map_err(|_| INVALID)?;
     }
@@ -81,6 +88,7 @@ impl Authority {
 }
 
 pub struct ModelAccess {
+    google: Option<subscription::google::Source>,
     retired: Arc<AtomicBool>,
     pools: CredentialPools,
     snapshots: HashMap<String, [u8; 32]>,
@@ -157,6 +165,14 @@ impl ModelAccess {
     }
 
     pub fn open(settings: &Value, key: &Path) -> Result<Self, CredentialError> {
+        Self::with_google(settings, key, None)
+    }
+
+    pub fn with_google(
+        settings: &Value,
+        key: &Path,
+        google: Option<&subscription::google::Source>,
+    ) -> Result<Self, CredentialError> {
         if !key.is_absolute()
             || key.components().any(|part| part == Component::ParentDir)
             || !key.symlink_metadata().is_ok_and(|entry| entry.is_file())
@@ -192,6 +208,7 @@ impl ModelAccess {
             }
         }
         Ok(Self {
+            google: google.cloned(),
             retired: Arc::new(AtomicBool::new(false)),
             pools,
             snapshots,
@@ -454,6 +471,14 @@ impl ModelAccess {
             {
                 return None;
             }
+            if provider == subscription::google::PROVIDER
+                && !self
+                    .google
+                    .as_ref()?
+                    .verifies(&self.selector, &cloud["oauth"][provider])
+            {
+                return None;
+            }
             let principal = subscription::principal(provider, &cloud["oauth"][provider])?;
             return Some(Authority::Subscription(principal.into()));
         }
@@ -509,7 +534,10 @@ impl ModelAccess {
         let mut profile = if grant.principal.is_some() {
             let valid = if provider == XAI {
                 profile.is_xai_subscription()
-            } else if provider == subscription::WORKSPACE {
+            } else if matches!(
+                provider,
+                subscription::WORKSPACE | subscription::google::PROVIDER
+            ) {
                 ChatProfile::subscription(provider, profile.model()).is_ok_and(|expected| {
                     expected.url() == profile.url()
                         && expected.base_url() == profile.base_url()

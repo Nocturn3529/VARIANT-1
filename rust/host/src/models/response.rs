@@ -73,6 +73,21 @@ fn count(value: &Value) -> Option<u64> {
 }
 
 impl Usage {
+    fn merge_google(&mut self, frame: &Value) {
+        let candidates = count(&frame["candidatesTokenCount"]).or_else(|| {
+            self.output_tokens
+                .map(|n| n.saturating_sub(self.reasoning_tokens.unwrap_or_default()))
+        });
+        self.merge(frame);
+        if candidates.is_some() || self.reasoning_tokens.is_some() {
+            self.output_tokens = Some(
+                candidates
+                    .unwrap_or_default()
+                    .saturating_add(self.reasoning_tokens.unwrap_or_default()),
+            );
+        }
+    }
+
     pub fn merge(&mut self, frame: &Value) {
         let first = |names: &[&str]| {
             names
@@ -150,6 +165,7 @@ impl AssistantTurn {
 
 struct Attempt {
     endpoint: Endpoint,
+    google: bool,
     sender: Sender<ModelEvent>,
     turn: AssistantTurn,
     receipt: receipt::Receipt,
@@ -170,7 +186,11 @@ impl Attempt {
             .get("usage")
             .filter(|value| value.is_object())
         {
-            self.turn.usage.merge(usage);
+            if self.google {
+                self.turn.usage.merge_google(usage);
+            } else {
+                self.turn.usage.merge(usage);
+            }
             self.publish(ModelEvent::Usage(self.turn.usage)).await?;
         }
         if self.endpoint == Endpoint::Local {
@@ -183,7 +203,9 @@ impl Attempt {
             return Ok(());
         };
         let direct = !delta.reasoning.is_empty();
-        if direct {
+        if direct && self.google {
+            self.publish(ModelEvent::Reasoning(String::new())).await?;
+        } else if direct {
             self.turn.thinking.push_str(&delta.reasoning);
             self.publish(ModelEvent::Reasoning(delta.reasoning)).await?;
         }
@@ -229,6 +251,7 @@ impl Attempt {
             return Err(ResponseError::Status(response.status().as_u16()));
         }
         let mut stream = ChatStream::for_endpoint(self.endpoint);
+        stream.google = self.google;
         stream.tools.capture_replay = true;
         stream.receipt = Some(self.receipt.clone());
         if let Some(provider) = &mut stream.provider {
@@ -261,6 +284,9 @@ impl Attempt {
         let completion = result.map_err(ResponseError::Stream)?;
         self.turn.disposition = completion.disposition;
         self.turn.tool_calls = completion.calls;
+        if self.google {
+            super::messages::google::private_calls(&mut self.turn)?;
+        }
         Ok(self.turn)
     }
 }
@@ -284,7 +310,32 @@ pub(super) async fn read_observed(
     cancelled: impl Future<Output = ()>,
     receipt: receipt::Receipt,
 ) -> Result<AssistantTurn, ResponseError> {
+    read_stream(response, endpoint, sender, cancelled, receipt, false).await
+}
+
+pub(super) async fn read_google(
+    response: reqwest::Response,
+    endpoint: Endpoint,
+    sender: Sender<ModelEvent>,
+    cancelled: impl Future<Output = ()>,
+    receipt: receipt::Receipt,
+) -> Result<AssistantTurn, ResponseError> {
+    if endpoint != Endpoint::Gemini {
+        return Err(ResponseError::Configuration);
+    }
+    read_stream(response, endpoint, sender, cancelled, receipt, true).await
+}
+
+async fn read_stream(
+    response: reqwest::Response,
+    endpoint: Endpoint,
+    sender: Sender<ModelEvent>,
+    cancelled: impl Future<Output = ()>,
+    receipt: receipt::Receipt,
+    google: bool,
+) -> Result<AssistantTurn, ResponseError> {
     let attempt = Attempt {
+        google,
         receipt,
         endpoint,
         sender: sender.clone(),

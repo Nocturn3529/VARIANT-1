@@ -30,7 +30,11 @@ async fn only_the_reviewed_chat_keeps_its_live_workspace_through_refresh_and_res
     let a = store.create("", "owner")?.session_id;
     let b = store.create("", "other")?.session_id;
     let catalog = f.open(&settings(&f));
-    let choice = choose(WORKSPACE, MODEL);
+    let mut choice = choose(WORKSPACE, MODEL);
+    assert!(catalog.save_session(&store, &a, &choice).is_err());
+    choice["expected_account_binding"] = catalog.snapshot().binding(&b, WORKSPACE).unwrap().into();
+    assert!(catalog.save_session(&store, &a, &choice).is_err());
+    choice["expected_account_binding"] = catalog.snapshot().binding(&a, WORKSPACE).unwrap().into();
     assert!(catalog.new_chat_route().is_null());
     let route = catalog.save_session(&store, &a, &choice)?;
     let verified = store.model_receipt(&a, &route)?.unwrap();
@@ -94,7 +98,9 @@ fn verified_workspace_list_changes_expire_old_models_and_survive_restart() -> Re
     initial["cloud"]["provider_options"] = json!({});
     initial["action_surface"]["support_matrix"] = json!([]);
     let catalog = f.open(&initial);
-    let request = choose(WORKSPACE, MODEL);
+    let mut request = choose(WORKSPACE, MODEL);
+    request["expected_account_binding"] =
+        catalog.snapshot().binding(&chat, WORKSPACE).unwrap().into();
     let route = catalog.save_session(&store, &chat, &request)?;
     let original = catalog.pin(Some((&store, &chat)), &route)?;
     let next = vec![json!({"id":"glm-5.4","context_length":123456})];
@@ -137,7 +143,11 @@ fn verified_workspace_list_changes_expire_old_models_and_survive_restart() -> Re
         json!(next)
     );
     let checked = f.open(&saved);
-    let new = checked.save_session(&store, &chat, &choose(WORKSPACE, "glm-5.4"))?;
+    request["model"] = "glm-5.4".into();
+    assert!(checked.save_session(&store, &chat, &request).is_err());
+    request["expected_account_binding"] =
+        checked.snapshot().binding(&chat, WORKSPACE).unwrap().into();
+    let new = checked.save_session(&store, &chat, &request)?;
     assert!(checked.pin(Some((&store, &chat)), &new).is_ok());
     checked.finish_probe(
         checked.begin_probe(WORKSPACE)?,

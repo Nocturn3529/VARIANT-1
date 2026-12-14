@@ -45,6 +45,8 @@ const {values} = parseArgs({
     'provider-keys': {type: 'boolean'},
     'custom-endpoints': {type: 'boolean'},
     'workspace-account': {type: 'boolean'},
+    'google-account': {type: 'boolean'},
+    attachments: {type: 'boolean'},
     'credential-access': {type: 'boolean'},
     'direct-commands': {type: 'boolean'},
     'reply-recovery': {type: 'boolean'},
@@ -958,11 +960,12 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
-    if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
+    else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
+    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1081,11 +1084,30 @@ async function main() {
     if (values.foundry) env.VARIANT1_NATIVE_FOUNDRY = '1';
     if (values['credential-access']) env.VARIANT1_NATIVE_ACCESS = '1';
     if (values['direct-commands']) env.VARIANT1_NATIVE_COMMANDS = '1';
+    if (values.attachments) {
+      env.VARIANT1_NATIVE_ATTACHMENTS = '1';
+      const write = (name, bytes) => fs.writeFile(path.join(out, name), bytes, {flag: 'wx', mode: 0o600});
+      await write('Notes 東京.txt', 'Inline-only document 東京 ' + 'a'.repeat(15500) + ' END-OF-FILE-742');
+      await write('Pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+      await write('Remove me.txt', 'MUST-NOT-ARRIVE');
+      await write('Followup.md', 'ONLY-FOLLOWUP-993');
+    }
+    if (values['google-account']) {
+      env.VARIANT1_NATIVE_GOOGLE_ACCOUNT = '1';
+      const folder = await fs.mkdtemp(path.join(out, 'client-'));
+      await fs.chmod(folder, 0o700);
+      const file = path.join(await fs.realpath(folder), 'synthetic.json');
+      await fs.writeFile(file, JSON.stringify({
+        client_id: '1234-ui.apps.googleusercontent.com',
+        client_secret: 'only-for-local-ui-fixtures',
+      }), {flag: 'wx', mode: 0o600});
+      env.VARIANT1_RUST_GOOGLE_OAUTH_CLIENT = file;
+    }
     if (values['workspace-account']) env.VARIANT1_NATIVE_WORKSPACE_ACCOUNT = '1';
     if (values['custom-endpoints']) env.VARIANT1_NATIVE_CUSTOM_ENDPOINTS = '1';
     if (values['provider-keys']) env.VARIANT1_NATIVE_KEYS = '1';
     if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
-    if (values.accounts || values['provider-keys'] || values['workspace-account']) {
+    if (values.accounts || values['provider-keys'] || values['workspace-account'] || values['google-account']) {
       if (!bundleBin) {
         env.VARIANT1_RUST_MODEL_CREDENTIALS = path.join(profile.dataDir, 'private', 'secretstore.key');
         env.VARIANT1_RUST_PROVISION_CREDENTIALS = '1';
@@ -1163,6 +1185,27 @@ async function main() {
       } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
         patches?.private(body);
+        if (values.attachments) {
+          const index = calls.length;
+          calls.push(body.model);
+          const content = body.messages.findLast(row => row.role === 'user')?.content;
+          const payload = JSON.stringify(body);
+          assert.ok(!payload.includes(out) && !payload.includes('MUST-NOT-ARRIVE') && !payload.includes('Remove me.txt'));
+          if (index === 0) {
+            assert.ok(Array.isArray(content) && content.length === 2);
+            assert.ok(content[0].text.includes('Inline-only document 東京') && content[0].text.includes('END-OF-FILE-742'));
+            assert.ok(content[1].image_url.url.startsWith('data:image/'));
+            return;
+          }
+          assert.ok(!payload.includes('END-OF-FILE-742') && !payload.includes('data:image/') && !payload.includes('Inline-only document'));
+          if (index === 1) {
+            assert.ok(!payload.includes('ONLY-FOLLOWUP-993'));
+            return;
+          }
+          assert.equal(index, 2, 'Unexpected attachment replay');
+          assert.ok(typeof content === 'string' && content.includes('ONLY-FOLLOWUP-993'));
+          return {content: 'Only the follow-up file arrived.'};
+        }
         if (values['reply-recovery']) {
           const index = calls.length;
           calls.push(body.model);
@@ -1197,7 +1240,7 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
     const settingsFile = path.join(profile.dataDir, 'config', 'llm_config.json');
-    const helperSettings = helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['credential-access'] ? await fs.readFile(settingsFile) : null;
+    const helperSettings = helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] ? await fs.readFile(settingsFile) : null;
     const checkInference = values['local-models'] || values.recipes
       ? await require('./test-native-inference-fixture')(profile.dataDir, !!values.recipes) : null;
     if (values.runtime) {
@@ -1310,7 +1353,8 @@ async function main() {
       else if (!tools)
         assert.deepEqual(
           calls,
-          values.runtime ? [scenarios[0].model, scenarios[0].model, scenarios[1].model] : scenarios.map((row) => row.model),
+          values.attachments ? [scenarios[0].model, scenarios[1].model, scenarios[0].model] :
+            values.runtime ? [scenarios[0].model, scenarios[0].model, scenarios[1].model] : scenarios.map((row) => row.model),
           'Expected only the requested prompts on each model route'
         );
       if (values.automations)
@@ -1354,6 +1398,8 @@ async function main() {
           ...(values.accounts && !bundleBin ? ['personal-review.png', 'personal-disconnect.png'] : []),
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
+          ...(values.attachments ? ['attachments.png', 'attachment-only.png'] : []),
+          ...(values['google-account'] ? ['google-review.png', 'google-disconnect.png'] : []),
           ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-device.png'] : []),
           ...(values['custom-endpoints'] ? ['endpoint-review.png', 'endpoint-key.png'] : []),
           ...(values['provider-keys'] ? ['key-review.png', 'provider-keys.png'] : []),
@@ -1462,7 +1508,9 @@ async function main() {
         foundry: !!values.foundry,
         providerKeys: !!values['provider-keys'],
         customEndpoints: !!values['custom-endpoints'],
+        attachments: !!values.attachments,
         workspaceAccount: !!values['workspace-account'],
+        googleAccount: !!values['google-account'],
         credentialAccess: !!values['credential-access'],
         directCommands: !!values['direct-commands'],
         replyRecovery: !!values['reply-recovery'],
@@ -1474,7 +1522,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

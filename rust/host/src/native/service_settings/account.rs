@@ -150,14 +150,23 @@ impl Native {
         out: tokio::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
         let helper = DesktopProvider::named(&provider);
+        let epoch = self.catalog.model_generation();
         let selected = self.catalog.inspect_cloud(|settings| {
+            if provider == subscription::google::PROVIDER {
+                ensure!(
+                    revision.is_some()
+                        && revision == subscription::revision(&settings["cloud"], &provider)
+                        && self.catalog.google().is_some(),
+                    FAILED
+                );
+            }
             Ok(subscription::available(&settings["cloud"], &provider)
                 .then(|| listing_owner(settings, &provider)))
         })?;
         let owner = match selected {
             Some(None) => return Ok(unchecked()),
             Some(Some(owner)) => {
-                self.refresh_account(&provider).await?;
+                self.refresh_account(&provider, &epoch).await?;
                 Some(owner)
             }
             None => None,
@@ -167,7 +176,9 @@ impl Native {
             host.catalog.inspect_cloud(|settings| {
                 ensure!(
                     subscription::available(&settings["cloud"], &provider) == owner.is_some()
-                        && (owner.is_none() || listing_owner(settings, &provider) == owner),
+                        && (owner.is_none() || listing_owner(settings, &provider) == owner)
+                        && (provider != subscription::google::PROVIDER
+                            || revision == subscription::revision(&settings["cloud"], &provider)),
                     FAILED
                 );
                 let request = host.prepare_account_check(settings, &provider, revision)?;
@@ -221,7 +232,15 @@ impl Native {
             || id.is_empty()
             || provider.is_empty()
             || !msg.as_object().is_some_and(|value| {
-                if helper.is_some() {
+                if provider == subscription::google::PROVIDER {
+                    value.len() == 5
+                        && msg["provider"] == provider
+                        && revision.is_some()
+                        && self
+                            .catalog
+                            .google()
+                            .is_some_and(|g| msg["expected_client_id"] == g.id())
+                } else if helper.is_some() {
                     msg["provider"] == provider
                         && msg["check_desktop"] == true
                         && (value.len() == 4

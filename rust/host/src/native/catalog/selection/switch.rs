@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use variant1_host::{
-    credentials::subscription::WORKSPACE,
+    credentials::subscription::chat_scoped,
     models::{RequestKind, RequestPolicy},
     sessions::{ModelSwitch, SessionStore},
 };
@@ -76,7 +76,7 @@ impl Catalog {
         }
         ensure!(request["mode"] == "cloud", STALE);
         self.inspect_cloud(|_| Ok(()))?;
-        let workspace = request["provider"] == WORKSPACE;
+        let workspace = chat_scoped(field(request, "provider"));
         ensure!(!workspace || main, STALE);
         let view = match switch.previous() {
             Some(old)
@@ -89,6 +89,7 @@ impl Catalog {
             }
             _ => self.snapshot(),
         };
+        view.check_choice(id, request)?;
         let route = view.state.models.normalized_route(request).context(STALE)?;
         let pin = if workspace {
             Self::pin_view(view, Some(id), &route)?
@@ -140,8 +141,11 @@ impl Catalog {
                         STALE
                     );
                     let provider = field(route, "provider");
+                    if chat_scoped(provider) {
+                        view.provider_profile(provider).context(STALE)?;
+                    }
                     let evidence = view.evidence(route).filter(|_| {
-                        provider == WORKSPACE
+                        chat_scoped(provider)
                             || settings["cloud"]["provider_options"][provider]
                                 .get("models")
                                 .is_none()

@@ -395,3 +395,13 @@ fn packaged_accounts_ignore_personal_xai_even_with_a_forged_capability() {
         .is_none()
     );
 }
+
+#[cfg(any(not(unix), feature = "bundled"))]
+#[test]
+fn google_controls_and_unsolicited_link_are_absent_outside_unix_source_builds() {
+    let id = "google-antigravity-native";
+    assert!(!Provider::ALL.iter().any(|provider| provider.id() == id));
+    let now = Instant::now();
+    assert!(parse(json!({"type":"cloud:oauth:pending","provider":id,"request_id":nonce(),
+        "verification_url":"https://accounts.google.com/o/oauth2/v2/auth","auth_flow":"authorization_code_pkce","expires_in":600}),now).is_none());
+}

@@ -97,6 +97,7 @@ impl Adapter {
             .env_remove("VARIANT1_RUST_PROVISION_CREDENTIALS")
             .env_remove("VARIANT1_RUST_MODEL_CREDENTIALS")
             .env_remove("VARIANT1_RUST_SERVICE_CREDENTIALS")
+            .env_remove("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT")
             .env_remove("VARIANT1_RUST_MESSAGING")
             .env_remove("VARIANT1_RUST_MESSAGING_PLUGINS")
             .stdin(Stdio::piped())

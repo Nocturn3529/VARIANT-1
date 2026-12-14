@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
-use variant1_host::sessions::SessionHead;
+use variant1_host::sessions::{ChatInput, SessionHead};
 
 #[derive(Clone)]
 pub(super) struct Run {
@@ -557,6 +557,25 @@ impl Native {
         };
         let bound = |key: &str| msg.get(key).is_some_and(|v| !v.is_null() && v != "");
         let explicit = bound("admission_id") || bound("run_id") || bound("delivery");
+        if ChatInput::requires_inline(&msg["attachments"]) {
+            let current = peer.pinned.is_none()
+                && sid == peer.viewed
+                && self
+                    .listeners
+                    .lock()
+                    .unwrap()
+                    .get(&peer.id)
+                    .is_some_and(|l| l.viewed == sid);
+            if !current
+                || explicit
+                || (bound("resume") && msg["resume"] != false)
+                || bound("image")
+                || (bound("references") && !msg["references"].as_array().is_some_and(Vec::is_empty))
+                || self.active.lock().unwrap().contains_key(sid)
+            {
+                return send(&peer.out, rejection("inline_attachments_require_idle_view")).await;
+            }
+        }
         if msg
             .get("resume")
             .is_some_and(|v| !v.is_null() && v != false)

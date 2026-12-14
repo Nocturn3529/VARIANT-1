@@ -1,4 +1,5 @@
 use super::{ChatProfile, Endpoint};
+use crate::credentials::subscription::google;
 use crate::sessions::SessionStore;
 use serde_json::{json, Value};
 
@@ -26,12 +27,17 @@ impl ChatProfile {
             Endpoint::Responses if self.is_xai_subscription() => "xai.responses",
             Endpoint::Responses => "openai.responses",
             Endpoint::Anthropic => "anthropic.messages",
+            Endpoint::Gemini if self.builtin == Some(google::PROVIDER) => {
+                "google_ai.generate_content"
+            }
             Endpoint::Gemini => "gemini.generate_content",
         }
     }
 
     pub fn wire_transport(&self) -> &'static str {
-        if self.endpoint() == Endpoint::Responses {
+        if self.builtin == Some(google::PROVIDER) {
+            "cloud_code_assist"
+        } else if self.endpoint() == Endpoint::Responses {
             "responses"
         } else {
             ""
@@ -48,6 +54,7 @@ impl ChatProfile {
             (super::builtin::CODEX, Endpoint::Responses)
             | (super::builtin::XAI, Endpoint::Responses)
             | ("anthropic", Endpoint::Anthropic)
+            | (google::PROVIDER, Endpoint::Gemini)
             | ("gemini", Endpoint::Gemini)
             | ("hermes", Endpoint::Cloud)
             | (_, Endpoint::Local) => self.adapter(),

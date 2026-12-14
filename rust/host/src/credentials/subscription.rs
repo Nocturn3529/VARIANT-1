@@ -1,5 +1,6 @@
 mod codex;
 mod console;
+pub mod google;
 mod opencode;
 mod workspace;
 pub use opencode::Revocation;
@@ -29,10 +30,16 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
+pub fn chat_scoped(provider: &str) -> bool {
+    [WORKSPACE, google::PROVIDER]
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(provider.trim()))
+}
+
 pub fn supported(provider: &str) -> bool {
     matches!(
         provider,
-        "minimax-oauth" | "minimax-oauth-cn" | CODEX | WORKSPACE
+        "minimax-oauth" | "minimax-oauth-cn" | CODEX | WORKSPACE | google::PROVIDER
     )
 }
 
@@ -180,6 +187,7 @@ pub(crate) fn account_id<'a>(
 
 pub fn owned(provider: &str, record: &Value) -> bool {
     let accepted = match provider {
+        google::PROVIDER => google::owned(record),
         WORKSPACE => opencode::owned(record),
         "xai" => xai::owned(record),
         CODEX => {
@@ -246,6 +254,7 @@ fn login_id(provider: &str, record: &Value) -> Option<String> {
 pub fn principal(provider: &str, record: &Value) -> Option<String> {
     let login = login_id(provider, record)?;
     let (domain, id) = match provider {
+        google::PROVIDER => return google::principal(&login, record),
         WORKSPACE => return opencode::principal(&login, record),
         "xai" => ("variant1.xai.session.v1\0", record["account_id"].as_str()),
         CODEX => (
@@ -271,11 +280,17 @@ pub fn status(provider: &str, record: &Value, at: u64) -> Value {
     let managed = owned(provider, record);
     let (flow, scope, transport, adapter) = match provider {
         CODEX => (DEVICE, "", "responses", "openai_codex.responses"),
+        google::PROVIDER => (
+            google::FLOW,
+            "",
+            "cloud_code_assist",
+            "google_ai.generate_content",
+        ),
         WORKSPACE => (DEVICE, "", "multi", "opencode.console"),
         "xai" => ("pkce", "", "responses", "xai.responses"),
         _ => (SOURCE, minimax::SCOPE, "anthropic", "anthropic.messages"),
     };
-    let account = if provider == WORKSPACE {
+    let account = if matches!(provider, WORKSPACE | google::PROVIDER) {
         managed
     } else if provider == "xai" {
         record["account_id"].as_str().is_some_and(|s| !s.is_empty())
@@ -295,7 +310,7 @@ pub fn status(provider: &str, record: &Value, at: u64) -> Value {
         "client_id_set":managed,"expires_at":expiry,"expires_in":expiry.saturating_sub(at),
         "scope": if managed {scope} else {""},
         "token_type":"Bearer","auth_flow":if managed {flow} else {""},
-        "managed_external":false,"account_id_present":managed && account,"project_id_present":false,
+        "managed_external":false,"account_id_present":managed && account,"project_id_present":managed && provider==google::PROVIDER,
         "account_tier":"","transport":transport,"adapter":adapter
     })
 }
@@ -349,6 +364,7 @@ enum Grant {
     UserCode(minimax::Grant),
     Device(codex::Grant),
     Workspace(Box<console::Grant>),
+    Google(Box<google::Authorization>),
     Personal(Box<xai::pkce::Pending>),
 }
 
@@ -382,7 +398,10 @@ impl Account {
     }
 
     pub async fn start(self) -> Result<Pending> {
-        ensure!(supported(&self.provider), INVALID);
+        ensure!(
+            supported(&self.provider) && self.provider != google::PROVIDER,
+            INVALID
+        );
         self.verify()?;
         let grant = if self.provider == WORKSPACE {
             Grant::Workspace(Box::new(console::request().await?))
@@ -489,7 +508,10 @@ impl Account {
 
     pub async fn refresh(self, row: Value) -> Result<Change> {
         self.verify()?;
-        ensure!(Self::due(&self.provider, &row, now()?), INVALID);
+        ensure!(
+            self.provider != google::PROVIDER && Self::due(&self.provider, &row, now()?),
+            INVALID
+        );
         let token = self
             .store
             .unseal(row["refresh_token"].as_str().context(INVALID)?)?;
@@ -512,6 +534,7 @@ impl Account {
 impl Pending {
     pub fn verification(&self) -> (&str, &str, u64) {
         match &self.grant {
+            Grant::Google(grant) => grant.verification(),
             Grant::Workspace(grant) => (
                 &grant.verification_uri,
                 &grant.user_code,
@@ -528,14 +551,18 @@ impl Pending {
     }
 
     pub async fn poll(self) -> Result<Change> {
-        ensure!(!matches!(self.grant, Grant::Personal(_)), INVALID);
+        ensure!(
+            !matches!(self.grant, Grant::Personal(_) | Grant::Google(_)),
+            INVALID
+        );
         self.poll_checked(|| true).await
     }
 
-    pub async fn poll_checked(self, current: impl Fn() -> bool + Send) -> Result<Change> {
+    pub async fn poll_checked(self, current: impl Fn() -> bool + Send + Sync) -> Result<Change> {
         ensure!(current(), INVALID);
         let mut row = json!({"token_type":"Bearer","managed_external":false,"provider":self.account.provider});
         match self.grant {
+            Grant::Google(grant) => grant.complete(self.account, row, current).await,
             Grant::Workspace(grant) => {
                 let tokens = console::poll(*grant).await?;
                 ensure!(current(), INVALID);

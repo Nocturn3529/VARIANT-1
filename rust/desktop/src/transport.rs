@@ -32,6 +32,17 @@ impl Drop for Outbound {
         {
             key.zeroize();
         }
+        if self.0["type"] == "chat"
+            && let Some(items) = self.0.get_mut("attachments").and_then(Value::as_array_mut)
+        {
+            for item in items {
+                for key in ["text", "data"] {
+                    if let Some(Value::String(body)) = item.get_mut(key) {
+                        body.zeroize();
+                    }
+                }
+            }
+        }
         if self.0["type"] == "terminal:write"
             && let Some(Value::String(input)) = self.0.get_mut("data")
         {

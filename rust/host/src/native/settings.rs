@@ -144,7 +144,7 @@ impl Native {
                 let (default, source) = catalog.new_chat();
                 json!({"type":"model:options","schema":"variant1.model-options.v1",
                 "session_id":id,"request_id":request,"current":current,"default":default,
-                "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current)})
+                "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current, peer.pinned.is_none().then_some(id))})
             }
             _ => self.input_meter(id, request, &current, &catalog).await?,
         };
@@ -189,9 +189,12 @@ impl Native {
         msg: &Value,
         id: &str,
         guard: Admission,
+        main: bool,
     ) -> Result<Value> {
         let id = id.to_owned();
         let effort = field(msg, "effort").to_ascii_lowercase();
+        let binding = msg.get("expected_account_binding").cloned();
+        ensure!(main || binding.is_none(), "invalid account choice");
         ensure!(
             !effort.is_empty()
                 && effort.len() <= 24
@@ -214,6 +217,9 @@ impl Native {
             let mut pinned = store.model_route(&id)?.context("no model selected")?;
             ensure!(pinned["mode"] == "cloud", "unsupported reasoning effort");
             pinned["reasoning_effort"] = effort.into();
+            if let Some(binding) = binding {
+                pinned["expected_account_binding"] = binding;
+            }
             host.catalog.save_session(&store, &id, &pinned)
         })
         .await
@@ -255,7 +261,10 @@ impl Native {
                     });
                     return Ok(());
                 }
-                if let Ok(route) = self.apply_effort(msg, id, guard).await {
+                if let Ok(route) = self
+                    .apply_effort(msg, id, guard, peer.pinned.is_none())
+                    .await
+                {
                     ack["status"] = "applied".into();
                     ack["route"] = route;
                     ack.as_object_mut().unwrap().remove("error");

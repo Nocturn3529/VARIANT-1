@@ -13,6 +13,7 @@ mod tests;
 
 #[derive(Clone)]
 pub(super) struct SubscriptionLease {
+    google: Option<subscription::google::Source>,
     expires_at: u64,
     selector: PathBuf,
     sealed_access: Arc<zeroize::Zeroizing<String>>,
@@ -20,7 +21,10 @@ pub(super) struct SubscriptionLease {
 
 impl SubscriptionLease {
     pub(super) fn valid(&self) -> bool {
-        now().is_ok_and(|at| at < self.expires_at)
+        self.google
+            .as_ref()
+            .is_none_or(subscription::google::Source::current)
+            && now().is_ok_and(|at| at < self.expires_at)
             && self
                 .selector
                 .symlink_metadata()
@@ -45,7 +49,18 @@ impl ModelAccess {
         mut profile: ChatProfile,
     ) -> Result<(ChatProfile, SubscriptionLease), CredentialError> {
         let record = &settings["cloud"]["oauth"][provider];
+        let google = if provider == subscription::google::PROVIDER {
+            let google = self.google.as_ref().ok_or(INVALID)?;
+            let project = google
+                .checked_project(&CredentialStore::open(&self.selector)?, record)
+                .map_err(|_| INVALID)?;
+            profile.google_project = Some(Arc::new(project));
+            Some(google.clone())
+        } else {
+            None
+        };
         let lease = SubscriptionLease {
+            google,
             expires_at: record["expires_at"]
                 .as_u64()
                 .filter(|expiry| *expiry > at)
@@ -102,7 +117,10 @@ impl ModelAccess {
         let model = if provider == XAI {
             crate::models::catalog::configured_model(&settings["cloud"], provider)
                 .unwrap_or("grok-4.6")
-        } else if provider == subscription::WORKSPACE {
+        } else if matches!(
+            provider,
+            subscription::WORKSPACE | subscription::google::PROVIDER
+        ) {
             settings["cloud"]["oauth"][provider]["workspace_models"][0]["id"]
                 .as_str()
                 .ok_or(INVALID)?
@@ -113,6 +131,9 @@ impl ModelAccess {
         let valid = if provider == XAI {
             profile.is_xai_subscription()
                 && Discovery::target(&profile) == "https://api.x.ai/v1/models"
+        } else if provider == subscription::google::PROVIDER {
+            profile.endpoint() == Endpoint::Gemini
+                && Discovery::target(&profile) == subscription::google::LIST
         } else if provider == subscription::WORKSPACE {
             Discovery::target(&profile) == subscription::WORKSPACE_LIST
         } else if provider == CODEX {

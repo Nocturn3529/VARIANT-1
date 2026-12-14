@@ -1,4 +1,7 @@
 mod controls;
+mod google;
+#[cfg(test)]
+mod google_tests;
 mod workspace;
 
 use super::builtin::{Builtin, PROVIDERS, SUBSCRIPTIONS};
@@ -271,10 +274,12 @@ impl Group {
                 (_, "anthropic.messages") => ChatProfile::subscription_base(id).is_some(),
                 _ => false,
             };
-        let supported = if id == crate::credentials::subscription::WORKSPACE {
-            workspace::supported(rules, name, profile.adapter())
-        } else {
-            qualification(rules, id, name, profile.adapter()).unwrap_or(native_key)
+        let supported = match id {
+            crate::credentials::subscription::WORKSPACE => {
+                workspace::supported(rules, name, profile.adapter())
+            }
+            google::PROVIDER => google::supported(rules, name, profile.adapter()),
+            _ => qualification(rules, id, name, profile.adapter()).unwrap_or(native_key),
         };
         if self.entries.contains_key(name)
             || (!profile.is_loopback() && !profile.needs_credential())
@@ -315,8 +320,8 @@ impl Group {
         let mut group = Self::default();
         let cloud = &settings["cloud"];
         let id = provider.id;
-        if id == crate::credentials::subscription::WORKSPACE {
-            return workspace::group(settings, rules, access, discovered);
+        if let Some(base) = workspace::destination(id) {
+            return workspace::group(settings, rules, access, discovered, id, base);
         }
         let options = &cloud["provider_options"][id];
         let base = match options.get("base_url") {
@@ -637,10 +642,8 @@ impl ModelCatalog {
             default: Value::Null,
             entries,
         };
-        if settings["mode"] == "cloud"
-            && cloud["provider"] != crate::credentials::subscription::WORKSPACE
-        {
-            let provider = field(cloud, "provider");
+        let provider = field(cloud, "provider");
+        if settings["mode"] == "cloud" && workspace::destination(provider).is_none() {
             if let Some(model) = configured_model(cloud, provider) {
                 let route = json!({"mode":"cloud","provider":provider,"model":model});
                 if let Some(normalized) = catalog.normalized_route(&route) {
@@ -685,10 +688,13 @@ impl ModelCatalog {
         {
             return None;
         }
-        let model = self
-            .entries
-            .get(field(route, "provider"))?
-            .get(field(route, "model"))?;
+        let provider = field(route, "provider");
+        let name = field(route, "model");
+        if provider == google::PROVIDER && (route["provider"] != provider || route["model"] != name)
+        {
+            return None;
+        }
+        let model = self.entries.get(provider)?.get(name)?;
         let selected = model.controls.select(route, restore)?;
         Some((model, selected))
     }

@@ -63,6 +63,7 @@ function backendSpawnEnv(
   uiPid,
   instanceId = '',
   playwrightBrowsersPath = '',
+  sourceRustHost = false,
 ) {
   const env = {
     ...(baseEnv || {}),
@@ -73,6 +74,9 @@ function backendSpawnEnv(
     PYTHONIOENCODING: 'utf-8',
   };
   delete env.VARIANT1_RUST_HOST;
+  if (!sourceRustHost || env.VARIANT1_RUST_HOST_MODE !== 'native') {
+    delete env.VARIANT1_RUST_GOOGLE_OAUTH_CLIENT;
+  }
   if (instanceId) env.VARIANT1_BACKEND_INSTANCE_ID = String(instanceId);
   if (playwrightBrowsersPath) {
     env.PLAYWRIGHT_BROWSERS_PATH = String(playwrightBrowsersPath);
@@ -877,6 +881,7 @@ function createBackendManager(deps) {
           process.pid,
           launchInstanceId,
           playwrightBrowsersPath,
+          !app.isPackaged && command === process.env.VARIANT1_RUST_HOST,
         ),
       });
       backendProc = child;

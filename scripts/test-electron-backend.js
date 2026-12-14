@@ -77,6 +77,14 @@ function assertIdentityContracts() {
   assert.strictEqual(spawnEnv.VARIANT1_BACKEND_INSTANCE_ID, 'launch-a');
   assert.strictEqual(spawnEnv.PYTHONUTF8, '1');
   assert.strictEqual(spawnEnv.PYTHONIOENCODING, 'utf-8');
+  const sourceClient = 'private-client.json';
+  const clientEnv = (mode, rust) => backendSpawnEnv({
+    VARIANT1_RUST_GOOGLE_OAUTH_CLIENT: sourceClient,
+    VARIANT1_RUST_HOST_MODE: mode,
+  }, spawnEnv.VARIANT1_DATA_DIR, 42, '', '', rust).VARIANT1_RUST_GOOGLE_OAUTH_CLIENT;
+  assert.strictEqual(clientEnv('native', true), sourceClient);
+  assert.strictEqual(clientEnv('adapter', true), undefined);
+  assert.strictEqual(clientEnv('native', false), undefined);
   assert.strictEqual(
     spawnEnv.PLAYWRIGHT_BROWSERS_PATH,
     'C:\\VARIANT-1 Data\\runtimes\\playwright',

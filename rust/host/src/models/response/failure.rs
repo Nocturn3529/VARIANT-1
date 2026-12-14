@@ -53,6 +53,29 @@ fn retry_after(error: &Value) -> Option<u64> {
     })
 }
 
+pub(in crate::models) fn google_frame(mut frame: Value) -> Result<Value, super::StreamError> {
+    if let Some(inner) = frame.get_mut("response") {
+        let mut inner = inner.take();
+        if super::super::nonempty(&frame["error"]) {
+            if !frame["usageMetadata"].is_object() && inner["usageMetadata"].is_object() {
+                frame["usageMetadata"] = inner["usageMetadata"].take();
+            }
+        } else {
+            if !inner.is_object() || frame.get("candidates").is_some() {
+                return Err(super::StreamError::MalformedEvent);
+            }
+            if inner.get("usageMetadata").is_none() && frame["usageMetadata"].is_object() {
+                inner["usageMetadata"] = frame["usageMetadata"].take();
+            }
+            frame = inner;
+        }
+    }
+    if super::super::nonempty(&frame["error"]) && frame["usageMetadata"].is_object() {
+        frame["usage"] = frame["usageMetadata"].take();
+    }
+    Ok(frame)
+}
+
 pub(in crate::models) fn capture(receipt: &Receipt, frame: &mut Value) -> Option<ChatEvent> {
     let kind = frame["type"].as_str().unwrap_or_default();
     let response = &frame["response"];
