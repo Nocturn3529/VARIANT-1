@@ -266,12 +266,51 @@ impl SessionStore {
         evidence: Option<&Value>,
         projection: Option<(&[Value], &Value, u64)>,
     ) -> Result<()> {
+        let record = checked_record(&switch.head.session_id, route, evidence)?;
+        self.commit_selection(switch, record, evidence, projection)
+    }
+
+    pub fn commit_local_attachment(&self, switch: &ModelSwitch, route: &Value) -> Result<()> {
+        ensure!(
+            route["mode"] == "local"
+                && route["provider"] == "local"
+                && route.as_object().is_some_and(|v| v.len() == 3),
+            STALE
+        );
+        let mut record = checked_record(&switch.head.session_id, route, None)?;
+        record["_local_attachment_v1"] = true.into();
+        self.commit_selection(switch, record, None, None)
+    }
+
+    pub fn delegable_model_route(&self, sid: &str) -> Result<Option<Value>> {
+        let writer = self.lock()?;
+        let head = resolve(&writer.db, sid)?;
+        state::field(&writer.db, &head, "model_route")?
+            .filter(|v| v.get("_local_attachment_v1").is_none())
+            .as_ref()
+            .map(canonical_route)
+            .transpose()
+    }
+
+    pub fn requires_local_attachment(&self, sid: &str) -> Result<bool> {
+        let writer = self.lock()?;
+        let head = resolve(&writer.db, sid)?;
+        Ok(state::field(&writer.db, &head, "model_route")?
+            .is_some_and(|v| v.get("_local_attachment_v1").is_some()))
+    }
+
+    fn commit_selection(
+        &self,
+        switch: &ModelSwitch,
+        record: Value,
+        evidence: Option<&Value>,
+        projection: Option<(&[Value], &Value, u64)>,
+    ) -> Result<()> {
         ensure!(
             Weak::ptr_eq(&switch.writer, &Arc::downgrade(&self.writer)),
             STALE
         );
         let sid = &switch.head.session_id;
-        let record = checked_record(sid, route, evidence)?;
         self.mutate(sid, |tx, owner| {
             ensure!(
                 owner == &switch.head && stamp(tx, owner, &self.profile)? == switch.stamp,

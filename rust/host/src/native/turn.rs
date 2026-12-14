@@ -34,6 +34,7 @@ pub(super) struct Run {
 pub(super) struct Admission {
     speech: Option<super::speech::Reply>,
     goal_launch: Value,
+    direct_main: bool,
     client_id: String,
     cursor: Mutex<Option<(SessionHead, String)>>,
     native: Arc<Native>,
@@ -103,6 +104,7 @@ impl Admission {
         Ok(Self {
             speech: None,
             goal_launch: Value::Null,
+            direct_main: false,
             client_id: String::new(),
             cursor: Mutex::default(),
             native: native.clone(),
@@ -124,6 +126,7 @@ impl Admission {
     async fn begin(&self, input: Prompt) -> Result<Start> {
         let sid = self.sid.clone();
         let launch = self.goal_launch.clone();
+        let direct_main = self.direct_main;
         let ticket = self.run.ticket.clone();
         let run = self.run.clone();
         let direct = if launch.is_null() {
@@ -188,7 +191,12 @@ impl Admission {
                     });
                 }
                 let route = s.model_route(&sid)?.context("model_selection_required")?;
-                let pin = native.catalog.pin(Some((&s, &sid)), &route)?;
+                let pin = native.catalog.pin_for_turn(
+                    &s,
+                    &sid,
+                    &route,
+                    direct_main.then_some(run.owner.as_str()),
+                )?;
                 let projection_route = pin.projection_route();
                 let mut projection = s.provider_projection(&head, &projection_route)?;
                 let Value::Array(mut history) = projection["messages"].take() else {
@@ -276,6 +284,7 @@ impl Admission {
                     "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
                     "legacy_transcript_commit_required" => Some("Finish saving the interrupted reply using the previous Python host before sending another message."),
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
+                    "local_attachment_required" => Some("Review the local server in Settings → Models → Existing server before sending from this window."),
                     "model_selection_required" => Some("Choose an available model for this chat before sending a message."),
                     "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
                     "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
@@ -306,7 +315,9 @@ impl Admission {
             let Some(active) = runs.get_mut(&self.sid).filter(|run| run.id == self.run.id) else {
                 return;
             };
-            active.model_route = route.clone();
+            if matches!(&operation, Operation::Model(pin) if pin.connection().is_none()) {
+                active.model_route = route.clone();
+            }
         }
         if send(&self.out, self.event("start")).await.is_err() {
             self.run.cancel.send_replace(true);
@@ -617,6 +628,14 @@ impl Native {
             )
             .await;
         }
+        if self.catalog.servers.attached(sid)
+            && (explicit || self.active.lock().unwrap().contains_key(sid))
+        {
+            let mut denied = rejection("local_attachment_requires_idle");
+            denied["type"] = "chat:queue_rejected".into();
+            denied["accepted"] = false.into();
+            return send(&peer.out, denied).await;
+        }
         if Command::parse(text).is_some() {
             if explicit || self.active.lock().unwrap().contains_key(sid) {
                 let mut denied = rejection("command_requires_idle_chat");
@@ -631,6 +650,7 @@ impl Native {
             return send(&peer.out, rejection("Chat is busy.")).await;
         };
         if sid == peer.viewed && !explicit {
+            guard.direct_main = peer.pinned.is_none();
             guard.speech =
                 self.speech
                     .reply(&peer.speech, sid, &guard.run.id, &guard.run.admission);

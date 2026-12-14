@@ -178,6 +178,8 @@ def normalize_model_route(
     model: str | None = None,
 ) -> dict:
     raw = route if isinstance(route, dict) else {}
+    if "_local_attachment_v1" in raw:
+        raise LocalAttachmentUnavailable()
     selected_mode = str(mode or raw.get("mode") or getattr(router, "mode", "local"))
     selected_mode = selected_mode.strip().lower()
     if selected_mode not in {"local", "cloud"}:
@@ -220,6 +222,8 @@ def normalize_model_route(
 
 def model_route_configured(router: Any, route: dict) -> bool | None:
     """Read configuration for this route without probing or changing a connection."""
+    if "_local_attachment_v1" in route:
+        return False
     if route.get("mode") == "local":
         ready = getattr(router, "engine_ready", None)
         if not isinstance(ready, bool):
@@ -238,11 +242,38 @@ class SessionModelRouteUnavailable(RuntimeError):
     user_message = "Could not read this chat's saved model. Retry once the chat store is available."
 
 
+class LocalAttachmentUnavailable(SessionModelRouteUnavailable):
+    user_message = "This chat's local server attachment is unavailable. Choose a model in the model picker to continue."
+
+    def __init__(self):
+        super().__init__(self.user_message)
+
+
+def explicit_attachment_replacement(route: dict) -> bool:
+    mode = str(route.get("mode") or "").strip().lower()
+    provider = route.get("provider", "")
+    model = route.get("model")
+    if (
+        "_local_attachment_v1" in route
+        or not isinstance(model, str) or not model.strip() or not model.isprintable()
+        or not isinstance(provider, str) or not provider.isprintable()
+    ):
+        return False
+    if mode == "local":
+        return provider.strip().lower() in {"", "local"}
+    return (
+        mode == "cloud" and provider.strip().lower() not in {"", "local"}
+        and len(provider) <= 80 and len(model) <= 300
+    )
+
+
 def session_model_route(sessions: Any, session_id: str, router: Any, *,
                         pin_default: bool = False, new_chat: bool = False) -> dict:
     getter = getattr(sessions, "get_model_route", None)
     try:
         stored = getter(session_id) if callable(getter) else None
+    except LocalAttachmentUnavailable:
+        raise
     except Exception as exc:
         raise SessionModelRouteUnavailable(SessionModelRouteUnavailable.user_message) from exc
     if new_chat and not stored:
@@ -298,6 +329,8 @@ def local_model_matches(router: Any, model: str | None) -> bool:
 
 def validate_local_model_route(router: Any, route: dict) -> None:
     """Use the selected weights for local chats, workers, and recovery requests."""
+    if "_local_attachment_v1" in route:
+        raise LocalAttachmentUnavailable()
     wanted = route.get("model")
     if route.get("mode") != "local" or local_model_matches(router, wanted):
         return

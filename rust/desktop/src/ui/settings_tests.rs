@@ -267,6 +267,7 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
                 ui,
                 Page::General,
                 native,
+                true,
                 deck,
                 &mut sidebar::Manager::default(),
             );
@@ -318,6 +319,7 @@ fn narrow_windows_keep_the_current_section_and_use_the_full_body_width() {
                 ui,
                 Page::Guide,
                 true,
+                true,
                 &Deck::default(),
                 &mut sidebar::Manager::default(),
             );
@@ -357,6 +359,72 @@ fn peers_requires_a_separate_click_to_save_the_reviewed_preference() {
                 assert_eq!(maybe.unwrap()["type"], "peers:grok:delivery");
                 assert!(draw(None).1.is_none());
             }
+        }
+    }
+}
+
+#[test]
+fn existing_server_controls_review_the_exact_destination_at_both_widths() {
+    for width in [280., 530.] {
+        for attached in [false, true] {
+            let (deck, mut p) = crate::local_server::tests::offer(Instant::now(), attached);
+            let ctx = Context::default();
+            let mut draw = |hit| {
+                render(&ctx, hit, width, |ui| {
+                    server::draw(ui, &mut p, &deck, &mut sidebar::Manager::default())
+                })
+            };
+            let (begin, read) = draw(None);
+            assert!(read.is_none());
+            let (start, confirm, kind) = if attached {
+                ("Review disconnect…", "Disconnect chat", "disconnect")
+            } else {
+                ("Review connection…", "Connect for this chat", "connect")
+            };
+            assert!(!begin.contains_key(confirm));
+            assert!(draw(Some(begin[start])).1.is_none());
+            let (review, none) = draw(None);
+            assert!(none.is_none());
+            for key in [
+                "Cancel",
+                "http://127.0.0.1:6747/v1",
+                "lab/example:8b",
+                confirm,
+            ] {
+                assert!(review.contains_key(key), "{key}");
+            }
+            assert!(review.keys().all(|k| !k.contains(&"b".repeat(48))));
+            let sent = draw(Some(review[confirm])).1.unwrap();
+            assert_eq!(sent["type"], format!("inference:attachment:{kind}"));
+            assert!(draw(Some(review[confirm])).1.is_none());
+        }
+    }
+}
+
+#[test]
+fn existing_server_and_peers_are_unavailable_while_the_chat_is_detached() {
+    let (deck, _) = crate::local_server::tests::offer(Instant::now(), false);
+    let ctx = Context::default();
+    for owned in [false, true] {
+        let draw = |hit| {
+            let mut clicked = None;
+            let (labels, _) = render(&ctx, hit, 780., |ui| {
+                clicked = navigation::sections(
+                    ui,
+                    Page::General,
+                    true,
+                    owned,
+                    &deck,
+                    &mut sidebar::Manager::default(),
+                )
+                .1;
+                None
+            });
+            (labels, clicked)
+        };
+        let (labels, _) = draw(None);
+        for (name, page) in [("Existing server", Page::Server), ("Peers", Page::Peers)] {
+            assert_eq!(draw(Some(labels[name])).1, owned.then_some(page));
         }
     }
 }

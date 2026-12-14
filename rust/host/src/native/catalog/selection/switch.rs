@@ -91,7 +91,7 @@ impl Catalog {
         };
         view.check_choice(id, request)?;
         let route = view.state.models.normalized_route(request).context(STALE)?;
-        let pin = if workspace {
+        let pin = if workspace || store.requires_local_attachment(id)? {
             Self::pin_view(view, Some(id), &route)?
         } else {
             self.pin(Some((store, id)), &route)?

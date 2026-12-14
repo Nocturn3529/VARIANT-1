@@ -183,6 +183,7 @@ impl Native {
             let route = plan.target.route.clone();
             let id = plan.switch.head().session_id.clone();
             plan.activate(self, &guard, shorten).await?;
+            self.detach_server_chat(&id);
             self.usage.lock().unwrap().remove(&id);
             return Ok((route, shorten));
         }
@@ -196,6 +197,7 @@ impl Native {
                 shorten.then_some(&plan.cursor),
                 || cancelled(&native, &guard),
             )?;
+            native.detach_server_chat(&plan.switch.head().session_id);
             native
                 .usage
                 .lock()

@@ -721,6 +721,9 @@ class ChatSessionService:
         if row["route"] is None:
             return {}
         raw = json.loads(row["route"])
+        if isinstance(raw, Mapping) and "_local_attachment_v1" in raw:
+            from model_runtime.context import LocalAttachmentUnavailable
+            raise LocalAttachmentUnavailable()
         mode = str(raw.get("mode") or "").strip().lower() if isinstance(raw, Mapping) else ""
         if mode not in {"local", "cloud"} or any(
             key in raw and not isinstance(raw[key], str) for key in ("provider", "model")
@@ -742,10 +745,15 @@ class ChatSessionService:
     def set_model_route(self, sid: str, route: dict | None) -> bool:
         raw = route if isinstance(route, dict) else {}
         mode = str(raw.get("mode") or "").strip().lower()
-        if mode not in {"local", "cloud"}:
+        if mode not in {"local", "cloud"} or "_local_attachment_v1" in raw:
             return False
 
         def change(state: dict[str, Any]) -> bool:
+            previous = state.get("model_route")
+            if isinstance(previous, Mapping) and "_local_attachment_v1" in previous:
+                from model_runtime.context import explicit_attachment_replacement
+                if not explicit_attachment_replacement(raw):
+                    return False
             model = str(raw.get("model") or "").strip()
             state["model_route"] = {
                 "mode": mode,

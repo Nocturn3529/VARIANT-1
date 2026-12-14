@@ -213,6 +213,7 @@ impl Native {
             .map_err(|_| UNAVAILABLE)?;
         let event = response(chat, request, id, state);
         sockets.get_mut(id).ok_or(STALE)?.window = next;
+        self.detach_server_chat(chat);
         parent.send(event.clone());
         detached.send(event);
         Ok(None)

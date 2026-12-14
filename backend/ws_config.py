@@ -466,6 +466,9 @@ def register(on):
                 })
                 return
             from model_runtime.context import (
+                LocalAttachmentUnavailable,
+                explicit_attachment_replacement,
+                local_model_matches,
                 normalize_model_route,
                 projection_budget_tokens,
                 session_model_route,
@@ -490,7 +493,18 @@ def register(on):
                     "error": "Cannot switch the model for an unknown chat session.",
                 })
                 return
-            current = session_model_route(_sessions(srv), sid, srv.router)
+            try:
+                current = session_model_route(_sessions(srv), sid, srv.router)
+            except LocalAttachmentUnavailable as exc:
+                if not explicit_attachment_replacement(msg) or (
+                    mode == "local" and srv.router.inference_runtime_id != "llamacpp"
+                    and not local_model_matches(srv.router, msg["model"].strip())
+                ):
+                    await websocket.send_json({
+                        "type": "error", "code": "model_selection_required", "error": exc.user_message,
+                    })
+                    return
+                current = None
             requested_effort = str(msg.get("reasoning_effort") or "").strip().lower()
             target = normalize_model_route(
                 srv.router,
@@ -534,10 +548,11 @@ def register(on):
                     "error": str(exc),
                 })
                 return
-            from model_runtime.context import local_model_matches
             requested_model = str(msg.get("model") or "").strip()
             # Compaction cannot use a prior local model that another chat unloaded.
-            current_unloaded = current["mode"] == "local" and not local_model_matches(srv.router, current["model"])
+            current_unloaded = current is None or (
+                current["mode"] == "local" and not local_model_matches(srv.router, current["model"])
+            )
             if current_unloaded and not await _activate_picker_model(srv, websocket, target, requested_model):
                 return
             budget = projection_budget_tokens(srv.router, target)

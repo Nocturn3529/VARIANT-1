@@ -38,6 +38,7 @@ const {values} = parseArgs({
     summaries: {type: 'boolean'},
     recipes: {type: 'boolean'},
     'local-models': {type: 'boolean'},
+    'existing-server': {type: 'boolean'},
     engine: {type: 'boolean'},
     accounts: {type: 'boolean'},
     ollama: {type: 'boolean'},
@@ -1189,13 +1190,14 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
+  const existingServer = !!values['existing-server'];
   const setup = !!values['get-started'];
-  const scenario = ['get-started', 'recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!setup && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!setup && !existingServer && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1254,7 +1256,21 @@ async function main() {
   const nonce = randomUUID();
   const spoken = [];
   const connector = mcpGrant ? credentialProbe() : null;
+  let serverSettings;
+  let serverLookups = 0;
   const probe = http.createServer(async (request, response) => {
+    if (existingServer) {
+      assert.equal(++serverLookups, 1);
+      assert.equal(request.method, 'GET');
+      assert.equal(request.url, '/v1/models');
+      assert.equal(request.socket.remoteAddress, '127.0.0.1');
+      for (const header of ['authorization', 'proxy-authorization', 'cookie', 'x-api-key'])
+        assert.equal(request.headers[header], undefined);
+      assert.ok(await exists(path.join(out, 'server-consent')), 'A local service was contacted before confirmation');
+      const body = JSON.stringify({object: 'list', data: [{object: 'model', id: 'team/model-id'}]});
+      response.writeHead(200, {'Content-Type':'application/json', 'Content-Length': Buffer.byteLength(body), Connection:'keep-alive'});
+      return response.end(body);
+    }
     if (connector && request.url === '/mcp') return connector.respond(request, response);
     if (voiceSettings) assert.fail('Changing voice settings must not contact the speech provider');
     if (spokenReplies && request.method === 'POST' && request.url === '/v1/audio/speech') {
@@ -1303,6 +1319,12 @@ async function main() {
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
+    if (existingServer) {
+      probe.keepAliveTimeout = 30000;
+      probe.listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      env.VARIANT1_NATIVE_SERVER = String(probe.address().port);
+    }
     if (spokenReplies || voiceSettings) {
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
@@ -1414,7 +1436,7 @@ async function main() {
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
-    provider = setup ? undefined : await startChatFixture(profile.dataDir, {
+    provider = setup || existingServer ? undefined : await startChatFixture(profile.dataDir, {
       streamPrelude: values.summaries ? async (body, emit) => {
         const color = body.model === scenarios[0].model ? 'amber' : 'indigo';
         const marker = path.join(out, 'summary-' + color);
@@ -1497,6 +1519,19 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
     const settingsFile = path.join(profile.dataDir, 'config', 'llm_config.json');
+    if (existingServer) {
+      const model = 'team/model-id';
+      const runtime = {endpoint: 'http://127.0.0.1:' + probe.address().port, model, context_size: 8192, api_key_env: ''};
+      const config = JSON.parse(await fs.readFile(path.join(root, 'config', 'llm_config.default.json'), 'utf8'));
+      config.mode = 'local';
+      config.local = {};
+      config.inference = {runtime: 'mlx', runtimes: {mlx: runtime}};
+      config.action_surface.support_matrix.push({profile: 'trusted-local.v1', provider: 'local', model,
+        adapter: 'mlx.openai_chat_completions', status: 'developer'});
+      serverSettings = JSON.stringify(config);
+      await fs.mkdir(path.dirname(settingsFile), {recursive: true});
+      await fs.writeFile(settingsFile, serverSettings, {mode: 0o600, flag: 'wx'});
+    }
     const helperSettings = helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] ? await fs.readFile(settingsFile) : null;
     const checkInference = values['local-models'] || values.recipes
       ? await require('./test-native-inference-fixture')(profile.dataDir, !!values.recipes) : null;
@@ -1592,7 +1627,7 @@ async function main() {
       await checkChanges?.();
       if (checkInference) await checkInference();
       if (helperSettings) assert.ok(helperSettings.equals(await fs.readFile(settingsFile)), 'Desktop helper check changed the saved provider settings');
-      if (values['credential-access'] || setup) {
+      if (values['credential-access'] || setup || existingServer) {
         for (const name of ['secretstore.key', 'secretstore.issued', 'credential-access'])
           assert.ok(!(await exists(path.join(profile.dataDir, 'private', name))), 'Unexpected change to profile credential storage');
       }
@@ -1621,7 +1656,13 @@ async function main() {
         assert.deepEqual(workers, []);
         assert.equal(await fs.readFile(ready, 'utf8'), 'no provider configured');
       }
-      if (preparing || setup) assert.deepEqual(calls, []);
+      if (existingServer) {
+        assert.equal(await fs.readFile(ready, 'utf8'), 'server disconnected');
+        assert.equal(serverLookups, 1);
+        assert.equal(await fs.readFile(settingsFile, 'utf8'), serverSettings);
+        assert.deepEqual(workers, []);
+      }
+      if (preparing || setup || existingServer) assert.deepEqual(calls, []);
       else if (turns) turns.verify();
       else if (!tools && !checkpointRestore)
         assert.deepEqual(
@@ -1660,7 +1701,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (!restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1759,6 +1800,7 @@ async function main() {
       env.VARIANT1_NATIVE_WORKER_REVIEW = 'verify';
     }
     if (values.relaunch) await run(true);
+    if (existingServer) assert.equal(serverLookups, 1);
     if (values['reply-recovery']) replyFixture(out, env, 'verified');
     const liveReset = toolCatalog && await catalogFixture(out, env, before);
     console.log(
@@ -1767,7 +1809,8 @@ async function main() {
         bundled: !!values.bundled,
         service: health.service_runtime,
         adapters: adapters.length,
-        chats: setup || checkpointRestore ? 1 : 2,
+        chats: setup || existingServer || checkpointRestore ? 1 : 2,
+        existingServer,
         getStarted: setup,
         turns: checkpointRestore ? 2 : tools ? 3 : calls.length,
         workers: workers.length,

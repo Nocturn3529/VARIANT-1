@@ -57,6 +57,9 @@ impl Drop for Outbound {
         {
             input.zeroize();
         }
+        if let Some(Value::String(token)) = self.0.pointer_mut("/review/review_id") {
+            token.zeroize();
+        }
         for key in ["recovery_proof", "review_id", "expected_review_id"] {
             if let Some(Value::String(token)) = self.0.get_mut(key) {
                 token.zeroize();

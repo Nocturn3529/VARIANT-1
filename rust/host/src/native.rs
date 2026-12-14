@@ -433,6 +433,7 @@ impl Native {
 
     pub async fn stop(&self) -> Result<()> {
         self.stopping.send_replace(true);
+        self.detach_servers();
         self.oauth.shutdown();
         self.cancel_owned(None);
         let _deletions = self.deletions.serial.lock().await;
@@ -628,6 +629,7 @@ impl Native {
             _=writer=>{},
             _=stop.wait_for(|v|*v)=>{},
         }
+        self.detach_server_owner(&peer.id);
         self.drop_window(&peer.id);
         let owned = self.owns_desktop(&peer);
         self.oauth.disconnect(&peer.id);
@@ -674,6 +676,7 @@ impl Native {
         current["session_controls"] = self.policy.snapshot();
         current["runtime"] = self.snapshot(sid).await;
         if peer.viewed != sid {
+            self.detach_server_owner(&peer.id);
             peer.child_updates.cancel();
             peer.restore_review = None;
             let owned = self.owns_desktop(peer);

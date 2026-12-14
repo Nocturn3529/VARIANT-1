@@ -79,6 +79,7 @@ pub struct Desktop {
     pub browser: crate::browser::Browser,
     pub menu: bool,
     pub(crate) settings: settings::Settings,
+    pub(crate) server: Option<Box<crate::local_server::Panel>>,
     pub(crate) accounts: Option<crate::accounts::Accounts>,
     pub(super) models: picker::Picker,
     pub(super) manager: sidebar::Manager,
@@ -152,6 +153,7 @@ impl Desktop {
             inspector_tab: turns::Tab::default(),
             menu: false,
             settings: settings::Settings::default(),
+            server: None,
             accounts: None,
             attachments: Default::default(),
             manager: sidebar::Manager::default(),
@@ -227,6 +229,9 @@ impl Desktop {
                     | "kernel:capsule:restore"
                     | "terminal:write"
                     | "peers:grok:delivery"
+                    | "inference:attachment:get"
+                    | "inference:attachment:connect"
+                    | "inference:attachment:disconnect"
                     | "cloud:credential:set"
                     | "cloud:credential:apply"
                     | "cloud:custom-endpoint:apply"
@@ -235,6 +240,7 @@ impl Desktop {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
             if !Link::send(self.link.as_ref(), self.deck.epoch, value)
                 && !self.accounts.as_mut().is_some_and(|a| a.failed(&receipt))
+                && !self.server.as_mut().is_some_and(|p| p.failed(&receipt))
                 && !self.continuity.failed(&receipt)
                 && !self.console.failed(&receipt)
             {
@@ -408,6 +414,26 @@ impl Desktop {
                         if value["type"] == "error" && panel.failed(&value) {
                             continue;
                         }
+                    }
+                    if value["type"] == "inference:attachment" {
+                        let refresh = !self.pinned
+                            && !self.windows.contains(&self.deck.active)
+                            && self.server.as_mut().is_some_and(|p| {
+                                p.receive(&self.deck, &value, std::time::Instant::now())
+                            });
+                        if let Some(Value::String(token)) = value.pointer_mut("/review/review_id") {
+                            zeroize::Zeroize::zeroize(token);
+                        }
+                        if refresh {
+                            let query = self.deck.refresh_models();
+                            self.post(Some(query));
+                        }
+                        continue;
+                    }
+                    if value["type"] == "error"
+                        && self.server.as_mut().is_some_and(|p| p.failed(&value))
+                    {
+                        continue;
                     }
                     if matches!(
                         value["type"].as_str(),
@@ -636,6 +662,7 @@ impl Desktop {
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
+                    self.server = None;
                     self.accounts = None;
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
@@ -648,6 +675,7 @@ impl Desktop {
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
+                    self.server = None;
                     self.accounts = None;
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
@@ -690,6 +718,7 @@ impl Desktop {
         {
             self.settings.mcp = None;
         }
+        self.tick_server(ctx);
         self.tick_tools(ctx);
         self.tick_continuity(ctx);
         self.tick_console(ctx);

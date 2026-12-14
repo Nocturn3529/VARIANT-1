@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use variant1_host::workspace::WorkReader;
 
+mod attachment;
 mod benchmark;
 mod doctor;
 mod hardware;
@@ -251,6 +252,9 @@ impl Native {
         msg: &Value,
     ) -> Result<()> {
         let kind = field(msg, "type");
+        if kind.starts_with("inference:attachment:") {
+            return self.attachment_request(peer, msg).await;
+        }
         let mut reply = if peer.pinned.is_some() {
             json!({"type":"error","error":"main_deck_required"})
         } else {

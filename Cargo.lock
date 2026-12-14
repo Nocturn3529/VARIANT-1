@@ -2659,6 +2659,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tower",
  "unicode-casefold",
  "variant1-desktop-control",
  "variant1-execution-hosts",

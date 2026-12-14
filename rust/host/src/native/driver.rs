@@ -103,6 +103,10 @@ impl ModelCall<'_> {
                     return Err(ResponseError::Configuration);
                 }
                 let latest = self.native.catalog.model_generation();
+                if self.pin.connection().is_some_and(|s| !s.live()) {
+                    rx.close();
+                    return Err(ResponseError::Cancelled);
+                }
                 if !generation.ptr_eq(&latest) {
                     if let Err(error) = current() {
                         rx.close();
@@ -142,7 +146,8 @@ impl ModelCall<'_> {
         calls: Option<&mut HashSet<String>>,
     ) -> Result<AssistantTurn> {
         ensure!(!*self.cancel.borrow(), "request cancelled");
-        let lease = if route["mode"] == "local" {
+        let connection = self.pin.connection();
+        let lease = if route["mode"] == "local" && connection.is_none() {
             let mut cancel = self.cancel.subscribe();
             Some(tokio::select! {
                 biased;
@@ -172,10 +177,14 @@ impl ModelCall<'_> {
         } else {
             snapshot
         };
-        let client = self.native.catalog.client()?;
-        let profile = match &lease {
-            Some(lease) => &lease.profile,
-            None => &snapshot.request_profile(route, self.sid).await?,
+        let client = match connection {
+            Some(server) => server.client().clone(),
+            None => self.native.catalog.client()?,
+        };
+        let profile = match (connection, &lease) {
+            (Some(server), _) => server.profile(),
+            (None, Some(lease)) => &lease.profile,
+            (None, None) => &snapshot.request_profile(route, self.sid).await?,
         };
         ensure!(!*self.cancel.borrow(), "request cancelled");
         let permit =
@@ -253,7 +262,11 @@ impl ModelCall<'_> {
             &frame,
             &receipt.borrow(),
             result.as_ref().err().copied(),
-            self.chat.is_some() && totals.attempts == 1 && before_output && !*self.cancel.borrow(),
+            connection.is_none()
+                && self.chat.is_some()
+                && totals.attempts == 1
+                && before_output
+                && !*self.cancel.borrow(),
             history,
         );
         let goal_tokens = variant1_runtime::goals::goal_tokens(&frame["usage"]);

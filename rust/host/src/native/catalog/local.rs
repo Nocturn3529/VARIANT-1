@@ -15,6 +15,13 @@ pub(super) fn digest(settings: &Value) -> Result<[u8; 32]> {
         hash.update(serde_json::to_vec(value)?);
         hash.update([0]);
     }
+    let runtime = field(&settings["inference"], "runtime");
+    if super::attachment::supported(runtime) {
+        hash.update(serde_json::to_vec(
+            &settings["inference"]["runtimes"][runtime],
+        )?);
+        hash.update([0]);
+    }
     Ok(hash.finalize().into())
 }
 

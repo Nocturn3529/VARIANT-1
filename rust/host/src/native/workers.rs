@@ -73,7 +73,9 @@ impl Native {
         let route = match field(msg, "type") {
             "automation:add" => {
                 let sid = peer.viewed.clone();
-                let route = self.db(move |store| store.model_route(&sid)).await?;
+                let route = self
+                    .db(move |store| store.delegable_model_route(&sid))
+                    .await?;
                 route.and_then(|r| self.catalog.normalized_route(&r))
             }
             "automation:update" if msg.get("model_route").is_some() => {

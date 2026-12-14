@@ -13,6 +13,7 @@ mod goals;
 mod host;
 mod library;
 mod local_models;
+mod local_server;
 mod models;
 mod mutation;
 mod peers;

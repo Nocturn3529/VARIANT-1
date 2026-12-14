@@ -129,6 +129,14 @@ Choose **Engine…** to inspect llama.cpp. On supported platforms, select a comp
 
 **Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
 
+## Connect a chat to an existing server
+
+In the main window, select an idle chat and open **Settings → Models → Existing server**. This reads the saved settings for MLX, vLLM, SGLang or an OpenAI-compatible server running on this computer. It requires a supported model, a literal `http://127.0.0.1:<port>` address and no API key. The app never starts or stops the server.
+
+Choose **Review connection…** and verify that you trust the process listening at the displayed address. Check the exact model and context size. **Connect for this chat** requests the model list once and switches this chat to the reviewed model. Future prompts can include chat history and attachments. Other chats and the default model stay unchanged.
+
+Select **Refresh server settings → Review disconnect… → Disconnect chat** to close the connection. The saved model stays selected but unavailable until you connect again or choose another model. Closing the server connection, switching chats, changing settings or restarting the app can require fresh approval. There is no automatic reconnect or fallback. Each review expires after 30 seconds.
+
 ## Run a saved recipe
 
 In **Settings → Recipes**, choose **New recipe…**, give it a name and select an installed GGUF model. Review the file before saving. Saving, editing and removing a recipe leave the model files on disk. Private launch options stay hidden and survive edits.
@@ -298,6 +306,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
+| `--existing-server` | Review a loopback fixture, cancel once, connect and disconnect, then relaunch. Check for exactly one anonymous model-list request and unchanged settings. |
 | `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Verify process cleanup and a passive relaunch. |
 | `--engine` | On supported platforms, inspect the pinned build, open and dismiss the review and check the configuration again after relaunch. The smoke driver blocks installation and cancellation requests. |
 | `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
@@ -389,6 +398,7 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --continuity --relaunch
 node scripts/test-rust-desktop.js --peers --relaunch
+node scripts/test-rust-desktop.js --existing-server --relaunch
 node scripts/test-rust-desktop.js --checkpoint-restore --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \

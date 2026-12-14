@@ -245,6 +245,7 @@ impl Attempt {
     async fn consume(
         mut self,
         mut response: reqwest::Response,
+        attached: bool,
     ) -> Result<AssistantTurn, ResponseError> {
         receipt::status(&self.receipt, &response);
         if response.status() != reqwest::StatusCode::OK {
@@ -276,6 +277,25 @@ impl Attempt {
                     break;
                 }
             }
+        }
+        if attached {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let mut remaining = 8192;
+                while let Some(bytes) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| ResponseError::Transport)?
+                {
+                    if bytes.len() > remaining || !bytes.iter().all(u8::is_ascii_whitespace) {
+                        return Err(ResponseError::Transport);
+                    }
+                    remaining -= bytes.len();
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| ResponseError::Transport)??;
+            tokio::task::yield_now().await;
         }
         let result = stream.finish(|event| events.push(event));
         for event in events {
@@ -310,7 +330,7 @@ pub(super) async fn read_observed(
     cancelled: impl Future<Output = ()>,
     receipt: receipt::Receipt,
 ) -> Result<AssistantTurn, ResponseError> {
-    read_stream(response, endpoint, sender, cancelled, receipt, false).await
+    read_stream(response, endpoint, sender, cancelled, receipt, false, false).await
 }
 
 pub(super) async fn read_google(
@@ -323,7 +343,34 @@ pub(super) async fn read_google(
     if endpoint != Endpoint::Gemini {
         return Err(ResponseError::Configuration);
     }
-    read_stream(response, endpoint, sender, cancelled, receipt, true).await
+    read_stream(response, endpoint, sender, cancelled, receipt, true, false).await
+}
+
+pub(super) async fn read_attached(
+    response: reqwest::Response,
+    sender: Sender<ModelEvent>,
+    cancelled: impl Future<Output = ()>,
+    receipt: receipt::Receipt,
+) -> Result<AssistantTurn, ResponseError> {
+    if response.version() != reqwest::Version::HTTP_11
+        || response
+            .headers()
+            .get_all(reqwest::header::CONNECTION)
+            .iter()
+            .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"keep-alive"))
+    {
+        return Err(ResponseError::Transport);
+    }
+    read_stream(
+        response,
+        Endpoint::Local,
+        sender,
+        cancelled,
+        receipt,
+        false,
+        true,
+    )
+    .await
 }
 
 async fn read_stream(
@@ -333,6 +380,7 @@ async fn read_stream(
     cancelled: impl Future<Output = ()>,
     receipt: receipt::Receipt,
     google: bool,
+    attached: bool,
 ) -> Result<AssistantTurn, ResponseError> {
     let attempt = Attempt {
         google,
@@ -351,6 +399,6 @@ async fn read_stream(
         biased;
         _ = cancelled => Err(ResponseError::Cancelled),
         _ = sender.closed() => Err(ResponseError::Cancelled),
-        result = attempt.consume(response) => result,
+        result = attempt.consume(response, attached) => result,
     }
 }

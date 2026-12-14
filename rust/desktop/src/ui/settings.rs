@@ -1,5 +1,6 @@
 mod navigation;
 mod peers;
+mod server;
 mod setup;
 use super::*;
 use navigation::Page;
@@ -18,6 +19,7 @@ pub(crate) struct Settings {
     pub(crate) recipes: Option<crate::recipes::Panel>,
     pub(crate) voice: Option<Box<crate::voice::Panel>>,
     pub(super) mcp: Option<mcp::Panel>,
+    pub(crate) server: bool,
     pub(crate) peers: Option<Box<crate::peers::Panel>>,
 }
 
@@ -189,6 +191,7 @@ impl Settings {
         self.recipes = None;
         self.mcp = None;
         self.peers = None;
+        self.server = false;
         if let Some(c) = &mut self.control {
             *c = Control::default();
         }
@@ -356,6 +359,29 @@ fn controls(
 }
 
 impl Desktop {
+    pub(super) fn tick_server(&mut self, ctx: &Context) {
+        let Some(panel) = self.server.as_mut() else {
+            return;
+        };
+        if self.pinned || self.windows.contains(&self.deck.active) || !panel.active(&self.deck) {
+            self.settings.server = false;
+            self.server = None;
+            return;
+        }
+        panel.tick(&self.deck, Instant::now());
+        let uncertainty = panel.take_uncertainty();
+        if !self.settings.server && !panel.saving() {
+            self.server = None;
+        } else if panel.watching() {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        if let Some(notice) = uncertainty {
+            self.deck.notice = notice.into();
+            let options = self.deck.refresh_models();
+            self.post(Some(options));
+        }
+    }
+
     fn settings_page(&mut self, page: Page) -> Option<Value> {
         if !page.enabled(&self.deck) || !page.visible(self.config.runtime == Runtime::Native) {
             return None;
@@ -372,6 +398,22 @@ impl Desktop {
             Page::Accounts => self.settings.accounts = true,
             Page::Control => self.settings.control = Some(Control::default()),
             Page::Mcp => self.settings.mcp = mcp::Panel::open(&self.deck),
+            Page::Server => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                self.settings.server = true;
+                if self
+                    .server
+                    .as_ref()
+                    .is_some_and(|p| p.active(&self.deck) && p.saving())
+                {
+                    return None;
+                }
+                let (panel, read) = crate::local_server::Panel::open(&self.deck, now)?;
+                self.server = Some(panel);
+                return Some(read);
+            }
             Page::Peers => {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
@@ -438,6 +480,7 @@ impl Desktop {
                     ui,
                     current,
                     self.config.runtime == Runtime::Native,
+                    !self.pinned && !self.windows.contains(&self.deck.active),
                     &self.deck,
                     &mut self.manager,
                 );
@@ -453,6 +496,7 @@ impl Desktop {
                         current,
                         self.settings.mcp.is_some(),
                         self.settings.peers.as_ref().map(|panel| panel.serial),
+                        self.server.as_ref().map(|panel| panel.reviewing()),
                         self.accounts
                             .as_ref()
                             .map(|panel| std::mem::discriminant(&panel.stage)),
@@ -478,6 +522,10 @@ impl Desktop {
                             }
                         } else if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
+                        } else if self.settings.server {
+                            if let Some(panel) = &mut self.server {
+                                command = server::draw(ui, panel, &self.deck, &mut self.manager);
+                            }
                         } else if let Some(panel) = &mut self.settings.peers {
                             command = peers::draw(ui, panel, &self.deck, &mut self.manager);
                         } else if let Some(mcp) = &mut self.settings.mcp {

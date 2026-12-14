@@ -190,6 +190,7 @@ impl Native {
         );
         for id in owners {
             blocked.insert(id.clone());
+            self.detach_server_chat(id);
             if let Some(run) = active.get(id).filter(|r| !r.finalizing) {
                 run.cancel.send_replace(true);
             }

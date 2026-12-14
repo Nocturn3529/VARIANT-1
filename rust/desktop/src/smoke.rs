@@ -26,6 +26,7 @@ mod peers;
 mod recipes;
 mod recovery;
 mod review;
+mod server;
 mod setup;
 #[cfg(target_os = "macos")]
 mod speech;
@@ -86,6 +87,7 @@ impl Smoke {
         let restore = env::var("VARIANT1_NATIVE_RESTORE").as_deref() == Ok("1");
         let [first, second] = if restore
             && env::var_os("VARIANT1_NATIVE_SETUP").is_none()
+            && env::var_os("VARIANT1_NATIVE_SERVER").is_none()
             && env::var_os("VARIANT1_NATIVE_CHECKPOINT_RESTORE").is_none()
         {
             serde_json::from_slice::<[String; 2]>(&fs::read(output.join("owners.json")).unwrap())
@@ -781,6 +783,17 @@ impl Smoke {
         }
         if env::var("VARIANT1_NATIVE_CHECKPOINT_RESTORE").as_deref() == Ok("1") && self.step != 22 {
             self.checkpoint_restore(app, ctx);
+            return;
+        }
+        if self.step != 22
+            && let Ok(port) = env::var("VARIANT1_NATIVE_SERVER")
+        {
+            self.existing_server(
+                app,
+                ctx,
+                port.parse()
+                    .expect("Server fixture requires a loopback port"),
+            );
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {

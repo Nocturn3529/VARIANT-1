@@ -1,3 +1,5 @@
+mod attachment;
+pub(super) use attachment::Review as AttachmentReview;
 mod cloud;
 pub(super) mod document;
 mod local;
@@ -27,6 +29,7 @@ pub(super) const SAVE_FAILED: Rejection = (
 
 pub(super) struct Catalog {
     pub(super) local: LocalEngine,
+    pub(super) servers: attachment::Servers,
     local_settings: Arc<Mutex<[u8; 32]>>,
     live: RwLock<Arc<Generation>>,
     checks: Mutex<std::collections::HashMap<String, std::sync::Weak<()>>>,
@@ -74,6 +77,7 @@ impl Catalog {
             .or_else(|_| LocalEngine::unavailable(profile))?;
         Ok(Self {
             local,
+            servers: Default::default(),
             checks: Mutex::default(),
             local_settings: Arc::new(Mutex::new(local::digest(&settings)?)),
             live,
@@ -97,6 +101,8 @@ impl Catalog {
             listing: state.models.clone(),
             state,
             owner: None,
+            server: None,
+            attachment_required: false,
         }
     }
 
@@ -349,6 +355,8 @@ pub(super) struct Snapshot<'a> {
     state: Arc<Generation>,
     listing: Arc<ModelCatalog>,
     owner: Option<String>,
+    server: Option<Arc<attachment::Server>>,
+    attachment_required: bool,
 }
 
 impl Snapshot<'_> {
@@ -439,6 +447,13 @@ impl Snapshot<'_> {
     pub(super) fn local_status(&self, route: &Value) -> Option<Value> {
         if route["mode"] != "local" {
             return None;
+        }
+        if self.attachment_required {
+            return self
+                .server
+                .as_ref()
+                .filter(|s| s.matches(route))
+                .map(|s| s.status());
         }
         let selected = self.catalog.normalized_route(route)?;
         let mut status = self.catalog.local.status();

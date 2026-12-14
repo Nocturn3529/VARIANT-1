@@ -1,4 +1,5 @@
 mod access;
+mod attachment;
 mod attachments;
 mod budget;
 mod builtin;
@@ -25,6 +26,7 @@ mod tests;
 mod tools;
 
 pub use access::ModelAccess;
+pub use attachment::LocalAttachment;
 pub use attachments::without_attachments;
 pub use budget::{AdmittedRequest, BudgetExceeded, InputSize, RequestKind, RequestPolicy};
 pub use catalog::{CatalogModel, ModelCatalog};

@@ -564,6 +564,7 @@ impl ChatProfile {
 #[derive(Clone)]
 pub struct ChatClient {
     client: Client,
+    attached: Option<super::attachment::Guard>,
     identity: Option<Weak<()>>,
 }
 
@@ -583,8 +584,17 @@ impl ChatClient {
             .map_err(|_| ResponseError::Configuration)?;
         Ok(Self {
             client,
+            attached: None,
             identity: None,
         })
+    }
+
+    pub(super) fn restricted(client: Client, guard: super::attachment::Guard) -> Self {
+        Self {
+            client,
+            attached: Some(guard),
+            identity: None,
+        }
     }
 
     pub(super) fn authorized(identity: Weak<()>) -> Result<Self, ResponseError> {
@@ -604,6 +614,42 @@ impl ChatClient {
     }
 
     pub async fn stream_checked(
+        &self,
+        request: PreparedChatRequest,
+        events: Sender<ModelEvent>,
+        cancelled: impl Future<Output = ()>,
+        current: impl FnOnce() -> Result<(), ResponseError>,
+    ) -> Result<AssistantTurn, ResponseError> {
+        let Some(guard) = &self.attached else {
+            return self.send_request(request, events, cancelled, current).await;
+        };
+        if !guard.validate(&request) {
+            return Err(ResponseError::Configuration);
+        }
+        struct Sending<'a>(Option<&'a super::attachment::Guard>);
+        impl Drop for Sending<'_> {
+            fn drop(&mut self) {
+                if let Some(guard) = self.0 {
+                    guard.revoke();
+                }
+            }
+        }
+        let mut sending = Sending(Some(guard));
+        tokio::task::yield_now().await;
+        let result = tokio::select! {
+            biased;
+            _ = guard.revoked() => Err(ResponseError::Cancelled),
+            result = self.send_request(request, events, cancelled, current) => result,
+        };
+        if result.is_ok() && guard.live() {
+            sending.0 = None;
+        } else if result.is_ok() {
+            return Err(ResponseError::Cancelled);
+        }
+        result
+    }
+
+    async fn send_request(
         &self,
         mut request: PreparedChatRequest,
         events: Sender<ModelEvent>,
@@ -657,7 +703,7 @@ impl ChatClient {
                 return Err(ResponseError::Configuration);
             }
             current()?;
-        } else if google {
+        } else if google || self.attached.is_some() {
             current()?;
         }
         let send = self.client.execute(outbound);
@@ -667,7 +713,9 @@ impl ChatClient {
             _ = events.closed() => return Err(ResponseError::Cancelled),
             result = send => result.map_err(|_| ResponseError::Transport)?,
         };
-        let mut result = if google {
+        let mut result = if self.attached.is_some() {
+            response::read_attached(response, events, cancelled, request.receipt).await?
+        } else if google {
             response::read_google(
                 response,
                 request.endpoint,

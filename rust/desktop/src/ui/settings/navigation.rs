@@ -6,6 +6,7 @@ pub(super) enum Page {
     Guide,
     Accounts,
     Local,
+    Server,
     Recipes,
     Voice,
     #[cfg(target_os = "macos")]
@@ -17,7 +18,10 @@ pub(super) enum Page {
 
 const GROUPS: &[(&str, &[Page])] = &[
     ("Workspace", &[Page::General, Page::Guide]),
-    ("Models", &[Page::Accounts, Page::Local, Page::Recipes]),
+    (
+        "Models",
+        &[Page::Accounts, Page::Local, Page::Server, Page::Recipes],
+    ),
     (
         "Tools",
         &[
@@ -38,6 +42,7 @@ impl Page {
             Self::Guide => "Get started",
             Self::Accounts => "Accounts",
             Self::Local => "Local models",
+            Self::Server => "Existing server",
             Self::Recipes => "Recipes",
             Self::Voice => "Voice",
             #[cfg(target_os = "macos")]
@@ -65,7 +70,7 @@ impl Page {
 
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
-            Self::Voice | Self::Mcp | Self::Peers => deck.ready(),
+            Self::Voice | Self::Mcp | Self::Peers | Self::Server => deck.ready(),
             Self::Accounts | Self::Local | Self::Recipes => deck.epoch > 0,
             _ => true,
         }
@@ -81,7 +86,9 @@ impl Settings {
         if self.browser {
             return Page::Browser;
         }
-        if self.peers.is_some() {
+        if self.server {
+            Page::Server
+        } else if self.peers.is_some() {
             Page::Peers
         } else if self.mcp.is_some() {
             Page::Mcp
@@ -105,6 +112,7 @@ pub(super) fn sections(
     ui: &mut Ui,
     current: Page,
     native: bool,
+    owned: bool,
     deck: &Deck,
     manager: &mut sidebar::Manager,
 ) -> (Rect, Option<Page>) {
@@ -135,7 +143,11 @@ pub(super) fn sections(
                     button = button.fill(Color32::from_gray(40)).stroke(Stroke::NONE);
                 }
                 let response = ui
-                    .add_enabled(page.enabled(deck), button)
+                    .add_enabled(
+                        page.enabled(deck)
+                            && (owned || !matches!(page, Page::Peers | Page::Server)),
+                        button,
+                    )
                     .on_hover_cursor(CursorIcon::PointingHand);
                 if selected {
                     let bar = Rect::from_center_size(

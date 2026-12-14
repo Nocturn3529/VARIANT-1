@@ -38,9 +38,6 @@ fn runtime_gate(auth: &Value, qualified: bool, settled: bool) -> Option<&'static
 
 impl Native {
     fn mutation_model_available(&self, sid: &str, route: &Value) -> bool {
-        if route["mode"] == "local" {
-            return self.catalog.profile_for(route).is_some();
-        }
         self.catalog
             .for_session(&self.store, sid, route)
             .is_ok_and(|view| view.projection_route(route).is_some())

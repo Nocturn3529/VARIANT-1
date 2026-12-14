@@ -89,9 +89,14 @@ pub(in crate::native) struct RoutePin {
     selected: Arc<Generation>,
     listing: Arc<ModelCatalog>,
     receipt: Option<Value>,
+    server: Option<Arc<super::attachment::Server>>,
 }
 
 impl RoutePin {
+    pub(in crate::native) fn connection(&self) -> Option<&variant1_host::models::LocalAttachment> {
+        self.server.as_ref().map(|s| &s.socket)
+    }
+
     pub(in crate::native) fn projection_route(&self) -> Value {
         self.projection.clone()
     }
@@ -100,6 +105,13 @@ impl RoutePin {
 impl Snapshot<'_> {
     pub(in crate::native) fn projection_route(&self, route: &Value) -> Option<Value> {
         if route["mode"] == "local" {
+            if self.attachment_required {
+                return self
+                    .server
+                    .as_ref()
+                    .filter(|s| s.matches(route))
+                    .map(|s| s.socket.profile().projection_route("local", ""));
+            }
             return self
                 .catalog
                 .local
@@ -217,7 +229,11 @@ impl Catalog {
         route: &Value,
     ) -> Result<Snapshot<'_>> {
         let mut view = self.snapshot();
-        if route["mode"] == "cloud" && subscription::chat_scoped(field(route, "provider")) {
+        if s.requires_local_attachment(id)? {
+            ensure!(route["mode"] == "local", "local_attachment_required");
+            view.attachment_required = true;
+            view.server = self.attached(id, route, None).ok();
+        } else if route["mode"] == "cloud" && subscription::chat_scoped(field(route, "provider")) {
             let evidence = view.evidence(route).context(STALE)?;
             ensure!(
                 s.model_receipt(id, route)?.as_ref() == Some(&evidence),
@@ -234,6 +250,25 @@ impl Catalog {
         Ok(view)
     }
 
+    pub(in crate::native) fn pin_for_turn(
+        &self,
+        s: &SessionStore,
+        id: &str,
+        route: &Value,
+        owner: Option<&str>,
+    ) -> Result<RoutePin> {
+        let view = self.for_session(s, id, route)?;
+        if view.attachment_required {
+            ensure!(
+                view.server
+                    .as_ref()
+                    .is_some_and(|server| Some(server.owner.as_str()) == owner),
+                "local_attachment_required"
+            );
+        }
+        Self::pin_view(view, Some(id), route)
+    }
+
     pub(in crate::native) fn pin(
         &self,
         session: Option<(&SessionStore, &str)>,
@@ -246,6 +281,7 @@ impl Catalog {
                 self.snapshot()
             }
         };
+        ensure!(!view.attachment_required, "local_attachment_required");
         Self::pin_view(view, session.map(|(_, id)| id), route)
     }
 
@@ -263,6 +299,7 @@ impl Catalog {
             selected: view.state,
             listing: view.listing,
             receipt,
+            server: view.server,
         })
     }
 
@@ -277,6 +314,12 @@ impl Catalog {
             STALE
         );
         let mut view = self.snapshot();
+        if let Some(expected) = &pin.server {
+            let current = self.attached(chat_id, route, Some(&expected.owner))?;
+            ensure!(Arc::ptr_eq(&current, expected), STALE);
+            view.attachment_required = true;
+            view.server = Some(current);
+        }
         let provider = field(route, "provider");
         ensure!(
             provider != subscription::google::PROVIDER || self.google().is_some(),
