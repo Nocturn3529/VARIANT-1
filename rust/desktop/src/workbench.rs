@@ -1,3 +1,4 @@
+pub(crate) mod changes;
 mod disk;
 #[cfg(test)]
 mod tests;
@@ -205,6 +206,7 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Files {
+    pub changes: changes::Changes,
     pub open: bool,
     pub quitting: bool,
     pub allow_close: bool,

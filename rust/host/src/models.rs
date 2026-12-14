@@ -97,6 +97,7 @@ pub struct ChatStream {
     finish: Option<Disposition>,
     tools: ToolCalls,
     provider: Option<Box<providers::Provider>>,
+    receipt: Option<response::receipt::Receipt>,
     failed: Option<StreamError>,
     closed: bool,
 }
@@ -116,6 +117,7 @@ impl ChatStream {
             finish: None,
             tools: ToolCalls::default(),
             provider: None,
+            receipt: None,
             failed: None,
             closed: false,
         }
@@ -208,6 +210,12 @@ impl ChatStream {
             return Ok(None);
         };
         self.diagnostics.json_events += 1;
+        if let Some(receipt) = self.receipt.as_ref() {
+            if let Some(event) = response::failure::capture(receipt, &mut payload) {
+                self.failed = Some(StreamError::ProviderError);
+                return Ok(Some(event));
+            }
+        }
         let envelope = payload.as_object_mut().unwrap();
         if envelope.get("error").is_some_and(nonempty) {
             self.failed = Some(StreamError::ProviderError);

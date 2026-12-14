@@ -1,3 +1,4 @@
+pub(super) mod failure;
 pub(super) mod receipt;
 
 use super::{ChatEvent, ChatStream, Disposition, StreamError, ToolCall};
@@ -221,6 +222,7 @@ impl Attempt {
             return Err(ResponseError::Status(response.status().as_u16()));
         }
         let mut stream = ChatStream::for_endpoint(self.endpoint);
+        stream.receipt = Some(self.receipt.clone());
         if let Some(provider) = &mut stream.provider {
             provider.observe(&self.receipt);
         }

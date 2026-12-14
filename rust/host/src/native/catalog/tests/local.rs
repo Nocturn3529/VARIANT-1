@@ -31,7 +31,7 @@ async fn local_defaults_switches_and_restart_reuse_only_confirmed_inventory_path
     let desired = json!({"scope":"default","mode":"local","request_id":"request"});
     assert_eq!(engine.normalized_route(&local), Some(local.clone()));
     assert_eq!(
-        engine.projection_route(&local).unwrap()["model"],
+        engine.snapshot().projection_route(&local).unwrap()["model"],
         local["model"]
     );
     assert!(engine
@@ -113,4 +113,39 @@ fn invalid_local_settings_do_not_hide_a_working_cloud_default() {
     assert_eq!(boot.local.default_model(), "");
     assert!(boot.save_default(&json!({"mode":"local"})).is_err());
     assert_eq!(settings, fixture.get());
+}
+
+#[tokio::test]
+async fn managed_projection_stays_pinned_over_port_allocation_and_rejects_changed_bytes() {
+    let fixture = Fixture::new();
+    let root = fixture.0.path().canonicalize().unwrap();
+    let dir = root.join("models/user");
+    fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("dynamic.gguf");
+    fs::write(&model, b"isolated model").unwrap();
+    fake::simulator(&root.join("bin"));
+    let mut settings = fixture.get();
+    settings["local"] = json!({"model":"dynamic.gguf","port":0,"threads":2});
+    fixture.put(&settings);
+    let catalog = fixture.open();
+    let route = json!({"mode":"local","provider":"local","model":model});
+    let pin = catalog.pin(None, &route).unwrap();
+    assert!(!root.join("bin/starts").exists());
+    let lease = catalog
+        .local
+        .acquire(model.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog
+            .pinned(&pin, &route, "test")
+            .unwrap()
+            .projection_route(&route),
+        Some(pin.projection_route())
+    );
+    drop(lease);
+    catalog.local.shutdown().await.unwrap();
+    fs::write(&model, b"replacement model with a different size").unwrap();
+    let reopened = fixture.open();
+    assert!(reopened.pinned(&pin, &route, "test").is_err());
 }

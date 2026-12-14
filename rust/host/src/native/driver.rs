@@ -1,5 +1,9 @@
 mod observation;
+mod outcome;
+mod summary;
+pub(super) use outcome::Outcome;
 
+use super::catalog::RoutePin;
 use super::receipts::Totals;
 use super::turn::Admission;
 use super::{field, secret, send, usage, Native};
@@ -31,6 +35,7 @@ enum Surface<'a> {
 
 struct ModelCall<'a> {
     native: &'a Native,
+    pin: &'a RoutePin,
     policy: &'a super::recovery::Policy,
     sid: &'a str,
     run_id: &'a str,
@@ -43,10 +48,21 @@ impl ModelCall<'_> {
     async fn request(
         &self,
         client: &ChatClient,
+        route: &Value,
         request: PreparedChatRequest,
         usage: &mut variant1_runtime::goals::GoalRequestUsage,
         record: &mut usage::Recording,
+        summary: &mut summary::PublicSummary<'_>,
     ) -> Result<AssistantTurn, ResponseError> {
+        let mut generation = self.native.catalog.model_generation();
+        let current = || {
+            self.native
+                .catalog
+                .pinned(self.pin, route, self.sid)
+                .map(|_| ())
+                .map_err(|_| ResponseError::Configuration)
+        };
+        current()?;
         let (tx, mut rx) = mpsc::channel(32);
         let mut cancel = self.cancel.subscribe();
         let response = client.stream(request, tx, async move {
@@ -57,6 +73,19 @@ impl ModelCall<'_> {
                 if let ModelEvent::Usage(sample) = &event {
                     record.observe(sample);
                     usage.observe_partial(&json!({"uncached_input_tokens":sample.input_tokens.map(|n|n.saturating_sub(sample.cached_tokens.unwrap_or(0))),"output_tokens":sample.output_tokens}));
+                } else {
+                    record.output_started = true;
+                }
+                let latest = self.native.catalog.model_generation();
+                if !generation.ptr_eq(&latest) {
+                    if let Err(error) = current() {
+                        rx.close();
+                        return Err(error);
+                    }
+                    generation = latest;
+                }
+                if let ModelEvent::Summary(part) = &event {
+                    summary.append(part);
                 }
                 if let ModelEvent::Text(token) = event {
                     record.first_token();
@@ -69,9 +98,12 @@ impl ModelCall<'_> {
                     }
                 }
             }
+            Ok(())
         };
-        let (response, _) = tokio::join!(response, report);
+        let (response, visibility) = tokio::join!(response, report);
         eprintln!("[op] level=info source=model event=request_complete");
+        visibility?;
+        current()?;
         response
     }
 
@@ -81,6 +113,7 @@ impl ModelCall<'_> {
         history: &[Value],
         totals: &mut Totals,
         kind: RequestKind,
+        calls: Option<&mut HashSet<String>>,
     ) -> Result<AssistantTurn> {
         ensure!(!*self.cancel.borrow(), "request cancelled");
         let lease = if route["mode"] == "local" {
@@ -93,8 +126,22 @@ impl ModelCall<'_> {
         } else {
             None
         };
-        let snapshot = self.native.catalog.snapshot();
+        let catalog = &self.native.catalog;
+        let snapshot = catalog.pinned(self.pin, route, self.sid)?;
         let admitted = snapshot.preflight(kind, route, history, None)?;
+        let snapshot = if self.chat.is_some()
+            && variant1_host::credentials::subscription::supported(field(route, "provider"))
+        {
+            let mut cancel = self.cancel.subscribe();
+            tokio::select! {
+                biased;
+                _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
+                result = self.native.refresh_account(field(route,"provider")) => result?,
+            }
+            catalog.pinned(self.pin, route, self.sid)?
+        } else {
+            snapshot
+        };
         let client = self.native.catalog.client()?;
         let profile = match &lease {
             Some(lease) => &lease.profile,
@@ -131,25 +178,41 @@ impl ModelCall<'_> {
             .await;
         self.native.notify(self.sid, record.manifest(), None);
         let tick = Instant::now();
+        let mut summary =
+            summary::PublicSummary::new(self.chat, route, &request.payload, totals.attempts + 1);
         let mut usage = variant1_runtime::goals::GoalRequestUsage::default();
         let result = if *self.cancel.borrow() {
             Err(ResponseError::Cancelled)
         } else {
             totals.attempts += 1;
-            self.request(&client, request, &mut usage, &mut record)
-                .await
+            self.request(
+                &client,
+                route,
+                request,
+                &mut usage,
+                &mut record,
+                &mut summary,
+            )
+            .await
         };
         drop(lease);
         totals.inference_time += tick.elapsed().as_secs_f64();
+        let outcome = Outcome::classify(result.as_ref().map_err(|err| *err), calls);
+        if let Some(row) = summary.finish(outcome).await {
+            totals.provider_summaries.push(row);
+        }
+        let before_output = !record.output_started;
+        let measured = result
+            .as_ref()
+            .map(|turn| turn.usage)
+            .unwrap_or_else(|_| record.partial_usage());
+        totals.add(&measured);
         let frame = self
             .native
             .telemetry
-            .finish(
-                record,
-                result.as_ref().map(|turn| &turn.usage).map_err(|e| *e),
-            )
+            .finish(record, &measured, outcome)
             .await;
-        if self.chat.is_some() && result.is_ok() {
+        if self.chat.is_some() && outcome.succeeded() {
             self.native.usage.lock().unwrap().insert(
                 self.sid.to_owned(),
                 super::input_meter::Sample::measured(route, &admitted, &frame),
@@ -160,7 +223,7 @@ impl ModelCall<'_> {
             &frame,
             &receipt.borrow(),
             result.as_ref().err().copied(),
-            self.chat.is_some() && totals.attempts == 1 && !*self.cancel.borrow(),
+            self.chat.is_some() && totals.attempts == 1 && before_output && !*self.cancel.borrow(),
             history,
         );
         self.native.notify(self.sid, frame, None);
@@ -174,7 +237,9 @@ impl ModelCall<'_> {
                 .await?;
         }
         let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
-        totals.add(&response.usage);
+        if !outcome.succeeded() {
+            return Err(outcome.into());
+        }
         Ok(response)
     }
 }
@@ -190,8 +255,10 @@ impl Native {
         totals: &mut Totals,
     ) -> Result<String> {
         let policy = self.recovery.policy();
+        let pin = self.catalog.pin(None, route)?;
         let request = ModelCall {
             native: self,
+            pin: &pin,
             policy: &policy,
             sid: chat,
             run_id,
@@ -200,7 +267,7 @@ impl Native {
             chat: None,
         };
         let response = request
-            .complete(route, history, totals, RequestKind::Gateway)
+            .complete(route, history, totals, RequestKind::Gateway, None)
             .await?;
         ensure!(
             response.disposition == Disposition::Stop
@@ -486,6 +553,7 @@ impl<'a> Driver<'a> {
 
     pub(super) async fn generate(
         &self,
+        pin: &RoutePin,
         route: &Value,
         history: &mut Vec<Value>,
         steps: &mut Vec<Value>,
@@ -506,6 +574,7 @@ impl<'a> Driver<'a> {
             }
             let response = ModelCall {
                 native: self.native,
+                pin,
                 policy: &policy,
                 sid: self.sid,
                 run_id: self.run_id,
@@ -516,7 +585,7 @@ impl<'a> Driver<'a> {
                 cancel: self.cancel,
                 chat: self.chat(),
             }
-            .complete(route, history, totals, kind)
+            .complete(route, history, totals, kind, Some(&mut calls))
             .await?;
             if let Surface::Worker(Worker { job: Some(job), .. }) = self.surface {
                 if !incoming.is_empty() {
@@ -545,15 +614,12 @@ impl<'a> Driver<'a> {
                 return Ok(response.text);
             }
             ensure!(
-                response.disposition == Disposition::Tools
-                    && !response.tool_calls.is_empty()
-                    && response.tool_calls.iter().all(|call| call.valid_ipython()
-                        && !call.id.trim().is_empty()
-                        && calls.insert(call.id.clone())),
-                "malformed, duplicate or incomplete tool request"
+                response.disposition == Disposition::Tools,
+                "expected tool request"
             );
             history.push(response.assistant_message());
             for call in response.executable_calls() {
+                self.native.catalog.pinned(pin, route, self.sid)?;
                 if let Some(chat) = self.chat() {
                     chat.boundary().await?;
                 }

@@ -63,7 +63,9 @@ fn selection(settings: &Value) -> Result<[u8; 32]> {
 fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
     let cloud = &settings["cloud"];
     let selected = field(cloud, "provider");
-    let mut registered = ChatProfile::builtin_providers().collect::<Vec<_>>();
+    let mut registered = ChatProfile::builtin_providers()
+        .chain(ChatProfile::subscription_providers())
+        .collect::<Vec<_>>();
     registered.sort_unstable();
     std::iter::once(selected)
         .chain(
@@ -75,8 +77,9 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
         )
         .chain(registered)
         .find_map(|name| {
-            let id =
-                ChatProfile::builtin_providers().find(|id| id.eq_ignore_ascii_case(name.trim()))?;
+            let id = ChatProfile::builtin_providers()
+                .chain(ChatProfile::subscription_providers())
+                .find(|id| id.eq_ignore_ascii_case(name.trim()))?;
             let named = field(cloud, &format!("{id}_model"));
             let model = if named.is_empty() && selected == id {
                 field(cloud, "model")
@@ -92,8 +95,9 @@ pub(super) struct Generation {
     pub(super) access: Option<Arc<ModelAccess>>,
     pub(super) models: Arc<ModelCatalog>,
     pub(super) authority: Arc<ModelCatalog>,
-    reported: Arc<BTreeMap<String, Vec<Value>>>,
-    connections: Arc<BTreeMap<String, Value>>,
+    pub(super) stamps: Arc<BTreeMap<String, String>>,
+    pub(super) reported: Arc<BTreeMap<String, Vec<Value>>>,
+    pub(super) connections: Arc<BTreeMap<String, Value>>,
     pub(super) client: ChatClient,
     pub(super) configured: Value,
     pub(super) fallback: Option<Value>,
@@ -126,6 +130,7 @@ impl Generation {
             selection: selection(settings)?,
             access,
             authority: models.clone(),
+            stamps: Arc::new(super::selection::stamps(settings)?),
             reported: Arc::default(),
             connections: Arc::default(),
             models,
@@ -149,7 +154,8 @@ impl Generation {
         if route["mode"] == "cloud" {
             let id = field(&route, "provider");
             if self.reported.contains_key(id)
-                && ChatProfile::builtin_base(id).is_some()
+                && (ChatProfile::builtin_base(id).is_some()
+                    || ChatProfile::subscription_base(id).is_some())
                 && settings["cloud"]["provider_options"][id]
                     .get("models")
                     .is_none()
@@ -197,7 +203,7 @@ impl Catalog {
         self.key.as_deref()
     }
 
-    fn verify_cloud(&self, settings: &Value) -> Result<()> {
+    pub(super) fn verify_cloud(&self, settings: &Value) -> Result<()> {
         let state = self.snapshot().state;
         ensure!(
             binding(settings)? == state.binding && selection(settings)? == state.selection,
@@ -233,7 +239,20 @@ impl Catalog {
         let (value, next) = document::update(&self.dir, |settings| {
             self.verify_cloud(settings)?;
             let value = edit(settings)?;
-            let next = Generation::load(settings, self.credential_path())?;
+            let mut next = Generation::load(settings, self.credential_path())?;
+            let previous = self.snapshot().state;
+            for (id, status) in previous.connections.iter() {
+                if next.stamps.contains_key(id) && next.stamps.get(id) == previous.stamps.get(id) {
+                    Arc::make_mut(&mut next.connections).insert(id.clone(), status.clone());
+                    if let Some(rows) = previous.reported.get(id) {
+                        Arc::make_mut(&mut next.reported).insert(id.clone(), rows.clone());
+                    }
+                }
+            }
+            if !next.reported.is_empty() {
+                next.models = Arc::new(next.effective(settings)?);
+                next.fallback = fallback(settings, &next.models);
+            }
             check(&value, &next.models)?;
             Ok((value, Arc::new(next)))
         })?;
@@ -284,6 +303,7 @@ impl Catalog {
         details: Vec<Value>,
         status: &Value,
         connected: impl Fn() -> bool,
+        sessions: Option<&variant1_host::sessions::SessionStore>,
     ) -> Result<()> {
         let _writer = self.writer.lock().ok().context("settings busy")?;
         ensure!(
@@ -294,17 +314,30 @@ impl Catalog {
             self.verify_cloud(settings)?;
             let mut next = self.snapshot().state.as_ref().clone();
             Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), status.clone());
+            let records = Arc::make_mut(&mut next.reported);
             if !details.is_empty() && status["state"] == "ready" {
-                Arc::make_mut(&mut next.reported).insert(probe.provider.clone(), details);
-                next.models = Arc::new(next.effective(settings)?);
-                next.fallback = fallback(settings, &next.models);
+                records.insert(probe.provider.clone(), details);
+            } else {
+                records.remove(&probe.provider);
             }
+            next.models = Arc::new(next.effective(settings)?);
+            next.fallback = fallback(settings, &next.models);
             Ok(next)
         })?;
         ensure!(
             connected() && self.current_probe(&probe),
             "provider check expired"
         );
+        if let Some(store) = sessions {
+            if !probe.provider.starts_with("custom-") {
+                let retained = next
+                    .reported
+                    .get(&probe.provider)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                store.retain_checked_models(&probe.provider, retained)?;
+            }
+        }
         *self.live.write().unwrap() = Arc::new(next);
         Ok(())
     }
@@ -312,6 +345,13 @@ impl Catalog {
 
 impl super::Snapshot<'_> {
     pub(in crate::native) fn connection(&self, provider: &str) -> Option<&Value> {
-        self.state.connections.get(provider)
+        self.state.connections.get(provider).filter(|row| {
+            let at = row["checked_at"].as_f64().unwrap_or(0.);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            (0.0..300.0).contains(&(now - at))
+        })
     }
 }

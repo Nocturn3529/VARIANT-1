@@ -6,6 +6,7 @@ use variant1_host::models::Usage;
 
 #[derive(Default)]
 pub(super) struct Totals {
+    pub(super) provider_summaries: Vec<Value>,
     pub(super) attempts: u64,
     pub(super) inference_time: f64,
     input: u64,

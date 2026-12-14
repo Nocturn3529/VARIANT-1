@@ -100,6 +100,10 @@ impl Native {
                         }));
                     };
                     let route = saved.unwrap_or(Value::Null);
+                    let catalog = host
+                        .catalog
+                        .for_session(&store, &id, &route)
+                        .unwrap_or(catalog);
                     let mut row = snapshot(&catalog, &route);
                     row["session_id"] = id.into();
                     row["provider"] = field(&route, "provider").into();

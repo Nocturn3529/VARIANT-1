@@ -1,5 +1,8 @@
+pub(crate) mod accounts;
 #[cfg(target_os = "macos")]
 mod browser_settings;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod changes;
 mod console;
 mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -676,6 +679,13 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_ACCOUNTS").as_deref() == Ok("1") && self.accounts(app, ctx) {
+            return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if env::var("VARIANT1_NATIVE_CHANGES").as_deref() == Ok("1") && self.changes(app, ctx) {
             return;
         }
         if env::var("VARIANT1_NATIVE_TERMINAL").as_deref() == Ok("1") && self.terminal(app, ctx) {

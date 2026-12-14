@@ -52,9 +52,16 @@ pub(super) fn days(v: &Value) -> usize {
     }
 }
 
-pub(super) fn round(n: f64, places: i32) -> f64 {
-    let scale = 10f64.powi(places);
-    (n * scale).round_ties_even() / scale
+pub(super) fn round(n: f64, places: usize) -> f64 {
+    format!("{n:.places$}").parse().unwrap_or(n)
+}
+
+#[test]
+fn python_decimal_rounding_avoids_double_rounding_at_half_units() {
+    assert_eq!(round(0.6064705, 6), 0.606471);
+    assert_eq!(round(2.675, 2), 2.67);
+    assert_eq!(round(0.125, 2), 0.12);
+    assert_eq!(round(0.375, 2), 0.38);
 }
 
 fn integer(row: &Value, key: &str) -> u64 {
@@ -181,6 +188,12 @@ fn limits(raw: &Value) -> Value {
     }
     if let Some(status) = raw["status_code"].as_u64() {
         result["status_code"] = status.into();
+    }
+    if raw["stream_error"] == true && raw["status_code"] == 200 {
+        result["stream_error"] = true.into();
+        if let Some(status @ 400..=599) = raw["stream_status_code"].as_u64() {
+            result["stream_status_code"] = status.into();
+        }
     }
     let health = field(raw, "health");
     if matches!(health, "error" | "operational" | "throttled") {

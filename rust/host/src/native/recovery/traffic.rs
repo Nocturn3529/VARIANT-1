@@ -6,7 +6,7 @@ use std::{
     sync::Weak,
     time::{Duration, Instant},
 };
-use variant1_host::models::{ChatProfile, ModelCatalog, RequestKind, ResponseError};
+use variant1_host::models::{ChatProfile, ModelCatalog, RequestKind, ResponseError, StreamError};
 
 const MAX_DELAY: u64 = 14_400;
 
@@ -142,7 +142,7 @@ impl Permit<'_> {
             return None;
         }
         let status = match error {
-            None => {
+            None if frame["outcome"] == "succeeded" => {
                 if deadlines
                     .entries
                     .get(&self.key)
@@ -154,6 +154,12 @@ impl Permit<'_> {
             }
             Some(ResponseError::Status(status)) if receipt["limits"]["status_code"] == status => {
                 status
+            }
+            Some(ResponseError::Stream(StreamError::ProviderError))
+                if receipt["limits"]["status_code"] == 200
+                    && receipt["limits"]["stream_error"] == true =>
+            {
+                u16::try_from(receipt["limits"]["stream_status_code"].as_u64()?).ok()?
             }
             _ => return None,
         };

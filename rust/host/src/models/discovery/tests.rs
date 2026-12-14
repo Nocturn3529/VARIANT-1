@@ -6,6 +6,34 @@ fn builtin(provider: &str, base: &str) -> Discovery {
 }
 
 #[test]
+fn subscription_discovery_uses_the_fixed_regional_messages_api_headers() {
+    for (provider, expected) in [
+        (
+            "minimax-oauth",
+            "https://api.minimax.io/anthropic/v1/models",
+        ),
+        (
+            "minimax-oauth-cn",
+            "https://api.minimaxi.com/anthropic/v1/models",
+        ),
+    ] {
+        let profile = ChatProfile::subscription(provider, "models").unwrap();
+        let listing = Discovery::new(profile, Some("synthetic-listing-only")).unwrap();
+        assert_eq!(listing.target, expected);
+        assert_eq!(listing.headers["x-api-key"], "synthetic-listing-only");
+        assert!(listing.headers["x-api-key"].is_sensitive());
+        assert_eq!(listing.headers["anthropic-version"], "2023-06-01");
+        assert!(!listing.headers.contains_key("authorization"));
+        let data = json!({"data":[{"id":"MiniMax-M2.7","context_window":123000,"label":"synthetic-listing-only"},
+            {"id":"reflected-synthetic-listing-only"},{"name":"ignored"}]});
+        assert_eq!(
+            details(&listing, data).unwrap(),
+            vec![json!({"id":"MiniMax-M2.7","context_length":123000})]
+        );
+    }
+}
+
+#[test]
 fn nebius_targets_the_verbose_listing_for_the_exact_provider() {
     for base in ["http://127.0.0.1:1711", "http://127.0.0.1:1711/v1"] {
         let listing = builtin("nebius-token-factory", base);

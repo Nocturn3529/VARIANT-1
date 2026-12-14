@@ -1,4 +1,5 @@
 mod deletion;
+mod receipt;
 pub use deletion::DeletionPlan;
 
 use super::{append, gateway, has_fts, schema, state, trimmed, SessionReader, Snapshot};
@@ -400,13 +401,27 @@ impl SessionStore {
     }
 
     pub fn set_model_route(&self, sid: &str, route: &Value) -> Result<()> {
-        let record = model_record(route)?;
+        self.save_model(sid, &model_record(route)?, None)
+    }
+
+    fn save_model(&self, sid: &str, record: &Value, evidence: Option<&Value>) -> Result<()> {
         self.mutate(sid, |tx, head| {
             ensure!(
                 !self.gateway_owned(tx, head)?,
                 "gateway settings are pinned"
             );
-            state::set(tx, head, "model_route", &record)
+            let token = evidence
+                .map(|data| receipt::sign(&self.profile, head, record, data))
+                .transpose()?;
+            state::set_model(tx, head, record, token.as_deref())?;
+            if let Some(token) = token {
+                ensure!(
+                    state::signed_model(tx, head)?
+                        .is_some_and(|(stored, proof)| stored == *record && proof == token),
+                    "model receipt was not saved"
+                );
+            }
+            Ok(())
         })
     }
 

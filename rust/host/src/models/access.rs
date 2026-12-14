@@ -1,3 +1,5 @@
+mod subscriptions;
+
 use super::{ChatClient, ChatProfile, Discovery, ModelCatalog, ResponseError};
 use crate::credentials::{CredentialError, CredentialPools, CredentialStore};
 use reqwest::Url;
@@ -94,8 +96,10 @@ pub(super) struct Grant {
     retired: Arc<AtomicBool>,
     identity: Weak<()>,
     provider: Arc<str>,
+    pub(super) principal: Option<Arc<str>>,
     fixed: bool,
     consumed: Option<Arc<AtomicBool>>,
+    subscription: Option<subscriptions::SubscriptionLease>,
 }
 
 impl Grant {
@@ -103,10 +107,15 @@ impl Grant {
         self.consumed.is_none()
     }
 
+    pub(super) fn consume_discovery(&self) -> bool {
+        self.subscription.is_some() && self.consume(Some(&self.identity))
+    }
+
     pub(super) fn consume(&self, client: Option<&Weak<()>>) -> bool {
         !self.retired.load(Ordering::Acquire)
             && client.is_some_and(|value| value.ptr_eq(&self.identity))
             && self.identity.upgrade().is_some()
+            && self.subscription.as_ref().is_none_or(|lease| lease.valid())
             && self
                 .consumed
                 .as_ref()
@@ -119,6 +128,8 @@ impl ModelAccess {
         let options = &cloud["provider_options"][provider];
         !provider.starts_with("service-")
             && !provider.is_empty()
+            && !ChatProfile::subscription_providers()
+                .any(|id| id.eq_ignore_ascii_case(&provider.trim().replace('_', "-")))
             && (cloud["provider_options"].is_null() || cloud["provider_options"].is_object())
             && (options.is_null() || options.is_object())
             && options.get("enabled").is_none_or(|flag| flag == true)
@@ -152,6 +163,13 @@ impl ModelAccess {
                         snapshots.insert(id.to_owned(), hash);
                     }
                 }
+            }
+        }
+        for provider in ChatProfile::subscription_providers() {
+            if settings["cloud"]["oauth"].get(provider).is_some()
+                && subscriptions::enabled(&settings["cloud"], provider, now()?)
+            {
+                snapshots.insert(provider.to_owned(), snapshot(settings, provider)?);
             }
         }
         Ok(Self {
@@ -334,12 +352,25 @@ impl ModelAccess {
         fixed: bool,
     ) -> Option<Grant> {
         self.validate(settings, provider, base, fixed, now().ok()?)?;
+        let principal = if ChatProfile::subscription_base(provider).is_some() {
+            Some(
+                crate::credentials::subscription::principal(
+                    provider,
+                    &settings["cloud"]["oauth"][provider],
+                )?
+                .into(),
+            )
+        } else {
+            None
+        };
         Some(Grant {
             retired: self.retired.clone(),
             identity: Arc::downgrade(&self.identity),
             provider: provider.into(),
+            principal,
             fixed,
             consumed: None,
+            subscription: None,
         })
     }
 
@@ -352,9 +383,20 @@ impl ModelAccess {
         at: u64,
     ) -> Option<()> {
         let expected = self.snapshots.get(provider)?;
-        if self.retired.load(Ordering::Acquire)
-            || !supported_account(&settings["cloud"], provider)
-            || snapshot(settings, provider).ok()? != *expected
+        if self.retired.load(Ordering::Acquire) || snapshot(settings, provider).ok()? != *expected {
+            return None;
+        }
+        if let Some(destination) = ChatProfile::subscription_base(provider) {
+            return (fixed
+                && base == destination
+                && subscriptions::enabled(&settings["cloud"], provider, at)
+                && self
+                    .selector
+                    .symlink_metadata()
+                    .is_ok_and(|entry| entry.is_file()))
+            .then_some(());
+        }
+        if !supported_account(&settings["cloud"], provider)
             || Url::parse(base).ok()?.as_str().trim_end_matches('/') != base.trim_end_matches('/')
             || !self.pools.admits_model(provider, base, fixed, at).ok()?
         {
@@ -393,16 +435,29 @@ impl ModelAccess {
         {
             return Err(CredentialError::StaleLease);
         }
-        let lease = self
-            .pools
-            .resolve_model(provider, profile.base_url(), at)?
-            .ok_or(CredentialError::Unavailable)?;
-        let target = profile.url().to_owned();
-        let mut profile = lease
-            .with_secret_for(&target, |key| {
-                profile.with_chat_cache(chat)?.with_api_key(key)
-            })?
-            .map_err(|_| CredentialError::InvalidToken)?;
+        let mut profile = if let Some(base) = ChatProfile::subscription_base(provider) {
+            if profile.builtin != Some(provider)
+                || profile.endpoint() != super::Endpoint::Anthropic
+                || profile.url() != format!("{base}/v1/messages")
+            {
+                return Err(CredentialError::InvalidDestination);
+            }
+            let (authenticated, lease) =
+                self.subscription_access(settings, provider, at, |key| profile.with_api_key(key))?;
+            grant.subscription = Some(lease);
+            authenticated
+        } else {
+            let lease = self
+                .pools
+                .resolve_model(provider, profile.base_url(), at)?
+                .ok_or(CredentialError::Unavailable)?;
+            let target = profile.url().to_owned();
+            lease
+                .with_secret_for(&target, |key| {
+                    profile.with_chat_cache(chat)?.with_api_key(key)
+                })?
+                .map_err(|_| CredentialError::InvalidToken)?
+        };
         grant.consumed = Some(Arc::new(AtomicBool::new(false)));
         profile.grant = Some(grant);
         Ok(profile)

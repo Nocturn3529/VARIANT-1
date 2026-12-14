@@ -27,6 +27,23 @@ const fn provider(
     }
 }
 
+pub(super) const SUBSCRIPTIONS: &[Builtin] = &[
+    provider(
+        "minimax-oauth",
+        "https://api.minimax.io/anthropic",
+        "MiniMax (OAuth)",
+        true,
+        false,
+    ),
+    provider(
+        "minimax-oauth-cn",
+        "https://api.minimaxi.com/anthropic",
+        "MiniMax China (OAuth)",
+        true,
+        false,
+    ),
+];
+
 pub(super) const PROVIDERS: &[Builtin] = &[
     provider(
         "anthropic",
@@ -328,6 +345,41 @@ fn wire(provider: &str, model: &str) -> Result<Endpoint, ResponseError> {
 }
 
 impl ChatProfile {
+    pub fn subscription_providers() -> impl Iterator<Item = &'static str> {
+        SUBSCRIPTIONS.iter().map(|entry| entry.id)
+    }
+
+    pub fn subscription_name(provider: &str) -> Option<&'static str> {
+        SUBSCRIPTIONS
+            .iter()
+            .find(|entry| entry.id == provider)
+            .map(|entry| entry.name)
+    }
+
+    pub fn subscription_base(provider: &str) -> Option<&'static str> {
+        SUBSCRIPTIONS
+            .iter()
+            .find(|entry| entry.id == provider)
+            .map(|entry| entry.base)
+    }
+
+    pub fn subscription_default(provider: &str) -> Option<&'static str> {
+        Self::subscription_base(provider).map(|_| "MiniMax-M2.7")
+    }
+
+    pub(super) fn subscription(provider: &str, model: &str) -> Result<Self, ResponseError> {
+        let entry = SUBSCRIPTIONS
+            .iter()
+            .find(|entry| entry.id == provider)
+            .ok_or(ResponseError::Configuration)?;
+        if !super::catalog::valid_name(model) {
+            return Err(ResponseError::Configuration);
+        }
+        let mut profile = Self::new(Endpoint::Anthropic, entry.base, model, None)?;
+        profile.builtin = Some(entry.id);
+        Ok(profile)
+    }
+
     pub fn builtin_capabilities(id: &str) -> Option<(bool, bool)> {
         PROVIDERS
             .iter()

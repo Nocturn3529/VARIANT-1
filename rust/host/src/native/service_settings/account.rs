@@ -66,6 +66,9 @@ fn provider_id(msg: &Value) -> String {
 
 impl Native {
     fn prepare_account_check(&self, settings: &Value, provider: &str) -> Result<Discovery> {
+        if ChatProfile::subscription_base(provider).is_some() {
+            return self.catalog.subscription_check(settings, provider);
+        }
         let selector = self.catalog.credential_path();
         if !provider.starts_with("custom-") {
             return Ok(ModelAccess::builtin_discovery(
@@ -118,6 +121,9 @@ impl Native {
         provider: String,
         out: tokio::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
+        if ChatProfile::subscription_base(&provider).is_some() {
+            self.refresh_account(&provider).await?;
+        }
         let host = self.clone();
         let (request, check) = tokio::task::spawn_blocking(move || {
             host.catalog.inspect_cloud(|settings| {
@@ -130,6 +136,7 @@ impl Native {
             return Ok(unchecked());
         }
         let response = request.fetch().await;
+        let definitive = response.models.is_some() || matches!(response.status, 401 | 403 | 404);
         let status = if response.models.is_some_and(|names| !names.is_empty()) {
             connection("ready","Service and model listing checked. Individual model inference has not been tested.")
         } else {
@@ -139,7 +146,13 @@ impl Native {
         tokio::task::spawn_blocking(move || {
             if host
                 .catalog
-                .finish_probe(check, response.details, &status, || !out.is_closed())
+                .finish_probe(
+                    check,
+                    response.details,
+                    &status,
+                    || !out.is_closed(),
+                    definitive.then_some(&host.store),
+                )
                 .is_err()
             {
                 return unchecked();
@@ -162,7 +175,10 @@ impl Native {
         {
             return send(&peer.out, reply).await;
         }
-        if !provider.starts_with("custom-") && ChatProfile::builtin_base(&provider).is_none() {
+        if !provider.starts_with("custom-")
+            && ChatProfile::builtin_base(&provider).is_none()
+            && ChatProfile::subscription_base(&provider).is_none()
+        {
             reply["connection"]=connection("unchecked","This account requires a desktop helper or sign-in method that is unavailable in this host.");
             return send(&peer.out, reply).await;
         }

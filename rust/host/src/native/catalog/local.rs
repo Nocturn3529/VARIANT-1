@@ -112,16 +112,6 @@ impl Catalog {
         })
     }
 
-    pub(in crate::native) fn projection_route(&self, route: &Value) -> Option<Value> {
-        if route["mode"] == "local" {
-            return self.local.projection_route(requested(route)?);
-        }
-        Some(
-            self.profile_for(route)?
-                .projection_route(field(route, "provider"), ""),
-        )
-    }
-
     pub(in crate::native) fn local_target(&self, path: &str) -> Option<Value> {
         self.local.target(path)
     }

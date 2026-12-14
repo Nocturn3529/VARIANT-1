@@ -1,0 +1,282 @@
+mod account;
+mod owner;
+
+use super::{catalog::Catalog, field, send, Native, Peer};
+use account::Original;
+use anyhow::{ensure, Context, Result};
+use owner::{Owners, Ticket};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use variant1_host::credentials::subscription::{self, Change};
+
+const FAILED: &str = "Could not verify or save this account. Refresh settings and try again.";
+const INVALID: &str = "Interactive sign-in is unavailable for this provider or request.";
+
+#[derive(Default)]
+pub(super) struct OAuth {
+    owners: Owners,
+    global: Mutex<()>,
+    china: Mutex<()>,
+}
+
+impl OAuth {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+    pub(super) fn disconnect(&self, peer: &str) {
+        self.owners.end(Some(peer))
+    }
+    pub(super) fn shutdown(&self) {
+        self.owners.end(None)
+    }
+}
+
+#[derive(Clone)]
+struct Request {
+    provider: String,
+    id: String,
+    expected: Option<u64>,
+}
+
+fn code(v: &str) -> bool {
+    (1..=128).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+impl Request {
+    fn read(msg: &Value) -> Self {
+        let text = |key: &str| {
+            let v = field(msg, key);
+            if msg[key] == v
+                && code(v)
+                && ![
+                    "key",
+                    "api_key",
+                    "token",
+                    "secret",
+                    "refresh_token",
+                    "access_token",
+                    "code",
+                    "verifier",
+                ]
+                .iter()
+                .any(|name| {
+                    let value = field(msg, name);
+                    !value.is_empty() && v.contains(value)
+                })
+            {
+                v.to_owned()
+            } else {
+                String::new()
+            }
+        };
+        Self {
+            provider: text("provider").to_ascii_lowercase(),
+            id: text("request_id"),
+            expected: msg["expected_revision"].as_u64(),
+        }
+    }
+
+    fn accepts(&self, msg: &Value) -> bool {
+        subscription::supported(&self.provider)
+            && !self.id.is_empty()
+            && msg.as_object().is_some_and(|row| {
+                row.keys().all(|k| match k.as_str() {
+                    "request_id" | "provider" | "type" => true,
+                    "expected_revision" => {
+                        self.expected.is_some() && msg["type"] != "cloud:oauth:cancel"
+                    }
+                    "open_browser" => msg["type"] == "cloud:oauth:start" && msg[k].is_boolean(),
+                    _ => false,
+                })
+            })
+    }
+
+    fn reply(&self, event: &str) -> Value {
+        json!({"type":format!("cloud:oauth:{event}"),"provider":self.provider,"request_id":self.id})
+    }
+
+    fn error(&self, disconnect: bool, message: &str) -> Value {
+        let mut reply = self.reply(if disconnect {
+            "disconnect:error"
+        } else {
+            "error"
+        });
+        reply["error"] = message.into();
+        reply
+    }
+}
+
+impl Native {
+    async fn exchange(
+        &self,
+        ticket: &Ticket,
+        request: &Request,
+        original: &Original,
+    ) -> Result<Change> {
+        ensure!(ticket.live(), FAILED);
+        let account = original.open(&self.catalog)?;
+        let pending = account.start().await?;
+        ensure!(ticket.live() && original.current(&self.catalog), FAILED);
+        let (url, code, expires) = pending.verification();
+        ensure!(expires > 0, FAILED);
+        let mut reply = request.reply("pending");
+        reply["verification_url"] = url.into();
+        reply["user_code"] = code.into();
+        reply["expires_in"] = expires.into();
+        send(&ticket.out, reply).await?;
+        ensure!(ticket.live() && original.current(&self.catalog), FAILED);
+        pending.poll().await
+    }
+
+    async fn account_update(
+        self: &Arc<Self>,
+        request: &Request,
+        ticket: Ticket,
+        disconnect: bool,
+    ) -> Result<()> {
+        let host = self.clone();
+        let copy = request.clone();
+        let original = tokio::task::spawn_blocking(move || {
+            Original::request(&host.catalog, &copy, disconnect)
+        })
+        .await??;
+        let outcome = if disconnect {
+            original.open(&self.catalog)?;
+            None
+        } else {
+            let mut revoked = ticket.cancellation();
+            let mut stop = self.stopping.subscribe();
+            tokio::select! {
+                biased;
+                _=stop.wait_for(|v|*v)=> return Ok(()),
+                _=revoked.wait_for(|v|*v)=>return Ok(()),
+                _=ticket.out.closed()=>return Ok(()),
+                result=self.exchange(&ticket,request,&original)=>Some(result?)
+            }
+        };
+        let host = self.clone();
+        let out = ticket.out.clone();
+        let status = tokio::task::spawn_blocking(move || {
+            ticket.commit(|| {
+                ensure!(!*host.stopping.borrow(), FAILED);
+                original.publish(&host.catalog, outcome, false)
+            })
+        })
+        .await??;
+        let mut reply = request.reply(if disconnect {
+            "disconnected"
+        } else {
+            "complete"
+        });
+        reply["status"] = status;
+        let _ = send(&out, reply).await;
+        self.notify_accounts().await;
+        Ok(())
+    }
+
+    async fn notify_accounts(self: &Arc<Self>) {
+        let Ok(config) = self.model_configuration().await else {
+            return;
+        };
+        for listener in self.listeners.lock().unwrap().values() {
+            if listener.pinned.is_none() {
+                let _ = listener.out.try_send(config.clone());
+            }
+        }
+    }
+
+    pub(super) async fn oauth(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        let request = Request::read(msg);
+        let out = &peer.out;
+        if peer.pinned.is_some() {
+            return send(
+                out,
+                json!({"type":"error","error":"main_deck_required","request_id":request.id}),
+            )
+            .await;
+        }
+        let kind = field(msg, "type");
+        if kind == "cloud:oauth:cancel" {
+            let mut reply = request.reply("cancelled");
+            reply["cancelled"] =
+                (request.accepts(msg) && self.oauth.owners.cancel(&peer.id, &request)).into();
+            return send(out, reply).await;
+        }
+        let disconnect = kind == "cloud:oauth:disconnect";
+        if !(disconnect || kind == "cloud:oauth:start")
+            || !request.accepts(msg)
+            || self.catalog.credential_path().is_none()
+        {
+            return send(out, request.error(disconnect, INVALID)).await;
+        }
+        let Ok(permit) = self.waiters.clone().try_acquire_owned() else {
+            return send(out, request.error(disconnect, FAILED)).await;
+        };
+        let ticket = match self.oauth.owners.claim(&peer.id, &request, out.clone()) {
+            Ok(Some(ticket)) => ticket,
+            Ok(None) if !disconnect => {
+                let mut reply = request.reply("busy");
+                reply["error"] = "Sign-in is already pending for this provider.".into();
+                return send(out, reply).await;
+            }
+            _ => return send(out, request.error(disconnect, FAILED)).await,
+        };
+        let host = self.clone();
+        let out = out.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            if host
+                .account_update(&request, ticket, disconnect)
+                .await
+                .is_err()
+            {
+                let _ = send(&out, request.error(disconnect, FAILED)).await;
+            }
+        });
+        Ok(())
+    }
+
+    pub(super) async fn refresh_account(&self, provider: &str) -> Result<()> {
+        let gate = match provider {
+            "minimax-oauth" => &self.oauth.global,
+            "minimax-oauth-cn" => &self.oauth.china,
+            _ => return Ok(()),
+        };
+        let epoch = self.catalog.model_generation();
+        let _guard = gate.lock().await;
+        let Some(original) = Original::for_refresh(&self.catalog, provider)? else {
+            return Ok(());
+        };
+        ensure!(
+            epoch.ptr_eq(&self.catalog.model_generation()) && self.oauth.owners.idle(provider),
+            FAILED
+        );
+        let account = original.open(&self.catalog)?;
+        let mut stop = self.stopping.subscribe();
+        let result = tokio::select! {
+            biased;
+            _=stop.wait_for(|v|*v)=>anyhow::bail!(FAILED),
+            result=original.refresh(account)=>result
+        };
+        ensure!(
+            !*self.stopping.borrow()
+                && self.oauth.owners.idle(provider)
+                && original.current(&self.catalog),
+            FAILED
+        );
+        match result {
+            Ok(change) => {
+                original.publish(&self.catalog, Some(change), true)?;
+                Ok(())
+            }
+            Err(_) if original.unexpired() => Ok(()),
+            Err(_) => anyhow::bail!(FAILED),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -33,6 +33,8 @@ const {values} = parseArgs({
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
     files: {type: 'boolean'},
+    accounts: {type: 'boolean'},
+    changes: {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
@@ -894,11 +896,11 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  const scenario = ['terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['accounts', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
-    if (values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
+    else if (!values.accounts && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1008,6 +1010,9 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    const checkChanges = values.changes ? await require('./test-native-changes-fixture')(out) : null;
+    if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
+    if (checkChanges) env.VARIANT1_NATIVE_CHANGES = '1';
     if (values.terminal) {
       env.VARIANT1_NATIVE_TERMINAL = '1';
       await fs.mkdir(path.join(out, 'Console 東京'));
@@ -1171,6 +1176,7 @@ async function main() {
         assert.equal(health.service_runtime, env.VARIANT1_RUST_HOST_MODE === 'native' ? 'native' : 'adapter');
       }
       await patches?.check();
+      await checkChanges?.();
       if (values.files) {
         const project = path.join(out, 'Field notes');
         assert.deepEqual(await fs.readdir(project), ['Notes 東京.md']);
@@ -1217,6 +1223,8 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
+          ...(values.accounts ? ['accounts.png', 'device.png'] : []),
+          ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
           ...(values.continuity ? ['continuity.png'] : []),
@@ -1297,13 +1305,15 @@ async function main() {
         spokenReplies,
         mcpGrant,
         files: !!values.files,
+        accounts: !!values.accounts,
+        changes: !!values.changes,
         terminal: !!values.terminal,
         continuity: !!values.continuity,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

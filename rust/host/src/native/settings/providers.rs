@@ -1,6 +1,7 @@
 use super::{config, field};
 use crate::native::{catalog::Catalog, credentials, model_endpoints};
 use serde_json::{json, Value};
+use variant1_host::credentials::{subscription, CredentialStore};
 use variant1_host::models::{ChatProfile, ModelAccess};
 
 fn selected_name<'a>(cloud: &'a Value, id: &str) -> &'a str {
@@ -96,6 +97,39 @@ fn append(
     result["credential_revision_by_provider"][id] = view["revision"].clone();
 }
 
+fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &str, storage: bool) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX, |t| t.as_secs());
+    let ready = storage && subscription::editable(cloud, id);
+    let status = subscription::status(id, &cloud["oauth"][id], now);
+    let current = catalog.snapshot();
+    let configured = ready && status["connected"] == true && current.provider_profile(id).is_some();
+    let chosen = selected_name(cloud, id);
+    let default = ChatProfile::subscription_default(id).unwrap_or("");
+    let model = if chosen.is_empty() { default } else { chosen };
+    let detail = if !ready {
+        "Subscription sign-in is unavailable for this configuration."
+    } else if configured {
+        "Check this account to verify current access."
+    } else {
+        "Sign in to connect this subscription."
+    };
+    let mut row = json!({"name":id,"display_name":ChatProfile::subscription_name(id),
+        "custom":false,"origin":"builtin","auth_methods":if ready{json!(["oauth"])}else{json!([])},
+        "api_style":"anthropic.messages","auth_style":"oauth","configured":configured,
+        "description":detail,"api_key_configured":false,"credential_count":0,
+        "base_url":ChatProfile::subscription_base(id),"base_url_editable":false,"model":model,
+        "default_model":default,
+        "connection":{"state":if configured{"saved"}else{"unchecked"},"detail":detail,"checked_at":0}});
+    if let Some(connection) = current.connection(id) {
+        row["connection"] = connection.clone();
+    }
+    output["providers"].as_array_mut().unwrap().push(row);
+    output["oauth_by_provider"][id] = status;
+    output["credential_revision_by_provider"][id] = subscription::revision(cloud, id).into();
+}
+
 pub(super) fn snapshot(catalog: &Catalog, main: bool) -> Value {
     let current = || config(&catalog.default_route(), catalog.local.prewarm());
     if !main {
@@ -110,6 +144,7 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool) -> Value {
                 output["mode"] = "cloud".into();
                 let provider = field(cloud, "provider");
                 if ChatProfile::builtin_base(provider).is_some()
+                    || ChatProfile::subscription_base(provider).is_some()
                     || custom
                         .as_array()
                         .is_some_and(|rows| rows.iter().any(|r| r["id"] == provider))
@@ -120,6 +155,13 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool) -> Value {
             }
             for id in ChatProfile::builtin_providers() {
                 append(&mut output, catalog, settings, id, None);
+            }
+            let storage = catalog.credential_path().is_some_and(|key| {
+                key.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                    && CredentialStore::open(key).is_ok()
+            });
+            for id in ChatProfile::subscription_providers() {
+                subscription_row(&mut output, catalog, cloud, id, storage);
             }
             for row in custom.as_array().into_iter().flatten() {
                 append(&mut output, catalog, settings, field(row, "id"), Some(row));

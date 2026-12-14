@@ -202,10 +202,10 @@ impl Native {
         prompt: &str,
     ) -> Result<Value> {
         let sid = worker_runtime_id(worker.source, &worker.key)?;
-        ensure!(
-            self.catalog.profile_for(route).is_some(),
-            "worker route unavailable"
-        );
+        let pin = self
+            .catalog
+            .pin(None, route)
+            .context("worker route unavailable")?;
         ensure!(
             worker.cwd.is_absolute() && worker.cwd.is_dir(),
             "worker project unavailable"
@@ -254,7 +254,7 @@ impl Native {
         let mut totals = Totals::default();
         let driver = Driver::worker(self, &sid, &run, &cancel.0, &worker);
         let result = {
-            let generation = driver.generate(route, &mut history, &mut steps, &mut totals);
+            let generation = driver.generate(&pin, route, &mut history, &mut steps, &mut totals);
             tokio::pin!(generation);
             tokio::select! {
                 biased;

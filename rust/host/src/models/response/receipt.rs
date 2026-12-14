@@ -27,7 +27,7 @@ pub(super) fn status(receipt: &Receipt, response: &Response) {
     let headers = response.headers();
     let code = response.status().as_u16();
     let health = match code {
-        200..=399 => "operational",
+        200 => "operational",
         429 => "throttled",
         _ => "error",
     };

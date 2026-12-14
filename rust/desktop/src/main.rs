@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod accounts;
 mod art;
 mod automations;
 #[cfg(target_os = "macos")]

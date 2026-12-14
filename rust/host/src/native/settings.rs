@@ -85,9 +85,13 @@ impl Native {
                 "pending":false,"route":null,"error":"unknown_session"}),
                 )
                 .await,
+                Err(_) if kind=="model:options"=>return send(&peer.out,json!({"type":"model:options:error","session_id":id,"request_id":request,"error":"unknown_session"})).await,
                 Err(error) => return Err(error),
             };
-        let catalog = self.catalog.snapshot();
+        let catalog = self
+            .catalog
+            .for_session(&self.store, id, &current)
+            .unwrap_or_else(|_| self.catalog.snapshot());
         let response = match kind {
             "session:settings:get" => {
                 let pending = self
@@ -175,13 +179,7 @@ impl Native {
                     let mut pinned = store.model_route(&id)?.context("no model selected")?;
                     ensure!(pinned["mode"] == "cloud", "unsupported reasoning effort");
                     pinned["reasoning_effort"] = effort.into();
-                    let route = host
-                        .catalog
-                        .normalized_route(&pinned)
-                        .context("unsupported reasoning effort")?;
-                    ensure!(route == pinned, "model pin changed");
-                    store.set_model_route(&id, &route)?;
-                    Ok(route)
+                    host.catalog.save_session(&store, &id, &pinned)
                 })
                 .await;
         }
@@ -209,17 +207,13 @@ impl Native {
                     .await?;
             }
         }
-        let route = self
-            .catalog
-            .normalized_route(msg)
-            .context("model unavailable")?;
-        let save = route.clone();
+        let host = self.clone();
+        let request = msg.clone();
         self.db(move |s| {
             let _guard = guard;
-            s.set_model_route(&id, &save)
+            host.catalog.save_session(&s, &id, &request)
         })
-        .await?;
-        Ok(route)
+        .await
     }
 
     pub(super) async fn change_model(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {

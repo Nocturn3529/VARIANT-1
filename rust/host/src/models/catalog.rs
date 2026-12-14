@@ -1,6 +1,6 @@
 mod controls;
 
-use super::builtin::{Builtin, PROVIDERS};
+use super::builtin::{Builtin, PROVIDERS, SUBSCRIPTIONS};
 use super::discovery::{context_length, detail};
 use super::{ChatProfile, ModelAccess};
 use anyhow::{ensure, Context, Result};
@@ -112,6 +112,7 @@ pub(super) fn configured_model<'a>(cloud: &'a Value, id: &str) -> Option<&'a str
                 .then(|| field(cloud, "model"))
                 .filter(|v| !v.is_empty())
         })
+        .or_else(|| ChatProfile::subscription_default(id))
 }
 
 fn positive(value: &Value) -> Option<u64> {
@@ -256,6 +257,7 @@ impl Group {
             && match (id, profile.adapter()) {
                 ("anthropic", "anthropic.messages") => normalized(name).starts_with("claude-"),
                 ("gemini", "gemini.generate_content") => normalized(name).starts_with("gemini-"),
+                (_, "anthropic.messages") => ChatProfile::subscription_base(id).is_some(),
                 _ => false,
             };
         if self.entries.contains_key(name)
@@ -317,8 +319,9 @@ impl Group {
             return group;
         }
         let fixed = base == provider.base;
+        let subscription = ChatProfile::subscription_base(id).is_some();
         let grant = if options["synthetic_auth"] == true {
-            if fixed {
+            if fixed || subscription {
                 return group;
             }
             None
@@ -353,7 +356,9 @@ impl Group {
             if group.entries.len() == MAX_MODELS {
                 break;
             }
-            let profile = if fixed {
+            let profile = if subscription {
+                ChatProfile::subscription(id, name)
+            } else if fixed {
                 ChatProfile::builtin(id, name)
             } else {
                 ChatProfile::builtin_loopback(id, name, base)
@@ -509,7 +514,7 @@ impl ModelCatalog {
                 entries.insert(id.to_owned(), group.entries);
             }
         }
-        for provider in PROVIDERS {
+        for provider in PROVIDERS.iter().chain(SUBSCRIPTIONS) {
             let group = Group::builtin(settings, &rules, provider, access, discovered);
             if !group.entries.is_empty() {
                 providers.push(json!({

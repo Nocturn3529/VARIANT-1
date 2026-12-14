@@ -46,6 +46,7 @@ struct Prompt {
 struct Start {
     head: SessionHead,
     route: Value,
+    pin: super::catalog::RoutePin,
     history: Vec<Value>,
     display: String,
 }
@@ -142,10 +143,8 @@ impl Admission {
                 let route = s
                     .model_route(&sid)?
                     .context("explicit model selection required")?;
-                let projection_route = native
-                    .catalog
-                    .projection_route(&route)
-                    .context("route unavailable")?;
+                let pin = native.catalog.pin(Some((&s, &sid)), &route)?;
+                let projection_route = pin.projection_route();
                 let mut projection = s.provider_projection(&head, &projection_route)?;
                 let Value::Array(mut history) = projection["messages"].take() else {
                     anyhow::bail!("invalid session projection");
@@ -181,6 +180,7 @@ impl Admission {
                 Ok(Start {
                     head,
                     route,
+                    pin,
                     history,
                     display: prepared.display_text,
                 })
@@ -192,6 +192,7 @@ impl Admission {
         let Start {
             head,
             route,
+            pin,
             mut history,
             display,
         } = match self.begin(input).await {
@@ -245,7 +246,7 @@ impl Admission {
             &self.run.cancel,
             &self,
         )
-        .generate(&route, &mut history, &mut steps, &mut totals)
+        .generate(&pin, &route, &mut history, &mut steps, &mut totals)
         .await;
         self.native
             .browser
@@ -278,13 +279,19 @@ impl Admission {
                                 .downcast_ref::<super::recovery::CoolingDown>()
                                 .map(ToString::to_string)
                         })
+                        .or_else(|| {
+                            error
+                                .downcast_ref::<super::driver::Outcome>()
+                                .map(ToString::to_string)
+                        })
                         .unwrap_or_else(|| "The model request did not complete.".to_owned()),
                     "error",
                 ),
             }
         };
         let receipt = totals.receipt(&self.run.id, status, &route, start, &steps);
-        let assistant = json!({"role":"assistant","text":text,"run_id":self.run.id,"steps":steps,"receipt":receipt});
+        let assistant = json!({"role":"assistant","text":text,"run_id":self.run.id,"steps":steps,
+            "provider_summaries":totals.provider_summaries,"receipt":receipt});
         let Some((head, ticket)) = self.cursor.lock().unwrap().take() else {
             return;
         };
@@ -293,11 +300,9 @@ impl Admission {
             || (status == "cancelled"
                 && !steps.is_empty()
                 && history.last().is_some_and(|item| item["role"] == "tool"));
-        let snapshot_route = self
-            .native
-            .catalog
-            .projection_route(&route)
-            .filter(|_| complete);
+        let snapshot_route = (complete
+            && self.native.catalog.pinned(&pin, &route, &self.sid).is_ok())
+        .then(|| pin.projection_route());
         let durable = self
             .native
             .db(move |s| {

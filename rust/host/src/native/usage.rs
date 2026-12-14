@@ -15,9 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
-use variant1_host::models::{
-    AdmittedRequest, ChatProfile, PreparedChatRequest, ResponseError, Usage,
-};
+use variant1_host::models::{AdmittedRequest, ChatProfile, PreparedChatRequest, Usage};
 
 const COUNTS: [&str; 11] = [
     "input_tokens",
@@ -127,6 +125,7 @@ pub(super) struct Recording {
     split: bool,
     receipt: watch::Receiver<Value>,
     first_token_ms: Option<f64>,
+    pub(super) output_started: bool,
     state: Arc<Mutex<State>>,
     published: Option<Instant>,
 }
@@ -168,6 +167,10 @@ impl Recording {
                 }
             }
         });
+    }
+
+    pub(super) fn partial_usage(&self) -> Usage {
+        self.partial
     }
 }
 
@@ -221,6 +224,7 @@ impl Telemetry {
             split,
             receipt,
             first_token_ms: None,
+            output_started: false,
             state: self.state.clone(),
             published: None,
         }
@@ -229,22 +233,18 @@ impl Telemetry {
     pub(super) async fn finish(
         &self,
         record: Recording,
-        result: Result<&Usage, ResponseError>,
+        measured: &Usage,
+        disposition: super::driver::Outcome,
     ) -> Value {
         let duration = record.created.elapsed().as_secs_f64();
-        let outcome = match result {
-            Ok(_) => "succeeded",
-            Err(ResponseError::Cancelled) => "cancelled",
-            Err(_) => "failed",
-        };
-        let observed = record.receipt.borrow().clone();
-        let identity = manifest::identity(&observed["identity"]);
-        let counts = manifest::normalize(
-            result.unwrap_or(&record.partial),
-            &observed,
-            record.split,
-            result.is_err(),
-        );
+        let outcome = disposition.status();
+        let mut observed = record.receipt.borrow().clone();
+        if outcome == "failed" && observed["limits"]["health"] == "operational" {
+            observed["limits"]["health"] = "error".into();
+        }
+        let mut identity = manifest::identity(&observed["identity"]);
+        identity["disposition"] = json!(disposition);
+        let counts = manifest::normalize(measured, &observed, record.split, outcome != "succeeded");
         let mut frame = record.manifest;
         if let Some(bytes) = observed["wire_body_bytes"].as_u64() {
             frame["request"]["wire_body_bytes"] = bytes.into();

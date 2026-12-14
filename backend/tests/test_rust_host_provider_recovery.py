@@ -170,6 +170,16 @@ def wire(tmp_path, provider):
                 event = {"choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
                 self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
+            if status in {"stream_error", "partial_error", "activity_error"}:
+                if status == "partial_error":
+                    emit({"content": "partial"}, None)
+                if status == "activity_error":
+                    emit({"tool_calls": [{"index": 0, "type": "function", "id": "once",
+                                          "function": {"name": "ipython", "arguments": "{"}}]}, None)
+                failure = {"error": {"type": "rate_limit_error", "message": HIDDEN,
+                                     "metadata": {"retry_after_seconds": "12.5", "provider": HIDDEN}}}
+                self.wfile.write(f"data: {json.dumps(failure)}\n\n".encode())
+                return
             if status == "tool":
                 call = {"category": "explore", "code": "print('once')"}
                 emit({"role": "assistant", "tool_calls": [{"index": 0, "type": "function",
@@ -219,6 +229,26 @@ def settle(ws, sid, ticket):
 
 def offers(events):
     return [e for e in events if e["type"] == "provider-recovery:offer"]
+
+
+@pytest.mark.parametrize("status", ["stream_error", "partial_error", "activity_error"])
+def test_stream_error_is_manual_only_before_output(tmp_path, wire, status):
+    wire.status = status
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            save(ws, {"enabled": True, "max_attempts": 2, "max_wait_seconds": 0,
+                      "fallback_routes": [BACKUP]})
+            events = failure(ws, sid, "stream-failed")
+            if status == "stream_error":
+                offer, = offers(events)
+                assert offer["status_code"] == 429 and offer["reason"] == "rate_limit"
+                assert offer["cooldown_seconds"] == 13 and offer["confirmation_required"]
+            else:
+                assert not offers(events)
+            assert not offers(failure(ws, sid, "cooldown"))
+            assert wire.models == ["test-A"]
+        host.shutdown()
 
 
 def test_configured_manual_choice_never_changes_the_pinned_chat_or_retries(tmp_path, wire):

@@ -1,4 +1,5 @@
 mod pool;
+pub mod subscription;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

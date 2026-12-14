@@ -35,6 +35,11 @@ impl ChatProfile {
     }
 
     pub fn wire_identity(&self, provider: &str, account_id: &str) -> String {
+        let account_id = self
+            .grant
+            .as_ref()
+            .and_then(|grant| grant.principal.as_deref())
+            .unwrap_or(account_id);
         let adapter = match (provider, self.endpoint()) {
             ("anthropic", Endpoint::Anthropic)
             | ("gemini", Endpoint::Gemini)

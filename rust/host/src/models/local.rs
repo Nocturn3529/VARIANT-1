@@ -173,10 +173,29 @@ impl LocalEngine {
     }
 
     pub fn projection_route(&self, model: &str) -> Option<Value> {
-        let path = self.checked(model)?.path;
-        let profile = self.profile_for(&path)?;
+        let selection = self.checked(model)?;
+        let options = self.options().ok()?;
+        let profile = self.profile_for(&selection.path)?;
         let mut route = profile.projection_route("local", "");
-        route["model"] = path.into();
+        if options.managed {
+            let identity = format!(
+                "managed-llama/{}/{}",
+                options.address,
+                selection.fingerprint().ok()?
+            );
+            route["wire_identity"] = crate::sessions::SessionStore::wire_identity(
+                profile.api_style(),
+                profile.adapter(),
+                &identity,
+                "",
+                profile.wire_transport(),
+            )
+            .into();
+        }
+        if self.state().selected != selection {
+            return None;
+        }
+        route["model"] = selection.path.into();
         Some(route)
     }
 

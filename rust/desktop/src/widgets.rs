@@ -5,6 +5,8 @@ use eframe::egui::{self, *};
 pub enum Icon {
     Sidebar,
     Folder,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Changes,
     Terminal,
     Plus,
     Clock,
@@ -40,6 +42,13 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
             p.circle_stroke(center, 6.5, stroke);
             line(0., -3.5, 0., 0.);
             line(0., 0., 3., 1.5);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Icon::Changes => {
+            frame(11., 14.);
+            line(-2.2, -2.6, 2.2, -2.6);
+            line(0., -4.8, 0., -0.4);
+            line(-2.2, 3., 2.2, 3.);
         }
         Icon::Terminal => {
             line(-6., -4., -2., 0.);

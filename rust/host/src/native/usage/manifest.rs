@@ -165,6 +165,11 @@ pub(super) fn build(input: &Request<'_>) -> Value {
 
 pub(super) fn identity(value: &Value) -> Value {
     let mut response = json!({});
+    if let Ok(disposition) =
+        serde_json::from_value::<super::super::driver::Outcome>(value["disposition"].clone())
+    {
+        response["disposition"] = json!(disposition);
+    }
     for key in [
         "provider_returned_model_id",
         "model_revision",

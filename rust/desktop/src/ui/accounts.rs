@@ -1,0 +1,242 @@
+use super::*;
+use crate::accounts::{Accounts, Action, Region, Stage, Status};
+use std::time::Instant;
+
+fn status_text(status: Option<Status>) -> (&'static str, Color32) {
+    match status {
+        Some(s) if !s.available && s.stored => ("Saved · unavailable", MUTED),
+        Some(s) if s.available && s.usable && s.connected => ("Connected", GREEN),
+        Some(s) if s.available && s.needs_refresh => ("Refresh needed", PAPER),
+        Some(s) if s.available && s.stored => ("Saved · inactive", MUTED),
+        Some(s) if s.available => ("Signed out", MUTED),
+        _ => ("Unavailable", MUTED),
+    }
+}
+
+fn rows(
+    ui: &mut Ui,
+    panel: &mut Accounts,
+    manager: &mut sidebar::Manager,
+    now: Instant,
+) -> Option<Value> {
+    ui.weak("These accounts are shared by chats in this profile.");
+    let mut disabled = false;
+    for region in Region::ALL {
+        let status = panel.status(region);
+        let (label, color) = status_text(status);
+        ui.add_space(5.);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(region.label());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.colored_label(color, label);
+            });
+        });
+        ui.small(region.domain());
+        if let Some(status) = status.filter(|s| s.available) {
+            ui.horizontal_wrapped(|ui| {
+                let connect = ui.button(if status.stored {
+                    "Sign in again…"
+                } else {
+                    "Connect…"
+                });
+                manager.watch(region.label(), &connect);
+                if connect.clicked() {
+                    panel.review(region, Action::Connect, now);
+                }
+                if status.stored {
+                    let disconnect = ui.button("Disconnect…");
+                    manager.watch(&format!("Disconnect {}", region.label()), &disconnect);
+                    if disconnect.clicked() {
+                        panel.review(region, Action::Disconnect, now);
+                    }
+                }
+            });
+        } else {
+            disabled = true;
+        }
+    }
+    ui.add_space(4.);
+    ui.separator();
+    if disabled {
+        ui.weak(
+            "Sign-in requires a supported host and credential storage enabled for this profile.",
+        );
+    }
+    let refresh = ui.button("Refresh accounts");
+    manager.watch("Refresh accounts", &refresh);
+    if refresh.clicked() {
+        return panel.reload(now);
+    }
+    None
+}
+
+fn actions(
+    ui: &mut Ui,
+    panel: &mut Accounts,
+    manager: &mut sidebar::Manager,
+    now: Instant,
+) -> Option<Value> {
+    if let Some(note) = panel.notice {
+        ui.colored_label(PAPER, note);
+        ui.add_space(4.);
+    }
+    let mut command = None;
+    match &panel.stage {
+        Stage::Checking { .. } => {
+            ui.weak("Checking accounts…");
+        }
+        Stage::Ready => return rows(ui, panel, manager, now),
+        Stage::Uncertain => {
+            if ui.button("Refresh accounts").clicked() {
+                command = panel.reload(now);
+            }
+        }
+        Stage::Review(review) => {
+            let region = review.region;
+            let disconnect = review.action == Action::Disconnect;
+            let title = if disconnect {
+                "Disconnect"
+            } else {
+                "Connect to"
+            };
+            ui.strong(format!("{title} {}?", region.label()));
+            ui.small(region.domain());
+            ui.add_space(6.);
+            if disconnect {
+                ui.label("This removes the saved sign-in from this profile. All chats using this account will need to sign in again.");
+            } else {
+                ui.label("Request a device code from MiniMax. Use the address and code in your browser to save the sign-in for all chats in this profile.");
+                if panel.status(region).is_some_and(|s| s.stored) {
+                    ui.label("Signing in will replace the saved account for this region.");
+                }
+            }
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Cancel").clicked() {
+                    command = panel.cancel(now);
+                }
+                let confirm = ui.add(
+                    Button::new(
+                        RichText::new(if disconnect {
+                            "Disconnect account"
+                        } else {
+                            "Request code"
+                        })
+                        .color(INK)
+                        .strong(),
+                    )
+                    .fill(if disconnect {
+                        Color32::LIGHT_RED
+                    } else {
+                        PAPER
+                    }),
+                );
+                manager.watch("Confirm account change", &confirm);
+                if confirm.clicked() {
+                    command = panel.confirm(now);
+                }
+            });
+        }
+        Stage::Waiting {
+            review,
+            device,
+            deadline,
+            ..
+        } => {
+            ui.strong(review.region.label());
+            if review.action == Action::Disconnect {
+                ui.weak("Disconnecting account…");
+                return None;
+            }
+            if let Some(device) = device {
+                ui.label("Open this address in your browser and verify the code.");
+                ui.add_space(4.);
+                ui.add(
+                    Label::new(
+                        RichText::new(device.address.as_str())
+                            .monospace()
+                            .color(PAPER),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+                ui.add_space(6.);
+                Frame::new()
+                    .fill(INK)
+                    .corner_radius(6.)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(device.code.as_str())
+                                    .monospace()
+                                    .size(20.)
+                                    .strong(),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+                let left = deadline
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .div_ceil(1000);
+                ui.weak(format!(
+                    "Expires in {}m {}s. Keep this window open.",
+                    left / 60,
+                    left % 60
+                ));
+                ui.add_space(5.);
+            } else {
+                ui.weak("Requesting a device code…");
+            }
+            let cancel = ui.button("Cancel sign-in");
+            manager.watch("Cancel sign-in", &cancel);
+            if cancel.clicked() {
+                command = panel.cancel(now);
+            }
+        }
+        Stage::Canceling { .. } => {
+            ui.weak("Canceling sign-in…");
+        }
+    }
+    command
+}
+
+impl Desktop {
+    pub(super) fn account_settings(&mut self, ui: &mut Ui) -> Option<Value> {
+        let Some(panel) = &mut self.accounts else {
+            return None;
+        };
+        let now = Instant::now();
+        if let Some(command) = panel.tick(now) {
+            return Some(command);
+        }
+        actions(ui, panel, &mut self.manager, now)
+    }
+
+    pub(super) fn sync_accounts(&mut self, ctx: &Context, visible: bool) {
+        let now = Instant::now();
+        if !visible
+            || !self.settings.open
+            || !self.settings.accounts
+            || self.deck.epoch == 0
+            || self.config.runtime != Runtime::Native
+        {
+            self.settings.accounts = false;
+            if let Some(mut panel) = self.accounts.take() {
+                self.post(panel.cancel(now));
+            }
+        } else if let Some(panel) = &self.accounts {
+            if !matches!(panel.stage, Stage::Ready | Stage::Uncertain) {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        } else {
+            let (panel, command) = Accounts::open(now);
+            self.accounts = Some(panel);
+            self.post(Some(command));
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}

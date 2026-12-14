@@ -9,9 +9,23 @@ impl Desktop {
         self.files.quitting
     }
 
+    pub(super) fn changes_owner(&self) -> Option<Owner> {
+        if !self.files.open || !self.files.changes.open || !self.deck.ready() {
+            return None;
+        }
+        self.deck
+            .sessions
+            .iter()
+            .find(|item| item.id == self.deck.active)
+            .and_then(Owner::from_chat)
+    }
+
     pub(super) fn poll_files(&mut self, ctx: &Context) {
+        self.files
+            .changes
+            .poll(self.changes_owner().as_ref(), self.deck.epoch);
         self.files.poll();
-        if self.files.busy() {
+        if self.files.busy() || self.files.changes.busy() {
             ctx.request_repaint_after(Duration::from_millis(24));
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.confirm_quit() {
@@ -66,10 +80,21 @@ impl Desktop {
             .iter()
             .find(|item| item.id == self.deck.active && !item.archived);
         ui.horizontal(|ui| {
-            ui.strong("Files");
+            ui.strong(if self.files.changes.open {
+                "Changes"
+            } else {
+                "Files"
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hide = ui.add(Button::new("Hide").frame(false));
-                self.manager.watch("Hide files", &hide);
+                self.manager.watch(
+                    if self.files.changes.open {
+                        "Hide changes"
+                    } else {
+                        "Hide files"
+                    },
+                    &hide,
+                );
                 if hide.clicked() {
                     self.files.open = false;
                 }
@@ -103,6 +128,18 @@ impl Desktop {
                 ui.weak("Working…");
             });
             ui.disable();
+        }
+        if self.files.changes.open {
+            ui.push_id(&owner, |ui| {
+                super::changes::show(
+                    ui,
+                    &mut self.manager,
+                    &mut self.files.changes,
+                    &owner,
+                    self.deck.epoch,
+                )
+            });
+            return;
         }
         let state = self.files.workspace(&owner);
         let mut action = None;

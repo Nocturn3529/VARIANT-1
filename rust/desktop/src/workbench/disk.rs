@@ -211,6 +211,34 @@ fn access(dir: &File, name: &OsStr, flags: OFlags) -> Result<File> {
     Ok(file)
 }
 
+pub(super) fn identity(root: &Path) -> Result<Node> {
+    Ok(folder(root, Path::new(""))?.1.root)
+}
+
+pub(super) fn read_regular(root: &Path, path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let (parent, name) = leaf(path)?;
+    let (dir, location) = folder(root, parent)?;
+    let mut file = access(&dir, name, OFlags::RDONLY)?;
+    let before = file.metadata()?;
+    if before.len() > limit || before.nlink() != 1 || !before.is_file() {
+        return Err(Error::other(INVALID));
+    }
+    let mut buf = Vec::with_capacity(before.len() as usize);
+    Read::by_ref(&mut file)
+        .take(limit + 1)
+        .read_to_end(&mut buf)?;
+    let after = file.metadata()?;
+    if buf.len() as u64 != before.len()
+        || before.len() != after.len()
+        || (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec())
+        || !Node::of(&after).matches(&dir, name)
+        || folder(root, parent)?.1 != location
+    {
+        return Err(Error::other(CONFLICT));
+    }
+    Ok(buf)
+}
+
 pub(super) fn load(root: &Path, path: &Path, expected: Location) -> Result<Snapshot> {
     let (parent, name) = leaf(path)?;
     let (dir, location) = folder(root, parent)?;

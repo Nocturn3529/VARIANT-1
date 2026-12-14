@@ -8,6 +8,7 @@ pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
     browser: bool,
+    pub(super) accounts: bool,
     pub(super) mcp: Option<mcp::Panel>,
 }
 
@@ -173,6 +174,7 @@ impl Settings {
     }
 
     pub(super) fn disconnect(&mut self) {
+        self.accounts = false;
         self.mcp = None;
         if let Some(c) = &mut self.control {
             *c = Control::default();
@@ -357,11 +359,15 @@ impl Desktop {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .selectable_label(
-                            !active && !self.settings.browser && self.settings.mcp.is_none(),
+                            !active
+                                && !self.settings.browser
+                                && self.settings.mcp.is_none()
+                                && !self.settings.accounts,
                             "General",
                         )
                         .clicked()
                     {
+                        self.settings.accounts = false;
                         self.settings.control = None;
                         self.settings.browser = false;
                         self.settings.mcp = None;
@@ -371,6 +377,7 @@ impl Desktop {
                         let browser = ui.selectable_label(self.settings.browser, "Browser");
                         self.manager.watch("Browser settings", &browser);
                         if browser.clicked() && !self.settings.browser {
+                            self.settings.accounts = false;
                             self.settings.control = None;
                             self.settings.browser = true;
                             self.settings.mcp = None;
@@ -386,15 +393,31 @@ impl Desktop {
                         );
                         self.manager.watch("MCP settings", &tab);
                         if tab.clicked() && self.settings.mcp.is_none() {
+                            self.settings.accounts = false;
                             self.settings.control = None;
                             self.settings.browser = false;
                             self.settings.mcp = mcp::Panel::open(&self.deck);
+                        }
+                    }
+                    if self.config.runtime == Runtime::Native {
+                        let tab = ui.add_enabled(
+                            self.deck.epoch > 0,
+                            Button::selectable(self.settings.accounts, "Accounts"),
+                        );
+                        self.manager.watch("Account settings", &tab);
+                        if tab.clicked() && !self.settings.accounts {
+                            self.settings = Settings {
+                                open: true,
+                                accounts: true,
+                                ..Default::default()
+                            };
                         }
                     }
                     let control = ui.selectable_label(active, "Desktop control");
                     self.manager.watch("Desktop control", &control);
                     if !active && control.clicked() {
                         self.settings.browser = false;
+                        self.settings.accounts = false;
                         self.settings.control = Some(Control::default());
                         self.settings.mcp = None;
                     }
@@ -406,6 +429,7 @@ impl Desktop {
                         self.settings.control.is_some(),
                         self.settings.browser,
                         self.settings.mcp.is_some(),
+                        self.settings.accounts,
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -414,6 +438,8 @@ impl Desktop {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
                         } else if let Some(mcp) = &mut self.settings.mcp {
                             command = mcp.draw(ui, &self.deck, &mut self.manager);
+                        } else if self.settings.accounts {
+                            command = self.account_settings(ui);
                         } else if self.settings.browser {
                             #[cfg(target_os = "macos")]
                             if let Some(cmd) = self.browser_settings(ui) {

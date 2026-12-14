@@ -124,7 +124,7 @@ impl Native {
             .cloned();
         let sample = if let Some(sample) = previous {
             sample
-        } else if let Some(pin) = self.catalog.projection_route(route) {
+        } else if let Some(pin) = catalog.projection_route(route) {
             let id = chat.to_owned();
             let expected = route.clone();
             self.db(move |store| {

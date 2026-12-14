@@ -35,7 +35,7 @@ def cloud_path(root):
 @pytest.fixture
 def wire(tmp_path, provider):
     state = SimpleNamespace(sizes=[], partial=Event(), resume=Event(), block=False,
-                            price={"cost": 0}, fail=False, malformed=False)
+                            price={"cost": 0}, fail=False, malformed=False, events=None, requests=[])
 
     class Billing(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -45,7 +45,7 @@ def wire(tmp_path, provider):
             assert self.path == "/v1/chat/completions"
             size = int(self.headers["content-length"])
             state.sizes.append(size)
-            json.loads(self.rfile.read(size))
+            state.requests.append(json.loads(self.rfile.read(size)))
             if state.fail:
                 return self.send_error(429, HIDDEN)
             self.send_response(200)
@@ -61,6 +61,11 @@ def wire(tmp_path, provider):
                 self.wfile.flush()
 
             try:
+                if state.events is not None:
+                    for event in state.events:
+                        emit(event)
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    return
                 emit({"id": "chatcmpl-fixture", "system_fingerprint": "fp_fixture",
                       "model": "model-rev", "model_revision": "2026-01",
                       "metadata": {"hidden": HIDDEN}, "error_text": HIDDEN,
@@ -121,6 +126,20 @@ def assert_snapshots(ws, root, days=7):
     assert_projection(monthly, cloud.snapshot(budget_usd=1.5, active_provider="custom-fixture"))
     assert_projection(daily, cloud.model_usage_snapshot(days=days))
     return monthly, daily
+
+
+def test_usage_rollups_match_python_on_decimal_boundaries(tmp_path, provider):
+    cloud = CloudUsageTelemetry(str(cloud_path(tmp_path)))
+    cloud.record("local", "model.gguf", 4, 7, 11, inference_time_s=0.6064705, ttft_ms=2.675)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            daily = query(ws, "model:usage", days=1)["model_usage"]
+            assert_projection(daily, cloud.model_usage_snapshot(days=1))
+            assert daily["totals"]["inference_time_s"] == 0.606471
+            assert daily["totals"]["avg_ttft_ms"] == 2.67
+        host.shutdown()
+    assert not provider.calls
 
 
 def test_durable_cost_identity_and_python_rollup_compatibility(tmp_path, wire):
@@ -289,6 +308,114 @@ def test_partial_cancel_failure_and_never_dispatch_rejected_input(tmp_path, wire
             assert daily["totals"]["cancelled_requests"] == daily["totals"]["failed_requests"] == 1
             assert daily["totals"]["successful_requests"] == 0
             assert HIDDEN not in json.dumps(query(ws))
+        host.shutdown()
+
+
+@pytest.mark.parametrize("finish_reason,disposition,outcome", [
+    ("length", "truncated", "failed"),
+    ("max_tokens", "truncated_tools", "failed"),
+    ("content_filter", "error", "failed"),
+    ("aborted", "aborted", "cancelled"),
+    ("stop", "empty", "failed"),
+])
+def test_incomplete_replies_preserve_partial_usage_without_success(tmp_path, wire, finish_reason, disposition, outcome):
+    delta = {} if disposition == "empty" else {"content": "unfinished"}
+    if disposition == "truncated_tools":
+        delta = {"tool_calls": [{"type": "function", "index": 0, "id": "held",
+                                  "function": {"name": "ipython", "arguments":
+                                               json.dumps({"code": "print('must not run')", "category": "build"})}}]}
+    wire.events = [
+        {"choices": [{"index": 0, "delta": delta}], "usage": {"prompt_tokens": 7}},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+    ]
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "incomplete", "one attempt")
+            receipt = frame(ws, "model:request_manifest", outcome=outcome)
+            done = frame(ws, "done", status="error")
+            frame(ws, "run:settled", session_id=sid)
+            if disposition == "truncated_tools":
+                assert "No calls from that response ran" in done["text"]
+            assert receipt["route"]["disposition"] == disposition
+            saved = ModelUsageLedger(ledger_path(tmp_path)).get(receipt["manifest_id"])
+            assert saved["outcome"] == outcome and saved["response"]["disposition"] == disposition
+            assert saved["usage"]["input_tokens"] == 7 and saved["usage"]["output_tokens"] is None
+            _, daily = assert_snapshots(ws, tmp_path, days=1)
+            assert daily["totals"]["successful_requests"] == 0
+            assert daily["totals"][outcome + "_requests"] == 1
+            assert len(wire.sizes) == 1
+        host.shutdown()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_only_public_summaries_are_visible_and_never_replayed(tmp_path, wire, failed):
+    private = "private-replay-only"
+    wire.events = [
+        {"choices": [{"index": 0, "delta": {"reasoning": private, "reasoning_details": [
+            {"type": "reasoning.encrypted", "data": private}, {"type": "reasoning.text", "text": private},
+            {"type": "reasoning.summary", "summary": "Public outline "}]}}]},
+        {"choices": [{"index": 0, "delta": {"reasoning_details": [
+            {"type": "reasoning.summary", "summary": "範囲"}]}}]},
+        {"error": {"code": 503, "message": private}} if failed else
+        {"choices": [{"index": 0, "delta": {"content": "complete"}, "finish_reason": "stop"}]},
+    ]
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "summary", "one attempt")
+            start = frame(ws, "start", ticket_id="summary")
+            frames = []
+            while True:
+                event = json.loads(ws.recv(timeout=8))
+                assert private not in json.dumps(event)
+                if event["type"] == "thinking":
+                    frames.append(event)
+                if event["type"] == "run:settled":
+                    break
+            assert len(frames) >= 2
+            assert all(row["run_id"] == start["run_id"] and row["session_id"] == sid and
+                       row["admission_id"] == start["admission_id"] and row["segment"] == 1 and
+                       row["summary_source"] == "provider_summary" and
+                       row["summary_id"] == frames[0]["summary_id"] for row in frames)
+            assert all(a["summary_revision"] < b["summary_revision"] for a, b in zip(frames, frames[1:]))
+            assert frames[-1]["status"] == ("discarded" if failed else "done")
+            assert frames[-1]["text"] == ("" if failed else "Public outline 範囲")
+            assert "Public outline" not in json.dumps(query(ws))
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            ws.send(json.dumps({"type": "chat:session:get", "id": sid}))
+            history = frame(ws, "chat:session")["session"]
+            assert private not in json.dumps(history)
+            assert ("Public outline" in json.dumps(history)) == (not failed)
+            wire.events = [{"choices": [{"index": 0, "delta": {"content": "next"}, "finish_reason": "stop"}]}]
+            submit(ws, sid, "second", "continue")
+            assert finish(ws, sid, "second") == "next"
+            assert len(wire.requests) == 2
+            assert all(s not in json.dumps(wire.requests[1]) for s in [private, "Public outline"])
+        host.shutdown()
+
+
+def test_http_success_with_stream_failure_keeps_status_and_redacts_error(tmp_path, wire):
+    wire.events = [{"error": {"status_code": "429", "message": HIDDEN, "metadata": {
+        "retry_after": "900000", "secret": HIDDEN}}, "usage": {"completion_tokens": 3}}]
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "embedded", "one attempt")
+            receipt = frame(ws, "model:request_manifest", outcome="failed")
+            frame(ws, "done", status="error")
+            frame(ws, "run:settled", session_id=sid)
+            monthly, daily = assert_snapshots(ws, tmp_path, days=1)
+            limits = monthly["providers"]["custom-fixture"]["limits"]
+            assert limits["health"] == "throttled" and limits["retry_after"] == "14400"
+            assert limits["status_code"] == 200 and limits["stream_status_code"] == 429
+            assert receipt["usage"]["output_tokens"] == 3
+            assert daily["totals"]["failed_requests"] == 1
+            assert HIDDEN not in json.dumps([monthly, daily, receipt, query(ws)])
+            assert HIDDEN not in cloud_path(tmp_path).read_text()
+            assert len(wire.sizes) == 1
         host.shutdown()
 
 

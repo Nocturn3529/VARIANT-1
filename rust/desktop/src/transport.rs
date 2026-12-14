@@ -15,6 +15,7 @@ use tungstenite::Message;
 pub enum Event {
     Online(u64, String),
     Frame(Value),
+    Account(crate::accounts::Reply),
     Offline,
     Failed(String),
 }
@@ -51,6 +52,16 @@ pub struct Link {
     out: SyncSender<(u64, Outbound)>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+}
+
+fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
+    if crate::accounts::intercept(&frame) {
+        if runtime != Runtime::Native {
+            return None;
+        }
+        return crate::accounts::parse(frame, Instant::now()).map(Event::Account);
+    }
+    desktop_frame(runtime, frame).map(Event::Frame)
 }
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
@@ -119,6 +130,8 @@ impl Link {
                     return;
                 }
             };
+            #[cfg(feature = "smoke")]
+            let mut accounts = crate::smoke::accounts::Fixture::load();
             let mut epoch = 0;
             let mut misses = 0;
             while !quitting.load(Ordering::Acquire) {
@@ -149,11 +162,21 @@ impl Link {
                         break;
                     }
                     for (generation, value) in commands.try_iter().take(16) {
-                        if generation == epoch
-                            && authenticated
-                            && socket
-                                .send(Message::Text(value.0.to_string().into()))
-                                .is_err()
+                        if generation != epoch || !authenticated {
+                            continue;
+                        }
+                        #[cfg(feature = "smoke")]
+                        if let Some(frame) = accounts.reply(&value.0) {
+                            let event =
+                                incoming(config.runtime, frame).expect("Synthetic account reply");
+                            if !notify(event) {
+                                return;
+                            }
+                            continue;
+                        }
+                        if socket
+                            .send(Message::Text(value.0.to_string().into()))
+                            .is_err()
                         {
                             break 'connected;
                         }
@@ -175,8 +198,8 @@ impl Link {
                                 if !notify(Event::Online(epoch, origin.to_owned())) {
                                     return;
                                 }
-                            } else if let Some(frame) = desktop_frame(config.runtime, frame)
-                                && !notify(Event::Frame(frame))
+                            } else if let Some(event) = incoming(config.runtime, frame)
+                                && !notify(event)
                             {
                                 return;
                             }
@@ -228,6 +251,43 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_requested_native_accounts_reach_the_account_panel() {
+        let (_, cmd) = crate::accounts::Accounts::open(Instant::now());
+        let reply = json!({"type":"cloud:oauth:pending","request_id":cmd["request_id"],
+        "provider":"minimax-oauth","verification_url":"https://api.minimax.io/verify","user_code":"TEST","expires_in":30,
+        "token":"private","other":{"secrets":["private"]}});
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(incoming(runtime, reply.clone()).is_none());
+            assert!(
+                incoming(
+                    runtime,
+                    json!({"type":"config","request_id":cmd["request_id"],"private":true})
+                )
+                .is_none()
+            );
+        }
+        assert!(matches!(
+            incoming(Runtime::Native, reply),
+            Some(Event::Account(_))
+        ));
+        assert!(matches!(
+            incoming(
+                Runtime::Native,
+                json!({"type":"config","request_id":cmd["request_id"],"other":"private"})
+            ),
+            Some(Event::Account(_))
+        ));
+        for kind in [
+            "cloud:oauth:pending",
+            "cloud:oauth:error",
+            "cloud:oauth:complete",
+            "cloud:oauth:unknown",
+        ] {
+            assert!(incoming(Runtime::Native,json!({"type":kind,"provider":"minimax-oauth","request_id":"other-client","token":"private"})).is_none());
+        }
+    }
+
     #[test]
     fn only_native_services_can_supply_speech() {
         for runtime in [Runtime::Python, Runtime::Adapter] {

@@ -1,6 +1,9 @@
+mod accounts;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod changes;
 mod computer;
 mod console;
 mod continuity;
@@ -92,6 +95,7 @@ pub struct Desktop {
     pub browser: crate::browser::Browser,
     pub menu: bool,
     pub(crate) settings: settings::Settings,
+    pub(crate) accounts: Option<crate::accounts::Accounts>,
     pub(super) models: picker::Picker,
     pub(super) manager: sidebar::Manager,
     pub(super) tasks: crate::automations::Automations,
@@ -150,6 +154,7 @@ impl Desktop {
             inspector_tab: turns::Tab::default(),
             menu: false,
             settings: settings::Settings::default(),
+            accounts: None,
             manager: sidebar::Manager::default(),
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
@@ -213,6 +218,11 @@ impl Desktop {
         }
         #[cfg(target_os = "macos")]
         if self.speech.failed(&value) || self.browser.preferences.failed(&value) {
+            return;
+        }
+        if self.accounts.as_mut().is_some_and(|a| a.failed(&value))
+            || crate::accounts::intercept(&value)
+        {
             return;
         }
         if !self.console.failed(&value)
@@ -303,6 +313,12 @@ impl Desktop {
                             .browser
                             .register(self.config.runtime == Runtime::Native);
                         self.post(Some(register));
+                    }
+                }
+                Wire::Account(reply) => {
+                    if let Some(a) = &mut self.accounts {
+                        let command = a.receive(reply, std::time::Instant::now());
+                        self.post(command);
                     }
                 }
                 Wire::Frame(mut value) => {
@@ -452,6 +468,7 @@ impl Desktop {
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
+                    self.accounts = None;
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
                     self.browser.disconnect();
@@ -462,6 +479,7 @@ impl Desktop {
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
+                    self.accounts = None;
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
                     self.browser.disconnect();
@@ -698,11 +716,26 @@ impl Desktop {
                 "Project files",
                 right(3.),
                 Icon::Folder,
-                self.files.open,
+                self.files.open && !self.files.changes.open,
             );
             self.manager.watch("Project files", &files);
-            if files.clicked() {
-                self.files.open = !self.files.open;
+            let changes = tool(
+                ui,
+                "Review changes",
+                right(if cfg!(target_os = "macos") { 5. } else { 4. }),
+                Icon::Changes,
+                self.files.open && self.files.changes.open,
+            );
+            self.manager.watch("Review changes", &changes);
+            if files.clicked() || changes.clicked() {
+                let review = changes.clicked();
+                self.files.open = !self.files.open || self.files.changes.open != review;
+                self.files.changes.open = self.files.open && review;
+                if self.files.changes.open
+                    && let Some(owner) = self.changes_owner()
+                {
+                    self.files.changes.request(&owner, self.deck.epoch, None);
+                }
                 self.list_only = false;
                 self.menu = false;
                 if self.files.open {
@@ -1545,6 +1578,7 @@ impl eframe::App for Desktop {
             self.automations(&ctx);
             self.preferences(&ctx);
         }
+        self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
         self.review_computer(&ctx);
         #[cfg(feature = "smoke")]

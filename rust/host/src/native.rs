@@ -23,6 +23,7 @@ mod mcp;
 mod messaging;
 mod model_endpoints;
 mod mutation;
+mod oauth;
 mod onboarding;
 mod patch;
 mod policy;
@@ -97,6 +98,7 @@ pub struct Native {
     computer: variant1_runtime::computer::Computer,
     inference: inference::Inference,
     telemetry: usage::Telemetry,
+    oauth: oauth::OAuth,
     speech: speech::SpeechRuntime,
     messaging: messaging::Messaging,
     coding: coding::Health,
@@ -314,6 +316,7 @@ impl Native {
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
             desktop,
+            oauth: oauth::OAuth::new(),
             computer,
             inference: inference::Inference::new(data),
             telemetry,
@@ -395,6 +398,7 @@ impl Native {
 
     pub async fn stop(&self) -> Result<()> {
         self.stopping.send_replace(true);
+        self.oauth.shutdown();
         self.cancel_owned(None);
         let _deletions = self.deletions.serial.lock().await;
         let desktop = self.desktop.clone();
@@ -575,6 +579,7 @@ impl Native {
         }
         self.listeners.lock().unwrap().remove(&peer.id);
         let owned = self.owns_desktop(&peer);
+        self.oauth.disconnect(&peer.id);
         self.reviews.disconnect(&peer.id);
         peer.child_updates.cancel();
         peer.speech.close();
@@ -638,26 +643,7 @@ impl Native {
             kind,
             "cloud:oauth:start" | "cloud:oauth:cancel" | "cloud:oauth:disconnect"
         ) {
-            let mut reply = match kind {
-                _ if pinned.is_some() => json!({"type":"error","error":"main_deck_required"}),
-                "cloud:oauth:cancel" => json!({"type":"cloud:oauth:cancelled","cancelled":false}),
-                "cloud:oauth:disconnect" => json!({"type":"cloud:oauth:disconnect:error",
-                    "error":"This host cannot remove the account. Use the app that connected it."}),
-                _ => {
-                    json!({"type":"cloud:oauth:error","error":"Interactive sign-in is unavailable on this host."})
-                }
-            };
-            reply["request_id"] = request.trim().chars().take(128).collect::<String>().into();
-            let provider = field(msg, "provider").trim();
-            if pinned.is_none()
-                && provider.len() <= 128
-                && provider
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            {
-                reply["provider"] = provider.to_ascii_lowercase().into();
-            }
-            return send(out, reply).await;
+            return self.oauth(peer, msg).await;
         }
         if kind.starts_with("inference:")
             || matches!(

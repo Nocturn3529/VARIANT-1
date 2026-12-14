@@ -1,6 +1,8 @@
 mod cloud;
 pub(super) mod document;
 mod local;
+mod selection;
+pub(super) use selection::RoutePin;
 #[cfg(test)]
 mod tests;
 
@@ -64,9 +66,12 @@ impl Catalog {
     }
 
     pub(super) fn snapshot(&self) -> Snapshot<'_> {
+        let state = self.live.read().unwrap().clone();
         Snapshot {
             catalog: self,
-            state: self.live.read().unwrap().clone(),
+            listing: state.models.clone(),
+            state,
+            owner: None,
         }
     }
 
@@ -91,6 +96,20 @@ impl Catalog {
             return self.local.profile_for(local::requested(route)?);
         }
         self.snapshot().state.models.profile_for(route)
+    }
+
+    pub(super) fn subscription_check(
+        &self,
+        settings: &Value,
+        id: &str,
+    ) -> Result<variant1_host::models::Discovery> {
+        Ok(self
+            .snapshot()
+            .state
+            .access
+            .as_ref()
+            .context("account unavailable")?
+            .subscription_discovery(settings, id)?)
     }
 
     pub(super) fn client(&self) -> Result<ChatClient> {
@@ -182,7 +201,9 @@ impl Catalog {
         {
             return Err(("invalid_model", "Choose a valid cloud model."));
         }
-        let builtin = ChatProfile::builtin_providers().find(|p| p.eq_ignore_ascii_case(raw));
+        let builtin = ChatProfile::builtin_providers()
+            .chain(ChatProfile::subscription_providers())
+            .find(|p| p.eq_ignore_ascii_case(raw));
         let provider = builtin.unwrap_or(raw);
         if self.snapshot().provider_profile(provider).is_none() {
             if builtin.is_some() {
@@ -252,7 +273,9 @@ impl Catalog {
         let cloud = &mut settings["cloud"];
         let previous = field(cloud, "provider").to_owned();
         if previous != provider
-            && ChatProfile::builtin_providers().any(|id| id == previous)
+            && ChatProfile::builtin_providers()
+                .chain(ChatProfile::subscription_providers())
+                .any(|id| id == previous)
             && cloud["provider_options"][&previous].get("models").is_none()
             && field(cloud, &format!("{previous}_model")).is_empty()
             && effective
@@ -270,6 +293,8 @@ impl Catalog {
 pub(super) struct Snapshot<'a> {
     catalog: &'a Catalog,
     state: Arc<Generation>,
+    listing: Arc<ModelCatalog>,
+    owner: Option<String>,
 }
 
 impl Snapshot<'_> {
@@ -301,10 +326,8 @@ impl Snapshot<'_> {
             "local request requires an engine lease"
         );
         ensure!(
-            Arc::ptr_eq(
-                &self.catalog.snapshot().state.authority,
-                &self.state.authority
-            ),
+            self.owner.as_ref().is_none_or(|id| id == chat_id)
+                && Arc::ptr_eq(&self.catalog.snapshot().listing, &self.listing),
             "model settings changed"
         );
         let profile = self
@@ -320,7 +343,7 @@ impl Snapshot<'_> {
         let writer = self.catalog.settings_writer();
         let route = route.clone();
         let chat = chat_id.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let profile = tokio::task::spawn_blocking(move || {
             let _guard = writer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("settings busy"))?;
@@ -328,7 +351,12 @@ impl Snapshot<'_> {
                 Ok(access.authenticate(settings, &route, profile, &chat)?)
             })
         })
-        .await?
+        .await??;
+        ensure!(
+            Arc::ptr_eq(&self.catalog.snapshot().listing, &self.listing),
+            "model settings changed"
+        );
+        Ok(profile)
     }
 
     pub(super) fn resolve(&self, route: &Value) -> Option<&CatalogModel> {

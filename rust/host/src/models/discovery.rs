@@ -1,3 +1,4 @@
+use super::access::Grant;
 use super::catalog::{valid_name, MAX_MODELS};
 use super::{ChatProfile, Endpoint, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
@@ -19,6 +20,7 @@ pub struct Discovery {
     headers: HeaderMap,
     endpoint: Endpoint,
     builtin: Option<&'static str>,
+    pub(super) grant: Option<Grant>,
 }
 
 pub struct DiscoveredModels {
@@ -139,6 +141,7 @@ impl Discovery {
             headers,
             endpoint,
             builtin: profile.builtin,
+            grant: None,
         })
     }
 
@@ -235,6 +238,13 @@ impl Discovery {
         else {
             return result;
         };
+        if self
+            .grant
+            .as_ref()
+            .is_some_and(|grant| !grant.consume_discovery())
+        {
+            return result;
+        }
         let Ok(mut response) = client
             .get(&self.target)
             .headers(self.headers.clone())
