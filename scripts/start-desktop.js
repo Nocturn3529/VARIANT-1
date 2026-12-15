@@ -54,9 +54,9 @@ async function macDevelopmentExecutable(electron) {
 }
 
 const root = path.resolve(__dirname, '..');
-const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use cargo native --help for offline profile checks and copies.';
+const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use npm start -- --native --compare-profiles to compare stopped profiles. Use cargo native --help for offline profile checks and copies.';
 const nativeOptions = new Set([
-  'native', 'trial-profile', 'trail-profile', 'profile-dir',
+  'native', 'compare-profiles', 'trial-profile', 'trail-profile', 'profile-dir',
   'check-profile', 'copy-profile', 'check-electron-profile', 'copy-electron-profile',
   'check-development-profile', 'copy-development-profile', 'verify-upgrade', 'verify-model-key',
   'verify-copy', 'verify-history', 'check-installation', 'verify-installation', 'desktop-sha256',
@@ -80,12 +80,13 @@ function launchPlan(argv, env) {
       if (flag === '--profile-dir' || flag === '--trial-profile') {
         if (flags.has('profile') || !args[++i] || !path.isAbsolute(args[i])) throw new Error(usage);
         flags.add('profile');
-      } else if ((flag === '--release' || flag === '--check') && !flags.has(flag)) {
+      } else if (['--release', '--check', '--compare-profiles'].includes(flag) && !flags.has(flag)) {
         flags.add(flag);
       } else {
         throw new Error(usage);
       }
     }
+    if (flags.has('--compare-profiles') && (flags.has('profile') || flags.has('--check'))) throw new Error(usage);
     return {kind: 'native', args: ['native', ...args.slice(1)]};
   }
   if (args.some(arg => {

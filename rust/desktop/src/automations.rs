@@ -1,4 +1,6 @@
+mod definition;
 mod receipt;
+use definition::Definition;
 mod review;
 pub use review::Review;
 
@@ -132,6 +134,7 @@ impl Fields {
 
 #[derive(Clone, PartialEq)]
 pub struct Task {
+    definition: Option<Definition>,
     pub id: String,
     pub fields: Fields,
     pub schedule: String,
@@ -156,6 +159,7 @@ impl Task {
         }
         let fields = Fields::read(row);
         Some(Self {
+            definition: Definition::parse(row),
             id: id.into(),
             schedule: if fields.supported() {
                 string(&row["schedule"])
@@ -259,6 +263,7 @@ impl Action {
 }
 
 struct Pending {
+    definition: Option<Definition>,
     native_run: Option<(String, u64)>,
     action: String,
     key: String,
@@ -344,6 +349,7 @@ impl Automations {
         let key = uid();
         msg["request_id"] = json!(key);
         self.pending = Some(Pending {
+            definition: None,
             native_run: None,
             key,
             action: msg["type"]
@@ -358,7 +364,13 @@ impl Automations {
         msg
     }
     pub fn submit(&mut self, deck: &Deck) -> Option<Value> {
-        if self.busy() || !self.loaded || self.refresh || deck.epoch == 0 || !self.open {
+        if self.busy()
+            || !self.loaded
+            || self.refresh
+            || deck.epoch == 0
+            || !self.open
+            || (self.confirm.is_none() && self.editor.is_none() && self.review.is_none())
+        {
             return None;
         }
         self.error = "";
@@ -366,15 +378,14 @@ impl Automations {
         if self.review.is_some() {
             return self.confirm_worker(deck.epoch);
         }
-        let previous = self
-            .confirm
-            .as_ref()
-            .map(|(_, t)| t)
-            .or_else(|| self.editor.as_ref()?.original.as_ref());
-        if previous.is_some_and(|task| !self.tasks.contains(task)) {
-            self.error = "This automation changed. Reopen it to review the latest version.";
+        if !self.can_confirm(deck) {
+            self.error = definition::CHANGED;
             return None;
         }
+        let definition = match self.previous() {
+            Some(task) if deck.recovery.native => Some(task.definition.clone()?),
+            _ => None,
+        };
         let cmd = if let Some(editor) = &self.editor {
             match editor.save(deck) {
                 Ok(v) => v,
@@ -402,12 +413,15 @@ impl Automations {
                 _ => return None,
             }
         };
-        let command = self.request(cmd);
+        let mut command = self.request(cmd);
         if command["type"] == "automation:run"
             && deck.recovery.native
             && let Some(p) = self.pending.as_mut()
         {
             p.native_run = Some((string(&command["id"]), deck.epoch));
+        }
+        if let Some(definition) = definition {
+            definition.bind(&mut command, self.pending.as_mut()?);
         }
         Some(command)
     }
@@ -436,6 +450,15 @@ impl Automations {
             self.dismiss_review("Review interrupted. Review the category again.");
             return;
         }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.definition.is_some() && p.action != "run")
+        {
+            self.retire_target();
+            self.error = "Change unconfirmed. Refresh the list and check the saved schedule.";
+            return;
+        }
         let Some(request) = self.pending.take() else {
             return;
         };
@@ -458,6 +481,11 @@ impl Automations {
     }
     pub fn offline(&mut self) {
         self.interrupted();
+        if let Some(original) = self.editor.as_mut().and_then(|edit| edit.original.as_mut())
+            && original.definition.take().is_some()
+        {
+            self.error = "Connection lost. Reopen the task before saving.";
+        }
         if !self.receipts.is_empty() {
             self.error = "Lost the connection. Check Run history before starting another run.";
             self.receipts.clear();
@@ -480,7 +508,7 @@ impl Automations {
     pub fn receive(&mut self, msg: &Value) {
         let kind = msg["type"].as_str().unwrap_or_default();
         let key = msg["request_id"].as_str().unwrap_or_default();
-        if self.run_response(msg, key) {
+        if self.handle_checked(msg, key) || self.run_response(msg, key) {
             return;
         }
         let pending = self.pending.as_ref();
@@ -509,7 +537,7 @@ impl Automations {
             let Some(items) = msg["items"].as_array() else {
                 return;
             };
-            self.tasks = items.iter().filter_map(Task::parse).collect();
+            self.replace_list(items);
             self.check_review();
             self.loaded = true;
             if !key.is_empty() {

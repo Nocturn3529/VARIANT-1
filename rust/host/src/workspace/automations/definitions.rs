@@ -204,7 +204,7 @@ pub(super) fn update(task: &mut Value, msg: &Value, route: Option<&Value>) -> Re
     Ok(())
 }
 
-pub(super) fn listing(tasks: &Document) -> Value {
+pub(super) fn listing(tasks: &Document, revisions: bool) -> Result<Value> {
     let items = tasks.rows().iter().map(|task| {
         let tr = choose(&task["trigger"], json!({}));
         let enabled = !empty(&task["enabled"]);
@@ -233,7 +233,10 @@ pub(super) fn listing(tasks: &Document) -> Value {
         if !empty(&task["create_request_id"]) {
             row["create_request_id"] = task["create_request_id"].clone();
         }
-        row
-    }).collect::<Vec<_>>();
-    json!({"type":"automations","items":items})
+        if revisions {
+            row["definition_revision"] = super::guard::revision(task)?.into();
+        }
+        Ok(row)
+    }).collect::<Result<Vec<_>>>()?;
+    Ok(json!({"type":"automations","items":items}))
 }

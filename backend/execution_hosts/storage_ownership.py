@@ -33,15 +33,30 @@ def check_storage_directory(path: Path, *, create: bool = True) -> Path:
     return path
 
 
-def _regular(path: Path) -> os.stat_result | None:
+def _wal_removed(path: Path, database: Path, before: os.stat_result) -> bool:
+    _, current = check_storage_file(database)
+    if current is None or not os.path.samestat(before, current):
+        return False
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _regular(
+    path: Path, *, wal_owner: tuple[Path, os.stat_result] | None = None,
+) -> os.stat_result | None:
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-            or getattr(info, "st_file_attributes", 0) & 0x400):
-        raise ValueError("Expected a private regular storage file")
-    return info
+    if stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400:
+        if info.st_nlink == 1:
+            return info
+        if info.st_nlink == 0 and wal_owner is not None and _wal_removed(path, *wal_owner):
+            return None
+    raise ValueError("Expected a private regular storage file")
 
 
 def check_storage_file(path: Path, *, create_parent: bool = False) -> tuple[Path, os.stat_result | None]:
@@ -59,7 +74,8 @@ def check_database(path: Path, *, create_parent: bool = True) -> Path:
         raise ValueError("Invalid database filename")
     path, main = check_storage_file(path, create_parent=create_parent)
     for suffix in suffixes:
-        if _regular(Path(str(path) + suffix)) is not None and main is None:
+        owner = (path, main) if main is not None and suffix in ("-wal", "-shm") else None
+        if _regular(Path(str(path) + suffix), wal_owner=owner) is not None and main is None:
             raise ValueError("Orphaned SQLite sidecar")
     return path
 

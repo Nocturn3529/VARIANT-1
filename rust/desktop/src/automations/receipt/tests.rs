@@ -5,16 +5,17 @@ fn run() -> (Automations, Deck, Value) {
     tasks.open();
     let read = tasks.tick(true).unwrap();
     tasks.receive(&json!({"type":"automations","request_id":read["request_id"],"items":[
-        {"id":"x","name":"Example","prompt":"Example only","enabled":false,
+        {"id":"x","definition_revision":"a".repeat(64),"name":"Example","prompt":"Example only","enabled":false,
          "trigger":{"type":"daily","time":"08:00"},"model_route":{"provider":"example","model":"test"}}]}));
     let mut d = Deck::default();
     d.online(1);
     d.recovery.native = true;
+    d.automation_revision = true;
     tasks.confirm = Some((Action::Run, tasks.tasks[0].clone()));
     let cmd = tasks.submit(&d).unwrap();
     assert_eq!(
         cmd,
-        json!({"type":"automation:run","id":"x","request_id":cmd["request_id"]})
+        json!({"type":"automation:checked:run","id":"x","request_id":cmd["request_id"],"expected_definition":"a".repeat(64)})
     );
     (tasks, d, cmd)
 }
@@ -99,7 +100,11 @@ fn valid_late_reply_does_not_consume_a_different_pending_request() {
     t.refresh();
     let history = t.tick(true).unwrap();
     assert_eq!(history["type"], "automations:history");
-    t.receive(&reply(&cmd, "running"));
+    let mut accepted = reply(&cmd, "running");
+    t.receive(&accepted);
+    assert!(t.receipts[0].unresolved());
+    accepted["checked_definition"] = cmd["expected_definition"].clone();
+    t.receive(&accepted);
     assert!(t.receipts[0].message.contains("in progress"));
     assert_eq!(history["request_id"], t.pending.as_ref().unwrap().key);
     t.receive(&reply(&cmd, "succeeded"));
@@ -128,7 +133,7 @@ fn only_same_native_connection_can_check_previous_receipt() {
 #[test]
 fn initial_error_and_send_failure_support_lookup_only_on_manual_action() {
     let (mut t, d, cmd) = run();
-    t.receive(&json!({"type":"automation:error","action":"run","request_id":cmd["request_id"],"error":"automation_run_unknown"}));
+    t.receive(&json!({"type":"automation:error","action":"run","id":"x","request_id":cmd["request_id"],"error":"automation_run_unknown"}));
     assert!(t.has_receipt("x") && t.tick(true).is_none());
     let check = t.check_run("x", &d).unwrap();
     assert!(t.failed(&check));
@@ -137,7 +142,9 @@ fn initial_error_and_send_failure_support_lookup_only_on_manual_action() {
     assert!(t.failed(&cmd));
     assert!(t.has_receipt("x") && t.tick(true).is_none());
     let (mut t, _, cmd) = run();
-    t.receive(&reply(&cmd, ""));
+    let mut incomplete = reply(&cmd, "");
+    incomplete["checked_definition"] = cmd["expected_definition"].clone();
+    t.receive(&incomplete);
     assert!(t.has_receipt("x") && t.tick(true).is_none());
 }
 

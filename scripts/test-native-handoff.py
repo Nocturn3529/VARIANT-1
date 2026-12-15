@@ -57,7 +57,12 @@ def main():
                         help="also verify a second invocation during each production desktop launch")
     parser.add_argument("--managed-browser", action="store_true",
                         help="include this checkout's verified local browser payload in the production package")
+    parser.add_argument("--previous-host", type=executable,
+                        help="also test a previous native host in this checkout, before and after the trial")
+    parser.add_argument("--previous-host-sha256", help="expected digest of the previous native host")
     options = parser.parse_args()
+    if (options.previous_host is None) != (options.previous_host_sha256 is None):
+        parser.error("supply --previous-host and --previous-host-sha256 together")
     if options.second_launch and not options.production_startup:
         parser.error("--second-launch requires --production-startup")
     if not __debug__ or not sys.flags.isolated:
@@ -80,6 +85,11 @@ def main():
     builds = {"host": options.host, "desktop": options.bundled, "worker": options.worker}
     hashes = {name + "_sha256": digest(path) for name, path in builds.items()}
     assert len(set(hashes.values())) == 3
+    if options.previous_host is not None:
+        if options.previous_host_sha256 in hashes.values():
+            parser.error("provide a previous native host distinct from all current builds")
+        if digest(options.previous_host) != options.previous_host_sha256:
+            parser.error("previous native host digest mismatch")
     with TemporaryDirectory(prefix="variant1-handoff-") as temporary:
         home = Path(temporary).resolve()
         suffix = ".app" if sys.platform == "darwin" else ""
@@ -109,21 +119,30 @@ def main():
             starts = rehearse_desktop(home / "Desktop", launcher, package, staged, second_launch=options.second_launch)
             assert verify(home, moved, record) == expected
         results = []
+        previous = []
         for name, root in (("source", None), ("relocated", package)):
             working = home / name
             working.mkdir()
             results.append(rehearse(working, root))
+            if options.previous_host is not None:
+                assert digest(options.previous_host) == options.previous_host_sha256
+                earlier = home / ("Previous native " + name)
+                earlier.mkdir()
+                previous.append(rehearse(earlier, root, previous_host=options.previous_host))
+                assert digest(options.previous_host) == options.previous_host_sha256
         assert verify(home, moved, record) == expected
         assert hashes == {name + "_sha256": digest(path) for name, path in builds.items()}
     report = {"schema": "variant1.native-handoff.v1", "staged": staged, "runs": results,
               "desktop_check": "conflicting_profiles_refused"}
+    if previous:
+        report["previous_native"] = {"host_sha256": options.previous_host_sha256, "runs": previous}
     if starts is not None:
         report["desktop_starts"] = starts
     raw = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if options.out:
         with options.out.open("xb") as output:
             output.write(raw)
-        print(json.dumps({"runs": len(results), "sha256": sha256(raw).hexdigest()}))
+        print(json.dumps({"runs": len(results) + len(previous), "sha256": sha256(raw).hexdigest()}))
     else:
         sys.stdout.buffer.write(raw)
 

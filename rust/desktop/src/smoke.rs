@@ -20,7 +20,7 @@ mod files;
 #[cfg(windows)]
 mod files_windows;
 mod foundry;
-mod frames;
+pub(crate) mod frames;
 #[cfg(all(unix, not(feature = "bundled")))]
 mod google;
 mod helper;

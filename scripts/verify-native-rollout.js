@@ -45,6 +45,17 @@ function handoffRecord(options, stage, builds) {
     original_unchanged: true,
   })), 'Handoff did not preserve the original profile, transcript or receipts');
   const result = {sha256, production_desktop_sha256: desktop};
+  if (data.previous_native !== undefined || options['previous-host-sha256'] !== undefined) {
+    const prior = data.previous_native;
+    assert.ok(prior && typeof prior.host_sha256 === 'string', 'Missing previous native host handoff');
+    assert.match(prior.host_sha256, /^[0-9a-f]{64}$/);
+    assert.ok(![...builds, desktop].includes(prior.host_sha256), 'Expected a distinct previous native host');
+    if (options['previous-host-sha256'] !== undefined) {
+      assert.equal(prior.host_sha256, options['previous-host-sha256'], 'Unexpected previous native host digest');
+    }
+    assert.deepEqual(prior.runs, data.runs, 'Previous native host handoff did not preserve the transcript or receipts');
+    result.previous_host_sha256 = prior.host_sha256;
+  }
   if (withBrowser) result.managed_browser_sha256 = stage.managed_browser_sha256;
   if (data.desktop_starts !== undefined || options['production-startup'] || options['second-launch']) {
     const second = options['second-launch'] || (Array.isArray(data.desktop_starts) &&
@@ -101,7 +112,8 @@ function inspect(folder, options = {}) {
   assert.ok(options.handoff !== undefined || options['handoff-sha256'] === undefined,
     'Supply --handoff with --handoff-sha256');
   assert.ok(options.handoff !== undefined ||
-    (!options['production-startup'] && !options['second-launch'] && !options['production-browser'] && options['production-sha256'] === undefined),
+    (!options['production-startup'] && !options['second-launch'] && !options['production-browser'] && options['production-sha256'] === undefined &&
+      options['previous-host-sha256'] === undefined),
   'Supply --handoff with production checks');
   const handoff = options.handoff === undefined ? null : handoffRecord(options, stage, builds);
   const scenarios = requested(report.settings, report.managed_browser, report.project_files);
@@ -142,6 +154,7 @@ if (require.main === module) {
       'managed-browser': {type: 'boolean'}, 'project-files': {type: 'boolean'},
       handoff: {type: 'string'}, 'handoff-sha256': {type: 'string'},
       'production-startup': {type: 'boolean'}, 'production-sha256': {type: 'string'},
+      'previous-host-sha256': {type: 'string'},
       'production-browser': {type: 'boolean'}, 'second-launch': {type: 'boolean'},
     },
   });

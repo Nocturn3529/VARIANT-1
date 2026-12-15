@@ -1,6 +1,7 @@
 mod admission;
 mod definitions;
 mod document;
+mod guard;
 mod history;
 mod schedule;
 
@@ -343,7 +344,13 @@ impl AutomationService {
         Ok(())
     }
 
-    fn execute(&self, msg: &Value, route: Option<&Value>, action: &str) -> Result<Vec<Value>> {
+    fn execute(
+        &self,
+        msg: &Value,
+        route: Option<&Value>,
+        action: &str,
+        revisions: bool,
+    ) -> Result<Vec<Value>> {
         ensure!(!*self.0.shutdown.borrow(), "automation service stopped");
         let request = text(&msg["request_id"]);
         let root = self.0.work.automation_profile();
@@ -358,7 +365,7 @@ impl AutomationService {
                     }
                     return Ok(vec![history::list(root, msg)?]);
                 }
-                let mut value = definitions::listing(&Document::tasks(root)?);
+                let mut value = definitions::listing(&Document::tasks(root)?, revisions)?;
                 if msg["request_id"].is_string() && !request.is_empty() {
                     value["request_id"] = request.into();
                 }
@@ -380,10 +387,14 @@ impl AutomationService {
                         Rejected::new("invalid_request_id")
                     );
                     if let Some(receipt) = manual_receipt(db, &id, &request)? {
+                        ensure!(
+                            msg.get("expected_definition").is_none(),
+                            Rejected::new("automation_run_unknown")
+                        );
                         return Ok(vec![receipt]);
                     }
                 }
-                let tasks = Document::tasks(root)?;
+                let tasks = guard::tasks(root, &id, msg)?;
                 ensure!(
                     tasks.find(&id).is_some(),
                     Rejected::new("automation_not_found")
@@ -396,12 +407,12 @@ impl AutomationService {
                     admission::manual(db, &tasks, &id, &request, &|route| self.available(route))?;
                 ensure!(self.enabled(), "automation service stopped");
                 return Ok(vec![if request.is_empty() {
-                    definitions::listing(&tasks)
+                    definitions::listing(&tasks, revisions)?
                 } else {
                     accepted
                 }]);
             }
-            let mut tasks = Document::tasks(root)?;
+            let mut tasks = guard::tasks(root, &id, msg)?;
             let route = route.filter(|value| self.available(value));
             let mut ack =
                 json!({"type":"automation:accepted","action":action,"request_id":request});
@@ -429,30 +440,52 @@ impl AutomationService {
                 }
                 tasks.save()?;
             }
-            Ok(vec![ack, definitions::listing(&tasks)])
+            Ok(vec![ack, definitions::listing(&tasks, revisions)?])
         })
     }
 
     pub async fn handle(&self, msg: &Value, route: Option<&Value>) -> Option<Vec<Value>> {
-        let action = match msg["type"].as_str()? {
+        self.handle_with_revisions(msg, route, false).await
+    }
+
+    pub async fn handle_with_revisions(
+        &self,
+        msg: &Value,
+        route: Option<&Value>,
+        revisions: bool,
+    ) -> Option<Vec<Value>> {
+        let kind = msg["type"].as_str()?;
+        let action = match kind {
             "automation:list" => "list",
             "automations:history" => "history",
             "automation:add" => "add",
-            "automation:update" => "update",
-            "automation:remove" => "remove",
-            "automation:run" => "run",
-            "automation:run:get" => return Some(vec![self.0.work.handle(msg, "").await?]),
+            "automation:update" | "automation:checked:update" => "update",
+            "automation:remove" | "automation:checked:remove" => "remove",
+            "automation:run" | "automation:checked:run" | "automation:run:get" => "run",
             _ => return None,
         };
+        if !guard::valid(msg, revisions) {
+            return Some(guard::error(msg, action, "automation_confirmation_invalid"));
+        }
+        if kind == "automation:run:get" {
+            return Some(vec![self.0.work.handle(msg, "").await?]);
+        }
         let task = msg.clone();
         let route = route.cloned();
         let service = self.clone();
-        let result = spawn_blocking(move || service.execute(&task, route.as_ref(), action)).await;
+        let result =
+            spawn_blocking(move || service.execute(&task, route.as_ref(), action, revisions)).await;
         let error = match result
             .context("automation command interrupted")
             .and_then(|v| v)
         {
-            Ok(frames) => return Some(frames),
+            Ok(mut frames) => {
+                if let Some(expected) = msg.get("expected_definition") {
+                    frames[0]["id"] = msg["id"].clone();
+                    frames[0]["checked_definition"] = expected.clone();
+                }
+                return Some(frames);
+            }
             Err(e) => e,
         };
         let fallback = if action == "run" {
@@ -461,8 +494,6 @@ impl AutomationService {
             "automation_persistence_failed"
         };
         let code = error.downcast_ref::<Rejected>().map_or(fallback, |e| &e.0);
-        Some(vec![
-            json!({"type":"automation:error","request_id":text(&msg["request_id"]),"action":action,"error":code}),
-        ])
+        Some(guard::error(msg, action, code))
     }
 }

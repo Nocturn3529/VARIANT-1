@@ -133,6 +133,7 @@ impl Link {
                                     kernel_cell_review: false,
                                     session_delete_review: false,
                                     provider_recovery_edit: false,
+                                    automation_revision: false,
                                     messaging_live: false,
                                     exit_activity: false,
                                     #[cfg(target_os = "macos")]

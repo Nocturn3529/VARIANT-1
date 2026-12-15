@@ -1,4 +1,6 @@
+mod artifacts;
 mod browser;
+mod comparison;
 mod context;
 pub(super) mod copy;
 mod deliveries;
@@ -77,6 +79,8 @@ impl Entry {
 struct Check {
     scope: super::Scope,
     verify_upgrade: bool,
+    verify_artifacts: bool,
+    artifacts: Option<artifacts::Verified>,
     compare_history: bool,
     ledgers: receipts::Ledgers,
     history: Option<rusqlite::Connection>,
@@ -366,6 +370,9 @@ impl Check {
                 report["work_recovery"] = recovery.clone();
             }
         }
+        if self.verify_artifacts {
+            report["artifact_integrity"] = artifacts::summary(self.artifacts.as_ref());
+        }
         if let Some(browser) = browser {
             report["browser_journal"] = browser;
         }
@@ -382,58 +389,13 @@ impl Check {
     }
 
     fn recheck(&self) -> Result<()> {
+        if let Some(contents) = &self.artifacts {
+            contents.recheck()?;
+        }
         for file in &self.entries {
             ensure!(file.unchanged()?, "concurrent change");
         }
         Ok(())
-    }
-
-    fn inspect(&mut self, root: &Path, key: Option<&Path>, backup: Option<&Path>) -> Result<Value> {
-        let mut report = self.run(root, key)?;
-        if let Some(path) = backup {
-            self.step = if self.compare_history {
-                "history_unavailable"
-            } else {
-                "copy_unavailable"
-            };
-            if self.compare_history {
-                copy::separate(root, path)?;
-            }
-            let mut other = Check {
-                verify_upgrade: self.verify_upgrade,
-                compare_history: self.compare_history,
-                ..Check::default()
-            };
-            let comparison = other.run(path, None).inspect_err(|_| {
-                if !self.compare_history && other.step == "coding_worktree_location_conflict" {
-                    self.step = "copy_worktree_location_conflict";
-                }
-            })?;
-            if self.compare_history {
-                let before = self.history.as_ref().context("missing original history")?;
-                let after = other.history.as_ref().context("missing trial history")?;
-                self.step = "history_unverified";
-                let (history, mut additions) = history::compare(before, after)?;
-                report["verified_history"] = history;
-                self.step = "receipts_unverified";
-                report["verified_receipts"] =
-                    receipts::compare(&self.ledgers, &other.ledgers, &mut additions)?;
-                report["trial_additions"] = additions;
-                if !other.warnings.is_empty() {
-                    self.warnings.push("trial_needs_review");
-                    report["warnings"] = json!(self.warnings);
-                    report["status"] = "review".into();
-                }
-                report["trial_profile"] = comparison;
-            } else {
-                self.step = "copy_unverified";
-                report["verified_copy"] = copy::verify(root, path, self.scope)?;
-            }
-            self.step = "profile_changed";
-            self.recheck()?;
-            other.recheck()?;
-        }
-        Ok(report)
     }
 }
 
@@ -448,6 +410,13 @@ pub(super) fn command(args: &[OsString], scope: super::Scope) -> i32 {
     };
     let mut options = flags.iter();
     while let Some(flag) = options.next() {
+        if flag == "--verify-artifacts" {
+            if check.verify_artifacts {
+                return 2;
+            }
+            check.verify_artifacts = true;
+            continue;
+        }
         if flag == "--verify-upgrade" {
             if check.verify_upgrade {
                 return 2;

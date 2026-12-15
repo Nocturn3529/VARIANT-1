@@ -264,7 +264,9 @@ impl sidebar::Manager {
                         }));
                     });
                 }
-                if !trial && task.fields.supported() {
+                if !trial && !task.editable(deck) {
+                    ui.label(small("This task could not be verified. Refresh the list before changing or running it."));
+                } else if !trial && task.fields.supported() {
                     ui.horizontal_wrapped(|ui| {
                         let button = ui.button("Edit");
                         self.watch("Edit automation", &button);
@@ -528,8 +530,10 @@ impl Desktop {
                                 },
                                 |(action, _)| action.label(),
                             );
-                            let save =
-                                ui.add_enabled(online && !waiting && t.loaded, primary(label));
+                            let save = ui.add_enabled(
+                                online && !waiting && t.loaded && t.can_confirm(&self.deck),
+                                primary(label),
+                            );
                             self.manager.watch("Confirm automation", &save);
                             submit = save.clicked();
                             let cancel_button = ui.add_enabled(!waiting, Button::new("Cancel"));

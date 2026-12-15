@@ -230,7 +230,11 @@ async def test_switch_back_to_local_does_not_replace_either_saved_model(host):
 def test_websocket_setup_confirms_the_default_separately_from_the_open_chat(server, monkeypatch):
     from fastapi.testclient import TestClient
 
+    async def catalog(provider, *, start_if_needed):
+        return [CHOICE["model"]] if provider == CHOICE["provider"] and not start_if_needed else []
+
     router = server.APP.router
+    monkeypatch.setattr(router, "list_cloud_models", catalog)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
     router.refresh_support_matrix()
     sessions = server.APP.require_runtime().sessions
@@ -239,7 +243,12 @@ def test_websocket_setup_confirms_the_default_separately_from_the_open_chat(serv
         sid = receive_until(ws, "chat:session")["navigation"]["effective_id"]
         original = sessions.get_model_route(sid)
         ws.send_json({"type": "model:options", "id": sid, "request_id": "options"})
-        assert receive_until(ws, "model:options")["local_default_guard"] is True
+        options = receive_until(ws, "model:options")
+        assert options["local_default_guard"] is True
+        assert (options["session_id"], options["request_id"]) == (sid, "options")
+        provider, = [row for row in options["providers"] if row["id"] == CHOICE["provider"]]
+        assert provider["discovery"] == "live"
+        assert CHOICE["model"] in {model["id"] for model in provider["models"]}
         ws.send_json({"type": "mode:set", "scope": "default", **CHOICE, "request_id": "default-1"})
         reply = receive_until(ws, "mode:ack", forbidden=("session:settings:ack",))
         assert reply == {"type": "mode:ack", "status": "applied", "request_id": "default-1", "route": CHOICE}

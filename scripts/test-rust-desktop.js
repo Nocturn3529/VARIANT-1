@@ -67,6 +67,7 @@ const {values} = parseArgs({
     'chat-windows': {type: 'boolean'},
     'details-window': {type: 'boolean'},
     'get-started': {type: 'boolean'},
+    'compare-profiles': {type: 'boolean'},
     'trial-profile': {type: 'boolean'},
     'history-pages': {type: 'boolean'},
     terminal: {type: 'boolean'},
@@ -1385,12 +1386,103 @@ async function checkTrialConflict(home, env) {
   }
 }
 
+async function comparisonInventory(home) {
+  const entries = [];
+  async function visit(name) {
+    const file = path.join(home, name);
+    const stat = await fs.lstat(file, {bigint: true});
+    assert.ok(stat.isDirectory() || (stat.isFile() && stat.nlink === 1n));
+    const digest = stat.isFile() ? createHash('sha256').update(await fs.readFile(file)).digest('hex') : null;
+    entries.push([name, stat.dev, stat.ino, stat.mode, stat.mtimeNs, stat.ctimeNs, stat.size, digest]);
+    if (stat.isDirectory()) {
+      for (const child of (await fs.readdir(file)).sort()) await visit(path.join(name, child));
+    }
+  }
+  for (const directory of ['Original', 'Trial 東京']) {
+    await visit(directory);
+    assert.ok(await exists(path.join(home, directory, 'data', 'conversations', 'conversations.sqlite3')));
+  }
+  return entries;
+}
+
+async function compareProfiles() {
+  assert.ok(Object.keys(values).every(k => ['compare-profiles', 'bundled', 'captures'].includes(k)),
+    'Run --compare-profiles on its own, optionally with --bundled and --captures');
+  const host = bundleBin ? path.join(bundleBin, 'variant1-host' + suffix) : process.env.VARIANT1_RUST_HOST;
+  assert.ok(host && path.isAbsolute(host) && (await exists(host)), 'Set an absolute path to the native inspection host');
+  const profile = createSmokeProfile({});
+  try {
+    const home = await fs.realpath(path.dirname(profile.dataDir));
+    const output = path.join(home, 'comparison');
+    const env = {
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: profile.env.APPDATA,
+      LOCALAPPDATA: profile.env.LOCALAPPDATA,
+      XDG_CONFIG_HOME: path.join(home, 'config'),
+      XDG_DATA_HOME: path.join(home, 'data'),
+      XDG_CACHE_HOME: path.join(home, 'cache'),
+    };
+    for (const key of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL',
+      'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    execFileSync(interpreter, ['-I', '-B', '-c', `
+import shutil, sys
+from pathlib import Path
+home = Path(sys.argv[1]).resolve(strict=True)
+assert home.name.startswith("variant1-e2e-") and not (home / "VariantData").exists()
+sys.path.insert(0, str(Path("backend").resolve(strict=True)))
+from chat_sessions import build_chat_sessions
+original = home / "Original"
+trial = home / "Trial 東京"
+assert not original.exists() and not trial.exists()
+store = build_chat_sessions(data_dir=str(original / "data"))
+chat = store.create_session("Sample chat")
+store.append_messages(chat, [{"role":"user","text":"First note"},{"role":"assistant","text":"Saved note"}])
+shutil.copytree(original, trial)
+copy = build_chat_sessions(data_dir=str(trial / "data"))
+copy.append_messages(chat, [{"role":"user","text":"Extra note"},{"role":"assistant","text":"Saved an extra note"}])
+`, home], {cwd: root, env, timeout: 15000, windowsHide: true});
+    await fs.mkdir(output, {mode: 0o700});
+    await fs.writeFile(path.join(output, 'fixture'), 'stopped', {mode: 0o600, flag: 'wx'});
+    const before = await comparisonInventory(home);
+    env.VARIANT1_NATIVE_SMOKE = env.VARIANT1_COMPARE_SMOKE = '1';
+    env.VARIANT1_NATIVE_DATA_DIR = path.join(home, 'VariantData');
+    if (!bundleBin) env.VARIANT1_RUST_HOST = host;
+    try {
+      await promisify(execFile)(binary, ['--compare-profiles'], {env, cwd: home, timeout: 80000, maxBuffer: 65536});
+    } catch (error) {
+      const step = error.stderr?.match(/comparison stalled at (Start|Original|OriginalPath|Trial|TrialPath|Form|Compare|Result|Finish|Done)\b/)?.[1];
+      throw new Error(step ? 'Comparison stalled at ' + step : 'The comparison window did not finish cleanly');
+    }
+    assert.deepEqual(await comparisonInventory(home), before);
+    assert.ok(!(await exists(env.VARIANT1_NATIVE_DATA_DIR)), 'The regular profile must stay unopened');
+    assert.equal(await fs.readFile(path.join(output, 'checked'), 'utf8'), 'compared');
+    if (values.captures) await fs.mkdir(values.captures, {recursive: true});
+    for (const name of ['comparison-form.png', 'comparison-report.png']) {
+      const bytes = await fs.readFile(path.join(output, name));
+      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      assert.ok(bytes.readUInt32BE(16) >= 440 && bytes.readUInt32BE(20) >= 360 && bytes.length > 4096);
+      if (values.captures) await fs.writeFile(path.join(values.captures, name), bytes, {flag: 'wx'});
+    }
+    console.log(JSON.stringify({
+      host: 'rust', service: 'offline', bundled: !!values.bundled, compareProfiles: true, profilesUnchanged: true,
+      extendedBranches: 1, retainedTurns: 1, extraTurns: 1, chats: 0, turns: 0, workers: 0, webPages: 0,
+      captures: 2, relaunched: false, exit: 'quit',
+    }));
+  } finally {
+    await profile.remove();
+  }
+}
+
 async function main() {
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
     path.isAbsolute(binary) && (await exists(binary)),
     'Build the native desktop with --features smoke first'
   );
+  if (values['compare-profiles']) return compareProfiles();
   if (values.capabilities) assert.ok(await exists('/usr/bin/printf'), 'Command probe requires /usr/bin/printf');
   assert.ok(
     [values.capabilities, values.questions, agentBrowser, review].filter(Boolean).length <= 1,

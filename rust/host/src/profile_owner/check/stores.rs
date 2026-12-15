@@ -352,6 +352,7 @@ impl Check {
     }
 
     pub(super) fn stores(&mut self, data: &Directory) -> Result<()> {
+        self.artifact_inventory(data)?;
         self.context_inventory(data)?;
         self.extension_inventory(data)?;
         for (scope, key, filename, error, probe) in [

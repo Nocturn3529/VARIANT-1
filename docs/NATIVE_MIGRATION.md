@@ -5,7 +5,8 @@ Use the [native launch guide](NATIVE_DESKTOP.md#try-the-native-desktop) to try t
 The two desktops have separate default profiles. For a trial with existing chats,
 stop the original app and [make a copy](NATIVE_HOST.md#create-a-trial-copy).
 Leave the original closed during the trial. [Compare both stopped profiles](NATIVE_HOST.md#return-to-the-previous-app)
-before switching back. Electron opens its usual profile. Chats and changes saved only
+before switching back. Use `cargo native --compare-profiles` for a separate
+comparison window. Electron opens its usual profile. Chats and changes saved only
 in the trial stay there.
 
 ## Which process owns the work?

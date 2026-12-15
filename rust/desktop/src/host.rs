@@ -1,6 +1,7 @@
 pub(crate) mod activation;
 #[path = "bundle.rs"]
 mod bundle;
+pub(crate) mod compare;
 mod drain;
 mod greeting;
 mod handshake;

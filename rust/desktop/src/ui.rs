@@ -17,6 +17,8 @@ mod engine;
 mod exit;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod files;
+#[cfg(target_os = "macos")]
+pub(crate) mod folder;
 mod history;
 mod local_models;
 mod mcp;
@@ -123,7 +125,7 @@ pub struct Desktop {
     smoke: Option<crate::smoke::Smoke>,
 }
 
-fn desktop_style(ctx: &Context) {
+pub(crate) fn desktop_style(ctx: &Context) {
     let mut visuals = Visuals::dark();
     visuals.panel_fill = INK;
     visuals.window_fill = Color32::from_gray(23);
@@ -657,6 +659,7 @@ impl Desktop {
                     kernel_cell_review,
                     session_delete_review,
                     provider_recovery_edit,
+                    automation_revision,
                     messaging_live,
                     exit_activity,
                     #[cfg(target_os = "macos")]
@@ -689,6 +692,10 @@ impl Desktop {
                         && !trial_profile;
                     self.deck.provider_recovery_edit = provider_recovery_edit
                         && self.config.runtime == Runtime::Native
+                        && !self.pinned
+                        && !trial_profile;
+                    self.deck.automation_revision = automation_revision
+                        && self.deck.recovery.native
                         && !self.pinned
                         && !trial_profile;
                     self.deck.messaging_live = messaging_live

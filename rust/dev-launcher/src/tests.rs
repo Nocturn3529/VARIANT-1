@@ -128,6 +128,7 @@ fn development_profile_is_scoped_to_the_checkout_only_on_explicit_copy_or_check(
     );
     let mut args = vec![
         check.clone(),
+        "--verify-artifacts".into(),
         "--verify-upgrade".into(),
         "--verify-copy".into(),
         target.clone(),
@@ -249,6 +250,11 @@ fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()
             path.clone(),
             "--verify-upgrade".into(),
             "--verify-upgrade".into(),
+        ],
+        vec![
+            path.clone(),
+            "--verify-artifacts".into(),
+            "--verify-artifacts".into(),
         ],
         vec![path.clone(), "--release".into()],
     ] {

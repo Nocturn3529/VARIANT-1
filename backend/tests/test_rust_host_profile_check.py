@@ -26,13 +26,15 @@ def snapshot(profile):
     }
 
 
-def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrade=False, history=None):
+def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrade=False, history=None, artifacts=False):
     before = snapshot(profile) if stable else None
     target = copy if copy is not None else history
     copied = snapshot(target) if stable and target is not None else None
     args = [BINARY, "--check-profile", str(profile)]
     if upgrade:
         args.append("--verify-upgrade")
+    if artifacts:
+        args.append("--verify-artifacts")
     if verify is not None:
         args.extend(["--verify-model-key", str(verify)])
     if copy is not None:
@@ -314,7 +316,9 @@ def test_trial_catches_migrations_that_record_counts_cannot(tmp_path, provider, 
     assert "verified_upgrades" not in report
     assert set(report["stores"]) == {
         "conversations", "work", "astb", "cells", "tools", "execution", "coding", "catalog", "context", "extensions",
+        "artifacts",
     }
+    assert report["stores"]["artifacts"] == {"objects": 0, "grants": 0, "semantic_grants": 0, "retired_scopes": 0}
     assert check(tmp_path, upgrade=True, blocked=True)["reason"] == reason
     assert not provider.calls
 

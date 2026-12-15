@@ -11,19 +11,22 @@ use std::{
 };
 
 const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory | --trial-profile /absolute/copy]
-cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
+cargo native --compare-profiles [--release]
+cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-artifacts] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-profile /absolute/profile /absolute/new-copy
-cargo native --check-electron-profile /absolute/userData [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
+cargo native --check-electron-profile /absolute/userData [--verify-upgrade] [--verify-artifacts] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-electron-profile /absolute/userData /absolute/new-copy
-cargo native --check-development-profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
+cargo native --check-development-profile [--verify-upgrade] [--verify-artifacts] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-development-profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
 cargo native --verify-installation /absolute/application --record /absolute/staging-report.json
 Build both native components offline and start the source desktop.
 --check verifies the source worker and both builds without opening a window or profile.
+--compare-profiles opens the offline comparison window without starting a service.
 --trial-profile opens an existing profile with scheduled and queued work paused for this launch.
 --check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
 --verify-upgrade tests the native schema migrations on temporary SQLite copies.
+--verify-artifacts hashes indexed saved files and checks their access records with --verify-history.
 --verify-history compares saved conversations after a trial and allows new turns.
 --copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
 --check-development-profile and --copy-development-profile use this checkout's Electron development data.
@@ -36,6 +39,7 @@ Build both native components offline and start the source desktop.
 #[derive(Default, Debug)]
 struct Args {
     check: bool,
+    compare: bool,
     release: bool,
     trial: bool,
     data: Option<PathBuf>,
@@ -47,6 +51,7 @@ impl Args {
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             match flag.to_str() {
+                Some("--compare-profiles") if !result.compare => result.compare = true,
                 Some("--check") if !result.check => result.check = true,
                 Some("--release") if !result.release => result.release = true,
                 Some("--profile-dir" | "--trial-profile") if result.data.is_none() => {
@@ -56,7 +61,9 @@ impl Args {
                 _ => bail!(USAGE),
             }
         }
-        if result.data.is_none() {
+        if result.compare {
+            ensure!(!result.check && result.data.is_none(), USAGE);
+        } else if result.data.is_none() {
             result.data = profile.map(PathBuf::from);
         }
         Ok(result)
@@ -97,6 +104,10 @@ fn desktop(root: &Path, ui: &Path, host: &Path, args: &Args) -> Command {
         )
         .env_remove("VARIANT1_NATIVE_SMOKE")
         .env_remove("VARIANT1_RUST_PACKAGED");
+    if args.compare {
+        app.arg("--compare-profiles")
+            .env_remove("VARIANT1_NATIVE_DATA_DIR");
+    }
     if let Some(dir) = &args.data {
         app.env("VARIANT1_NATIVE_DATA_DIR", dir);
     }
@@ -115,9 +126,14 @@ fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
 }
 
 fn validate_checks(root: &Path, flags: &[OsString]) -> Result<()> {
-    let (mut copy, mut key, mut upgrade) = (false, false, false);
+    let (mut copy, mut key, mut upgrade, mut artifacts) = (false, false, false, false);
     let mut options = flags.iter();
     while let Some(flag) = options.next() {
+        if flag == "--verify-artifacts" {
+            ensure!(!artifacts, USAGE);
+            artifacts = true;
+            continue;
+        }
         if flag == "--verify-upgrade" {
             ensure!(!upgrade, USAGE);
             upgrade = true;
@@ -310,7 +326,9 @@ fn main() -> Result<ExitCode> {
                 .map_err(anyhow::Error::msg)?;
         }
     }
-    worker::check(&root)?;
+    if !args.compare {
+        worker::check(&root)?;
+    }
     let host = build::component(&root, "host", "variant1-host", args.release)?;
     let ui = build::component(&root, "desktop", "variant1-desktop", args.release)?;
     if args.check {
@@ -321,6 +339,9 @@ fn main() -> Result<ExitCode> {
     }
     start(desktop(&root, &ui, &host, &args))
 }
+
+#[cfg(test)]
+mod compare_tests;
 
 #[cfg(test)]
 mod tests;

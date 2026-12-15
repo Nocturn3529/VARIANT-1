@@ -4,6 +4,7 @@ use super::*;
 mod tests;
 
 pub struct Receipt {
+    definition: Option<Definition>,
     pub id: String,
     epoch: u64,
     request: String,
@@ -61,6 +62,7 @@ impl Automations {
             .iter()
             .find(|r| r.id == id && r.epoch == deck.epoch && r.unresolved())?;
         self.pending = Some(Pending {
+            definition: None,
             action: "run:get".into(),
             key: row.request.clone(),
             sent: Instant::now(),
@@ -75,6 +77,7 @@ impl Automations {
         if let Some((id, epoch)) = &pending.native_run {
             self.confirm = None;
             self.receipts.push(Receipt {
+                definition: pending.definition.clone(),
                 id: id.clone(),
                 epoch: *epoch,
                 request: pending.key.clone(),
@@ -105,7 +108,14 @@ impl Automations {
                 .as_ref()
                 .is_some_and(|p| p.key == key && p.action == "run:get");
             if msg["type"] == "automation:accepted" {
-                if let Some(label) = status(msg, &row.id) {
+                let lookup = checking && msg.get("checked_definition").is_none();
+                if (lookup
+                    || row
+                        .definition
+                        .as_ref()
+                        .is_some_and(|target| target.applies(msg)))
+                    && let Some(label) = status(msg, &row.id)
+                {
                     row.message = label;
                     row.request.clear();
                     if checking {

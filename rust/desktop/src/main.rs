@@ -4,6 +4,7 @@ mod art;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser;
+mod comparison;
 mod console;
 mod context;
 mod continuity;
@@ -40,6 +41,11 @@ mod workbench;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    if comparison::requested(std::env::args_os().skip(1))
+        .map_err(|e| eframe::Error::AppCreation(e.into()))?
+    {
+        return comparison::open();
+    }
     let config = host::Config::load()
         .map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?;
     let Some(owner) = config

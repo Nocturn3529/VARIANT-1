@@ -15,7 +15,7 @@ mod create;
 pub(in crate::profile_owner) use create::command;
 
 #[derive(PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     directory: bool,
     size: u64,
     modified: SystemTime,
@@ -69,12 +69,12 @@ impl Stamp {
     }
 
     #[cfg(unix)]
-    fn from_file(file: &File) -> Result<Self> {
+    pub(super) fn from_file(file: &File) -> Result<Self> {
         Self::new(&file.metadata()?)
     }
 
     #[cfg(windows)]
-    fn from_file(file: &File) -> Result<Self> {
+    pub(super) fn from_file(file: &File) -> Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
             GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,

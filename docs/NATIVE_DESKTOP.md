@@ -12,7 +12,17 @@ To try an existing profile, quit the app that owns it, [make a copy](NATIVE_HOST
 
 The connected trial window shows **Trial profile · Background jobs paused**. The copy is writable. Check the selected model, project and tool access before sending a message. Explicit actions can still contact a provider or change files. Disconnecting clears the strip.
 
-**Returning to Electron** opens its usual profile. Changes made in a native profile or trial copy stay there. Quit the native desktop first. If you worked in a trial, keep both profiles and [compare history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) with both apps closed. Check which messages or actions already went through before trying again. When ready, run `npm start` in a shell with the Rust selectors unset. This does not select the trial copy or merge changes.
+**Returning to Electron** opens its usual profile. Changes made in a native profile or trial copy stay there. Quit the native desktop first. If you worked in a trial, keep both profiles and [compare history and receipts](#compare-an-original-profile-and-a-trial) with both apps closed. Check which messages or actions already went through before trying again. When ready, run `npm start` in a shell with the Rust selectors unset. This does not select the trial copy or merge changes.
+
+### Compare an original profile and a trial
+
+Quit both apps and stop any hosts using either folder. From the checkout, run `cargo native --compare-profiles`. For an installed build, run the desktop executable with `--compare-profiles` as its only argument. The comparison window opens without starting a chat or reading either profile.
+
+Choose **Installed Electron** for the installed app’s data folder or **Standalone** for a separate profile. When running from source, **Development checkout** uses the checkout as the original. Enter the full local paths to the original and trial folders where prompted. On macOS you can also use **Choose…**. Select **Compare** to [check history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) and test upgrades on temporary copies. **Cancel** stops the check.
+
+Read each profile’s warnings. **Retained** counts records from the original that the check verified in the trial. **Extra in trial** counts records absent from the current original. The check cannot tell you when an extra record was created or confirm delivery. A successful comparison leaves both profiles separate. Check again after either profile changes.
+
+The comparison window checks the index of saved Python kernel files. To verify the contents of those files in both profiles, run the [offline command with `--verify-artifacts`](NATIVE_HOST.md#inspect-a-stopped-profile) while both apps are closed.
 
 ## Set up a model
 
@@ -107,7 +117,7 @@ If the host kept a completed reply after an interruption, open that chat and cho
 
 If the save is unconfirmed, choose **Check status**. After switching chats, reconnecting or letting a review expire, check the current offer again before confirming.
 
-If the task cannot resume here, [check the profiles before switching back](#try-the-native-desktop). Electron may have an earlier version of the chat. A saved receipt alone cannot confirm an external action. Check delivery at the destination and keep both profiles. Never replace a newer profile with an older copy.
+If the task cannot resume here, [check the profiles before switching back](#compare-an-original-profile-and-a-trial). Electron may have an earlier version of the chat. A saved receipt alone cannot confirm an external action. Check delivery at the destination and keep both profiles. Never replace a newer profile with an older copy.
 
 ## Arrange the workspace
 
@@ -519,6 +529,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
+| `--compare-profiles` | Create two stopped profiles with a single extra turn in the trial. Click **Compare**, check both warnings and all four history counts, then verify both folders stayed unchanged. Run separately with optional `--bundled` and `--captures`. No chat service or provider starts. |
 | `--files` | Open a file with a Unicode name in two chats sharing a disposable project. Check saving, line endings, conflict and quit prompts, then verify the saved contents on relaunch. On Windows, also check that the updated folder entry matches the saved file. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--worker-review` | Use a disposable paused task across four launches. Change its Python assignment while stopped, cancel one review, confirm a fresh review and verify the saved task stays paused. Only the explicit manual run may reach the loopback provider. Requires the checkout’s Python test environment. |
@@ -589,6 +600,9 @@ VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --files --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+node scripts/test-rust-desktop.js --compare-profiles
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --continuity --relaunch
 node scripts/test-rust-desktop.js --peers --relaunch
@@ -635,6 +649,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - Use **Cmd+N** for a new chat, **Cmd+K** to search, **Cmd+B** to toggle the list and **Cmd+,** for settings.
 - **Settings → Desktop control** reads the driver’s installation status. On macOS the permission indicators show the last check for this installation. **Unknown** means the app has no result yet. Only **Request permissions… → Continue** asks macOS about Accessibility and Screen Recording. Refresh and reconnect read status only. Set `VARIANT1_CUA_DRIVER=disabled` to keep the driver off for the entire launch, including in a staged build.
 - **Automations** lists schedules across chats in this profile. A new schedule starts paused unless you enable it. It keeps the current chat's model. Choose daily, weekdays, a day of the week, an interval of at least 60 seconds or a cron expression. Times are local. Existing webhook triggers are read-only.
+- Before editing, running, pausing, resuming or deleting an existing task, the native app checks that the saved task still matches the one you reviewed. If another window changed it, cancel the review, select **Refresh** and read the updated instructions and schedule. A task the host cannot verify stays read-only.
 - If Python changed a paused task’s tool category, choose **Review category** in **Automations**. Compare the last accepted assignment with the current Python setting and the proposed result. A task with a Rust assignment keeps its Rust category and revokes prior tool grants. Otherwise it uses the saved Python category. **Confirm category** leaves the task paused and preserves the Python settings. The review expires after 30 seconds. If the task changes or the connection drops, review it again.
 - Confirm **Run now** to run once, even while paused. The host can use tools with your account permissions. An accepted run can still fail. Open **Run history** and choose **Refresh** for the latest results. Pausing or deleting a schedule also requests cancellation of pending work.
 - If the app cannot confirm **Run now**, select **Check run** under **Schedules**. This looks up the original receipt without starting another job. A missing receipt or an unknown outcome can mean work already happened. Review **Run history** before running again. Dismissing the notice or disconnecting forgets the lookup without cancelling the job.

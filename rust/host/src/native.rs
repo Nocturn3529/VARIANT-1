@@ -711,6 +711,7 @@ impl Native {
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
                 "plugin_review":peer.pinned.is_none() && !self.trial,
                 "provider_recovery_edit":peer.pinned.is_none() && !self.trial,
+                "automation_revision":peer.pinned.is_none() && !self.trial,
                 "messaging_live":peer.pinned.is_none() && !self.trial && self.messaging.reviewable(),
                 "searxng_review":peer.pinned.is_none() && !self.trial,
                 "usage_summary":peer.pinned.is_none(),

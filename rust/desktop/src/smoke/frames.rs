@@ -1,13 +1,51 @@
-use eframe::egui::Context;
+use eframe::egui::{Context, ViewportCommand, ViewportId};
+#[cfg(test)]
+mod covered;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct Frames {
+    paint: Covered,
     logic: u16,
     ui: u16,
     emitted: u8,
     last: Option<Instant>,
     hidden_reported: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Covered {
+    requested: Option<Instant>,
+}
+
+impl Covered {
+    pub(crate) fn poll(&mut self, ctx: &Context) {
+        self.poll_at(ctx, Instant::now());
+    }
+
+    fn poll_at(&mut self, ctx: &Context, now: Instant) {
+        let covered = ctx.viewport_id() == ViewportId::ROOT
+            && ctx.input(|input| {
+                let viewport = input.viewport();
+                viewport.occluded == Some(true)
+                    && viewport.minimized != Some(true)
+                    && !viewport.close_requested()
+            });
+        if !covered {
+            self.requested = None;
+            return;
+        }
+        let interval = Duration::from_millis(45);
+        if let Some(previous) = self.requested
+            && let Some(rest) = interval.checked_sub(now.duration_since(previous))
+            && !rest.is_zero()
+        {
+            ctx.request_repaint_after(rest);
+            return;
+        }
+        self.requested = Some(now);
+        ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+    }
 }
 
 fn bit(flag: Option<bool>) -> char {
@@ -20,6 +58,7 @@ fn bit(flag: Option<bool>) -> char {
 
 impl Frames {
     pub(crate) fn logic(&mut self, ctx: &Context) {
+        self.paint.poll(ctx);
         self.logic = self.logic.saturating_add(1);
         self.observe(ctx, false);
     }

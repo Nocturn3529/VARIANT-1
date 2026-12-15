@@ -36,6 +36,7 @@ pub enum Event {
         kernel_cell_review: bool,
         session_delete_review: bool,
         provider_recovery_edit: bool,
+        automation_revision: bool,
         messaging_live: bool,
         exit_activity: bool,
         #[cfg(target_os = "macos")]
@@ -672,6 +673,11 @@ impl Link {
                                         &frame,
                                         "provider_recovery_edit",
                                     ),
+                                    automation_revision: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "automation_revision",
+                                    ),
                                     exit_activity: main_offer(
                                         config.runtime,
                                         &frame,
@@ -963,6 +969,28 @@ mod tests {
         );
         status["client_request_id"] = "not a request".into();
         assert!(desktop_frame(Runtime::Native, status).is_none());
+    }
+
+    #[test]
+    fn automation_revision_is_offered_only_by_regular_native_main() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+            "service_runtime":"native","trial_profile":false,"automation_revision":true});
+        let enabled = |runtime, v: &Value| regular_offer(runtime, v, "automation_revision");
+        assert!(enabled(Runtime::Native, &hello));
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!enabled(runtime, &hello));
+        }
+        for (field, value) in [
+            ("automation_revision", json!(1)),
+            ("automation_revision", Value::Null),
+            ("view_role", json!("detached_chat")),
+            ("trial_profile", json!(true)),
+            ("service_runtime", json!("adapter")),
+        ] {
+            let mut v = hello.clone();
+            v[field] = value;
+            assert!(!enabled(Runtime::Native, &v));
+        }
     }
 
     #[test]

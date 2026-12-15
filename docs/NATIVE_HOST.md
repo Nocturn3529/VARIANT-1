@@ -86,11 +86,21 @@ profile. A file or a redirected directory there blocks the check. A new
 profile can omit this directory. Inspection leaves it absent. Keep the
 profile and its worker directories in place until the host exits.
 
-The command takes existing desktop, host, settings, work, messaging, kernel, execution and coding locks. Close the desktop even if its host has already stopped. It reads local configuration and checks the databases for conversations, work, sessions, cells, tool receipts, tool catalogs, agent snapshots, execution, coding, external context and extensions. The snapshot counts cover saved threads, checkpoints and unfinished runs. The report omits checkpoint contents. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
+The command takes existing desktop, host, settings, work, messaging, kernel, execution and coding locks. Close the desktop even if its host has already stopped. It reads local configuration and checks the databases for conversations, work, sessions, cells, kernel file grants, tool receipts, tool catalogs, agent snapshots, execution, coding, external context and extensions. The snapshot counts cover saved threads, checkpoints and unfinished runs. The report omits checkpoint contents. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
 
 `stores.context` counts saved context views and any sources that still need conversion to the stream index. The upgrade rehearsal checks the saved views and searchable text on a temporary copy. It verifies that each older source still resolves to the same record in its view. It reports counts only.
 
 `stores.extensions` counts installed package versions, active choices, chat pins and development mounts. With `review_active_plugins`, review these settings before opening the profile. A development mount may refer to code outside the copy. The check leaves the source folders alone and runs no plugin code. With `archive_legacy_plugins`, the upgrade rehearsal tests the native archive step on a temporary copy. The counts describe the original catalog.
+
+`stores.artifacts` counts indexed kernel files, access grants, grants for specific uses and retired scopes. The upgrade rehearsal checks the index on a temporary copy, including the rows that an older grant-only database needs. It leaves the original index and files untouched.
+
+To check file contents, append `--verify-artifacts` to a stopped-profile check. This can take longer on a large profile. It reads each indexed file in chunks and verifies the byte count and SHA-256 digest. A missing, redirected, hard-linked or changed file blocks the check. `artifact_integrity` gives the verified object count and total bytes, or `no_index` when there is no index to check. This covers indexed kernel files only. It cannot establish the completeness of unindexed files, external projects or links in message text.
+
+```sh
+cargo native --check-profile "$SOURCE" --verify-history "$TRIAL" --verify-upgrade --verify-artifacts
+```
+
+With `--verify-history`, the host checks both sets of files. It also checks that the trial retains each original index row, including retired scopes. It compares the saved rows before any temporary backfill. Read `verified_artifacts.retained` and `verified_artifacts.added` separately. Review new grants before returning to an earlier app because they can expand access. A result of `no_original_index` means there was no earlier index to compare. For a development checkout, use `--check-development-profile` in place of `--check-profile "$SOURCE"`. For an installed Electron profile, use `--check-electron-profile "$SOURCE"`.
 
 `stores.catalog` counts chat mounts, saved catalog layouts and custom tool drafts, versions and receipts when present. With `--verify-upgrade`, the host checks each stored layout against its release ID and compares catalog and authoring records before and after migration on a temporary copy. `preserve_custom_tools` means the profile contains saved work that a later **Context → Tools → Update catalog** can remove for the selected chat. Keep the original profile. The check does not activate tools or establish compatibility with the current release.
 
@@ -291,6 +301,12 @@ Both desktops check that the host reports a paused scheduler before connecting. 
 Repeat `--trial-profile` on every trial launch. This option does not change saved startup preferences. A normal launch, including `--profile-dir`, can process due jobs and activate the saved settings. Quit the trial before opening either profile again.
 
 ### Compare chat history after a trial
+
+For a window with a summary of both profiles, quit both apps, then run `cargo native --compare-profiles` or `npm start -- --native --compare-profiles`. For a [staged application](#stage-a-private-native-application-with-cargo) pass `--compare-profiles` as the only argument to `variant1-desktop`. On macOS the executable is inside `Contents/MacOS`. The comparison window opens without starting a chat service or choosing either profile.
+
+Select the original profile type and the two folders. For the development profile, use a source build from the original checkout. The checkout supplies the original path. Choose **Compare** to run the history, receipt and upgrade checks on the stopped profiles. Keep both folders intact. A comparison reflects the time of the check. Repeat it if either profile changes.
+
+The window shows retained and additional records and separates the warnings for the original and the trial. A dash in the retained column means the original had no such receipt table. Matching counts alone cannot establish that settings, pending inputs or queues match, or that an external action was delivered. The window cannot merge profiles or start one of the apps. Use the command below to see the wider inventory and machine-readable report.
 
 The comparison includes a separate `trial_profile` report for the stopped trial. If it has warnings, the overall status changes to `review` and includes `trial_needs_review`. Check the trial's own task counts, startup settings and pending work before opening it normally. The top-level store counts still describe the original. The optional credential check applies only to the original.
 
@@ -498,6 +514,17 @@ application before and after using its host and worker. It also starts the
 production desktop with two conflicting disposable profile paths. The launcher
 must reject them before opening a window or changing either directory.
 
+To also rehearse an upgrade from an earlier Rust host, add
+`--previous-host "$PRIOR_HOST" --previous-host-sha256 "$PRIOR_SHA256"`.
+Use an absolute path to a trusted earlier host and its independently recorded
+digest. The earlier executable must support source launches in this checkout
+and use a compatible tool catalog. Each layout gets both its usual Python
+handoff and a separate disposable profile for the earlier Rust host. The old
+host creates a chat, the candidate extends a copy, then the old host reopens
+that copy and adds another turn. The candidate runs from source and from the
+relocated package. The earlier host always runs from source. Test installation
+and updates separately.
+
 Add `--managed-browser` to stage the checkout’s local Playwright and Chromium
 files in the production app. The handoff checks the installed files after
 relocation and records their digest. It does not start a browser or install
@@ -625,6 +652,10 @@ from your build record. Use `--production-startup` with the verifier to
 require all four launches in the handoff file. Add `--second-launch` to require
 a matching acknowledgement and a refusal of the other mode in every run. This also checks both handoff
 results, including the number of calls, cell executions and retained receipts.
+
+If the handoff includes `previous_native`, the verifier also checks both
+earlier-host results. Use `--previous-host-sha256 "$PRIOR_SHA256"` with
+`--handoff` to require them and match the earlier host to your build record.
 
 The other supported target names are `windows-x86_64` and `macos-aarch64`.
 Omit `--settings` to accept the base set of 28 cases. Add `--managed-browser`
@@ -1052,6 +1083,8 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 - A main window registered with `selection_recovery: true` can offer a choice when a browser command is blocked. After saving, read the state again. Require a separate Retry or Cancel with the original `pending_operation_id` in `browser:resolve.operation_id`. The request expires after two minutes or when the owner disconnects or switches chats.
 - For native WebKit, inspect `browser.read().elements` or `page.observe().elements` and each element’s `metadata`. Use the current observation’s `element.click()`, `element.fill(text)` or `element.keys("Shift+Tab")` when available. A fresh observation supersedes older references. Input is scoped to the main document of the selected target tab, including a background tab. These are page events and some sites require hardware input. After an `unknown_effect` result, inspect the page before taking further action.
 - Child runs and automations verify their saved worker identity and restricted tool catalog before contacting a model. A pinned assignment can outlive the process. An incompatible assignment is unavailable until resolved. Other workers remain inspectable.
+- The host supplies its local date, time and UTC offset when an automation starts. A delayed run sees the time it actually started. The task text and webhook input stay separate from the host's time.
+- When `hello.automation_revision` is true, a regular main window can use `automation:checked:run`, `automation:checked:update` and `automation:checked:remove` for an existing task without a webhook trigger. Send the task ID, a fresh `request_id` and the reviewed row's `definition_revision` as `expected_definition`. The host checks the saved task under the same lock it uses to admit the run or make the edit. On `automation_definition_changed`, reload the list and review the new task before acting. If a run receipt is missing, look it up with `automation:run:get` using the original request ID. Do not retry with an unchecked command.
 - If you customized `config/prompts/subagent.txt`, review the assignment when switching hosts. Python checks the profile template first, then the application template. The Rust host uses built-in instructions, the assigned task and context supplied by the parent. It does not apply the template override. Include any needed task-specific guidance in the assignment.
 - For a webhook task, send a POST to the loopback host at `/hook/<token>`. Treat the per-task URL as private. Include an `Idempotency-Key` or `X-Request-ID` to identify one occurrence. The host admits up to 8,000 bytes of payload as untrusted input, with a 1 MiB request limit. The same key and admitted payload recover the same job across restart. A changed payload for that key is rejected. Without a key each request starts a new occurrence.
 - When moving a stopped profile between hosts, leave queued child jobs with their original host. A host skips jobs owned by the other implementation during dispatch, cancellation and recovery. Returning to the original host can resume eligible work. Deleting a parent chat prevents either host from starting work for the retired chat.

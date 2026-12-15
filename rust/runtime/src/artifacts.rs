@@ -221,13 +221,38 @@ impl ArtifactStore {
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(include_str!("artifacts/schema.sql"))?;
-        tx.commit()?;
+        Self::migrate_schema(&mut db)?;
         Ok(Self {
             root,
             db: Mutex::new(db),
         })
+    }
+
+    fn migrate_schema(db: &mut Connection) -> Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("artifacts/schema.sql"))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn verify_upgrade(copy: &mut Connection) -> Result<()> {
+        Self::migrate_schema(copy)?;
+        ensure!(
+            !copy.prepare(
+                "SELECT 1 FROM artifact_grant g WHERE NOT EXISTS (
+                    SELECT 1 FROM artifact_semantic_grant s
+                    WHERE s.scope=g.scope AND s.ref=g.ref AND s.kind=g.kind AND s.media_type=g.media_type
+                      AND s.sha256=g.sha256 AND s.bytes=g.bytes)
+                 UNION ALL
+                 SELECT 1 FROM artifact_semantic_grant s WHERE
+                    EXISTS (SELECT 1 FROM artifact_retired_scope r WHERE r.scope=s.scope) OR NOT EXISTS (
+                        SELECT 1 FROM artifact_object o
+                        WHERE o.ref=s.ref AND o.sha256=s.sha256 AND o.bytes=s.bytes)
+                 LIMIT 1"
+            )?.exists([])?,
+            "inconsistent artifact grants"
+        );
+        Ok(())
     }
 
     fn connection(&self) -> Result<MutexGuard<'_, Connection>> {

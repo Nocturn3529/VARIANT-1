@@ -23,7 +23,7 @@ impl Manager {
             chat: chat.into(),
             epoch,
             mode,
-            result: open_folder(ctx.clone()),
+            result: crate::ui::folder::open(ctx.clone(), crate::ui::folder::Purpose::Project),
         });
     }
 
@@ -140,28 +140,6 @@ impl Manager {
         });
         action
     }
-}
-
-#[cfg(target_os = "macos")]
-fn open_folder(ctx: Context) -> std::sync::mpsc::Receiver<Option<String>> {
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-    let panel = NSOpenPanel::openPanel(objc2::MainThreadMarker::new().expect("Main thread"));
-    panel.setCanChooseDirectories(true);
-    panel.setCanChooseFiles(false);
-    panel.setAllowsMultipleSelection(false);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let selected = panel.clone();
-    let done = block2::RcBlock::new(move |response| {
-        let folder = if response == NSModalResponseOK {
-            selected.URL().and_then(|v| v.path()).map(|v| v.to_string())
-        } else {
-            None
-        };
-        let _ = tx.send(folder);
-        ctx.request_repaint();
-    });
-    panel.beginWithCompletionHandler(&done);
-    rx
 }
 
 #[cfg(test)]

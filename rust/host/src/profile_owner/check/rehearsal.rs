@@ -13,6 +13,7 @@ use variant1_runtime::{
 
 pub(super) fn failure(key: &str) -> &'static str {
     match key {
+        "artifacts" => "artifact_upgrade_failed",
         "extensions" => "extension_upgrade_failed",
         "context" => "context_upgrade_failed",
         "conversations" => "conversation_upgrade_failed",
@@ -63,6 +64,10 @@ pub(super) fn verify(
     );
     let mut recovery = None;
     let queries: &[(&str, &str)] = match key {
+        "artifacts" => {
+            super::artifacts::rehearse(source, &mut copy)?;
+            &[]
+        }
         "extensions" => {
             super::extensions::rehearse(source, &mut copy)?;
             &[]

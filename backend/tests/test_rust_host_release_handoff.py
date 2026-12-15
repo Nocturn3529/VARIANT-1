@@ -9,8 +9,10 @@ import psutil
 import pytest
 from websockets.sync.client import connect
 
+from artifacts import ContentAddressedArtifactStore
 from tests import test_rust_host as host
 from tests.test_rust_host import BINARY, finish, frame, inventory, loopback_provider, submit, worker_reply
+from tests.test_rust_host_catalog_controls import catalog
 from tests.test_rust_host_electron_profile import desktop, selected
 from tests.test_rust_host_packaged import SUFFIX
 from tests.test_rust_host_profile_check import snapshot
@@ -75,7 +77,24 @@ def reject_duplicates(ws, sid, *tickets):
     return len(tickets)
 
 
-def rehearse(home, package=None):
+@contextmanager
+def previous_chat(profile, binary):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(host, "BINARY", str(binary))
+        with host.running(profile, mode="native") as running:
+            assert running.call("GET", "/health").json()["work"]["scheduler_running"] is True
+            with running.ws() as ws:
+                frame(ws, "hello", service_runtime="native", trial_profile=False)
+                yield ws, current(ws)
+            running.shutdown()
+
+
+def rehearse(home, package=None, *, previous_host=None):
+    def previous(profile):
+        if previous_host is None:
+            return python_chat(profile)
+        return previous_chat(profile, previous_host)
+
     binary = package / "bin" / ("variant1-host" + SUFFIX) if package else Path(BINARY)
     source = desktop(home / "Previous profile Ω")
     trial = home / "Working copy 東京"
@@ -84,20 +103,27 @@ def rehearse(home, package=None):
     with loopback_provider(home) as provider:
         shutil.copytree(home / "config", source / "config")
         prompts = ["Before upgrade Ω"]
-        with python_chat(source) as (ws, session):
+        with previous(source) as (ws, session):
             sid = session["id"]
             check_chat(session, sid, [])
             assert not provider.calls
             turn(ws, sid, "initial", prompts[0])
+        saved = ContentAddressedArtifactStore(str(source / "data/astb/artifacts")).put_bytes(
+            b"handoff fixture", scope="chat:" + sid, kind="attachment", media_type="text/plain"
+        )
         original = snapshot(source)
-        assert selected(binary, source, "check", "--verify-upgrade")["host_locks_verified"]
+        assert selected(binary, source, "check", "--verify-upgrade", "--verify-artifacts")["host_locks_verified"]
         copied = selected(binary, source, "copy", trial)
         assert not (trial / "Preferences").exists()
-        ready = selected(binary, source, "check", "--verify-copy", trial, "--verify-upgrade")
+        ready = selected(binary, source, "check", "--verify-copy", trial, "--verify-upgrade", "--verify-artifacts")
         assert ready["verified_copy"] == copied["verified_copy"]
+        assert ready["artifact_integrity"]["objects"] >= 1
         with trial_chat(trial, binary, package) as (ws, session):
             check_chat(session, sid, prompts)
-            review(ws, sid, 1)
+            if previous_host is None:
+                review(ws, sid, 1)
+            else:
+                assert catalog(ws)["rebase_required"] is False
             assert len(provider.calls) == 1
             provider.tool = {"code": (
                 f"import sys\nassert bool(getattr(sys, 'frozen', False)) is {bool(package)}\n"
@@ -119,31 +145,38 @@ def rehearse(home, package=None):
             check_chat(session, sid, prompts)
             rejections = reject_duplicates(ws, sid, "initial", "trial")
             assert not inventory(ws)
-        after = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade")
+        after = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade", "--verify-artifacts")
         assert after["verified_history"]["extended_branches"] == 1
         assert after["verified_receipts"]["run_settlements"] == 1
         assert after["verified_receipts"]["budget_charges"] == 1
         baseline = selected(binary, trial, "copy", prior)
-        compared = selected(binary, trial, "check", "--verify-copy", prior, "--verify-upgrade")
+        compared = selected(binary, trial, "check", "--verify-copy", prior, "--verify-upgrade", "--verify-artifacts")
         assert baseline["verified_copy"] == compared["verified_copy"]
-        with python_chat(trial) as (ws, session):
+        with previous(trial) as (ws, session):
             check_chat(session, sid, prompts)
+            if previous_host is not None:
+                assert catalog(ws)["rebase_required"] is False
             rejections += reject_duplicates(ws, sid, "initial", "trial")
             assert len(provider.calls) == 3
             prompts.append("After rollback")
             turn(ws, sid, "rollback", prompts[-1])
-        with python_chat(trial) as (ws, session):
+        with previous(trial) as (ws, session):
             check_chat(session, sid, prompts)
             rejections += reject_duplicates(ws, sid, "rollback")
-        final = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade")
+        final = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade", "--verify-artifacts")
         assert final["verified_history"]["extended_branches"] == 1
         assert final["verified_receipts"] == after["verified_receipts"]
-        rollback = selected(binary, prior, "check", "--verify-history", trial, "--verify-upgrade")
+        rollback = selected(binary, prior, "check", "--verify-history", trial, "--verify-upgrade", "--verify-artifacts")
         assert rollback["verified_history"]["extended_branches"] == 1
         assert rollback["verified_receipts"] == {
             "run_settlements": 2, "budget_events": 2, "budget_charges": 2,
             "tool_admissions": 1, "tool_outcomes": 1,
         }
+        for report in (after, final, rollback):
+            assert report["verified_artifacts"]["status"] == "retained"
+            assert report["verified_artifacts"]["retained"]["grants"] >= 1
+            assert report["trial_profile"]["artifact_integrity"]["bytes"] >= saved.bytes
+            assert saved.sha256 not in json.dumps(report)
         assert snapshot(source) == original
         assert len(provider.calls) == 4 and effect.read_bytes() == b"x"
         assert len(session["messages"]) == 6 and rejections == 5

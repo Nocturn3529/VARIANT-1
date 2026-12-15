@@ -1,0 +1,103 @@
+pub(super) fn blocked(reason: &str) -> &'static str {
+    match reason {
+        "profile_busy_or_unsafe" | "electron_owner_unverified" | "history_unavailable" => {
+            "Check that both apps are closed, the two folders are separate and both contain readable history."
+        }
+        "history_unverified" => {
+            "The trial did not preserve all checked conversation history. Keep both copies and review the differences."
+        }
+        "receipts_unverified" => {
+            "Some earlier receipts could not be confirmed. Keep both copies and check outcomes before retrying."
+        }
+        "check_artifact_store" | "artifact_upgrade_failed" | "trial_artifacts_unverified" => {
+            "The saved file index could not be verified. Keep both profiles and their artifact folders together."
+        }
+        "artifact_content_unverified" | "artifact_history_unverified" => {
+            "Some saved files or access records could not be verified. Keep both copies and check the original and trial separately."
+        }
+        "pending_sqlite_journal" => {
+            "A database needs recovery. Keep its companion files together and preserve both profiles."
+        }
+        "profile_changed" => {
+            "A profile changed during comparison. Close any writers before checking again."
+        }
+        "profile_unavailable" | "unrecognized_profile" => {
+            "Select the profile folders that contain the application data. Check the original type and folder permissions."
+        }
+        "coding_worktree_location_conflict" => {
+            "A coding worktree refers to another profile. Review the original worktrees before switching."
+        }
+        _ => {
+            "The profiles could not be verified. Keep both copies and run the offline host check for details."
+        }
+    }
+}
+
+pub(super) fn warning(code: &str) -> &'static str {
+    match code {
+        "legacy_ownership_unverified" => {
+            "Some ownership locks are missing. Make sure all writers are closed."
+        }
+        "custom_database_locations" => "Database overrides may point outside these checks.",
+        "custom_settings_locations" => {
+            "Settings overrides may select other files or a different messaging database."
+        }
+        "python_dev_reset" => "Remove the development reset setting before starting Python.",
+        "connection_record_present" => {
+            "A connection record remains. Check whether a host is still running."
+        }
+        "electron_runtime_excluded" | "development_runtime_excluded" => {
+            "Runtime folders are excluded from the profile copy."
+        }
+        "electron_login_preference" => {
+            "Check the saved launch-at-login preference and system login items."
+        }
+        "electron_start_hidden" => "Electron may start hidden.",
+        "review_electron_startup" => "Check Electron startup preferences.",
+        "enabled_automations" | "startup_automation_jobs" => {
+            "Review scheduled and queued automations before launch."
+        }
+        "startup_goal_pauses" => "Review goals that may be paused during startup.",
+        "managed_search_autostart" => "Managed search may start automatically.",
+        "model_recipe_autostart" | "local_model_prewarm" => {
+            "Local models may start or load automatically."
+        }
+        "review_local_server" | "review_inference_recipes" => {
+            "Check local model servers and launch settings."
+        }
+        "model_settings_missing" => "Model settings are missing.",
+        "review_credential_access" => "Review which saved accounts the profile can use.",
+        "absolute_local_model_path" => "Local models refer to fixed file paths.",
+        "foreign_project_paths" => {
+            "Select a local folder for projects from another operating system."
+        }
+        "managed_worktree_paths" => "Check managed worktree locations before opening a copy.",
+        "review_active_plugins" | "archive_legacy_plugins" => {
+            "Review installed plugins and keep any older plugin files."
+        }
+        "preserve_custom_tools" => "Keep a backup of custom tools before changing catalogs.",
+        "messaging_enabled" => "Messaging is enabled. Check connections before launch.",
+        "pending_messages" => "Review pending messages and prior delivery attempts.",
+        "pending_browser_operations" | "browser_journal_unavailable" => {
+            "Check the browser activity log for unfinished work."
+        }
+        "pending_work_notifications" | "failed_work_notifications" => {
+            "Review pending or failed task notifications."
+        }
+        "unfinished_work" => "Some work remains unfinished.",
+        "uncertain_effects" => {
+            "An action may already have taken effect. Check the outcome before retrying."
+        }
+        "pending_receipt_confirmation" | "pending_reply" => {
+            "Review incomplete receipts and replies before submitting another turn."
+        }
+        "pending_child_charges" | "unconfirmed_child_usage" | "unknown_child_usage" => {
+            "Check agent usage and outstanding charges."
+        }
+        "session_budgets_invalid"
+        | "session_budgets_paused"
+        | "session_budgets_pending"
+        | "session_limits_reached" => "Check chat budgets and usage limits.",
+        _ => "The host reported another warning. Review the offline profile check for details.",
+    }
+}

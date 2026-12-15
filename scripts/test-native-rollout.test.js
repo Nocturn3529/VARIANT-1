@@ -208,6 +208,21 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   const sha256 = digest(fs.readFileSync(handoff));
   assert.deepEqual(inspect(dir, {handoff, 'handoff-sha256': sha256}).summary.handoff,
     {sha256, production_desktop_sha256: production.desktop_sha256});
+  const previous = {'previous-host-sha256': digest('previous')};
+  assert.throws(() => inspect(dir, previous), /Supply --handoff/);
+  assert.throws(() => inspect(dir, {handoff, ...previous}), /Missing previous/);
+  const prior = {host_sha256: digest('previous'), runs};
+  put('handoff', {...report, previous_native: prior});
+  assert.equal(inspect(dir, {handoff, ...previous}).summary.handoff.previous_host_sha256, digest('previous'));
+  assert.throws(() => inspect(dir, {handoff, 'previous-host-sha256': digest('other')}), /previous native host digest/);
+  for (const bad of [null, {...prior, host_sha256: 'invalid'}, {...prior, host_sha256: staged.host_sha256},
+    {...prior, host_sha256: production.desktop_sha256}, {...prior, runs: runs.slice(0, 1)},
+    {...prior, runs: runs.with(0, {...runs[0], rejected_duplicates: 4})},
+    {...prior, runs: runs.with(1, {...runs[1], cell_executions: 2})}]) {
+    put('handoff', {...report, previous_native: bad});
+    assert.throws(() => inspect(dir, {handoff}));
+  }
+  put('handoff', report);
   const startup = {'production-startup': true, 'production-sha256': production.desktop_sha256};
   assert.throws(() => inspect(dir, startup), /Supply --handoff/);
   assert.throws(() => inspect(dir, {handoff, ...startup}), /production launches/);
