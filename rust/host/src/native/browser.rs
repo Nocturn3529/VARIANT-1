@@ -362,6 +362,26 @@ impl Browser {
             return Value::Null;
         }
         let epoch = self.inside.lock().unwrap().epoch;
+        self.embedded_input_tabs(chat, run, epoch).await
+    }
+
+    pub(super) fn mention_binding(&self, chat: &str, owner: &str) -> Result<(u64, Value)> {
+        let selection = self.preferences.stored(chat)?;
+        let host = self.inside.lock().unwrap();
+        ensure!(
+            self.journal.is_some()
+                && selection["selection"]["mode"] == "embedded"
+                && !host.managed_only
+                && host.owner == owner
+                && host.viewed == chat
+                && host.epoch != 0
+                && host.out.as_ref().is_some_and(|out| !out.is_closed()),
+            "draft_mention_changed"
+        );
+        Ok((host.epoch, selection))
+    }
+
+    pub(super) async fn embedded_input_tabs(&self, chat: &str, run: &str, epoch: u64) -> Value {
         let Ok((_pending, rx)) = self.post(chat, run, epoch, json!({"action":"tabs"}), false, None)
         else {
             return Value::Null;

@@ -54,7 +54,7 @@ fn only(row: &Value, keys: &[&str]) -> bool {
         .is_some_and(|m| m.keys().all(|key| keys.contains(&key.as_str())))
 }
 
-fn bounded(value: &str, length: usize) -> bool {
+pub(super) fn bounded(value: &str, length: usize) -> bool {
     let text = value.trim();
     !text.is_empty()
         && value.chars().count() <= length
@@ -175,7 +175,7 @@ fn revision(config: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(ascii.as_bytes())))
 }
 
-fn validate(catalog: &Catalog, settings: &Value, route: &Value) -> Result<()> {
+pub(super) fn validate(catalog: &Catalog, settings: &Value, route: &Value) -> Result<()> {
     let provider = field(route, "provider");
     let model = field(route, "model");
     let local = route["mode"] == "local";
@@ -280,12 +280,16 @@ impl Policy {
                 validate(catalog, settings, route)?;
             }
         }
-        settings["provider_recovery"] = next.config.clone();
-        settings["provider_recovery_authority"] = json!("native-manual-v1");
+        next.apply(settings);
         Ok(next)
     }
 
-    fn normalize(raw: &Value) -> Result<Self> {
+    pub(super) fn apply(&self, settings: &mut Value) {
+        settings["provider_recovery"] = self.config.clone();
+        settings["provider_recovery_authority"] = json!("native-manual-v1");
+    }
+
+    pub(super) fn normalize(raw: &Value) -> Result<Self> {
         ensure!(
             only(raw, &FIELDS),
             Invalid("Use the supported routing policy fields only.")

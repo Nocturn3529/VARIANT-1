@@ -1,6 +1,7 @@
 use super::*;
 use crate::library::{Action, Edit, project::Folder};
 
+mod deletion;
 mod project;
 use project::FolderAction;
 
@@ -360,8 +361,24 @@ impl Desktop {
     }
 
     pub(super) fn manage_chat(&mut self, ctx: &Context) {
+        if self.deck.deletion.active() {
+            self.delete_dialog(ctx);
+            return;
+        }
         let main = self.project_owner();
         let folder_mode = self.deck.folder_mode(main);
+        let show_delete = main
+            && !self.trial_profile
+            && self.deck.session_delete_review
+            && self
+                .deck
+                .library
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.original.id == self.deck.active);
+        let allow_delete = show_delete && self.deck.can_review_delete() && self.delete_clear();
+        let refresh_due = self.deck.deletion.refresh_due();
+        let mut review_delete = false;
         let mut refresh_folder = false;
         let Some(edit) = &mut self.deck.library.edit else {
             #[cfg(target_os = "macos")]
@@ -493,6 +510,16 @@ impl Desktop {
                                     action = Some(Action::Archive);
                                 }
                             });
+                            if show_delete {
+                                ui.separator();
+                                review_delete = ui
+                                    .add_enabled(
+                                        allow_delete || refresh_due,
+                                        Button::new(if refresh_due { "Refresh chats" } else { "Review deletion…" }),
+                                    )
+                                    .on_disabled_hover_text("Resolve pending work, drafts and unsaved edits before reviewing deletion.")
+                                    .clicked();
+                            }
                         });
                         if !edit.error.is_empty() {
                             ui.colored_label(Color32::LIGHT_RED, &edit.error);
@@ -504,6 +531,13 @@ impl Desktop {
             });
         if !edit.busy() && !picking && (close || modal.should_close()) {
             self.deck.library.edit = None;
+        } else if enabled && review_delete {
+            let cmd = if refresh_due {
+                self.deck.deletion.refresh()
+            } else {
+                self.deck.review_delete(allow_delete)
+            };
+            self.post(cmd);
         } else if enabled && refresh_folder {
             for cmd in self.deck.refresh_folder(main) {
                 self.post(Some(cmd));

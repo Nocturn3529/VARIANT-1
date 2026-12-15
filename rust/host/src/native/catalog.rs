@@ -107,6 +107,10 @@ impl Catalog {
         }
     }
 
+    pub(super) fn recovery_models(&self) -> Arc<ModelCatalog> {
+        self.live.read().unwrap().models.clone()
+    }
+
     pub(super) fn default_route(&self) -> Value {
         self.snapshot().default_route()
     }

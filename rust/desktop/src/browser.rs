@@ -256,6 +256,11 @@ impl Browser {
         }
     }
 
+    pub(crate) fn close_deleted(&mut self, affected: &[String]) {
+        self.open = false;
+        self.groups.retain(|owner, _| !affected.contains(owner));
+    }
+
     #[cfg(feature = "smoke")]
     pub fn has_group(&self, owner: &str) -> bool {
         self.groups.contains_key(owner)
@@ -502,6 +507,35 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delete_closes_only_affected_live_groups_and_preserves_saved_addresses() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut browser = Browser::new(profile.path());
+        let url = "http://127.0.0.1:1/synthetic";
+        for id in ["a", "b", "c"] {
+            let tab = Tab {
+                loaded: url.into(),
+                ..Default::default()
+            };
+            Saved::write(&browser.profile, id, 0, &[tab]).unwrap();
+            browser
+                .groups
+                .insert(id.into(), Group::new(&browser.profile, id));
+        }
+        let a = browser.groups.get_mut("a").unwrap();
+        a.tabs.clear();
+        a.dirty = true;
+        browser.open = true;
+        browser.close_deleted(&["a".into(), "b".into()]);
+        assert!(browser.finish(&Context::default()).is_empty());
+        assert!(!browser.open);
+        assert_eq!(browser.groups.len(), 1);
+        assert!(browser.groups.contains_key("c"));
+        for id in ["a", "b", "c"] {
+            assert_eq!(Saved::load(&browser.profile, id).unwrap().addresses, [url]);
+        }
+    }
+
     #[test]
     fn native_view_stays_inside_fractional_panel_edges() {
         let pane = Rect::from_min_max(pos2(422.375, 104.13), pos2(879.50, 400.5));

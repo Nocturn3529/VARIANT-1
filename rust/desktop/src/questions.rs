@@ -288,6 +288,9 @@ impl Questions {
     pub fn pending(&self, chat: &str) -> bool {
         self.by_chat.get(chat).is_some_and(|i| !i.forms.is_empty())
     }
+    pub(crate) fn forget(&mut self, chat: &str) {
+        self.by_chat.remove(chat);
+    }
     pub fn waiting(&self) -> bool {
         self.by_chat
             .values()

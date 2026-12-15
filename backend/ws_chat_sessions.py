@@ -503,6 +503,14 @@ def register(on):
     async def _chat_session_delete(srv, websocket, session, msg):
         sid = str(msg.get("id") or "").strip()
         request_id = str(msg.get("request_id") or "")[:512]
+        if any(key in {"review_id", "approved", "review", "confirmed", "affected", "scope"}
+               or key.startswith("expected_") for key in msg):
+            await websocket.send_json({
+                "type": "chat:session:error", "operation": "chat:session:delete",
+                "session_id": sid, "request_id": request_id,
+                "error": "Could not delete this conversation. Refresh the chat list.",
+            })
+            return
         installed = srv.require_runtime()
         sessions = installed.sessions
         fallback = ""

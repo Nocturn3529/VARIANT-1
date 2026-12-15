@@ -9,7 +9,7 @@ fn fields(row: &Value, allowed: &[&str]) -> bool {
         .is_some_and(|obj| obj.keys().all(|k| allowed.contains(&k.as_str())))
 }
 
-fn label(row: &Value, len: usize) -> Option<&str> {
+pub(crate) fn label(row: &Value, len: usize) -> Option<&str> {
     let s = row.as_str()?;
     (text(s, len * 4)
         && s.chars().count() <= len
@@ -75,7 +75,11 @@ impl Policy {
         {
             return None;
         }
-        let config = &result["config"];
+        Self::config(&result["config"])
+    }
+
+    pub(crate) fn config(config: &Value) -> Option<Self> {
+        let profiles = ["internal_json", "internal_prose", "vision"];
         let aux = &config["auxiliary_routes"];
         if !fields(
             config,

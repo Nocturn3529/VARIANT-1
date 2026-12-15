@@ -52,7 +52,7 @@ pub enum Data {
 }
 
 impl Data {
-    pub(super) fn read(chat: &str, query: &Query, raw: &Value) -> Option<(Self, Option<Query>)> {
+    pub(crate) fn read(chat: &str, query: &Query, raw: &Value) -> Option<(Self, Option<Query>)> {
         match query {
             Query::Bridge => Some((Self::Bridge(Bridge::read(chat, raw)?), None)),
             Query::Directory { search, offset } => {

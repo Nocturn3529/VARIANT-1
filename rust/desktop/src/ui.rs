@@ -19,6 +19,7 @@ mod files;
 mod history;
 mod local_models;
 mod mcp;
+mod mentions;
 mod picker;
 mod provider_recovery;
 mod recipes;
@@ -382,6 +383,7 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "inference:install"
+                    | "provider-recovery:confirm"
                     | "service-keys:set"
                     | "service-keys:clear"
                     | "speech:credential:save"
@@ -412,6 +414,8 @@ impl Desktop {
             Some(
                 "mcp-v2:server"
                     | "external-context:request"
+                    | "provider-recovery:edit"
+                    | "provider-recovery:confirm"
                     | "model:usage:summary"
                     | "performance:summary"
                     | "extension-v2:confirm"
@@ -486,7 +490,9 @@ impl Desktop {
             }
             return;
         }
-        if value["type"] == "chat" && value.get("attachments").is_some() {
+        if value["type"] == "chat"
+            && (value.get("attachments").is_some() || value.get("references").is_some())
+        {
             let receipt = serde_json::json!({"type":"chat","session_id":value["session_id"],"ticket_id":value["ticket_id"]});
             if Link::send(self.link.as_ref(), self.deck.epoch, value) {
                 #[cfg(target_os = "macos")]
@@ -513,6 +519,9 @@ impl Desktop {
         #[cfg(target_os = "macos")]
         if self.dictation.as_mut().is_some_and(|p| p.failed(&value)) {
             return;
+        }
+        if let Some(panel) = self.attachments.directory.as_mut() {
+            panel.failed(&value);
         }
         if !self.console.failed(&value)
             && !self.continuity.failed(&value)
@@ -611,6 +620,8 @@ impl Desktop {
                     kernel_release_review,
                     kernel_recent,
                     kernel_cell_review,
+                    session_delete_review,
+                    provider_recovery_edit,
                     #[cfg(target_os = "macos")]
                     speech_sample,
                     trial_profile,
@@ -620,6 +631,8 @@ impl Desktop {
                     self.deck.bind_origin(&origin);
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
+                    self.deck.mention_owner =
+                        self.deck.recovery.native && !self.pinned && !trial_profile;
                     self.deck.web_search_choices = web_search_choices;
                     self.deck.searxng_review = searxng_review && !trial_profile;
                     self.deck.usage_summary = usage_summary;
@@ -630,6 +643,14 @@ impl Desktop {
                     self.deck.kernel_release_review = kernel_release_review;
                     self.deck.kernel_recent = kernel_recent && !self.pinned && !trial_profile;
                     self.deck.kernel_cell_review = self.deck.kernel_recent && kernel_cell_review;
+                    self.deck.session_delete_review = session_delete_review
+                        && self.config.runtime == Runtime::Native
+                        && !self.pinned
+                        && !trial_profile;
+                    self.deck.provider_recovery_edit = provider_recovery_edit
+                        && self.config.runtime == Runtime::Native
+                        && !self.pinned
+                        && !trial_profile;
                     #[cfg(target_os = "macos")]
                     {
                         self.deck.speech_sample = speech_sample && !self.pinned && !trial_profile;
@@ -679,6 +700,10 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if value["type"] == "chat:delete:result" {
+                        self.receive_delete(&value);
+                        continue;
+                    }
                     #[cfg(target_os = "macos")]
                     if value["type"] == "speech:sampled" {
                         if let Some(panel) = self.settings.voice.as_mut() {
@@ -786,6 +811,9 @@ impl Desktop {
                         value["type"].as_str(),
                         Some("peers:result" | "peer:changed")
                     ) {
+                        if let Some(panel) = self.attachments.directory.as_mut() {
+                            panel.receive(&self.deck, &value, std::time::Instant::now());
+                        }
                         let next = self
                             .settings
                             .peers
@@ -1200,6 +1228,7 @@ impl Desktop {
         }
         if self.computer.pending.is_some()
             || self.reviews.pending.is_some()
+            || self.deck.deletion.active()
             || self.deck.library.edit.is_some()
             || self.tasks.open
         {
@@ -1678,7 +1707,11 @@ impl Desktop {
         let rect = r.shrink2(vec2(16., 0.));
         let w = rect.width().min(760.);
         self.attachment_input(ui, r);
-        let files_height = if self.deck.current().is_some_and(|c| !c.files.is_empty()) {
+        let files_height = if self
+            .deck
+            .current()
+            .is_some_and(|c| !c.files.is_empty() || !c.mentions.is_empty())
+        {
             56.
         } else {
             0.
@@ -1707,9 +1740,11 @@ impl Desktop {
         }
         top = self.provider_offer(ui, box_rect, top, rect.top());
         let history_error = self.deck.history_error();
+        let deletion = self.deck.deletion.warning();
         let notice = self
             .failure
             .as_deref()
+            .or(deletion)
             .or(history_error)
             .or_else(|| (!self.deck.notice.is_empty()).then_some(self.deck.notice.as_str()))
             .or_else(|| {
@@ -1748,7 +1783,8 @@ impl Desktop {
             );
             top = line.top() - 6.;
             let retry = self.failure.is_some();
-            let reload = !retry && history_error.is_some();
+            let refresh_chats = !retry && deletion.is_some();
+            let reload = !retry && !refresh_chats && history_error.is_some();
             if retry || (self.deck.epoch != 0 && (!reload || self.deck.switching.is_none())) {
                 let action =
                     Rect::from_center_size(line.right_center() - vec2(39., 0.), vec2(68., 23.));
@@ -1757,6 +1793,8 @@ impl Desktop {
                         action,
                         Button::new(if retry {
                             "Retry"
+                        } else if refresh_chats {
+                            "Refresh"
                         } else if reload {
                             "Reload"
                         } else if project.is_some() {
@@ -1768,7 +1806,10 @@ impl Desktop {
                     )
                     .clicked()
                 {
-                    if reload {
+                    if refresh_chats {
+                        let cmd = self.deck.deletion.refresh();
+                        self.post(cmd);
+                    } else if reload {
                         self.post(self.deck.reload_history());
                     } else if let Some(item) = project {
                         self.deck.library.edit = Some(crate::library::Edit::new(item));
@@ -1923,6 +1964,7 @@ impl Desktop {
             && self.computer.pending.is_none()
             && !self.tasks.open
             && self.deck.library.edit.is_none()
+            && !self.deck.deletion.active()
             && !self.menu
             && !self.settings.open
             && (!waiting
@@ -1943,7 +1985,9 @@ impl Desktop {
                 .show(&mut editor, |ui| {
                     ui.add(
                         TextEdit::multiline(&mut chat.draft)
-                            .interactive(!chat.history_unavailable)
+                            .interactive(
+                                !chat.history_unavailable && !self.deck.deletion.committing(),
+                            )
                             .id(focus)
                             .font(FontId::proportional(15.))
                             .desired_width(f32::INFINITY)
@@ -2136,7 +2180,7 @@ impl Desktop {
             self.post(cmd);
             ui.memory_mut(|m| m.request_focus(focus));
         } else if enter || hit.clicked() && send_enabled {
-            let cmd = if self.attachments.busy() {
+            let cmd = if self.attachments.busy() || !self.validate_mentions() {
                 None
             } else {
                 self.deck.submit()
@@ -2349,7 +2393,8 @@ impl eframe::App for Desktop {
                         || self.tasks.open
                         || self.menu
                         || self.deck.switching.is_some()
-                        || self.deck.library.edit.is_some(),
+                        || self.deck.library.edit.is_some()
+                        || self.deck.deletion.active(),
                 );
             } else {
                 self.browser.hide();
@@ -2373,6 +2418,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         self.tab_image_modal(&ctx, quitting || reviewing);
         self.managed_modal(&ctx, quitting || reviewing);
+        self.mention_modal(&ctx, quitting || reviewing);
         self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
         self.review_computer(&ctx);

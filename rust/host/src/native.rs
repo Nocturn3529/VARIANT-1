@@ -162,9 +162,11 @@ struct Peer {
     search_review: Option<web::ChoiceReview>,
     prewarm_review: Option<inference::PrewarmReview>,
     plugin_review: Option<extensions::PluginReview>,
+    recovery_edit: Option<recovery::Edit>,
     searxng_review: Option<searxng::Review>,
     kernel_release_review: Option<kernel_release::Review>,
     kernel_cell_review: Option<kernel_cell::Review>,
+    deletion_review: Option<deletion::Review>,
     key_review: Option<service_settings::KeyReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
@@ -646,9 +648,11 @@ impl Native {
             search_review: None,
             prewarm_review: None,
             plugin_review: None,
+            recovery_edit: None,
             searxng_review: None,
             kernel_release_review: None,
             kernel_cell_review: None,
+            deletion_review: None,
             key_review: None,
             pairing_review: None,
             grok_review: None,
@@ -687,11 +691,13 @@ impl Native {
                 "service_key_review":peer.pinned.is_none(),
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
                 "plugin_review":peer.pinned.is_none() && !self.trial,
+                "provider_recovery_edit":peer.pinned.is_none() && !self.trial,
                 "searxng_review":peer.pinned.is_none() && !self.trial,
                 "usage_summary":peer.pinned.is_none(),
                 "performance_summary":peer.pinned.is_none(),
                 "kernel_recent":peer.pinned.is_none() && !self.trial,
                 "kernel_cell_review":peer.pinned.is_none() && !self.trial,
+                "session_delete_review":peer.pinned.is_none() && !self.trial,
                 "speech_sample":peer.pinned.is_none() && !self.trial,
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
@@ -787,9 +793,11 @@ impl Native {
             peer.search_review = None;
             peer.prewarm_review = None;
             peer.plugin_review = None;
+            peer.recovery_edit = None;
             peer.searxng_review = None;
             peer.kernel_release_review = None;
             peer.kernel_cell_review = None;
+            peer.deletion_review = None;
             peer.key_review = None;
             peer.grok_review = None;
             peer.grok_control = Default::default();
@@ -817,6 +825,10 @@ impl Native {
                 listener.viewed = sid.to_owned();
             }
             frame["inline_attachments"] = windows::inline(&listeners, sid, &peer.id).into();
+            frame["draft_mentions"] = (!self.trial
+                && peer.pinned.is_none()
+                && windows::inline(&listeners, sid, &peer.id))
+            .into();
             peer.viewed = sid.to_owned();
             slot.send(frame);
         }
@@ -873,7 +885,13 @@ impl Native {
         {
             return self.inference_request(peer, msg).await;
         }
-        if matches!(kind, "provider-recovery:get" | "provider-recovery:set") {
+        if matches!(
+            kind,
+            "provider-recovery:get"
+                | "provider-recovery:set"
+                | "provider-recovery:edit"
+                | "provider-recovery:confirm"
+        ) {
             return self.provider_recovery(peer, msg).await;
         }
         if matches!(kind, "children:snapshot:get" | "children:detail:get") {
@@ -995,7 +1013,11 @@ impl Native {
         ) {
             return self.browser_settings(peer, msg).await;
         }
+        if matches!(kind, "chat:delete:review" | "chat:delete:confirm") {
+            return self.reviewed_deletion(peer, msg).await;
+        }
         if kind == "chat:session:delete" {
+            peer.deletion_review = None;
             let Some(_access) = self.claim_window(id, &peer.id) else {
                 return send(
                     out,

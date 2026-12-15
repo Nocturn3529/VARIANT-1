@@ -266,7 +266,9 @@ impl Desktop {
     }
 
     pub(super) fn hide_for_image(&self) -> bool {
-        self.attachments.managed.is_some()
+        self.attachments.directory.is_some()
+            || self.attachments.tab_mentions.is_some()
+            || self.attachments.managed.is_some()
             || self
                 .attachments
                 .tab

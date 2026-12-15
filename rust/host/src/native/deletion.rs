@@ -1,5 +1,8 @@
+mod review;
+
 use super::{field, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
+pub(super) use review::Review;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -241,6 +244,18 @@ impl Native {
                 return Err(e);
             }
         };
+        Ok(self
+            .finish_deleted(owners, fallback, &origin, Some(&sid))
+            .await)
+    }
+
+    async fn finish_deleted(
+        self: &Arc<Self>,
+        owners: Vec<String>,
+        fallback: String,
+        origin: &str,
+        legacy: Option<&str>,
+    ) -> Deleted {
         let pending = self.sweep_deletions(&owners).await;
         if pending {
             self.resume_deletions(owners.clone());
@@ -250,14 +265,14 @@ impl Native {
                 chat,
                 json!({"type":"chat:session:deleted","session_id":chat,"id":chat,
                 "cleanup_pending":pending}),
-                (chat == &sid).then_some(origin.as_str()),
+                legacy.is_none_or(|sid| chat == sid).then_some(origin),
             );
         }
-        Ok(Deleted {
+        Deleted {
             owners,
             fallback,
             pending,
-        })
+        }
     }
 
     pub(super) async fn delete_session(
@@ -268,6 +283,14 @@ impl Native {
         let sid = field(msg, "id");
         let key = field(msg, "request_id");
         let result = if peer.pinned.is_none()
+            && msg.as_object().is_some_and(|object| {
+                object.keys().all(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "review_id" | "approved" | "review" | "confirmed" | "affected" | "scope"
+                    ) && !key.starts_with("expected_")
+                })
+            })
             && !sid.trim().is_empty()
             && !key.trim().is_empty()
             && key.chars().count() <= 512

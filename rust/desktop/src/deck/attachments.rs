@@ -235,6 +235,11 @@ impl Files {
 
     pub(super) fn take_for_send(&mut self, cmd: &mut Value) -> Result<Self> {
         if self.is_empty() {
+            if cmd.get("references").is_some()
+                && serde_json::to_writer(Budget(MAX_MESSAGE), cmd).is_err()
+            {
+                return Err(TOTAL);
+            }
             return Ok(Self::default());
         }
         let text = cmd["text"].as_str().unwrap_or_default();
@@ -267,6 +272,12 @@ impl io::Write for Budget {
 
 impl Chat {
     pub fn has_input(&self) -> bool {
+        if !self.mentions.is_empty() {
+            return self.inline_attachments
+                && self.draft_mentions
+                && !self.mentions.stale()
+                && self.pending.is_none();
+        }
         if self.files.is_empty() {
             !self.draft.trim().is_empty()
         } else {

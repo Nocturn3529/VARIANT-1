@@ -73,6 +73,14 @@ Choose up to eight files with distinct names, including up to four images of 6 M
 
 This requires a native host that advertises inline attachments for the session. Send files in a new turn. Local commands, queued messages and steering do not accept them.
 
+## Mention a peer or tab in a message
+
+In a regular native main window, open an idle chat and choose **+ → Mention a peer…**. Search the directory, check the exact name and peer ID, then choose **Add to draft**. The selected model receives the name and ID when you send. A mention does not contact the peer or read its messages.
+
+On macOS, choose **+ → Mention a tab…** to select a loaded page from this chat’s built-in browser. Check the full address for private information before choosing **Add to draft**. Sending shares the title, address and tab ID with the model, which can request to read that page. The reference stays in chat history. Closing, navigating or reloading the page invalidates the draft reference even if the address looks the same. A managed browser tab cannot be mentioned.
+
+You can include up to eight mentions alongside files. Select a mention to remove it. If a mention changes, a draft is restored after a refusal, or the connection or window owner changes, remove the expired mentions and choose them again. Sending is always a separate action.
+
 ### Add an image from a browser tab
 
 On macOS, open **Browser** next to its chat in the main window. Wait for the page to load. In the composer, choose **+ → Capture visible tab…**. Review the site, chat and visible page image. **Add to draft** attaches the PNG without sending it. Select **Cancel** to discard it. The preview expires after one minute and closes if the tab, page or chat changes.
@@ -233,6 +241,10 @@ Choose **Engine…** to inspect llama.cpp. On supported platforms, select a comp
 ## Check provider recovery
 
 Open **Settings → Models → Provider recovery** in the main window to read this profile’s saved backup models and limits. Select **Refresh** to read them again. Additional routes for internal tasks and vision stay inactive in the native desktop.
+
+In a regular native profile, choose **Edit** to change the order, limits or reasoning settings. To change a model’s reasoning, remove it and add it again from the current list. You can keep, move or remove saved entries that are no longer listed. Choose **Review changes** and check all four lists before **Save changes**. Saving affects every chat in the profile and turns off automatic recovery in Python until you approve it there again.
+
+With suggestions on, quota and rate limits can put a provider on cooldown. One attempt leaves no backup suggestion. The saved wait limit never delays a native chat. **Refresh** discards a draft, as does leaving the editor or reaching the five-minute limit. If a save is unconfirmed, refresh before making another change.
 
 After a failed chat request, **Backup models** shows the alternatives available at the time of failure, including in a detached chat. The desktop never switches models or resends the message automatically. To try another model, select it in the chat and compose a new message.
 
@@ -610,6 +622,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - If the app cannot confirm **Run now**, select **Check run** under **Schedules**. This looks up the original receipt without starting another job. A missing receipt or an unknown outcome can mean work already happened. Review **Run history** before running again. Dismissing the notice or disconnecting forgets the lookup without cancelling the job.
 - Search matches chat titles, project names and saved message text. Press Escape to clear the query. Pinned chats appear first. Expand **Archived** to see archived chats.
 - Choose **…** or right-click a chat to rename, pin, archive or restore it. You can manage a different chat without switching away from the one you’re reading.
+- To delete the current chat, open **Manage chat → Review deletion…** in a regular native main window. Check the title, whether the choice covers a conversation or a branch, and the number of affected chats. Resolve drafts, open chat windows and pending work first. **Back** keeps the chats. Confirming hides those chats, closes their live tabs and retires related activity. Project files and saved browser history remain on disk. If the result or the next chat is uncertain, choose **Refresh chats** before taking further action.
 - Use **Choose project folder** for the current chat or open another chat’s **Manage chat** dialog. Enter an absolute folder path or choose **Browse…** on macOS. Review the path, then select **Apply folder**. Changing or removing a project folder can restart that chat’s Python session and clear variables in memory.
 - Open the model picker above the composer. Search by model or provider, then use the arrow keys and Enter or click a row. Select the star to save a favorite. The desktop keeps favorites and the last ten confirmed model choices in this profile.
 - With the native host, switching to a model with less room can take a few minutes. If needed, the current model makes one attempt to summarize older replies. That request can use provider tokens. The full transcript stays in the chat. If the conversation still won’t fit, the current model stays selected. The desktop never retries a switch automatically.

@@ -213,6 +213,13 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         return
     viewed_sid = requested_sid or resolve_session_id(sessions, getattr(session, "viewed_session_id", None))
     msg = {**msg, "session_id": viewed_sid}
+    refs = msg.get("references")
+    if isinstance(refs, list) and any(
+        isinstance(ref, dict) and ref.get("kind") in ("peer_mention", "embedded_tab") for ref in refs
+    ):
+        await websocket.send_json({"type": "chat:rejected", "error": "native_draft_required",
+                                   **_input_reply_fields(msg, viewed_sid)})
+        return
     if runtime_registry.chat_closing(viewed_sid):
         await websocket.send_json({"type": "chat:rejected", "error": "chat_closing",
                                    **_input_reply_fields(msg, viewed_sid)})

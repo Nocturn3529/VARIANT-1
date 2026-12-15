@@ -1,3 +1,4 @@
+mod edit;
 mod policy;
 mod traffic;
 
@@ -6,6 +7,7 @@ use super::{
     field, send, Native, Peer,
 };
 use anyhow::{ensure, Context, Result};
+pub(super) use edit::Edit;
 pub(super) use policy::Policy;
 use policy::{Conflict, Invalid, PROFILES};
 use serde_json::{json, Value};
@@ -64,24 +66,41 @@ impl Recovery {
             .all(|k| msg.get(*k).is_none()),
             Invalid("Use the supported routing policy fields only.")
         );
+        ensure!(
+            !save
+                || ["approved", "review", "review_id", "edit_id"]
+                    .iter()
+                    .all(|key| msg.get(*key).is_none()),
+            Invalid("Review provider recovery settings in the current app.")
+        );
         let _guard = self.writer.lock().ok().context("settings busy")?;
         let policy = if save {
             document::update(&self.dir, |settings| Policy::save(catalog, msg, settings))?
         } else {
             Policy::stored(&document::load(&self.dir)?)?
         };
-        let result = json!({
-            "config":policy.config, "revision":policy.revision, "profiles":PROFILES,
-            "capabilities":{
-                "automatic_retry":false, "automatic_reroute":false, "manual_offers":true,
-                "auxiliary_dispatch":false, "confirmation_required":true
-            }
-        });
+        Ok(self.publish(policy))
+    }
+
+    fn publish(&self, policy: Policy) -> Value {
+        let result = policy.public();
         let mut active = self.live.write().unwrap();
         if active.revision != policy.revision {
             *active = Arc::new(policy);
         }
-        Ok(result)
+        result
+    }
+}
+
+impl Policy {
+    fn public(&self) -> Value {
+        json!({
+            "config":self.config, "revision":self.revision, "profiles":PROFILES,
+            "capabilities":{
+                "automatic_retry":false, "automatic_reroute":false, "manual_offers":true,
+                "auxiliary_dispatch":false, "confirmation_required":true
+            }
+        })
     }
 }
 
@@ -102,11 +121,14 @@ fn public_error(error: &anyhow::Error) -> Value {
 impl Native {
     pub(super) async fn provider_recovery(
         self: &Arc<Self>,
-        peer: &Peer,
+        peer: &mut Peer,
         msg: &Value,
     ) -> Result<()> {
-        let save = field(msg, "type") == "provider-recovery:set";
-        let operation = if save { "set" } else { "get" };
+        let prior = peer.recovery_edit.take();
+        let operation = field(msg, "type")
+            .strip_prefix("provider-recovery:")
+            .context("invalid command")?;
+        let editing = matches!(operation, "edit" | "confirm");
         let raw = field(msg, "request_id");
         let request: String = raw.chars().take(512).collect();
         let request = if request.chars().any(char::is_control)
@@ -120,16 +142,22 @@ impl Native {
             "request_id":request,"ok":false});
         if request.is_empty() {
             reply["error"] = public_error(&Invalid("A request ID is required.").into());
-        } else if peer.pinned.is_some() {
+        } else if peer.pinned.is_some() || (editing && self.trial) {
             reply["error"] = json!({"code":"main_deck_required","message":"Manage provider recovery in the main window."});
         } else {
-            let this = self.clone();
-            let msg = msg.clone();
-            match tokio::task::spawn_blocking(move || {
-                this.recovery.command(&this.catalog, &msg, save)
-            })
-            .await?
-            {
+            let result = if editing {
+                self.edit_recovery(peer, prior, msg, operation, &request)
+                    .await
+            } else {
+                let this = self.clone();
+                let msg = msg.clone();
+                let save = operation == "set";
+                tokio::task::spawn_blocking(move || {
+                    this.recovery.command(&this.catalog, &msg, save)
+                })
+                .await?
+            };
+            match result {
                 Ok(result) => {
                     reply["ok"] = true.into();
                     reply["result"] = result;

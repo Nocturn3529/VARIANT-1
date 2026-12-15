@@ -78,7 +78,31 @@ fn selected(db: &Connection, sid: &str, ticket: &str, expected: u64) -> Result<S
     .context("queue_ticket_not_found")
 }
 
+pub struct IdleQueues<'a> {
+    _guard: std::sync::MutexGuard<'a, Connection>,
+    pub revisions: Vec<u64>,
+}
+
 impl Ledger {
+    pub fn idle_queues(&self, owners: &[String]) -> Result<IdleQueues<'_>> {
+        let db = self.db.try_lock().ok().context("session busy")?;
+        let mut revisions = Vec::with_capacity(owners.len());
+        for sid in owners {
+            validate(sid, 256)?;
+            let pending: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM astb_input_ticket
+                 WHERE chat_id=? AND state IN ('queued','resume_queued','parked','selected','preparing'))",
+                [sid], |r| r.get(0),
+            )?;
+            ensure!(!pending, "session busy");
+            revisions.push(revision(&db, sid)?);
+        }
+        Ok(IdleQueues {
+            _guard: db,
+            revisions,
+        })
+    }
+
     pub fn snapshot(&self, sid: &str) -> Result<Value> {
         self.transaction(false, |db| snapshot(db, sid))
     }

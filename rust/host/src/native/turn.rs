@@ -63,6 +63,13 @@ enum Operation {
     Command(Command),
 }
 
+fn draft_references(rows: &Value) -> bool {
+    rows.as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| matches!(row["kind"].as_str(), Some("peer_mention" | "embedded_tab")))
+    })
+}
+
 fn catalog_blocker(view: &Value) -> Option<&'static str> {
     if view["rebase_required"] != true || view["exists"] != true {
         return None;
@@ -136,7 +143,7 @@ impl Admission {
         &self.run.images
     }
 
-    async fn begin(&self, input: Prompt) -> Result<Start> {
+    async fn begin(&self, mut input: Prompt) -> Result<Start> {
         let sid = self.sid.clone();
         let launch = self.goal_launch.clone();
         let direct_main = self.direct_main;
@@ -149,7 +156,31 @@ impl Admission {
         } else {
             None
         };
-        let (tabs, tab_workspace) = if input
+        let mentions = draft_references(&input.references);
+        let mut peers = Vec::new();
+        if mentions {
+            let rows = input
+                .references
+                .as_array_mut()
+                .context("draft_mention_changed")?;
+            ensure!(
+                rows.len() <= 8
+                    && rows.iter().all(|row| matches!(
+                        row["kind"].as_str(),
+                        Some("peer_mention" | "embedded_tab")
+                    )),
+                "draft_mention_changed"
+            );
+            rows.retain(|row| {
+                if row["kind"] == "peer_mention" {
+                    peers.push(row.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let (tabs, tab_workspace, tab_binding) = if input
             .references
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
@@ -157,23 +188,46 @@ impl Admission {
             let chat = sid.clone();
             let key = ticket.clone();
             let native = self.native.clone();
-            let workspace = self
+            let owner = run.owner.clone();
+            let (workspace, binding) = self
                 .native
                 .db(move |s| {
                     ensure!(!s.has_ticket(&chat, &key)?, "duplicate ticket");
                     recovery::guard(&native, &s, &chat)?;
-                    super::execution::workspace(&s, &chat, &native.home)
+                    let binding = if mentions {
+                        ensure!(
+                            direct_main && native.mention_view(&chat, &owner),
+                            "draft_mention_changed"
+                        );
+                        Some(
+                            native
+                                .browser
+                                .mention_binding(&chat, &owner)
+                                .context("draft_mention_changed")?,
+                        )
+                    } else {
+                        None
+                    };
+                    Ok((
+                        super::execution::workspace(&s, &chat, &native.home)?,
+                        binding,
+                    ))
                 })
                 .await?;
             let mut cancel = run.cancel.subscribe();
             let tabs = tokio::select! {
                 biased;
                 _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
-                tabs = self.native.browser.tabs_for_input(&sid, &run.id, &workspace.1["work_scope"]) => tabs,
+                tabs = async {
+                    match &binding {
+                        Some((epoch,_)) => self.native.browser.embedded_input_tabs(&sid,&run.id,*epoch).await,
+                        None => self.native.browser.tabs_for_input(&sid, &run.id, &workspace.1["work_scope"]).await,
+                    }
+                } => tabs,
             };
-            (tabs, Some(workspace))
+            (tabs, Some(workspace), binding)
         } else {
-            (Value::Null, None)
+            (Value::Null, None, None)
         };
         let native = self.native.clone();
         self.native
@@ -186,6 +240,20 @@ impl Admission {
                         super::execution::workspace(&s, &sid, &native.home)? == expected,
                         "attachment_preparation_failed"
                     );
+                }
+                if !peers.is_empty() {
+                    ensure!(
+                        direct_main && native.mention_view(&sid, &run.owner),
+                        "draft_mention_changed"
+                    );
+                    let labels = native
+                        .peers
+                        .draft_mentions(&sid, &peers)
+                        .context("draft_mention_changed")?;
+                    if !input.text.is_empty() {
+                        input.text.push_str("\n\n");
+                    }
+                    input.text.push_str(&labels);
                 }
                 if let Some((command, display)) = direct {
                     s.get(&sid)
@@ -226,7 +294,11 @@ impl Admission {
                     .context("attachment_preparation_failed")?;
                 prepared
                     .add_tab_references(&sid, &input.references, &tabs)
-                    .context("attachment_preparation_failed")?;
+                    .context(if mentions {
+                        "draft_mention_changed"
+                    } else {
+                        "attachment_preparation_failed"
+                    })?;
                 ensure!(
                     !prepared.display_text.is_empty(),
                     "attachment_preparation_failed"
@@ -256,6 +328,22 @@ impl Admission {
                 let mut prompt = json!({"role":"user"});
                 prompt["content"] = prepared.content;
                 history.push(prompt);
+                if let Some(expected) = tab_binding {
+                    ensure!(
+                        native
+                            .browser
+                            .mention_binding(&sid, &run.owner)
+                            .context("draft_mention_changed")?
+                            == expected,
+                        "draft_mention_changed"
+                    );
+                }
+                if mentions {
+                    ensure!(
+                        !*run.cancel.borrow() && native.mention_view(&sid, &run.owner),
+                        "draft_mention_changed"
+                    );
+                }
                 let head = s.append(&head, &[user])?;
                 native
                     .ledger
@@ -305,6 +393,7 @@ impl Admission {
                     "local_attachment_required" => Some("Review the local server in Settings → Models → Existing server before sending from this window."),
                     "model_selection_required" => Some("Choose an available model for this chat before sending a message."),
                     "project_rebind_required" => Some("Choose a local folder in Manage chat before sending a message."),
+                    "draft_mention_changed" => Some("Check the chat and choose the mentioned peer or tab again before sending."),
                     "project_root_unavailable" => Some("The saved project folder is unavailable. Restore it or choose a folder in Manage chat before sending again."),
                     "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
                     "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
@@ -601,6 +690,15 @@ impl Drop for Admission {
 }
 
 impl Native {
+    fn mention_view(&self, sid: &str, origin: &str) -> bool {
+        let listeners = self.listeners.lock().unwrap();
+        !self.trial
+            && super::windows::inline(&listeners, sid, origin)
+            && listeners
+                .get(origin)
+                .is_some_and(|listener| listener.pinned.is_none() && !listener.out.is_closed())
+    }
+
     pub(super) async fn submit(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
         let sid = field(msg, "session_id");
         let ticket = field(msg, "ticket_id");
@@ -619,14 +717,26 @@ impl Native {
             }
             return send(&peer.out, denied).await;
         };
-        if ChatInput::requires_inline(&msg["attachments"]) {
+        let mentions = draft_references(&msg["references"]);
+        let inline = ChatInput::requires_inline(&msg["attachments"]);
+        if mentions
+            && (!self.mention_view(sid, &peer.id)
+                || (bound("attachments")
+                    && !inline
+                    && !msg["attachments"].as_array().is_some_and(Vec::is_empty)))
+        {
+            return send(&peer.out, rejection("draft_mention_changed")).await;
+        }
+        if inline || mentions {
             let current = sid == peer.viewed
                 && super::windows::inline(&self.listeners.lock().unwrap(), sid, &peer.id);
             if !current
                 || explicit
                 || (bound("resume") && msg["resume"] != false)
                 || bound("image")
-                || (bound("references") && !msg["references"].as_array().is_some_and(Vec::is_empty))
+                || (!mentions
+                    && bound("references")
+                    && !msg["references"].as_array().is_some_and(Vec::is_empty))
                 || self.active.lock().unwrap().contains_key(sid)
             {
                 return send(&peer.out, rejection("inline_attachments_require_idle_view")).await;
@@ -672,7 +782,7 @@ impl Native {
                 denied["accepted"] = false.into();
                 return send(&peer.out, denied).await;
             }
-        } else if self.submit_active(peer, sid, msg, explicit).await? {
+        } else if !mentions && self.submit_active(peer, sid, msg, explicit).await? {
             return Ok(());
         }
         let Ok(mut guard) = Admission::reserve(self, sid, peer, ticket) else {

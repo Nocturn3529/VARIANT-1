@@ -7,6 +7,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod deletion;
 pub(crate) mod project;
 
 const TIMEOUT: Duration = Duration::from_secs(12);

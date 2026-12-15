@@ -15,6 +15,9 @@ struct Batch {
 #[derive(Default)]
 pub(super) struct Picker {
     loading: Option<Batch>,
+    pub(super) directory: Option<Box<crate::deck::mentions::Directory>>,
+    #[cfg(target_os = "macos")]
+    pub(super) tab_mentions: Option<mentions::tabs::Picker>,
     #[cfg(target_os = "macos")]
     pub(super) tab: Option<Box<tab_image::Review>>,
     pub(super) managed: Option<Box<tab_image::managed::Session>>,
@@ -40,10 +43,10 @@ impl Picker {
 
     pub(super) fn reviewing(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if self.tab.is_some() {
+        if self.tab.is_some() || self.tab_mentions.is_some() {
             return true;
         }
-        self.managed.is_some()
+        self.managed.is_some() || self.directory.is_some()
     }
 
     fn begin(&mut self, deck: &Deck) -> Option<Sender<Selected>> {
@@ -281,6 +284,7 @@ impl Desktop {
                     self.managed_tab_button(ui);
                     ui.separator();
                 }
+                self.mention_button(ui);
                 ui.weak("Drop text, PNG or JPEG files into this chat. You can attach up to eight files, including four images.");
             });
             plus.on_hover_cursor(CursorIcon::PointingHand)
@@ -309,8 +313,17 @@ impl Desktop {
             .auto_shrink([false, true])
             .show(&mut row, |ui| {
                 ui.horizontal(|ui| {
-                    for (index, file) in chat.files.items().iter().enumerate() {
-                        let name = &file.chip.name;
+                    let files = chat
+                        .files
+                        .items()
+                        .iter()
+                        .map(|file| (&file.chip.name, None));
+                    let mentions = chat
+                        .mentions
+                        .items()
+                        .iter()
+                        .map(|item| (&item.label, Some(&item.detail)));
+                    for (index, (name, detail)) in files.chain(mentions).enumerate() {
                         let width = (name.chars().count() as f32 * 7. + 34.)
                             .clamp(80., 188.)
                             .min(area.width());
@@ -329,7 +342,10 @@ impl Desktop {
                             PAPER,
                         );
                         symbol(p, tile.right_center() - vec2(13., 0.), Icon::Close, MUTED);
-                        let title = format!("Remove {name}");
+                        let title = match detail {
+                            Some(id) => format!("Remove {name}\n{id}"),
+                            None => format!("Remove {name}"),
+                        };
                         hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &title));
                         self.manager.watch(&title, &hit);
                         if hit
@@ -342,7 +358,11 @@ impl Desktop {
                     }
                 });
             });
-        let hint = if chat.inline_attachments {
+        let hint = if chat.mentions.stale() {
+            "Remove old mentions to send."
+        } else if !chat.mentions.is_empty() {
+            "Files and mentions go to the model."
+        } else if chat.inline_attachments {
             "Files go to the selected model."
         } else {
             "Remove files to use this host."
@@ -355,7 +375,12 @@ impl Desktop {
             MUTED,
         );
         if let Some(i) = remove {
-            chat.files.remove(i);
+            let count = chat.files.items().len();
+            if i < count {
+                chat.files.remove(i);
+            } else {
+                chat.mentions.remove(i - count);
+            }
         }
     }
 }

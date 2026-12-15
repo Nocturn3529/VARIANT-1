@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod attachments;
 pub(crate) mod children;
 pub(crate) mod history;
+pub(crate) mod mentions;
 pub(crate) mod provider_recovery;
 pub mod recovery;
 mod summaries;
@@ -182,6 +183,8 @@ fn record_step(steps: &mut Vec<Step>, item: &Value) {
 pub struct PendingTurn {
     pub chips: Vec<attachments::Chip>,
     pub(crate) files: attachments::Files,
+    pub(crate) mentions: mentions::Draft,
+    pub(crate) annotated: Option<String>,
     pub text: String,
     pub ticket: String,
     pub run: String,
@@ -193,6 +196,9 @@ pub struct PendingTurn {
 
 impl PendingTurn {
     pub fn display_text(&self) -> &str {
+        if let Some(display) = &self.annotated {
+            return display;
+        }
         let mut tokens = self.text.split_whitespace();
         let command = tokens.next().unwrap_or_default();
         if command.eq_ignore_ascii_case("/remember") {
@@ -251,6 +257,8 @@ pub fn settlement_unknown(msg: &Value) -> bool {
 pub struct Chat {
     pub(crate) binding: Binding,
     pub inline_attachments: bool,
+    pub(crate) draft_mentions: bool,
+    pub(crate) mentions: mentions::Draft,
     pub files: attachments::Files,
     pub lines: Vec<Line>,
     pub pending: Option<PendingTurn>,
@@ -346,6 +354,12 @@ impl Chat {
     fn recover(&mut self, reason: &str) {
         if let Some(turn) = self.pending.take() {
             self.notice = reason.to_owned();
+            if !turn.mentions.is_empty() && self.mentions.is_empty() {
+                self.mentions = turn.mentions;
+                self.mentions.invalidate();
+                self.notice
+                    .push_str(" Remove the old mentions and choose them again before sending.");
+            }
             if !turn.files.is_empty() && self.files.is_empty() && self.draft.is_empty() {
                 self.files = turn.files;
             } else if !turn.chips.is_empty() {
@@ -397,6 +411,8 @@ impl Chat {
                 turn.text.clear();
                 turn.chips.clear();
                 turn.files = Default::default();
+                turn.mentions = Default::default();
+                turn.annotated = None;
             }
             let reconcile = !self.loaded || self.ended.contains(&turn.run);
             if (answered && current != turn.run)
@@ -468,6 +484,10 @@ pub struct Deck {
     pub(crate) kernel_release_review: bool,
     pub(crate) kernel_recent: bool,
     pub(crate) kernel_cell_review: bool,
+    pub(crate) session_delete_review: bool,
+    pub(crate) provider_recovery_edit: bool,
+    pub(crate) mention_owner: bool,
+    pub(crate) deletion: crate::library::deletion::Deletion,
     #[cfg(target_os = "macos")]
     pub(crate) speech_sample: bool,
     pub(crate) release_worker: Option<(String, u64, u64)>,
@@ -505,6 +525,7 @@ impl Deck {
     }
     pub fn ready(&self) -> bool {
         self.epoch > 0
+            && !self.deletion.blocks_navigation()
             && self.switching.is_none()
             && self.setting.is_none()
             && self
@@ -538,6 +559,14 @@ impl Deck {
     }
     pub fn online(&mut self, epoch: u64) -> Value {
         if epoch != self.epoch {
+            self.deletion.interrupt();
+            self.session_delete_review = false;
+            self.provider_recovery_edit = false;
+            self.mention_owner = false;
+            for chat in self.chats.values_mut() {
+                chat.draft_mentions = false;
+                chat.mentions.invalidate();
+            }
             self.invalidate_project_choices();
         }
         #[cfg(any(target_os = "windows", target_os = "linux", test))]
@@ -566,6 +595,33 @@ impl Deck {
         self.default_model = Value::Null;
         self.automatic_default = false;
     }
+    pub(crate) fn retire_deleted(&mut self, ids: &[String]) {
+        self.sessions.retain(|s| !ids.contains(&s.id));
+        for id in ids {
+            self.workers.remove(id);
+            self.questions.forget(id);
+            if self.chats.get(id).is_some_and(|chat| {
+                chat.draft.is_empty()
+                    && chat.files.is_empty()
+                    && chat.mentions.is_empty()
+                    && chat.controls_idle()
+                    && chat.pending.is_none()
+            }) {
+                self.chats.remove(id);
+            }
+        }
+        self.active.clear();
+        self.release_worker = None;
+        self.inventory_request = None;
+        self.library.edit = None;
+        self.library.query.clear();
+        self.library.reset_search();
+        self.history.clear();
+        self.recovery.reset();
+        self.agents.clear();
+        self.suggestions.clear();
+        self.clear_catalog();
+    }
     pub fn offline(&mut self) {
         #[cfg(any(target_os = "windows", target_os = "linux", test))]
         self.managed_browser.reset();
@@ -581,6 +637,10 @@ impl Deck {
         self.kernel_release_review = false;
         self.kernel_recent = false;
         self.kernel_cell_review = false;
+        self.session_delete_review = false;
+        self.provider_recovery_edit = false;
+        self.mention_owner = false;
+        self.deletion.interrupt();
         #[cfg(target_os = "macos")]
         {
             self.speech_sample = false;
@@ -601,6 +661,8 @@ impl Deck {
         for c in self.chats.values_mut() {
             c.loaded = false;
             c.inline_attachments = false;
+            c.draft_mentions = false;
+            c.mentions.invalidate();
             if let Some(pending) = &mut c.pending {
                 pending.finalize_summaries(false);
             }
@@ -632,12 +694,14 @@ impl Deck {
     }
     pub fn navigate(&mut self, id: Option<&str>) -> Option<Value> {
         if self.epoch == 0
+            || self.deletion.blocks_navigation()
             || self.switching.is_some()
             || self.setting.is_some()
             || id == Some(self.active.as_str())
         {
             return None;
         }
+        self.deletion.interrupt();
         let key = nonce();
         self.recovery.reset();
         self.suggestions.clear();
@@ -665,6 +729,17 @@ impl Deck {
             return None;
         }
         let mut cmd = json!({"type":"chat","session_id":self.active,"client_id":self.client,"text":chat.draft,"ticket_id":ticket,"request_id":ticket});
+        let annotated = match chat.mentions.prepare(
+            &mut cmd,
+            self.epoch,
+            self.mention_owner && self.recovery.native && chat.draft_mentions,
+        ) {
+            Ok(display) => display,
+            Err(message) => {
+                chat.notice = message.into();
+                return None;
+            }
+        };
         let files = match chat.files.take_for_send(&mut cmd) {
             Ok(files) => files,
             Err(reason) => {
@@ -678,6 +753,8 @@ impl Deck {
         chat.pending = Some(PendingTurn {
             chips: files.items().iter().map(|f| f.chip.clone()).collect(),
             files,
+            mentions: std::mem::take(&mut chat.mentions),
+            annotated,
             text: std::mem::take(&mut chat.draft),
             ticket,
             ..Default::default()
@@ -735,6 +812,9 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        if self.deletion.failed(cmd) {
+            return;
+        }
         if self.agents.failed(cmd) || self.history.failed(cmd) || self.recovery.failed(cmd) {
             return;
         }
@@ -796,6 +876,7 @@ impl Deck {
     }
     pub fn expire(&mut self, native: bool) -> Option<Value> {
         let now = Instant::now();
+        self.deletion.expire(now);
         self.agents.expire(now);
         if self
             .catalog_request
@@ -866,6 +947,9 @@ impl Deck {
     }
     pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
         let kind = msg["type"].as_str().unwrap_or("");
+        if !self.accept_delete_navigation(&msg, kind) {
+            return vec![];
+        }
         let id = string(&msg["session_id"]);
         if matches!(kind, "model:request_manifest" | "provider-recovery:offer") {
             if self.recovery.native
@@ -996,11 +1080,15 @@ impl Deck {
                             if let Some(chat) = self.chats.get_mut(&target) {
                                 chat.loaded = false;
                                 chat.inline_attachments = false;
+                                chat.draft_mentions = false;
                             }
                         }
                         self.recovery.reset();
                         self.history.clear();
                         self.active = target;
+                        if self.deletion.opening() {
+                            return vec![];
+                        }
                         return vec![json!({"type":"chat:session:get","id":self.active})];
                     }
                 }
@@ -1031,6 +1119,14 @@ impl Deck {
                     chat.inline_attachments =
                         self.recovery.native && msg["inline_attachments"] == true;
                     let hydrated = chat.hydrate(s);
+                    chat.draft_mentions = hydrated
+                        && self.mention_owner
+                        && self.active == session_id
+                        && chat.inline_attachments
+                        && msg["draft_mentions"] == true;
+                    if !chat.draft_mentions {
+                        chat.mentions.invalidate();
+                    }
                     if self.active == session_id {
                         self.history.clear();
                         if !hydrated || chat.pending.is_some() && self.suggestions.visible.is_some()
@@ -1284,7 +1380,7 @@ impl Deck {
                                 && !turn.stopping,
                         );
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
-                        if !turn.text.is_empty() || !turn.chips.is_empty() {
+                        if !turn.display_text().is_empty() || !turn.chips.is_empty() {
                             chat.lines.push(Line {
                                 omitted: false,
                                 chips: std::mem::take(&mut turn.chips),
@@ -1347,6 +1443,13 @@ impl Deck {
                             chat.recover(
                                 "Message declined. Review the restored draft before sending.",
                             );
+                            return vec![];
+                        }
+                        if kind == "chat:rejected"
+                            && msg["error"] == "draft_mention_changed"
+                            && !turn.mentions.is_empty()
+                        {
+                            chat.recover("A mention changed. Your message was not sent.");
                             return vec![];
                         }
                         chat.recover(

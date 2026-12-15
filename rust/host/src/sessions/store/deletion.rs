@@ -10,12 +10,14 @@ use std::{collections::HashSet, path::PathBuf};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeletionPlan {
     pub owners: Vec<String>,
+    pub title: String,
     path: PathBuf,
     profile: PathBuf,
     target: SessionHead,
     default_branch: String,
     conversation_version: i64,
     heads: Vec<SessionHead>,
+    state_versions: Vec<Option<i64>>,
 }
 
 const CLEANUP: &str = "CREATE TABLE IF NOT EXISTS conversation_owner_cleanup(
@@ -46,12 +48,12 @@ fn plan(
         target.session_id == sid && !gateway::marked(db, &target)?,
         "invalid deletion target"
     );
-    let (default_branch, conversation_version): (String, i64) = db.query_row(
-        "SELECT c.default_branch_id,c.version FROM conversation c
+    let (default_branch, conversation_version, title): (String, i64, String) = db.query_row(
+        "SELECT c.default_branch_id,c.version,c.title FROM conversation c
          JOIN conversation_branch b ON b.conversation_id=c.conversation_id AND b.branch_id=c.default_branch_id
          WHERE c.conversation_id=? AND c.tombstoned_at IS NULL AND b.tombstoned_at IS NULL",
         [&target.conversation_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let heads = if target.branch_id == default_branch {
         let mut query = db.prepare_cached(
@@ -83,8 +85,17 @@ fn plan(
         !bound.iter().any(|id| affected.contains(id)),
         "gateway session is bound"
     );
+    let mut state = db.prepare_cached(
+        "SELECT max(version) FROM conversation_session_state WHERE runtime_chat_id=?1 AND branch_id=?2"
+    )?;
+    let state_versions = heads
+        .iter()
+        .map(|head| state.query_row(params![head.session_id, head.branch_id], |row| row.get(0)))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(DeletionPlan {
         owners,
+        title,
+        state_versions,
         path: store.conversations.clone(),
         profile: store.profile.clone(),
         target,
@@ -95,10 +106,14 @@ fn plan(
 }
 
 impl DeletionPlan {
+    pub fn whole_conversation(&self) -> bool {
+        self.target.branch_id == self.default_branch
+    }
+
     fn commit(&self, db: &Connection) -> Result<()> {
         let stamp = now()?;
         let target = &self.target;
-        if target.branch_id == self.default_branch {
+        if self.whole_conversation() {
             let changed = db.execute(
                 "UPDATE conversation SET tombstoned_at=?1,updated_at=?1,version=version+1
                  WHERE conversation_id=?2 AND version=?3 AND tombstoned_at IS NULL",
@@ -179,6 +194,16 @@ impl SessionStore {
     }
 
     pub fn tombstone_with_default(&self, expected: &DeletionPlan, route: &Value) -> Result<String> {
+        self.checked_tombstone(expected, route, |_| Ok(()))
+            .map(|(selected, ())| selected)
+    }
+
+    pub fn checked_tombstone<T>(
+        &self,
+        expected: &DeletionPlan,
+        route: &Value,
+        authorize: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<(String, T)> {
         let mut writer = self.lock()?;
         let active = writer.active.clone();
         let tx = writer
@@ -196,9 +221,10 @@ impl SessionStore {
         } else {
             resolve(&tx, &active)?.session_id
         };
+        let guard = authorize(&selected)?;
         tx.commit()?;
         writer.active.clone_from(&selected);
-        Ok(selected)
+        Ok((selected, guard))
     }
 
     pub fn pending_tombstones(&self) -> Result<Vec<String>> {

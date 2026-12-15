@@ -85,7 +85,7 @@ impl Query {
         }
     }
 
-    fn command(&self, owner: &str, id: &str) -> Value {
+    pub(crate) fn command(&self, owner: &str, id: &str) -> Value {
         let mut msg = match self {
             Self::Inbox { before } => {
                 json!({"direction":"incoming","newest":true,"limit":PAGE,"before":before})

@@ -4,6 +4,7 @@ mod change;
 pub use agent::{descriptor, read_descriptor};
 pub use change::Change;
 mod discovery;
+mod mentions;
 mod messages;
 mod send;
 mod store;

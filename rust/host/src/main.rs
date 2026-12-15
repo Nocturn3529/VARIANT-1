@@ -90,10 +90,6 @@ impl Config {
             );
         }
         let root = root.unwrap_or(env::current_dir()?).canonicalize()?;
-        ensure!(
-            packaged || root.join("backend/server.py").is_file(),
-            "provide the checkout with --app-root"
-        );
         Ok(Self {
             root,
             packaged,
@@ -209,6 +205,20 @@ fn run(config: Config) -> Result<ExitCode> {
         let checkout = (!config.packaged).then_some(config.root.as_path());
         variant1_workbench_files::profile::validate_trial(&data, checkout)
             .map_err(anyhow::Error::msg)?;
+    }
+    if !config.packaged {
+        let backend = config.root.join("backend");
+        match mode {
+            Mode::Adapter => ensure!(
+                backend.join("server.py").is_file(),
+                "provide the checkout with --app-root for the Python adapter"
+            ),
+            Mode::Native | Mode::Trial => ensure!(
+                backend.join("kernel_runtime/worker_main.py").is_file()
+                    && backend.join("kernel_runtime/mutation_worker.py").is_file(),
+                "provide the checkout with --app-root including the Python worker scripts"
+            ),
+        }
     }
     let worker = if config.packaged {
         Some(bundle::worker(

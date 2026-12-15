@@ -7,7 +7,7 @@ use url::Url;
 pub(super) const LIMIT: usize = 256;
 pub(super) const MAX_URL: usize = 8192;
 
-fn restorable(value: &str) -> String {
+pub(super) fn restorable(value: &str) -> String {
     if value.len() > MAX_URL || !permitted(value) {
         return String::new();
     }

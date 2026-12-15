@@ -1,13 +1,46 @@
 use super::*;
 use crate::deck::provider_recovery::Policy;
+mod edit;
+mod editor;
+use edit::{Draft, Receipt};
 
 const WAIT: Duration = Duration::from_secs(12);
+const UNCERTAIN: &str =
+    "The save is unconfirmed. Refresh to verify the profile before making another change.";
+const UNAVAILABLE: &str =
+    "Couldn’t verify provider recovery settings. Refresh to read the current profile.";
+const EXPIRED: &str = "The editing window expired. Select Edit to read the latest settings.";
+
+enum Operation {
+    Get,
+    Edit,
+    Confirm(Receipt),
+}
+impl Operation {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Edit => "edit",
+            Self::Confirm(_) => "confirm",
+        }
+    }
+    fn failure(&self) -> &'static str {
+        if matches!(self, Self::Confirm(_)) {
+            UNCERTAIN
+        } else {
+            UNAVAILABLE
+        }
+    }
+}
 
 pub(super) struct Panel {
     epoch: u64,
     viewer: String,
-    pending: Option<(String, Instant)>,
+    pending: Option<(String, Instant, Operation)>,
     policy: Option<Policy>,
+    editable: bool,
+    draft: Option<Box<Draft>>,
+    note: &'static str,
 }
 
 impl Panel {
@@ -17,28 +50,63 @@ impl Panel {
             viewer: deck.active.clone(),
             pending: None,
             policy: None,
+            editable: deck.provider_recovery_edit && deck.recovery.native,
+            draft: None,
+            note: "",
         };
         let cmd = panel.request(now);
         (panel, cmd)
     }
 
     pub(super) fn current(&self, deck: &Deck) -> bool {
-        self.epoch == deck.epoch && self.viewer == deck.active && deck.ready()
+        self.epoch == deck.epoch
+            && self.viewer == deck.active
+            && deck.ready()
+            && (!self.editable || deck.provider_recovery_edit && deck.recovery.native)
     }
 
     fn request(&mut self, now: Instant) -> Value {
+        self.read(Operation::Get, now)
+    }
+
+    fn read(&mut self, operation: Operation, now: Instant) -> Value {
         let id = Uuid::new_v4().to_string();
-        self.pending = Some((id.clone(), now));
+        let cmd = json!({"type":format!("provider-recovery:{}",operation.name()), "request_id":id});
+        self.pending = Some((id, now, operation));
         self.policy = None;
-        json!({"type":"provider-recovery:get","request_id":id})
+        self.draft = None;
+        self.note = "";
+        cmd
+    }
+
+    fn begin_edit(&mut self, now: Instant) -> Option<Value> {
+        if !self.editable || self.policy.is_none() || self.pending.is_some() || self.draft.is_some()
+        {
+            return None;
+        }
+        Some(self.read(Operation::Edit, now))
+    }
+
+    fn confirm(&mut self, now: Instant) -> Option<Value> {
+        if !self.editable || self.pending.is_some() {
+            return None;
+        }
+        let id = Uuid::new_v4().to_string();
+        let Some((cmd, receipt)) = self.draft.take()?.approve(&id, now) else {
+            self.note = EXPIRED;
+            return None;
+        };
+        self.pending = Some((id, now, Operation::Confirm(receipt)));
+        self.policy = None;
+        self.note = "";
+        Some(cmd)
     }
 
     pub(super) fn failed(&mut self, value: &Value) -> bool {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|(id, _)| value["request_id"] == *id)
+        if let Some((id, _, operation)) = &self.pending
+            && value["request_id"] == *id
         {
+            self.note = operation.failure();
             self.pending = None;
             return true;
         }
@@ -46,16 +114,55 @@ impl Panel {
     }
 
     pub(super) fn receive(&mut self, value: &Value, now: Instant) {
-        if let Some((id, started)) = &self.pending
-            && value["request_id"] == *id
+        if value["type"] != "provider-recovery:result"
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|(id, _, _)| value["request_id"] != *id)
         {
-            if now.duration_since(*started) < WAIT
-                && value["operation"] == "get"
-                && value["ok"] == true
+            return;
+        }
+        let Some((_, started, operation)) = self.pending.take() else {
+            return;
+        };
+        self.note = operation.failure();
+        if now.saturating_duration_since(started) >= WAIT || value["operation"] != operation.name()
+        {
+            return;
+        }
+        if value["ok"] != true || value.get("error").is_some() {
+            if value["ok"] == false
+                && value.get("result").is_none()
+                && matches!(operation, Operation::Confirm(_))
+                && matches!(
+                    value["error"]["code"].as_str(),
+                    Some("revision_conflict" | "invalid_routing_setting")
+                )
             {
-                self.policy = Policy::parse(&value["result"]);
+                self.note = "Settings were not saved. Refresh to review the latest choices.";
             }
-            self.pending = None;
+            return;
+        }
+        let result = &value["result"];
+        match operation {
+            Operation::Get => self.policy = Policy::parse(result),
+            Operation::Edit if self.editable => {
+                if let Some(draft) = Draft::read(result, started) {
+                    self.draft = Some(Box::new(draft));
+                    self.policy = Policy::parse(result);
+                }
+            }
+            Operation::Confirm(receipt) if self.editable => {
+                if let Some(policy) = receipt.verify(result) {
+                    self.policy = Some(policy);
+                    self.note = "Saved for this profile. Automatic recovery in Python needs separate approval.";
+                }
+                return;
+            }
+            _ => return,
+        }
+        if self.policy.is_some() {
+            self.note = "";
         }
     }
 
@@ -65,12 +172,17 @@ impl Panel {
         manager: &mut sidebar::Manager,
         now: Instant,
     ) -> Option<Value> {
-        if let Some((_, started)) = &self.pending {
+        if let Some((_, started, operation)) = &self.pending {
             if now.duration_since(*started) >= WAIT {
+                self.note = operation.failure();
                 self.pending = None;
             } else {
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
+        }
+        if self.draft.as_ref().is_some_and(|d| !d.current(now)) {
+            self.draft = None;
+            self.note = EXPIRED;
         }
         let mut command = None;
         ui.horizontal_wrapped(|ui| {
@@ -80,8 +192,29 @@ impl Panel {
             if button.clicked() {
                 command = Some(self.request(now));
             }
+            if self.editable
+                && self.policy.is_some()
+                && self.draft.is_none()
+                && ui.button("Edit").clicked()
+            {
+                command = self.begin_edit(now);
+            }
         });
         ui.separator();
+        if !self.note.is_empty() {
+            ui.label(self.note);
+        }
+        if let Some(draft) = self.draft.as_mut() {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            return match editor::draw(ui, draft) {
+                editor::Action::Stay => None,
+                editor::Action::Save => self.confirm(now),
+                editor::Action::Discard => {
+                    self.draft = None;
+                    None
+                }
+            };
+        }
         ui.weak("Saved settings for this profile. The desktop never retries a failed request or switches providers automatically.");
         if let Some(policy) = &self.policy {
             ui.add_space(6.);
@@ -115,10 +248,12 @@ impl Panel {
                     }
                 }
             }
-        } else if self.pending.is_some() {
-            ui.weak("Reading saved settings…");
-        } else {
-            ui.label("Couldn’t read provider recovery settings. Select Refresh to check again.");
+        } else if let Some((_, _, operation)) = &self.pending {
+            ui.weak(if matches!(operation, Operation::Confirm(_)) {
+                "Saving the reviewed settings…"
+            } else {
+                "Reading saved settings…"
+            });
         }
         command
     }

@@ -30,7 +30,11 @@ pub(super) fn allowed(owner: &str, cmd: &Value) -> bool {
         return false;
     }
     match cmd["type"].as_str() {
-        Some("chat") => cmd["session_id"] == owner && cmd.get("resume").is_none(),
+        Some("chat") => {
+            cmd["session_id"] == owner
+                && cmd.get("resume").is_none()
+                && cmd.get("references").is_none()
+        }
         Some("cancel" | "chat:execution:get") => cmd["session_id"] == owner,
         Some("chat:session:get" | "chat:context") => cmd["id"] == owner,
         Some("children:snapshot:get" | "children:detail:get") => {
@@ -87,6 +91,9 @@ fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
     let to = dest.chats.entry(chat.to_owned()).or_default();
     to.draft = std::mem::take(&mut from.draft);
     to.files = std::mem::take(&mut from.files);
+    to.mentions = std::mem::take(&mut from.mentions);
+    to.mentions.invalidate();
+    from.draft_mentions = false;
 }
 
 fn idle(view: &Desktop) -> bool {
@@ -146,6 +153,7 @@ impl Window {
             if let Some(chat) = main.chats.get_mut(id) {
                 chat.loaded = false;
                 chat.inline_attachments = false;
+                chat.draft_mentions = false;
             }
             self.draft_moved = false;
         }
@@ -253,6 +261,8 @@ impl Window {
                     kernel_release_review: false,
                     kernel_recent: false,
                     kernel_cell_review: false,
+                    session_delete_review: false,
+                    provider_recovery_edit: false,
                     #[cfg(target_os = "macos")]
                         speech_sample: false,
                     trial_profile,
@@ -627,6 +637,10 @@ mod tests {
 
     #[test]
     fn pinned_window_rejects_navigation_changes_and_foreign_chat_frames() {
+        assert!(!allowed(
+            "A",
+            &json!({"type":"chat","session_id":"A","references":[{}]})
+        ));
         assert!(allowed("A", &json!({"type":"chat","session_id":"A"})));
         assert!(allowed("A", &json!({"type":"cancel","session_id":"A"})));
         let mut agents = json!({"type":"children:snapshot:get","session_id":"A","request_id":uuid::Uuid::new_v4().to_string(),"limit":100});

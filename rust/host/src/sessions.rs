@@ -74,6 +74,15 @@ fn field(msg: &Value, key: &str) -> String {
     }
 }
 
+pub(crate) fn hidden_mention_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fffd}'
+        )
+}
+
 fn trimmed(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }

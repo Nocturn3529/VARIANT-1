@@ -34,6 +34,8 @@ pub enum Event {
         kernel_release_review: bool,
         kernel_recent: bool,
         kernel_cell_review: bool,
+        session_delete_review: bool,
+        provider_recovery_edit: bool,
         #[cfg(target_os = "macos")]
         speech_sample: bool,
         trial_profile: bool,
@@ -231,6 +233,7 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             return None;
         }
         "external-context:result"
+        | "chat:delete:result"
         | "kernel:release:reviewed"
         | "kernel:release:confirmed"
         | "kernel:recent"
@@ -650,6 +653,16 @@ impl Link {
                                         &frame,
                                         "kernel_cell_review",
                                     ),
+                                    session_delete_review: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "session_delete_review",
+                                    ),
+                                    provider_recovery_edit: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "provider_recovery_edit",
+                                    ),
                                     plugin_review: regular_offer(
                                         config.runtime,
                                         &frame,
@@ -896,6 +909,52 @@ mod tests {
                 altered[field] = value;
                 assert!(!regular_offer(runtime, &altered, "speech_sample"));
             }
+        }
+    }
+
+    #[test]
+    fn provider_recovery_edit_offer_requires_a_regular_native_main() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+            "service_runtime":"native","trial_profile":false,"provider_recovery_edit":true});
+        let enabled = |runtime, v: &Value| regular_offer(runtime, v, "provider_recovery_edit");
+        assert!(enabled(Runtime::Native, &hello));
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!enabled(runtime, &hello));
+        }
+        for (field, value) in [
+            ("provider_recovery_edit", json!(1)),
+            ("provider_recovery_edit", Value::Null),
+            ("view_role", json!("detached_chat")),
+            ("trial_profile", json!(true)),
+            ("service_runtime", json!("adapter")),
+        ] {
+            let mut v = hello.clone();
+            v[field] = value;
+            assert!(!enabled(Runtime::Native, &v));
+        }
+    }
+
+    #[test]
+    fn delete_review_requires_the_native_regular_main_and_literal_offer() {
+        let good = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+            "service_runtime":"native","trial_profile":false,"session_delete_review":true});
+        let offered = |v: &Value| regular_offer(Runtime::Native, v, "session_delete_review");
+        assert!(offered(&good));
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!regular_offer(runtime, &good, "session_delete_review"));
+            assert!(desktop_frame(runtime, json!({"type":"chat:delete:result"})).is_none());
+        }
+        for (key, value) in [
+            ("view_role", json!("detached_chat")),
+            ("ready", json!(false)),
+            ("trial_profile", json!(true)),
+            ("trial_profile", Value::Null),
+            ("session_delete_review", json!(1)),
+            ("session_delete_review", Value::Null),
+        ] {
+            let mut changed = good.clone();
+            changed[key] = value;
+            assert!(!offered(&changed));
         }
     }
 

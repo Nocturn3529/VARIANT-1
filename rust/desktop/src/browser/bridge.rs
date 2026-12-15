@@ -340,6 +340,7 @@ struct Job {
 pub(super) struct Bridge {
     registering: Option<String>,
     registered: bool,
+    pub(super) mentions: bool,
     ids: HashSet<String>,
     queue: VecDeque<Envelope>,
     jobs: Vec<Job>,
@@ -349,6 +350,15 @@ pub(super) struct Bridge {
 impl Browser {
     pub fn registered(&self) -> bool {
         self.bridge.registered
+    }
+
+    pub(crate) fn has_work(&self, chat: &str) -> bool {
+        self.bridge.queue.iter().any(|entry| entry.owner == chat)
+            || self
+                .bridge
+                .jobs
+                .iter()
+                .any(|job| job.envelope.owner == chat)
     }
 
     pub fn register(&mut self, recovery: bool) -> Value {
@@ -392,6 +402,15 @@ impl Browser {
 
     pub fn receive(&mut self, msg: &Value) {
         if msg["type"] == "browser:host:registered" {
+            self.bridge.mentions = msg["available"] == true
+                && self
+                    .bridge
+                    .registering
+                    .as_ref()
+                    .is_some_and(|id| msg["request_id"] == *id)
+                && msg["error"].is_null()
+                && msg.get("embedded").is_none_or(|v| v == true)
+                && msg.get("schema").is_none();
             self.bridge.registering = None;
             self.bridge.registered = msg["available"] == true;
             if self.bridge.registered
