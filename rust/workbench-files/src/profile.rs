@@ -3,6 +3,18 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub fn isolate_python_service(command: &mut std::process::Command) {
+    for name in [
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONSAFEPATH",
+        "PYTHONEXECUTABLE",
+        "__PYVENV_LAUNCHER__",
+    ] {
+        command.env_remove(name);
+    }
+}
+
 pub fn isolate_trial(command: &mut std::process::Command) {
     for name in [
         "VARIANT1_RUST_MESSAGING",
@@ -69,31 +81,86 @@ fn regular_profiles() -> Result<[PathBuf; 3], String> {
             .or_else(|| home().map(|p| p.join(".config")))
     };
     let root = app_data.ok_or("Cannot locate the regular app profiles")?;
-    Ok([native, root.join("VARIANT-1"), root.join("variant1")])
+    Ok(profile_paths(native, &root))
 }
 
-fn separate(copy: &Path, regular: &Path) -> Result<(), String> {
-    let failure = "Choose a trial copy separate from the regular app profiles";
+fn profile_paths(native: PathBuf, apps: &Path) -> [PathBuf; 3] {
+    [native, apps.join("VARIANT-1"), apps.join("variant1")]
+}
+
+fn copy_profiles() -> Result<[PathBuf; 3], String> {
+    #[cfg(windows)]
+    if let Some(home) = env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        let base = |key: &str, fallback: &str| {
+            env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join("AppData").join(fallback))
+        };
+        return Ok(profile_paths(
+            base("LOCALAPPDATA", "Local").join("VARIANT-1 Native"),
+            &base("APPDATA", "Roaming"),
+        ));
+    }
+    regular_profiles()
+}
+
+fn resolve_profile(regular: &Path) -> Option<PathBuf> {
     if !regular.is_absolute() {
-        return Err(failure.into());
+        return None;
     }
     let mut suffix = PathBuf::new();
     for parent in regular.ancestors() {
         match parent.canonicalize() {
-            Ok(dir) => {
-                let path = dir.join(suffix);
-                if copy.starts_with(&path) || path.starts_with(copy) {
-                    return Err(failure.into());
-                }
-                return Ok(());
-            }
+            Ok(dir) => return Some(dir.join(suffix)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                suffix = Path::new(parent.file_name().ok_or(failure)?).join(suffix);
+                suffix = Path::new(parent.file_name()?).join(suffix);
             }
-            Err(_) => return Err(failure.into()),
+            Err(_) => return None,
         }
     }
-    Err(failure.into())
+    None
+}
+
+fn separate(copy: &Path, regular: &Path) -> Result<(), String> {
+    let failure = "Choose a trial copy separate from the regular app profiles";
+    let path = resolve_profile(regular).ok_or(failure)?;
+    if copy.starts_with(&path) || path.starts_with(copy) {
+        return Err(failure.into());
+    }
+    Ok(())
+}
+
+fn overlaps(copy: &Path, regular: &Path) -> bool {
+    copy.components().zip(regular.components()).all(|(a, b)| {
+        a == b
+            || cfg!(any(windows, target_os = "macos"))
+                && a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    })
+}
+
+pub fn validate_copy_destination(path: &Path) -> Result<(), String> {
+    const INVALID: &str = "Choose a new copy directory separate from the regular app profiles.";
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(INVALID.into());
+    }
+    let name = path.file_name().ok_or(INVALID)?;
+    let parent = path
+        .parent()
+        .ok_or(INVALID)?
+        .canonicalize()
+        .map_err(|_| INVALID)?;
+    let copy = parent.join(name);
+    for regular in copy_profiles()? {
+        let profile = resolve_profile(&regular).ok_or(INVALID)?;
+        if overlaps(&copy, &profile) {
+            return Err(INVALID.into());
+        }
+    }
+    Ok(())
 }
 
 pub fn existing_copy(path: &Path) -> bool {

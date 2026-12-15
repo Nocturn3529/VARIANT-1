@@ -275,12 +275,20 @@ fn run(config: Config) -> Result<ExitCode> {
         );
         return Ok(ExitCode::from(78));
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
         .build()?
-        .block_on(serve(config, owner, version, data, worker, mode))?;
-    Ok(ExitCode::SUCCESS)
+        .block_on(serve(config, owner, version, data, worker, mode));
+    match result {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        #[cfg(unix)]
+        Err(error) if native && error.is::<native::ProfilePermissions>() => {
+            eprintln!("{}", native::ProfilePermissions);
+            Ok(ExitCode::from(77))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn serve(

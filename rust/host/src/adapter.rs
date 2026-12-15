@@ -72,6 +72,7 @@ impl Adapter {
         let http = http.build()?;
         let python = crate::source_python(root)?;
         let mut command = Command::new(&python);
+        variant1_workbench_files::profile::isolate_python_service(command.as_std_mut());
         command
             .arg("-u")
             .arg(root.join("backend/server.py"))

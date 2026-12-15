@@ -58,6 +58,7 @@ def refused(profile, reason):
     )
     assert proc.returncode != 0 and reason in proc.stderr, proc.stderr[-1000:]
     assert not record.exists()
+    return proc.returncode
 
 
 def test_empty_profile_uses_only_shipped_defaults_and_preserves_user_edits(tmp_path, fresh, tmp_path_factory):

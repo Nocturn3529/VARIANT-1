@@ -114,6 +114,12 @@ fn worker_environment(config: &KernelConfig) -> Result<BTreeMap<String, String>>
             .map_err(|_| anyhow::anyhow!("invalid worker PATH"))?;
         env.insert("PATH".into(), value);
         env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
+    } else if let [python, main] = config.command.as_slice() {
+        crate::worker_gate::isolate_checkout_python(
+            &mut env,
+            Path::new(python),
+            Some(Path::new(main)),
+        );
     }
     Ok(env)
 }

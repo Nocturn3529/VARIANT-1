@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 use variant1_runtime::artifacts::files::Stage;
+use variant1_workbench_files::profile::validate_copy_destination;
 use zeroize::Zeroizing;
 
 const FORMAT: &str = "variant1.profile-copy.v1";
@@ -66,6 +67,7 @@ fn create(check: &mut Check, profile: &Path, destination: &Path) -> Result<Value
         !parent.starts_with(&source) && !present(&target)?,
         "unsafe destination"
     );
+    validate_copy_destination(&target).map_err(anyhow::Error::msg)?;
     check.step = "copy_source_unavailable";
     let first = scan(&source, check.scope)?;
     check.step = "copy_staging_failed";
@@ -87,6 +89,8 @@ fn create(check: &mut Check, profile: &Path, destination: &Path) -> Result<Value
     check.step = "profile_changed";
     check.recheck()?;
     ensure!(scan(&source, check.scope)? == first, "source changed");
+    check.step = "copy_destination_unavailable";
+    validate_copy_destination(&target).map_err(anyhow::Error::msg)?;
     check.step = "copy_publish_failed";
     variant1_workbench_files::rename(staging.path(), &target)?;
     let _ = staging.keep();

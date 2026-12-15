@@ -76,7 +76,7 @@ def test_native_start_refuses_group_write_and_accepts_private_copy(tmp_path):
     assert transfer(shared, private)["warnings"] == [CONFIG]
     assert modes(private) == (0o700, 0o700)
     assert check(private, upgrade=True)["warnings"] == []
-    refused(shared, b"invalid native profile entry")
+    assert refused(shared, b"invalid native profile entry") == 77
     assert sorted(p.name for p in (shared / "config").iterdir()) == ["llm_config.json"]
     with running(private, mode="native") as host:
         host.shutdown()
@@ -86,6 +86,14 @@ def test_native_start_refuses_group_write_and_accepts_private_copy(tmp_path):
 
 def test_native_start_refuses_group_writable_profile_root(tmp_path):
     shared = profile(tmp_path / "shared", 0o775, 0o700)
-    refused(shared, b"invalid native profile entry")
+    assert refused(shared, b"invalid native profile entry") == 77
     assert sorted(p.name for p in (shared / "config").iterdir()) == ["llm_config.json"]
     assert modes(shared) == (0o775, 0o700)
+
+
+def test_unrelated_config_entry_retains_general_error(tmp_path):
+    original = profile(tmp_path / "original", 0o700, 0o700)
+    target = original / "config" / "tools.json"
+    target.mkdir()
+    assert refused(original, b"invalid native profile entry") == 1
+    assert target.is_dir()

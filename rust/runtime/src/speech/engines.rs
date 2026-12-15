@@ -113,6 +113,7 @@ impl Engines {
             env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
             Some(Gate::prepare(root, &mut env)?)
         } else {
+            crate::worker_gate::isolate_checkout_python(&mut env, &self.python, None);
             argv.extend(["-I".into(), "-B".into(), "-c".into(), ADAPTER.into()]);
             None
         };

@@ -29,6 +29,10 @@ pub enum Runtime {
 
 impl Runtime {
     fn startup_error(self, code: Option<i32>, previous: bool) -> &'static str {
+        #[cfg(unix)]
+        if self == Self::Native && code == Some(77) {
+            return "Check the profile folder and its config folder. Your account must own both. The group and other users must have no write access.";
+        }
         if self == Self::Native && code == Some(78) {
             return "Chat, work and agent checkpoints need separate database files inside this profile without links. Check VARIANT1_CONVERSATION_DB, VARIANT1_WORK_DB, VARIANT1_AGENT_SNAPSHOT_DB and VARIANT1_AGENT_SNAPSHOT_DIR.";
         }
@@ -261,6 +265,7 @@ impl Host {
                 "backend/.venv/bin/python"
             };
             let mut python = Command::new(config.root.join(interpreter));
+            variant1_workbench_files::profile::isolate_python_service(&mut python);
             python.arg(config.root.join("backend/server.py"));
             python
         };
@@ -534,6 +539,22 @@ mod tests {
             Ok(Runtime::Native)
         ));
         assert!(Runtime::select(false, "native-trial").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_permissions_take_priority_only_on_native_permission_refusal() {
+        for previous in [true, false] {
+            let message = Runtime::Native.startup_error(Some(77), previous);
+            assert!(message.contains("profile folder") && message.contains("config folder"));
+            assert!(!message.contains("previous connection"));
+            for runtime in [Runtime::Python, Runtime::Adapter] {
+                assert_ne!(runtime.startup_error(Some(77), previous), message);
+            }
+            for code in [None, Some(1), Some(78)] {
+                assert_ne!(Runtime::Native.startup_error(code, previous), message);
+            }
+        }
     }
 
     #[test]

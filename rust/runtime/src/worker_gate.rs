@@ -6,6 +6,36 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+#[cfg(test)]
+mod source_tests;
+
+pub(crate) fn isolate_checkout_python(
+    env: &mut BTreeMap<String, String>,
+    python: &Path,
+    worker_script: Option<&Path>,
+) {
+    let suffix = if cfg!(windows) {
+        "backend/.venv/Scripts/python.exe"
+    } else {
+        "backend/.venv/bin/python"
+    };
+    if !python.is_absolute() || !python.ends_with(suffix) {
+        return;
+    }
+    if let Some(script) = worker_script {
+        let Some(backend) = python.ancestors().nth(3) else {
+            return;
+        };
+        if script != backend.join("kernel_runtime/worker_main.py") {
+            return;
+        }
+    }
+    env.retain(|name, _| {
+        !name.eq_ignore_ascii_case("PYTHONEXECUTABLE")
+            && !name.eq_ignore_ascii_case("__PYVENV_LAUNCHER__")
+    });
+}
+
 pub(crate) struct Gate {
     path: PathBuf,
     token: String,

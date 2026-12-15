@@ -154,8 +154,14 @@ fn source_overrides_only_for_explicit_absolute_configs_and_no_retry() -> Result<
     assert!(execute("VARIANT1_TOOLS_CONFIG", Path::new("relative")).is_err());
     assert!(execute("VARIANT1_CONFIG", Path::new("../config")).is_err());
     f.mode("refuse-stop")?;
-    assert!(execute("VARIANT1_TOOLS_CONFIG", &supplied).is_err());
-    assert_eq!(f.calls("stop").len(), 1);
+    let refusal = execute("VARIANT1_TOOLS_CONFIG", &supplied).unwrap_err();
+    assert_eq!(
+        f.calls("stop").len(),
+        1,
+        "cleanup returned {refusal:#} after {} container inspections",
+        f.calls("container").len()
+    );
+    assert_eq!(f.row()?["State"]["Running"], true);
     f.mode("ok")?;
     execute("VARIANT1_CONFIG", &f.dir)?;
     assert_eq!(f.calls("stop").len(), 2);

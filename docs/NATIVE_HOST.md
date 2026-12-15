@@ -35,6 +35,18 @@ The choice applies to one launch. Both npm scripts accept `--profile-dir` or `--
 | `VARIANT1_RUST_HOST` set to the absolute executable | The Rust host owns the desktop lifecycle and public API. One private Python service handles the existing application. The Rust host serves history, search and work inspector queries from the same stores. |
 | The same executable with `VARIANT1_RUST_HOST_MODE=native` | The Rust host opens its own services directly. A CPython worker starts when a chat first executes code. There is no Python service adapter. |
 
+The Rust desktop can also launch the Python server directly for compatibility
+checks. Both that path and the Rust adapter use the checkout’s
+`backend/.venv`. Install the full backend dependencies to use either path.
+Their server processes ignore inherited `PYTHONHOME`, `PYTHONPATH`,
+`PYTHONSAFEPATH`, `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__`.
+Your shell settings stay unchanged.
+
+In a native source launch, the standard notebook, mutation, extension and
+speech workers ignore the two interpreter overrides `PYTHONEXECUTABLE` and
+`__PYVENV_LAUNCHER__`. The mutation worker starts in Python’s isolated mode.
+A custom notebook executable keeps its own launch settings.
+
 The explicit mode `adapter` has the same effect as leaving the mode unset with the Rust executable selected. A startup error or an unavailable native operation does not retry the request through another host. Packaged Electron launches ignore the development executable selector.
 
 Build the native desktop and host from the same revision. On every connection
@@ -91,6 +103,11 @@ On macOS and Linux, `profile_directory_permissions` flags the profile
 folder and `config_directory_permissions` flags the `config` folder inside
 it. To open that profile, the native host requires the current user to own
 both folders. Neither folder can allow group or other users to write to it.
+If this check fails during native startup, the host exits with code 77.
+The desktop asks you to check both folders, even when the profile contains
+an earlier connection record. Leave the connection record in place while
+you check the folder permissions.
+
 The stopped check leaves permissions unchanged. You can still make a
 separate copy. The copy report describes the source. Check the new copy
 separately before launch because its folder permissions can differ.
@@ -261,7 +278,9 @@ After a successful comparison, follow [Open a copy with background work paused](
 
 ### Create a trial copy
 
-Quit both hosts. Choose a **new** directory name in an existing private location outside the source profile and checkout. The copy includes private settings, stored keys, chat data, attachments and any models inside the profile. Check the free space first.
+Quit both hosts. Choose a **new** directory name in an existing private location outside the source profile and checkout. Keep it separate from both apps’ default profile folders, even on a machine where the apps have never run. A regular launch could open a copy stored there and resume its queued work. The copy commands refuse the known default folders, their parents and folders inside them. If you configured a custom startup directory, choose a separate location for the copy as well.
+
+The copy includes private settings, stored keys, chat data, attachments and any models inside the profile. Check the free space first.
 
 ```sh
 cargo native --copy-profile "/absolute/path/to/source" "/absolute/path/to/new-copy"

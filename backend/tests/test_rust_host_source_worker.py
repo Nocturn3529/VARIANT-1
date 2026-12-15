@@ -165,3 +165,40 @@ def assert_refused(tmp_path, root, mode, reason):
     )
     assert result.returncode and reason in result.stderr
     assert snapshot() == before
+
+@pytest.mark.parametrize("selector", ["clean", "PYTHONHOME", "paths", "mac-launcher"])
+def test_adapter_interpreter_uses_the_checkout(tmp_path, selector):
+    root = source(tmp_path)
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    env = hosts.environment(profile, os.getpid())
+    env["VARIANT1_RUST_HOST_MODE"] = "adapter"
+    other = str(tmp_path / "unrelated environment")
+    if selector == "PYTHONHOME":
+        env["PYTHONHOME"] = other
+    elif selector == "paths":
+        env.update(PYTHONPATH=other, PYTHONSAFEPATH="1")
+    elif selector == "mac-launcher":
+        env.update(PYTHONEXECUTABLE=other, __PYVENV_LAUNCHER__=other)
+    script = root / "backend/server.py"
+    script.write_text("""
+import os
+import sys
+from pathlib import Path
+
+assert sys.stdin.buffer.readline()
+assert sys.argv[1:] == ["--host-adapter"]
+directory = Path(__file__).resolve().parent
+assert Path(sys.prefix).resolve() == (directory / ".venv").resolve()
+assert Path(sys.path[0]).resolve() == directory
+assert not {"PYTHONHOME", "PYTHONPATH", "PYTHONSAFEPATH",
+            "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"}.intersection(os.environ)
+(directory / "checked").write_bytes(b"ok")
+""", encoding="utf-8")
+    result = subprocess.run(
+        [hosts.BINARY, "--app-root", root, "--port-file", profile / "backend.json"],
+        env=env, cwd=profile, capture_output=True, timeout=12,
+    )
+    assert result.returncode != 0
+    assert not (profile / "backend.json").exists()
+    assert (script.parent / "checked").read_bytes() == b"ok"

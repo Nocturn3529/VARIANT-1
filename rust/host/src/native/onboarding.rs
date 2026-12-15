@@ -66,6 +66,17 @@ fn file_exists(path: &Path) -> Result<bool> {
 }
 
 #[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct ProfilePermissions;
+
+#[cfg(unix)]
+impl std::fmt::Display for ProfilePermissions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{BAD_PATH}. Check the owner and write permissions of the profile and config directories.")
+    }
+}
+
+#[cfg(unix)]
 impl super::Native {
     pub(crate) fn directory_permissions(info: &fs::Metadata, private: bool) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -90,10 +101,10 @@ fn directory(path: &Path, create: bool, private: bool) -> Result<()> {
     let info = entry(path)?.context(BAD_PATH)?;
     ensure!(info.is_dir() && path.canonicalize()? == path, BAD_PATH);
     #[cfg(unix)]
-    ensure!(
-        super::Native::directory_permissions(&info, private),
-        BAD_PATH
-    );
+    if !super::Native::directory_permissions(&info, private) {
+        ensure!(!private, BAD_PATH);
+        return Err(anyhow::Error::msg(ProfilePermissions));
+    }
     #[cfg(windows)]
     let _ = private;
     Ok(())

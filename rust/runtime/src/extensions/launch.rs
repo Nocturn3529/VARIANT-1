@@ -48,6 +48,7 @@ impl Extensions {
         if self.packaged {
             env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
         } else {
+            crate::worker_gate::isolate_checkout_python(&mut env, program, None);
             argv.extend(["-I".into(), "-B".into()]);
         }
         let gate = if self.packaged && !matches!(action, Action::Version) {

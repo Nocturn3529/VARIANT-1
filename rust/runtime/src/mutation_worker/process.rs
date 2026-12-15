@@ -14,6 +14,9 @@ use tokio::time::sleep;
 use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
 use variant1_kernel_supervisor::bridge::{canonicalize, parse_payload};
 
+#[cfg(test)]
+mod source_tests;
+
 const POLL: Duration = Duration::from_millis(2);
 
 pub(super) struct Worker {
@@ -54,23 +57,56 @@ pub(super) fn frame(value: &mut Value, limit: usize, reason: &str) -> Result<Vec
     Ok(output.bytes)
 }
 
-fn environment(cwd: &str, gate: &Path, token: &str) -> Result<BTreeMap<String, String>> {
-    let mut env: BTreeMap<_, _> = variant1_execution_hosts::inherited_environment()
-        .filter(|(key, _)| key != "PYTHONNOUSERSITE")
-        .collect();
-    for (key, value) in [
-        ("VARIANT1_KERNEL_GATE_FILE", path_text(gate)?),
-        ("VARIANT1_KERNEL_GATE_TOKEN", token.to_owned()),
-        ("VARIANT1_KERNEL_GATE_TIMEOUT_S", "10".into()),
-        ("PYTHONUNBUFFERED", "1".into()),
-        ("PYTHONUTF8", "1".into()),
-        ("PYTHONIOENCODING", "utf-8".into()),
-        ("TEMP", cwd.into()),
-        ("TMP", cwd.into()),
-    ] {
-        env.insert(key.into(), value);
+impl MutationWorkerClient {
+    fn launch_spec(
+        &self,
+        cwd: String,
+        gate: &Path,
+        token: &str,
+        inherited: impl Iterator<Item = (String, String)>,
+    ) -> Result<SpawnSpec> {
+        let mut env: BTreeMap<_, _> = inherited
+            .filter(|(key, _)| key != "PYTHONNOUSERSITE")
+            .collect();
+        if self.source_python {
+            env.retain(|key, _| {
+                !matches!(
+                    key.to_ascii_uppercase().as_str(),
+                    "PYTHONHOME"
+                        | "PYTHONPATH"
+                        | "PYTHONEXECUTABLE"
+                        | "__PYVENV_LAUNCHER__"
+                        | "PYTHONUSERBASE"
+                        | "PYTHONNOUSERSITE"
+                        | "VIRTUAL_ENV"
+                        | "CONDA_PREFIX"
+                        | "CONDA_DEFAULT_ENV"
+                )
+            });
+            env.insert("PYTHONNOUSERSITE".into(), "1".into());
+        }
+        for (key, value) in [
+            ("VARIANT1_KERNEL_GATE_FILE", path_text(gate)?),
+            ("VARIANT1_KERNEL_GATE_TOKEN", token.to_owned()),
+            ("VARIANT1_KERNEL_GATE_TIMEOUT_S", "10".into()),
+            ("PYTHONUNBUFFERED", "1".into()),
+            ("PYTHONUTF8", "1".into()),
+            ("PYTHONIOENCODING", "utf-8".into()),
+            ("TEMP", cwd.clone()),
+            ("TMP", cwd.clone()),
+        ] {
+            env.insert(key.into(), value);
+        }
+        Ok(SpawnSpec {
+            argv: self.command.clone(),
+            cwd,
+            env,
+            shell: false,
+            transport: Transport::Pipe,
+            cols: 0,
+            rows: 0,
+        })
     }
-    Ok(env)
 }
 
 impl Worker {
@@ -82,16 +118,12 @@ impl Worker {
         getrandom::fill(&mut random)
             .map_err(|_| error("worker_unavailable", "mutation gate not available"))?;
         let token = URL_SAFE_NO_PAD.encode(random);
-        let env = environment(&cwd, &gate, &token)?;
-        let spec = SpawnSpec {
-            argv: client.command,
+        let spec = client.launch_spec(
             cwd,
-            env,
-            shell: false,
-            transport: Transport::Pipe,
-            cols: 0,
-            rows: 0,
-        };
+            &gate,
+            &token,
+            variant1_execution_hosts::inherited_environment(),
+        )?;
         directory.check()?;
         let process = Process::spawn_with_limits(spec, client.limits.job())?;
         #[cfg(windows)]

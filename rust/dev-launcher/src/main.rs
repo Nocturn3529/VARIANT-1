@@ -28,7 +28,7 @@ Build both native components offline and start the source desktop.
 --verify-upgrade tests the native schema migrations on temporary SQLite copies.
 --verify-artifacts hashes indexed saved files and checks their access records with --verify-history.
 --verify-history compares saved conversations after a trial and allows new turns.
---copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
+--copy-profile creates a separate, verified copy of a stopped profile, including private settings. Choose a new folder separate from the regular app profiles.
 --check-development-profile and --copy-development-profile use this checkout's Electron development data.
 --check-electron-profile and --copy-electron-profile use only application directories from a stopped Electron installation.
 --stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
@@ -184,7 +184,7 @@ fn validate_destination(root: &Path, destination: &OsStr) -> Result<()> {
         matches!(copy.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound),
         "Choose a new profile directory that does not already exist."
     );
-    Ok(())
+    variant1_workbench_files::profile::validate_copy_destination(copy).map_err(anyhow::Error::msg)
 }
 
 fn inspection_args(root: &Path, argv: &[OsString]) -> Result<Option<Vec<OsString>>> {

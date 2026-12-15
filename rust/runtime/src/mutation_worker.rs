@@ -61,6 +61,7 @@ impl WorkerLimits {
 pub struct MutationWorkerClient {
     root: Arc<ScratchRoot>,
     command: Vec<String>,
+    source_python: bool,
     limits: WorkerLimits,
 }
 
@@ -142,7 +143,10 @@ impl MutationWorkerClient {
                 "mutation worker script is missing",
             ));
         }
-        Self::new(root, vec![path_text(&python)?, path_text(&script)?])
+        let mut command = vec![path_text(&python)?];
+        command.extend(["-I", "-B", "-u", "-X", "utf8"].map(str::to_owned));
+        command.push(path_text(&script)?);
+        Self::configured(root, command, true)
     }
 
     pub fn packaged(executable: &Path, root: &Path) -> Result<Self> {
@@ -153,6 +157,10 @@ impl MutationWorkerClient {
     }
 
     pub fn new(root: &Path, command: Vec<String>) -> Result<Self> {
+        Self::configured(root, command, false)
+    }
+
+    fn configured(root: &Path, command: Vec<String>, source_python: bool) -> Result<Self> {
         if command
             .first()
             .is_none_or(|exe| !Path::new(exe).is_absolute() || !Path::new(exe).is_file())
@@ -167,6 +175,7 @@ impl MutationWorkerClient {
         Ok(Self {
             root,
             command,
+            source_python,
             limits: WorkerLimits::default(),
         })
     }

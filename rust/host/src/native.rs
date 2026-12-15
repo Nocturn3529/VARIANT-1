@@ -58,6 +58,8 @@ use catalog::Catalog;
 use clarification::Questions;
 use futures_util::{SinkExt, StreamExt};
 use integrations::Integrations;
+#[cfg(unix)]
+pub(crate) use onboarding::ProfilePermissions;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
