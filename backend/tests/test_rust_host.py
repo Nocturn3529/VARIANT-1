@@ -277,7 +277,8 @@ def loopback_provider(tmp_path):
     from threading import Event, Thread
     from types import SimpleNamespace
 
-    state = SimpleNamespace(calls=[], auth_checks=[], authorization=None, hold=Event(), release=Event(), tool=None, searches=[])
+    state = SimpleNamespace(calls=[], auth_checks=[], authorization=None, hold=Event(), release=Event(),
+                            tool=None, searches=[], replies={})
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -309,6 +310,8 @@ def loopback_provider(tmp_path):
                 state.hold.set()
                 state.release.wait(12)
             text = "Answer from " + payload["model"]
+            if isinstance(user, str):
+                text = state.replies.get(user, text)
             delta = {"role": "assistant", "content": text}
             reason = "stop"
             tool = state.tool(user) if callable(state.tool) else state.tool

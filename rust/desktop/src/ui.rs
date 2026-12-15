@@ -3,6 +3,7 @@ mod attachments;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
+mod budget;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod changes;
 mod children;
@@ -1758,6 +1759,14 @@ impl Desktop {
                 detail.weak("Estimated next request");
                 detail.label(format!("{} tokens", token_count(projected)));
             }
+            if self.deck.recovery.native
+                && self.deck.epoch != 0
+                && self.deck.switching.is_none()
+                && !self.windows.contains(&self.deck.active)
+                && chat.loaded
+            {
+                budget::section(detail, &chat.budget);
+            }
             if chat.mutation.visible() {
                 detail.add_space(14.);
                 detail.strong(chat.mutation.label());
@@ -1783,7 +1792,7 @@ impl Desktop {
             {
                 let request = self.deck.inventory();
                 self.post(request);
-                for cmd in self.deck.refresh_runtime() {
+                for cmd in self.deck.refresh_details() {
                     self.post(Some(cmd));
                 }
                 for cmd in self.deck.refresh_control_state() {

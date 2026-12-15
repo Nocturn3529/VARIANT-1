@@ -8,6 +8,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod attachments;
+pub(crate) mod budget;
 pub(crate) mod children;
 pub(crate) mod history;
 pub(crate) mod mentions;
@@ -267,6 +268,7 @@ pub struct Chat {
     pub draft: String,
     pub route: Value,
     pub usage: crate::context::Usage,
+    pub(crate) budget: budget::Budget,
     pub notice: String,
     pub mutation: crate::mutation::Mutation,
     pub controls: turns::Controls,
@@ -346,6 +348,7 @@ impl Chat {
         } else if !self.completed.matches(msg) {
             return false;
         }
+        self.budget.invalidate();
         self.ended.push_front(run);
         self.ended.truncate(128);
         self.completed = FinishedTurn::default();
@@ -382,6 +385,7 @@ impl Chat {
     }
 
     fn unreadable(&mut self) {
+        self.budget.invalidate();
         self.history_unavailable = true;
         self.loaded = false;
     }
@@ -571,6 +575,7 @@ impl Deck {
             self.messaging_live = false;
             self.mention_owner = false;
             for chat in self.chats.values_mut() {
+                chat.budget = Default::default();
                 chat.draft_mentions = false;
                 chat.mentions.invalidate();
             }
@@ -676,6 +681,7 @@ impl Deck {
             if let Some(pending) = &mut c.pending {
                 pending.finalize_summaries(false);
             }
+            c.budget = Default::default();
             c.usage.disconnect();
             c.goals.disconnect();
             c.controls.disconnect();
@@ -718,6 +724,9 @@ impl Deck {
         self.release_worker = None;
         self.agents.clear();
         self.history.invalidate();
+        if let Some(chat) = self.chats.get_mut(&self.active) {
+            chat.budget.invalidate();
+        }
         self.switching = Some((key.clone(), Instant::now()));
         Some(match id {
             Some(id) => json!({"type":"chat:session:switch","id":id,"request_id":key}),
@@ -760,6 +769,7 @@ impl Deck {
         self.history.invalidate();
         self.suggestions.clear();
         self.release_worker = None;
+        chat.budget.invalidate();
         chat.pending = Some(PendingTurn {
             chips: files.items().iter().map(|f| f.chip.clone()).collect(),
             files,
@@ -835,10 +845,11 @@ impl Deck {
         {
             return;
         }
-        if let Some(c) = cmd["id"].as_str().and_then(|id| self.chats.get_mut(id))
-            && c.mutation.failed(cmd)
-        {
-            return;
+        if let Some(c) = cmd["id"].as_str().and_then(|id| self.chats.get_mut(id)) {
+            c.budget.failed(cmd);
+            if c.mutation.failed(cmd) {
+                return;
+            }
         }
         if self.library.failed(cmd) {
             return;
@@ -888,6 +899,9 @@ impl Deck {
         let now = Instant::now();
         self.deletion.expire(now);
         self.agents.expire(now);
+        if let Some(chat) = self.chats.get_mut(&self.active) {
+            chat.budget.expire(now);
+        }
         if self
             .catalog_request
             .as_ref()
@@ -961,6 +975,12 @@ impl Deck {
             return vec![];
         }
         let id = string(&msg["session_id"]);
+        if kind == "error"
+            && (id.is_empty() || id == self.active)
+            && let Some(chat) = self.chats.get_mut(&self.active)
+        {
+            chat.budget.failed(&msg);
+        }
         if matches!(kind, "model:request_manifest" | "provider-recovery:offer") {
             if self.recovery.native
                 && self.epoch != 0
@@ -1007,6 +1027,10 @@ impl Deck {
                 if let Some(chat) = self.chats.get_mut(owner) {
                     if kind == "chat:runtime" {
                         let key = msg["request_id"].as_str().filter(|s| !s.is_empty());
+                        if self.recovery.native && self.active == owner && self.switching.is_none()
+                        {
+                            chat.budget.finish(&msg, owner, Instant::now());
+                        }
                         chat.runtime(owner, &msg["runtime"], key);
                     } else {
                         return chat
@@ -1088,6 +1112,7 @@ impl Deck {
                             self.agents.clear();
                             self.clear_catalog();
                             if let Some(chat) = self.chats.get_mut(&target) {
+                                chat.budget = Default::default();
                                 chat.loaded = false;
                                 chat.inline_attachments = false;
                                 chat.draft_mentions = false;
@@ -1129,6 +1154,25 @@ impl Deck {
                     chat.inline_attachments =
                         self.recovery.native && msg["inline_attachments"] == true;
                     let hydrated = chat.hydrate(s);
+                    if self.recovery.native
+                        && self.epoch != 0
+                        && self.active == session_id
+                        && self.switching.is_none()
+                    {
+                        if !msg["navigation"].is_null() {
+                            chat.budget = Default::default();
+                        }
+                        if hydrated
+                            && chat.pending.is_none()
+                            && ["session_id", "chat_id"]
+                                .iter()
+                                .all(|key| msg.get(*key).is_none_or(|v| v == &session_id))
+                        {
+                            chat.budget.opened(&session_id, &s["runtime"]);
+                        } else {
+                            chat.budget.invalidate();
+                        }
+                    }
                     chat.draft_mentions = hydrated
                         && self.mention_owner
                         && self.active == session_id
@@ -1329,6 +1373,7 @@ impl Deck {
                     {
                         return vec![];
                     }
+                    chat.budget.invalidate();
                     chat.ended.push_front(run);
                     chat.ended.truncate(128);
                     chat.completed = FinishedTurn::default();
@@ -1350,6 +1395,7 @@ impl Deck {
                         if id == self.active {
                             self.suggestions.clear();
                         }
+                        chat.budget.invalidate();
                         turn.run = string(&msg["run_id"]);
                         turn.files = Default::default();
                         turn.admission = string(&msg["admission_id"]);
@@ -1423,6 +1469,7 @@ impl Deck {
                             };
                             chat.mutation.after_turn(Instant::now());
                         }
+                        chat.budget.invalidate();
                         chat.pending = None;
                         chat.controls.bind(None);
                         if msg["durable"] == false
@@ -1460,6 +1507,13 @@ impl Deck {
                             && !turn.mentions.is_empty()
                         {
                             chat.recover("A mention changed. Your message was not sent.");
+                            return vec![];
+                        }
+                        if kind == "chat:rejected"
+                            && self.recovery.native
+                            && let Some(notice) = chat.budget.refused(&msg["error"])
+                        {
+                            chat.recover(&format!("{notice} Check Conversation details."));
                             return vec![];
                         }
                         let guidance = match (kind, msg["error"].as_str()) {

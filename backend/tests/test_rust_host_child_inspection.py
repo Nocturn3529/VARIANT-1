@@ -93,6 +93,52 @@ def test_cold_reads_cannot_admit_work_or_read_as_another_owner(tmp_path):
         host.shutdown()
 
 
+def test_child_failure_preserves_the_report_without_copying_it_to_job_events(tmp_path, provider):
+    report = "FAILED: missing input Δ"
+    provider.replies["check inputs"] = report
+    parent = {"category": "operate", "code": """
+child = children.spawn(task="check inputs")
+assert children.wait(targets=[child], timeout_s=8)["updates"]
+print(child.inspect()["status"])
+"""}
+    child = {"category": "operate", "code": "session.report_outcome(status='blocked',summary='Need input')"}
+    provider.tool = lambda user: parent if user == "assign" else child
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        chat = native_session(ws)
+        submit(ws, chat, "request", "assign")
+        finish(ws, chat, "request")
+        result = worker_reply(provider)
+        assert result["status"] == "ok"
+        [row] = inspect(ws, chat)["children"]
+        detail = inspect(ws, chat, row["child_id"])["child"]
+        assert detail["report"] == report
+        assert detail["outcome"]["status"] == "blocked"
+        assert detail["outcome"]["summary"] == "Need input"
+        assert detail["outcome"]["independently_verified"] is False
+        assert result["text"].strip() == row["status"] == detail["status"] == "failed"
+        host.shutdown()
+    assert len(provider.calls) == 4
+    with closing(sqlite3.connect(work_path(tmp_path))) as db:
+        job, status, attempt, error = db.execute(
+            "SELECT job_id,status,attempt,error FROM work_job WHERE kind='child.execute.v1'"
+        ).fetchone()
+        assert (status, attempt) == ("failed", 1)
+        assert error and "missing input" not in error
+        events = db.execute(
+            "SELECT payload_json FROM work_event WHERE aggregate_id=? AND event_type='job.failed'", (job,)
+        ).fetchall()
+        [(payload,)] = events
+        assert json.loads(payload)["error"] == error
+        assert "missing input" not in payload
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == chat
+        saved = inspect(ws, chat, row["child_id"])["child"]
+        assert saved["status"] == "failed" and saved["report"] == report
+        assert saved["outcome"] == detail["outcome"]
+        host.shutdown()
+    assert len(provider.calls) == 4
+
+
 def test_native_child_and_legacy_descendants_preserve_lineage_and_activity(tmp_path, provider):
     child = {"category": "operate", "code": "session.report_outcome(status='completed',summary='worker Δ')"}
     parent = {"category": "operate", "code": f"""

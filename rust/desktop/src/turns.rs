@@ -485,12 +485,16 @@ pub(crate) const LEGACY_RESUME: &str = "This task can’t resume here. \
     Electron opens its usual profile, which may lack trial changes. Keep both profiles. \
     Compare history and check delivery before switching back or retrying. Use a new message for new work.";
 
-fn queue_rejection(action: &Action, error: &Value) -> &'static str {
+fn queue_rejection(
+    action: &Action,
+    error: &Value,
+    budget: &mut super::budget::Budget,
+) -> &'static str {
     const CHANGED: &str = "The queue changed. Review it before trying again.";
     if !matches!(action, Action::Continue(_)) {
         return CHANGED;
     }
-    if let Some(notice) = goals::session_budget_notice(error) {
+    if let Some(notice) = budget.refused(error) {
         return notice;
     }
     match error.as_str() {
@@ -666,10 +670,11 @@ impl Chat {
                 let write = state.write.take()?;
                 let synced = state.snapshot(owner, &msg["queue"]);
                 if msg["accepted"] != true {
-                    state.error = queue_rejection(&write.action, &msg["error"]);
+                    state.error = queue_rejection(&write.action, &msg["error"], &mut self.budget);
                 } else if let Action::Continue(ticket) = write.action
                     && self.pending.is_none()
                 {
+                    self.budget.invalidate();
                     self.pending = Some(PendingTurn {
                         ticket,
                         ..Default::default()
@@ -762,7 +767,10 @@ impl Deck {
         let mut commands = Vec::new();
         match kind {
             "goal:updated" | "goal:accepted" | "goal:current" | "goal:rejected" => {
-                commands.extend(chat.goals.receive(owner, msg, Instant::now()));
+                commands.extend(
+                    chat.goals
+                        .receive(owner, msg, Instant::now(), &mut chat.budget),
+                );
             }
             "chat:queue_snapshot"
             | "chat:queue_result"
@@ -798,6 +806,7 @@ impl Deck {
                         && msg["run_id"].as_str().is_some_and(|r| !r.is_empty())
                         && msg["admission_id"].as_str().is_some_and(|r| !r.is_empty())
                     {
+                        chat.budget.invalidate();
                         chat.pending = Some(PendingTurn {
                             ticket: id,
                             run: string(&msg["run_id"]),

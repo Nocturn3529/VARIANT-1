@@ -14,7 +14,10 @@ import time
 import uuid
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, closing
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .child_checkpoint import ChildClaim
 
 _LOG = logging.getLogger(__name__)
 
@@ -772,6 +775,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         terminal_reason: str = "",
         parent_message: bool = False,
         assignment: ChildAssignment | None = None,
+        claim: ChildClaim | None = None,
     ) -> bool:
         encoded_usage = json.dumps(
             usage, sort_keys=True, separators=(",", ":")
@@ -785,6 +789,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 (str(child_id),),
             ).fetchone()
             if assignment is not None and not assignment.matches(owner):
+                return False
+            if claim is not None and not claim.matches(owner):
                 return False
             parent_chat_id = str(
                 owner["parent_chat_id"] if owner is not None else ""
@@ -1183,7 +1189,11 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         cancellation_requested=None,
         assignment: ChildAssignment | None = None,
     ) -> None:
+        from .child_checkpoint import ChildCheckpoint, ChildClaim, ReplacedChildClaim
+
         started = time.time()
+        claim = None
+        claim_status = "unknown_effect"
         claimed_revision = None
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1192,6 +1202,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             ).fetchone()
             if assignment is not None:
                 assignment.require_current(row)
+                ChildCheckpoint.require_unsettled(row)
+                claim = ChildClaim(row, started, row['outcome_run_id'])
             if row is None:
                 return
             claimed = conn.execute(
@@ -1218,7 +1230,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             usage["wall_time_s"] = max(0.0, completed - started)
 
         try:
-            from session_catalog.child_worker import run_child_worker,ChildWorkerPorts
+            from session_catalog.child_worker import run_child_worker, ChildWorkerPorts
             from llm_usage import observe_usage, observe_usage_category
             from run_context import bind_run_context
             from model_runtime.context import validate_worker_model_route
@@ -1254,6 +1266,12 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                         "project_root_unavailable", f"The child's project is unavailable: {roots[0]}"
                     )
                 project = {"working_directory": roots[0], "project_root": roots[0], "project_roots": roots}
+            ports = self.host.child_worker_ports()
+            checkpoint = None
+            if isinstance(ports, ChildWorkerPorts) and assignment is not None:
+                checkpoint = await ChildCheckpoint.select(ports.agent.snapshot_store, assignment, row)
+            else:
+                claim = None
             ctx = self.host.make_run_context(
                 "subagent",
                 row["task_text"],
@@ -1269,7 +1287,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                     "chat_id": row["child_chat_id"],
                     "runtime_identity": child_runtime.identity.to_dict(),
                     "runtime_prompt": runtime_prompt,
-                    "work_scope": json.loads(row['work_scope_json'] or '{}'),
+                    "work_scope": (checkpoint.scope if checkpoint is not None
+                                   else json.loads(row["work_scope_json"] or "{}")),
                     "_child_receipt_origin": row["execution_origin"],
                     **project,
                 },
@@ -1281,30 +1300,39 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 observe_usage_category("child_session"),
             ):
                 outcome_run_revision = None
+                binding = checkpoint.head.run_id if checkpoint and checkpoint.head else ctx.run_id
                 with self._lock,self._connect() as conn:
                     if assignment is not None:
                         conn.execute("BEGIN IMMEDIATE")
                         assignment.check_in_transaction(conn, child_id)
+                    if claim is not None:
+                        claim.check(conn)
                     changed = conn.execute(
                         'UPDATE astb_child_handle SET outcome_run_id=? '
                         'WHERE child_id=? AND outcome_run_id<>?',
-                        (ctx.run_id, child_id, ctx.run_id),
+                        (binding, child_id, binding),
                     )
                     if changed.rowcount == 1:
                         outcome_run_revision = self._clock_revision(conn)
+                if claim is not None:
+                    claim.run_id = binding
                 if outcome_run_revision is not None:
                     self._notify_committed_change(
                         str(row["parent_chat_id"]),
                         str(child_id),
                         outcome_run_revision,
                     )
-                self.runtimes.begin_run(admission_id, run_id=ctx.run_id,
-                                        thread_id=ctx.run_id, source="subagent")
-                ports=self.host.child_worker_ports()
+                thread = checkpoint.thread_id if checkpoint and not checkpoint.legacy else ctx.run_id
+                self.runtimes.begin_run(admission_id, run_id=ctx.run_id, thread_id=thread, source="subagent")
                 if isinstance(ports, ChildWorkerPorts):
-                    ports = replace(ports, bind_execution_run=lambda run_id: self.bind_outcome_run(
-                        child_id, row["run_generation"], run_id, assignment=assignment,
-                    ))
+                    def bind(run_id):
+                        self.bind_outcome_run(
+                            child_id, row["run_generation"], run_id, assignment=assignment, claim=claim,
+                        )
+                        if claim is not None:
+                            claim.run_id = run_id
+
+                    ports = replace(ports, checkpoint=checkpoint, bind_execution_run=bind)
                 result = await run_child_worker(
                     ports,
                     row["task_text"],
@@ -1316,7 +1344,10 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                     cancellation_requested=cancellation_requested,
                 )
             if assignment is not None:
-                assignment.require_current(self._row(child_id))
+                current = self._row(child_id)
+                assignment.require_current(current)
+                if claim is not None and not claim.matches(current):
+                    raise ReplacedChildClaim("The child claim changed before saving its report.")
             raw = str(result or "")
             artifact_ref = ""
             projected = raw
@@ -1335,8 +1366,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             error = getattr(result, 'error', '') or (raw[:2000] if status == 'failed' else '')
             completed = time.time()
             finish_usage(completed)
-            self._finish_child(
-                child_id, assignment=assignment,
+            settled = self._finish_child(
+                child_id, assignment=assignment, claim=claim,
                 status=status,
                 usage=usage,
                 completed=completed,
@@ -1346,11 +1377,17 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 terminal_reason=getattr(result, 'terminal_reason', ''),
                 parent_message=(status == "completed"),
             )
+            if claim is not None and not settled:
+                raise ReplacedChildClaim("The child claim changed before settlement.")
+            claim_status = status
+        except ReplacedChildClaim:
+            raise
         except asyncio.CancelledError:
+            claim_status = "cancelled"
             completed = time.time()
             finish_usage(completed)
             self._finish_child(
-                child_id, assignment=assignment,
+                child_id, assignment=assignment, claim=claim,
                 status="cancelled",
                 usage=usage,
                 completed=completed,
@@ -1360,16 +1397,21 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         except Exception as exc:
             completed = time.time()
             finish_usage(completed)
-            self._finish_child(
-                child_id, assignment=assignment,
+            settled = self._finish_child(
+                child_id, assignment=assignment, claim=claim,
                 status="failed",
                 usage=usage,
                 completed=completed,
                 error=str(exc),
             )
+            if claim is not None and not settled:
+                raise ReplacedChildClaim("The child claim changed before settlement.")
+            claim_status = "failed"
 
         finally:
-            if admission_id:
+            if admission_id and claim is not None:
+                self.runtimes.finish_run(admission_id, status=claim_status)
+            elif admission_id:
                 terminal = self._row(child_id)
                 if assignment is not None and not assignment.matches(terminal):
                     terminal = None

@@ -35,7 +35,14 @@ def legacy(root, limits, *, state="ready"):
 
 def runtime(ws, sid):
     send(ws, sid, "chat:runtime:get", "runtime")
-    return frame(ws, "chat:runtime", session_id=sid, request_id="runtime")["runtime"]
+    details = frame(ws, "chat:runtime", id=sid, session_id=sid, request_id="runtime")["runtime"]
+    send(ws, sid, "chat:session:get", "view", id=sid)
+    session = frame(ws, "chat:session")["session"]
+    snapshot = session["runtime"]
+    assert session["id"] == snapshot["chat_id"] == details["chat_id"] == sid
+    for key in ("budget_blocker", "continuation_state", "budget_limits", "budget_used"):
+        assert snapshot[key] == details[key]
+    return details
 
 
 def rejected(ws, sid, ticket, code=PAUSED):
@@ -70,6 +77,7 @@ def test_paused_or_exhausted_chat_has_no_new_turn_goal_or_effect(tmp_path, provi
             assert native_session(ws) == sid
             view = runtime(ws, sid)
             assert view["budget_limits"] == limits and view["budget_used"] == used
+            assert view["continuation_state"] == state
             assert view["budget_blocker"] == PAUSED
             rejected(ws, sid, "blocked")
             send(ws, sid, "goal:submit", "denied", objective="do not launch")
@@ -256,7 +264,9 @@ def test_invalid_budget_is_never_normalized_into_new_authority(tmp_path, provide
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             assert native_session(ws) == sid
-            assert runtime(ws, sid)["budget_blocker"] == "invalid_session_budget"
+            view = runtime(ws, sid)
+            assert view["budget_blocker"] == "invalid_session_budget"
+            assert all(view[key] is None for key in ("budget_used", "budget_limits", "continuation_state"))
             rejected(ws, sid, "blocked", "invalid_session_budget")
             assert not provider.calls
         host.shutdown()

@@ -542,6 +542,46 @@ assert children.wait()["items"] == []
 }
 
 #[test]
+fn child_failure_keeps_the_bound_outcome_and_parent_report() -> Result<()> {
+    let work = Work::memory()?;
+    let child = work.apply(&submission(PARENT, "failed-report"))?;
+    let job = work.claim(&child)?;
+    let assignment = work.apply(&json!({"action":"begin","job":job}))?;
+    let run = "reporting-run";
+    work.apply(&json!({"action":"bind_run","job":job,"run_id":run}))?;
+    let saved = work.apply(&json!({
+        "action":"report_outcome","child_chat_id":child["child_chat_id"],"run_id":run,
+        "kernel_generation":4,"scope":assignment["work_scope"],"status":"blocked",
+        "summary":"Needs input","evidence_refs":["fixture:receipt"]
+    }))?;
+    let text = "FAILED: missing fixture input Δ";
+    let error = "The child reported that it could not complete the task.";
+    let result = json!({"status":"failed","run_id":run,"error":error,"result_text":text,
+        "outcome":{"status":"completed"}});
+    let mut stale = result.clone();
+    stale["run_id"] = "another".into();
+    assert!(work.complete(&job, &stale).is_err());
+    let settled = work.complete(&job, &result)?;
+    assert_eq!(settled["status"], "failed");
+    assert_eq!(settled["error"], error);
+    assert_eq!(settled["progress"]["child_status"], "failed");
+    assert!(!settled.to_string().contains(text));
+    assert!(work.complete(&job, &result).is_err());
+    let row = work.apply(&target(&child, "inspect"))?;
+    assert_eq!(row["status"], "failed");
+    assert_eq!(row["reported_text"], text);
+    assert_eq!(row["outcome"], saved);
+    assert_eq!(row["outcome"]["independently_verified"], false);
+    let messages = row["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["direction"], "child_to_parent");
+    assert_eq!(messages[0]["text"], row["result_text"]);
+    let projected = row["result_text"].as_str().unwrap();
+    assert!(projected.contains(text) && projected.contains("Self-reported"));
+    Ok(())
+}
+
+#[test]
 fn child_report_is_bound_to_a_live_lease_and_preserved_on_completion() -> Result<()> {
     let work = Work::memory()?;
     let child = work.apply(&submission(PARENT, "report"))?;

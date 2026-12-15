@@ -108,6 +108,8 @@ def test_charge_recovery_never_repeats_child_work(tmp_path, provider, blocked_wr
         delegate(ws, sid, provider)
         view = runtime(ws, sid)
         assert view["budget_used"]["tokens"] == 644
+        assert view["budget_limits"]["tokens"] == 966
+        assert view["continuation_state"] == "ready"
         assert view["budget_blocker"] == PAUSED
         rejected(ws, sid, "live")
         host.shutdown()

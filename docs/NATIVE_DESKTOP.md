@@ -85,7 +85,9 @@ With the native Rust service, type above the model picker during a turn. Press E
 
 Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
 
-A saved session budget applies to the chat separately from a goal’s token budget. A hold can mean the limit was reached or a child task’s usage is still pending. An invalid saved budget gets a separate warning. If **Continue** or a goal change is declined for either reason, the draft and any held message stay in place. The app does not retry the action.
+In a native chat, open **Conversation details → Session budget** to check recorded tokens, provider calls, cost in USD and wall time in seconds. A saved session limit applies separately from the goal’s token budget. Recorded totals can include child tasks. A missing measurement means the usage is unknown.
+
+A reached limit, pending child usage and a saved hold appear separately. A hold can remain even when the visible counts are below the limits, for example if a provider did not report a measurement. An invalid budget gets its own warning. After a turn or a refusal, select **Refresh details** when the chat is idle. Refreshing reads the current values without changing a limit, sending a draft or resuming held work.
 
 For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
 

@@ -314,11 +314,14 @@ fn a_budget_hold_keeps_the_parked_snapshot_without_another_request() {
         let snapshot = queue(7, vec![item("held", "parked")]);
         d.ingest(snapshot.clone());
         let cmd = d.turn_action(Action::Continue("held".into())).unwrap();
+        d.chats.get_mut("a").unwrap().budget =
+            budget::Budget::Checking("prior".into(), Instant::now() + Duration::from_secs(5));
         let refusal = json!({"type":"chat:queue_result","operation":"continue","session_id":"a",
             "request_id":cmd["request_id"],"accepted":false,"error":code,"queue":snapshot});
         assert!(d.ingest(refusal).is_empty());
         let chat = &d.chats["a"];
         assert!(chat.controls.error.contains("session budget"));
+        assert_eq!(chat.budget, budget::Budget::Stale);
         assert_eq!(chat.draft, "Keep me");
         assert!(chat.pending.is_none());
         assert_eq!(chat.controls.items[0].ticket, "held");
@@ -486,6 +489,7 @@ fn session_budget_refusals_preserve_goals_and_drafts_without_replay() {
             let new = action == GoalAction::Submit;
             let mut d = controls(if new { Value::Null } else { goal(3, "paused") });
             let chat = d.chats.get_mut("a").unwrap();
+            chat.budget = budget::Budget::Recorded(budget::Status::Clear, vec![]);
             chat.draft = "Unsent text".into();
             if matches!(action, GoalAction::Replace | GoalAction::Edit) {
                 chat.goals.begin(action);
@@ -502,11 +506,13 @@ fn session_budget_refusals_preserve_goals_and_drafts_without_replay() {
                 stale[field] = "other".into();
                 assert!(d.ingest(stale).is_empty());
                 assert!(d.chats["a"].goals.writing());
+                assert!(matches!(d.chats["a"].budget, budget::Budget::Recorded(..)));
             }
             assert!(d.ingest(rejection.clone()).is_empty());
             assert!(d.ingest(rejection).is_empty());
             let chat = &d.chats["a"];
             assert_eq!(chat.draft, "Unsent text");
+            assert_eq!(chat.budget, budget::Budget::Stale);
             assert_eq!(chat.goals.objective, "Keep this objective");
             assert_eq!(chat.goals.budget, "900");
             assert!(chat.goals.error.contains(text));

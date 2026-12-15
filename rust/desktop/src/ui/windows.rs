@@ -90,6 +90,8 @@ fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
         return;
     };
     let to = dest.chats.entry(chat.to_owned()).or_default();
+    from.budget = Default::default();
+    to.budget = Default::default();
     to.draft = std::mem::take(&mut from.draft);
     to.files = std::mem::take(&mut from.files);
     to.mentions = std::mem::take(&mut from.mentions);
@@ -637,6 +639,7 @@ mod tests {
         let mut pin = Deck::default();
         let c = main.chats.entry("first".into()).or_default();
         c.draft = "Draft".into();
+        c.budget = crate::deck::budget::Budget::Invalid;
         c.files
             .add(vec![
                 File::from_bytes("memo.txt", b"private".to_vec()).unwrap(),
@@ -645,6 +648,14 @@ mod tests {
         main.chats.entry("second".into()).or_default().draft = "Other".into();
         move_draft(&mut main, &mut pin, "first");
         assert!(main.chats["first"].draft.is_empty() && main.chats["first"].files.is_empty());
+        assert_eq!(
+            main.chats["first"].budget,
+            crate::deck::budget::Budget::Initial
+        );
+        assert_eq!(
+            pin.chats["first"].budget,
+            crate::deck::budget::Budget::Initial
+        );
         assert_eq!(pin.chats["first"].draft, "Draft");
         assert_eq!(pin.chats["first"].files.items().len(), 1);
         pin.chats
