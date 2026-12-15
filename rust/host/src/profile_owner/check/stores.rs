@@ -150,6 +150,7 @@ fn sessions(db: &Connection) -> Result<Value> {
     )?;
     let version = scalar(db, "SELECT coalesce(max(version),0) FROM schema_migration")?;
     ensure!((0..=6).contains(&version), "interactive schema");
+    crate::Native::check_session_controls(db)?;
     let pending = if scalar(
         db,
         "SELECT count(*) FROM sqlite_schema WHERE name='native_reply_checkpoint' COLLATE NOCASE",

@@ -18,11 +18,17 @@ The connected trial window shows **Trial profile · Background jobs paused**. Th
 
 Quit both apps and stop any hosts using either folder. From the checkout, run `cargo native --compare-profiles`. For an installed build, run the desktop executable with `--compare-profiles` as its only argument. The comparison window opens without starting a chat or reading either profile.
 
-Choose **Installed Electron** for the installed app’s data folder or **Standalone** for a separate profile. When running from source, **Development checkout** uses the checkout as the original. Enter the full local paths to the original and trial folders or select **Choose…** beside a field. On [Windows and Linux](#select-a-folder-on-windows-or-linux), open a starting folder and choose **Use folder**. Select **Compare** to [check history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) and test upgrades on temporary copies. **Cancel** stops the check.
+Choose **Installed Electron** for the installed app’s data folder or **Standalone** for a separate profile. When running from source, **Development checkout** uses the checkout as the original. Enter the full local paths to the original and trial folders or select **Choose…** beside a field. On [Windows and Linux](#select-a-folder-on-windows-or-linux), open a starting folder and choose **Use folder**.
+
+Select **Compare** to [check history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) and test upgrades on temporary copies. For a deeper check, first select **Verify saved file contents**. This option starts unchecked and resets if you change either folder or the original profile type. It reads indexed files in both profiles to check their sizes and SHA-256 hashes, which can take longer. **Cancel** stops the check.
 
 Read each profile’s warnings. **Retained** counts records from the original that the check verified in the trial. **Extra in trial** counts records absent from the current original. The check cannot tell you when an extra record was created or confirm delivery. A successful comparison leaves both profiles separate. Check again after either profile changes.
 
-The comparison window checks the index of saved Python kernel files. To verify the contents of those files in both profiles, run the [offline command with `--verify-artifacts`](NATIVE_HOST.md#inspect-a-stopped-profile) while both apps are closed.
+With file verification enabled, **Saved file contents** shows how many unique files and bytes the check verified in each profile using the indexes after a simulated upgrade. An empty file still counts. A missing index is reported separately. If the original had an index, the table below compares file and access records as they were stored before the upgrade. Their counts can differ from the unique file counts. The [offline command with `--verify-artifacts`](NATIVE_HOST.md#inspect-a-stopped-profile) runs the same file check.
+
+**Jobs to review** shows tasks that may belong to the previous host or have an uncertain owner. The counts come from a recovery simulation for each profile. Each job appears in one category for that profile. A first attempt has yet to start, a continuation keeps an existing attempt and a retry starts a later one. All three can include jobs scheduled for the future. Held jobs include paused, busy or blocked work.
+
+The comparison starts no jobs. A profile with no reported counts may still have other queued work. Check readiness and delivery separately before resuming work in either app.
 
 ## Set up a model
 

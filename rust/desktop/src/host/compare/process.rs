@@ -1,4 +1,4 @@
-use super::{Failure, INVALID, Request, Source};
+use super::{Failure, Request, Source, INVALID};
 use crate::host::bundle;
 use std::{
     env,
@@ -90,6 +90,9 @@ pub(super) fn command(
         .arg(&request.trial)
         .arg("--verify-upgrade")
         .env_clear();
+    if request.verify_artifacts {
+        cmd.arg("--verify-artifacts");
+    }
     for name in [
         "HOME",
         "USERPROFILE",

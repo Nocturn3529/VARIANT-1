@@ -131,3 +131,119 @@ def test_second_launch_is_the_same_desktop_and_rejects_another_mode(tmp_path, mo
         desktop.check_second_launch(*values)
         args = ["--trial-profile", profile]
         assert calls == ([args, []] if trial else [[], args])
+
+@pytest.mark.parametrize("fault", [
+    "", "no_window", "multiple", "other_pid", "other_thread", "hidden", "owned", "wrong_title",
+    "process_replaced", "window_reused", "exited", "message_refused",
+])
+def test_windows_close_targets_the_same_owned_root_once(monkeypatch, fault):
+    import ctypes
+    from ctypes import wintypes as win
+    from unittest.mock import Mock
+
+    from tests.production_desktop import request_windows_close
+
+    pid, thread, root = 941, 54, 0x100000020
+    events = []
+    api = Mock()
+
+    def windows(tid, visit, arg):
+        if tid == thread and fault != "no_window":
+            visit(root, arg)
+            if fault == "multiple":
+                visit(root + 1, arg)
+        return True
+
+    def identity(hwnd, out):
+        events.append(hwnd)
+        other = fault == "other_pid" or (fault == "window_reused" and len(events) > 1)
+        ctypes.cast(out, ctypes.POINTER(win.DWORD))[0] = pid + int(other)
+        return thread + int(fault == "other_thread")
+
+    def title(_hwnd, buf, _size):
+        buf.value = "VARIANT-1 – detail" if fault == "wrong_title" else "VARIANT-1"
+        return len(buf.value)
+
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api), raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", OSError, raising=False)
+    api.EnumThreadWindows.side_effect = windows
+    api.GetWindowThreadProcessId.side_effect = identity
+    api.GetWindowTextW.side_effect = title
+    api.IsWindowVisible.return_value = fault != "hidden"
+    api.GetWindow.return_value = 1 if fault == "owned" else None
+    api.PostMessageW.return_value = fault != "message_refused"
+    ui = SimpleNamespace(pid=pid, poll=lambda: 0 if fault == "exited" else None)
+    owner = SimpleNamespace(
+        pid=pid, is_running=Mock(side_effect=[True, fault != "process_replaced"]),
+        threads=lambda: [SimpleNamespace(id=thread), SimpleNamespace(id=thread + 1)],
+    )
+    if fault == "message_refused":
+        with pytest.raises(OSError):
+            request_windows_close(ui, owner)
+    elif fault:
+        with pytest.raises(AssertionError):
+            request_windows_close(ui, owner)
+        api.PostMessageW.assert_not_called()
+        if fault in ("other_pid", "other_thread"):
+            api.GetWindowTextW.assert_not_called()
+        return
+    else:
+        request_windows_close(ui, owner)
+    assert events == [root, root]
+    api.PostMessageW.assert_called_once_with(root, 0x0010, 0, 0)
+    assert api.PostMessageW.argtypes[0] is win.HWND
+
+
+
+def test_disposable_windows_profiles_each_require_one_clean_exit(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from tests import production_desktop as desktop
+
+    root = tmp_path / "stage"
+    (root / "bin").mkdir(parents=True)
+    desktop_file = root / "variant1-desktop.exe"
+    desktop_file.write_bytes(b"fixture")
+    (root / "bin" / "variant1-host.exe").write_bytes(b"fixture")
+    digest = sha256(b"fixture").hexdigest()
+    stage = {"desktop_sha256": digest, "host_sha256": digest, "version": "fixture"}
+    events = []
+
+    class Window:
+        def __init__(self, args, **kwargs):
+            assert args[0] == desktop_file
+            self.pid = 500 + len(events)
+            self.code = None
+
+        def poll(self):
+            return self.code
+
+        def kill(self):
+            events.append("kill")
+            self.code = 1
+
+        def wait(self, timeout):
+            assert timeout > 0 and self.code is not None
+            return self.code
+
+    def close(ui, owner):
+        assert owner.pid == ui.pid and ui.poll() is None
+        events.append("close")
+        ui.code = 0
+
+    def ready(ui, _record, _binary, _version, _trial):
+        return SimpleNamespace(is_running=lambda: False), {"instance_id": ui.pid, "token": ui.pid}
+
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name="nt", path=desktop.os.path))
+    monkeypatch.setattr(desktop, "psutil", SimpleNamespace(Process=lambda pid: SimpleNamespace(pid=pid)))
+    monkeypatch.setattr(desktop, "launch_context", lambda *args: (tmp_path, {}))
+    monkeypatch.setattr(desktop, "subprocess", SimpleNamespace(Popen=Window, DEVNULL=-3))
+    monkeypatch.setattr(desktop, "request_windows_close", close)
+    monkeypatch.setattr(desktop, "ready", ready)
+    monkeypatch.setattr(desktop, "check_default", Mock(return_value=("branch", "chat")))
+    report = desktop.rehearse_desktop(tmp_path / "home", desktop_file, root, stage, first_launch=True)
+    assert [row["exit"] for row in report] == ["abrupt", "quit"] * 3
+    assert events == ["kill", "close"] * 3

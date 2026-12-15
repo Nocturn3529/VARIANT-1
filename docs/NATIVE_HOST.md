@@ -143,6 +143,10 @@ These warnings compare settings without opening the override targets or reportin
 
 Startup stops before publishing a connection if a database or SQLite sidecar is redirected through a link, shared between writers, or left behind without its database. Exit code 78 identifies this storage check. Keep the files together and let the previous host finish any pending recovery.
 
+The stopped check validates saved kernel limits, runtime profile, checkpoint options and execution limits using the startup rules. An invalid setting can cause `configuration_unavailable`. This check does not open a custom worker path, run a worker or test its installed packages.
+
+When the session database contains a saved `session_control` record, the stopped check reads the same new-kernel and tool-mutation controls used at startup. A missing row in that table, a nonpositive revision or malformed controls can cause `check_session_store`. Older databases without that optional table remain supported. Keep both profiles intact and inspect the original database before opening either app.
+
 The upgrade check also opens the transcript of every live branch on the temporary database. It follows the parent links and reads the saved message content and metadata, including messages older than the display limit. A missing head, a link to another conversation, a cycle or an unreadable message can cause `conversation_upgrade_failed`. The report contains no message text. Keep the original profile and backup intact while investigating. A failed switch in the native host leaves the previous chat selected.
 
 If the report lists `foreign_project_paths`, check the affected chats before
@@ -180,6 +184,8 @@ Check `startup_automation_jobs` separately. An earlier manual run or scheduled j
 When `--verify-upgrade` finds work to recover or jobs in the queue, `work_recovery` previews the current startup reconciliation in a transaction on the temporary database. The host rolls it back before comparing the original records. `queued_jobs` includes jobs available later. `queued_automations` is the subset submitted for automation. These counts exclude cancellation requests. A job still needs an available handler and permission to run. `unknown_effect_jobs` and `recovered_operations` count interruptions with an uncertain result. Inspect the original result before considering any repeat. The check never starts the scheduler or delivers outbox messages.
 
 If you see `review_job_ownership`, inspect `work_recovery.host_review` for each stopped profile. The Python host handles `python_install`, `python_recipe` and `python_extension`. An `unmatched_child` has no native assignment. A `conflicting_child` shares an identifier with a different assignment. Check the child and job records before deciding which host can safely proceed.
+
+The `python_automation` group counts jobs with a saved completion reference or a final status from Python. The Rust scheduler leaves these jobs for Python to finish recording. A retry that was reserved but never started appears under `continuation` after the reservation expires. An interrupted running attempt stays uncertain. The check reads the job record only. A reference can be missing its file, and the count cannot establish whether a notification arrived. Inspect the original history and delivery records before reopening a profile. Starting Python can publish a saved result and send a notification. Do not rerun the task to recover its history.
 
 Each group counts first attempts (`queued`), resumed attempts (`continuation`), and later attempts (`retry`) separately. All three can include future work. The `held` count covers waiting, paused, leased or running jobs, cancellation requests, retired chats and exhausted attempts without a continuation. The counts describe the rehearsal and grant no permission to run. Matching conversation histories can still have different queues. Keep both profiles stopped until you have checked the work and its effects. Opening the previous desktop normally selects its original profile.
 
@@ -567,9 +573,11 @@ handoff command to open the relocated production desktop. The test creates
 a new temporary home and two empty profiles. It launches each profile
 twice, checks the desktop's connection to the matching Rust host and verifies
 that background scheduling runs only in the regular profile. The first
-launch ends abruptly. The second uses the normal close handler on macOS
-and Linux and a forced exit on Windows. Each time the host must stop and
-remove its port record. Leave the test windows alone until they close.
+launch ends abruptly. The second must exit cleanly. On Windows the test
+requests one ordinary close of the test desktop's main window. It fails if
+it cannot identify that window or the desktop stays open. On macOS and
+Linux the test sends SIGINT. Each time the host must stop and remove its
+port record. Leave the test windows alone until they close.
 The next test covers window interactions.
 
 Add `--first-launch` with `--production-startup` for two more launches from

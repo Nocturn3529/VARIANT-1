@@ -40,6 +40,9 @@ fn matches_fixture(report: &Report) -> bool {
     ];
     let warnings = ["Some ownership locks are missing. Make sure all writers are closed."];
     report.extended_branches == 1
+        && report.artifacts.is_none()
+        && report.original_jobs.is_empty()
+        && report.trial_jobs.is_empty()
         && report.original == warnings
         && report.trial == warnings
         && report

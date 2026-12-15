@@ -1,5 +1,8 @@
+mod artifacts;
+mod jobs;
+
 use super::*;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{ffi::OsStr, path::Path, sync::atomic::Ordering};
 
 fn sample() -> Value {
@@ -16,7 +19,7 @@ fn sample() -> Value {
 }
 
 fn parse(value: &Value) -> Result<Report, Failure> {
-    report::parse(value.to_string().as_bytes(), 0, Source::Standalone)
+    report::parse(value.to_string().as_bytes(), 0, Source::Standalone, false)
 }
 
 #[test]
@@ -56,7 +59,7 @@ fn counts_keep_absent_stores_distinct_from_zero_and_split_trial_findings() {
 fn requires_matched_scope_complete_counts_and_both_stopped_checks() {
     let mut data = sample();
     data["profile_scope"] = json!("electron");
-    assert!(report::parse(data.to_string().as_bytes(), 0, Source::Electron).is_ok());
+    assert!(report::parse(data.to_string().as_bytes(), 0, Source::Electron, false).is_ok());
     assert_eq!(parse(&data), Err(INVALID));
     for (pointer, value) in [
         ("/verified_history/extended_branches", json!(3)),
@@ -81,11 +84,16 @@ fn requires_matched_scope_complete_counts_and_both_stopped_checks() {
         .to_string()
         .replace("\"nodes\":4", "\"nodes\":4,\"nodes\":4");
     assert_eq!(
-        report::parse(raw.as_bytes(), 0, Source::Standalone),
+        report::parse(raw.as_bytes(), 0, Source::Standalone, false),
         Err(INVALID)
     );
     assert_eq!(
-        report::parse(sample().to_string().as_bytes(), 1, Source::Standalone),
+        report::parse(
+            sample().to_string().as_bytes(),
+            1,
+            Source::Standalone,
+            false
+        ),
         Err(INVALID)
     );
 }
@@ -99,11 +107,11 @@ fn blocked_results_never_expose_process_output_or_paths() {
     ] {
         let raw = json!({"schema":"variant1.profile-check.v1","status":"blocked","reason":reason})
             .to_string();
-        let failure = report::parse(raw.as_bytes(), 1, Source::Electron).unwrap_err();
+        let failure = report::parse(raw.as_bytes(), 1, Source::Electron, false).unwrap_err();
         assert_ne!(failure, INVALID);
         assert!(!failure.message.contains("private-sentinel"));
         assert_eq!(
-            report::parse(raw.as_bytes(), 0, Source::Electron),
+            report::parse(raw.as_bytes(), 0, Source::Electron, false),
             Err(INVALID)
         );
     }
@@ -115,6 +123,7 @@ fn separated_inspection_uses_only_the_requested_profile_pair() {
     let root = home.path().join("checkout");
     let mut request = Request {
         source: Source::Electron,
+        verify_artifacts: false,
         original: home.path().join("Original"),
         trial: home.path().join("Trial Ω"),
     };
@@ -130,10 +139,14 @@ fn separated_inspection_uses_only_the_requested_profile_pair() {
             OsStr::new("--verify-upgrade")
         ]
     );
-    assert!(
-        !cmd.get_envs()
-            .any(|(name, _)| name == "VARIANT1_SECRETSTORE_KEY" || name == "VARIANT1_DATA_DIR")
-    );
+    assert!(!cmd
+        .get_envs()
+        .any(|(name, _)| name == "VARIANT1_SECRETSTORE_KEY" || name == "VARIANT1_DATA_DIR"));
+    request.verify_artifacts = true;
+    let opted_in = process::command(&request, &root, exe).unwrap();
+    assert!(opted_in
+        .get_args()
+        .eq(cmd.get_args().chain([OsStr::new("--verify-artifacts")])));
     request.source = Source::Development;
     assert!(process::command(&request, &root, exe).is_err());
     request.original.clear();

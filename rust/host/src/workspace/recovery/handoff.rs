@@ -1,4 +1,4 @@
-use crate::workspace::{jobs, WorkService, EXTENSION_PACKAGE_JOB};
+use crate::workspace::{automations, jobs, records, WorkService, EXTENSION_PACKAGE_JOB};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
@@ -55,6 +55,26 @@ pub(super) fn counts(db: &Connection) -> Result<Map<String, Value>> {
                 "retry":row.get::<_,u64>(3)?,
                 "held":row.get::<_,u64>(4)?
             }),
+        );
+    }
+    let mut query =
+        db.prepare("SELECT * FROM work_job WHERE kind=? AND status='queued' AND attempt>0")?;
+    let mut rows = query.query([automations::KIND])?;
+    let (mut retries, mut continuations) = (0u64, 0u64);
+    while let Some(row) = rows.next()? {
+        let job = records::job(row)?;
+        if automations::python_result_pending(&job) {
+            if job["lease"]["continuation"] == true {
+                continuations += 1;
+            } else {
+                retries += 1;
+            }
+        }
+    }
+    if retries != 0 || continuations != 0 {
+        result.insert(
+            "python_automation".into(),
+            json!({"queued":0,"continuation":continuations,"retry":retries,"held":0}),
         );
     }
     Ok(result)

@@ -3,6 +3,7 @@ mod definitions;
 mod document;
 mod guard;
 mod history;
+mod pending;
 mod schedule;
 
 use super::{empty, service::WriteMode, text, JobContext, JobOutcome, WorkService};
@@ -11,6 +12,7 @@ pub(super) use admission::manual_receipt;
 pub use admission::Webhook;
 use anyhow::{ensure, Context, Result};
 use document::Document;
+pub(super) use pending::python_result_pending;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -127,9 +129,8 @@ impl AutomationService {
             if *owner.shutdown.borrow() {
                 return false;
             }
-            job["owner"]["kind"] == "automation"
-                && job["owner"]["id"] == task["id"]
-                && admission::unscoped(job).unwrap_or(false)
+            pending::matches_owner(job)
+                && !python_result_pending(job)
                 && Self(owner).available(&task["model_route"])
         });
         self.0

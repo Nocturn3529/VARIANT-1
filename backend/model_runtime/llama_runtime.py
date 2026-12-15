@@ -8,6 +8,7 @@ tag is pinned by the VARIANT-1 build; updates remain an explicit user action.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -26,6 +27,8 @@ from typing import Callable
 
 
 from child_environment import filter_environment
+from execution_hosts.storage_ownership import check_storage_directory, check_storage_file
+from workbench_files import rename
 from model_runtime.llama_runtime_pins import LLAMA_ASSET_PINS, LLAMA_TAG
 
 DEFAULT_LLAMA_TAG = LLAMA_TAG
@@ -390,6 +393,79 @@ def status(
     }
 
 
+def _runtime_slots(parent: Path, backend: str):
+    yield parent / backend
+    for index in range(1, 16):
+        yield parent / f"{backend}-repair-{index}"
+
+
+def _directory_id(path: Path):
+    check_storage_directory(path, create=False)
+    return path.lstat()
+
+
+def _same_directory(path: Path, expected) -> None:
+    if not os.path.samestat(_directory_id(path), expected):
+        raise LlamaRuntimeError("The runtime directory changed. Review Local models and try again.")
+
+
+def _cached_install(folder: Path, tag: str, backend: str, assets: list[str], pins: dict) -> dict | None:
+    try:
+        expected = _directory_id(folder)
+    except FileNotFoundError:
+        return None
+    try:
+        path, info = check_storage_file(folder / "manifest.json")
+        if info is None or info.st_size > 131072:
+            return None
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(manifest, dict) or manifest.get("tag") != tag
+                or manifest.get("backend") != backend or not manifest.get("verified_version")
+                or any(name not in pins for name in assets)
+                or manifest.get("assets") != {name: pins[name][0] for name in assets}):
+            return None
+        executable, binary = check_storage_file(server_binary(folder))
+        if binary is None:
+            return None
+    except (OSError, ValueError, LlamaRuntimeError):
+        return None
+    _same_directory(folder, expected)
+    return {**manifest, "binary": str(executable), "folder": str(folder)}
+
+
+def _publish_runtime(
+    staging: Path, staged, parent: Path, owner, backend: str, cancelled: Cancelled | None,
+    publication=nullcontext,
+) -> Path:
+    for folder in _runtime_slots(parent, backend):
+        _cancelled(cancelled)
+        _same_directory(staging, staged)
+        _same_directory(parent, owner)
+        try:
+            _directory_id(folder)
+        except FileNotFoundError:
+            try:
+                with publication():
+                    _cancelled(cancelled)
+                    _same_directory(staging, staged)
+                    _same_directory(parent, owner)
+                    rename(staging, folder)
+            except FileExistsError:
+                continue
+            _same_directory(parent, owner)
+            _same_directory(folder, staged)
+            return folder
+    raise LlamaRuntimeError("No free installation folder. Existing runtime folders were preserved.")
+
+
+def _cleanup_staging(path: Path, staged) -> None:
+    try:
+        _same_directory(path, staged)
+    except (OSError, ValueError, LlamaRuntimeError):
+        return
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def install_runtime(
     data_dir: str,
     *,
@@ -398,26 +474,27 @@ def install_runtime(
     progress: Progress | None = None,
     cancelled: Cancelled | None = None,
     pins: dict[str, tuple[str, int]] | None = None,
+    publication=nullcontext,
 ) -> dict:
+    if not re.fullmatch(r"b[0-9]{1,16}", tag):
+        raise LlamaRuntimeError("Invalid runtime release tag")
     selected, assets = resolve_assets(tag, backend)
     pinned = LLAMA_ASSET_PINS if pins is None else pins
-    root = runtime_root(data_dir)
-    final = root / tag / selected
-    manifest_path = final / "manifest.json"
-    if manifest_path.is_file():
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            executable = server_binary(final)
-            if manifest.get("verified_version"):
-                return {**manifest, "binary": str(executable), "folder": str(final)}
-        except Exception:
-            pass
+    _cancelled(cancelled)
+    root = check_storage_directory(Path(data_dir).absolute() / "runtime" / "llamacpp")
+    parent = check_storage_directory(root / tag)
+    owner = _directory_id(parent)
+    for folder in _runtime_slots(parent, selected):
+        cached = _cached_install(folder, tag, selected, assets, pinned)
+        if cached:
+            _cancelled(cancelled)
+            _same_directory(parent, owner)
+            return cached
 
-    downloads = root / "downloads"
-    downloads.mkdir(parents=True, exist_ok=True)
-    staging_parent = root / ".staging"
-    staging_parent.mkdir(parents=True, exist_ok=True)
+    downloads = check_storage_directory(root / "downloads")
+    staging_parent = check_storage_directory(root / ".staging")
     staging = Path(tempfile.mkdtemp(prefix=f"{tag}-{selected}-", dir=staging_parent))
+    staged = _directory_id(staging)
     recorded = {}
     try:
         for index, asset in enumerate(assets, 1):
@@ -454,16 +531,16 @@ def install_runtime(
         (staging / "manifest.json").write_text(
             json.dumps(manifest, indent=2), encoding="utf-8"
         )
-        final.parent.mkdir(parents=True, exist_ok=True)
-        if final.exists():
-            shutil.rmtree(final)
-        os.replace(staging, final)
-        staging = Path()
-        executable = server_binary(final)
-        return {**manifest, "binary": str(executable), "folder": str(final)}
+        final = _publish_runtime(staging, staged, parent, owner, selected, cancelled, publication)
+        staging = None
+        installed = _cached_install(final, tag, selected, assets, pinned)
+        _same_directory(final, staged)
+        if not installed:
+            raise LlamaRuntimeError("The published runtime changed. Review Local models and try again.")
+        return installed
     finally:
-        if str(staging) not in {"", "."} and staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        if staging is not None:
+            _cleanup_staging(staging, staged)
 
 
 __all__ = [

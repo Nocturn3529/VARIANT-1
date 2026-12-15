@@ -97,6 +97,16 @@ def load_llm_config(path: str, *, preserve_invalid: bool = True) -> dict:
         return deepcopy(DEFAULT_LLM_CONFIG)
 
 
+def check_install_selection(path: str, baseline: dict, key: str) -> None:
+    from model_runtime.install_binding import STALE, settings_key
+
+    if baseline is None or settings_key(baseline) != key:
+        raise RuntimeError(STALE)
+    with locked_file(str(path) + ".lock"):
+        if settings_key(load_llm_config(path, preserve_invalid=False)) != key:
+            raise RuntimeError(STALE)
+
+
 def _check_runtime_edits(before: dict, after: dict, current: dict, explicit: dict | None) -> None:
     original = before.get("inference", {})
     proposed = after.get("inference", {})
@@ -169,6 +179,11 @@ def save_config(
             existing = baseline is not None and target.is_file()
             if baseline is not None and (existing or snapshot.get("inference") or explicit):
                 current = load_llm_config(config_path, preserve_invalid=False)
+                if explicit and "runtime_tag" in explicit.get("local", {}):
+                    from model_runtime.install_binding import STALE, settings_key
+
+                    if settings_key(current) != settings_key(baseline):
+                        raise RuntimeError(STALE)
                 _check_runtime_edits(baseline, snapshot, current, explicit if existing else snapshot)
                 if explicit and "cloud" in explicit:
                     from model_runtime.recovery_authority import LEGACY_FIELD, verify_legacy_write

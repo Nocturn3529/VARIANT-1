@@ -81,7 +81,7 @@ function handoffRecord(options, stage, builds) {
     if (options['first-launch'] || (Array.isArray(data.desktop_starts) &&
       data.desktop_starts.some(row => row?.profile === 'default'))) profiles.push('default');
     const expected = profiles.flatMap(profile => [1, 2].map(launch => ({
-      profile, launch, exit: stage.platform === 'windows' || launch === 1 ? 'abrupt' : 'quit',
+      profile, launch, exit: launch === 1 ? 'abrupt' : 'quit',
       connected: true, scheduler_running: profile !== 'trial', host_released: true,
       ...(profile === 'default' ? {previous_profiles_unchanged: true, chat: launch === 1 ? 'created' : 'retained'} : {}),
       ...(second ? {second_launch: {forwarded: true, other_mode_refused: true, same_owner: true}} : {}),

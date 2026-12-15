@@ -1,5 +1,5 @@
 use super::Check;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde_json::Value;
 use std::{env, path::Path};
 
@@ -67,11 +67,8 @@ pub(crate) fn trial_storage(profile: &Path) -> Result<()> {
 
 impl Check {
     pub(super) fn inspect_worker_selection(&mut self, settings: &Value) -> Result<()> {
-        if let Some(worker) = settings["action_surface"]["kernel"].get("worker_executable") {
-            let path = worker.as_str().context("invalid worker executable")?;
-            if !path.trim().is_empty() {
-                self.warnings.push("custom_kernel_worker");
-            }
+        if crate::Native::check_kernel_settings(&settings["action_surface"])? {
+            self.warnings.push("custom_kernel_worker");
         }
         Ok(())
     }

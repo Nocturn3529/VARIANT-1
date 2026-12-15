@@ -49,6 +49,21 @@ fn worker_override(settings: &Value, packaged: bool) -> Result<Option<&str>> {
 }
 
 impl Native {
+    pub(crate) fn check_kernel_settings(surface: &Value) -> Result<bool> {
+        Policy::defaults(surface)?;
+        let settings = &surface["kernel"];
+        let fanout = Fanout::read(settings)?;
+        KernelConfig::check_settings(|config| {
+            config.fanout = fanout.local.max(fanout.cloud);
+            configure_limits(config, settings)
+        })?;
+        Ok(worker_override(settings, false)?.is_some())
+    }
+
+    pub(crate) fn check_session_controls(db: &Connection) -> Result<()> {
+        Controls::stored(db, Controls::default()).map(|_| ())
+    }
+
     pub(crate) fn check_installed_worker(profile: &Path) -> Result<()> {
         let settings = super::catalog::document::load(&profile.join("config"))?;
         worker_override(&settings["action_surface"]["kernel"], true)?;
@@ -57,6 +72,19 @@ impl Native {
 }
 
 fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result<()> {
+    configure_limits(cfg, settings)?;
+    if let Some(path) = worker_override(settings, packaged)? {
+        let worker = Path::new(path);
+        ensure!(
+            worker.is_absolute() && worker.is_file(),
+            "worker executable must be an existing absolute path"
+        );
+        cfg.command = vec![path.into()];
+    }
+    Ok(())
+}
+
+fn configure_limits(cfg: &mut KernelConfig, settings: &Value) -> Result<()> {
     ensure!(
         settings.is_object() || settings.is_null(),
         "invalid kernel settings"
@@ -121,14 +149,6 @@ fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result
                 .collect(),
         );
     }
-    if let Some(path) = worker_override(settings, packaged)? {
-        let worker = Path::new(path);
-        ensure!(
-            worker.is_absolute() && worker.is_file(),
-            "worker executable must be an existing absolute path"
-        );
-        cfg.command = vec![path.into()];
-    }
     Ok(())
 }
 
@@ -154,6 +174,10 @@ impl Controls {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.busy_timeout(Duration::from_secs(1))?;
+        Self::stored(&db, defaults)
+    }
+
+    fn stored(db: &Connection, defaults: Self) -> Result<Self> {
         let found:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_control')",[],|r|r.get(0))?;
         if !found {
             return Ok(defaults);
@@ -232,7 +256,7 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    pub(super) fn load(cfg: &mut KernelConfig, surface: &Value, packaged: bool) -> Result<Self> {
+    fn defaults(surface: &Value) -> Result<(AdmissionLimits, Controls)> {
         #[derive(Default, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Limits {
@@ -245,6 +269,17 @@ impl Policy {
         } else {
             serde_json::from_value(surface.clone())?
         };
+        Ok((
+            AdmissionLimits {
+                total: limits.total,
+                per_chat: limits.per_chat,
+            },
+            defaults,
+        ))
+    }
+
+    pub(super) fn load(cfg: &mut KernelConfig, surface: &Value, packaged: bool) -> Result<Self> {
+        let (execution, defaults) = Self::defaults(surface)?;
         let path = cfg.root.join("astb.sqlite3");
         let controls = Controls::read(&path, defaults)?;
         configure(cfg, &surface["kernel"], packaged)?;
@@ -253,10 +288,7 @@ impl Policy {
         cfg.stop_new_kernels = controls.stop_new_kernels;
         Ok(Self {
             fanout,
-            execution: AdmissionLimits {
-                total: limits.total,
-                per_chat: limits.per_chat,
-            },
+            execution,
             path,
             defaults,
             current: RwLock::new(controls),

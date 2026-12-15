@@ -87,6 +87,63 @@ pub struct KernelConfig {
 }
 
 impl KernelConfig {
+    fn settings() -> Self {
+        Self {
+            command: Vec::new(),
+            root: PathBuf::new(),
+            instance_id: String::new(),
+            profile: "core.v1".to_owned(),
+            boot_timeout: Duration::from_secs(30),
+            cell_timeout: Duration::ZERO,
+            stop_new_kernels: false,
+            checkpoint_enabled: false,
+            restore_on_boot: false,
+            checkpoint_reasons: None,
+            worker_stream_chunk_bytes: 64 * 1024,
+            worker_stream_cell_bytes: 16 * 1024 * 1024,
+            worker_rich_message_bytes: 8 * 1024 * 1024,
+            bridge_timeout: Duration::from_secs(120),
+            interrupt_grace: Duration::from_secs(2),
+            shutdown_grace: Duration::from_secs(3),
+            max_bridge_bytes: 1024 * 1024,
+            max_boot_concurrency: 2,
+            max_live_kernels: 0,
+            fanout: 8,
+            output: OutputLimits::default(),
+            job_limits: JobLimits::default(),
+            idle_lifetime: Duration::ZERO,
+            absolute_lifetime: Duration::ZERO,
+        }
+    }
+
+    pub fn check_settings(apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let mut config = Self::settings();
+        apply(&mut config)?;
+        config.validate_limits()
+    }
+
+    fn validate_limits(&self) -> Result<()> {
+        worker::profile(&self.profile)?;
+        ensure!(
+            self.worker_stream_chunk_bytes > 0
+                && self.worker_stream_cell_bytes > 0
+                && self.worker_rich_message_bytes > 0,
+            "invalid worker output limits"
+        );
+        ensure!(
+            (1..=64).contains(&self.fanout)
+                && (1024..=u32::MAX as usize).contains(&self.max_bridge_bytes),
+            "invalid bridge limits"
+        );
+        ensure!(
+            self.max_boot_concurrency > 0
+                && self.max_boot_concurrency <= Semaphore::MAX_PERMITS
+                && self.max_live_kernels <= Semaphore::MAX_PERMITS,
+            "invalid kernel concurrency limit"
+        );
+        Ok(())
+    }
+
     pub fn source(app_root: &Path, runtime_root: &Path, instance_id: &str) -> Result<Self> {
         let backend = app_root.join("backend");
         let python = backend.join(if cfg!(windows) {
@@ -115,27 +172,7 @@ impl KernelConfig {
                 .to_owned()],
             root: runtime_root.join("data/astb"),
             instance_id: instance_id.to_owned(),
-            profile: "core.v1".to_owned(),
-            boot_timeout: Duration::from_secs(30),
-            cell_timeout: Duration::ZERO,
-            stop_new_kernels: false,
-            checkpoint_enabled: false,
-            restore_on_boot: false,
-            checkpoint_reasons: None,
-            worker_stream_chunk_bytes: 64 * 1024,
-            worker_stream_cell_bytes: 16 * 1024 * 1024,
-            worker_rich_message_bytes: 8 * 1024 * 1024,
-            bridge_timeout: Duration::from_secs(120),
-            interrupt_grace: Duration::from_secs(2),
-            shutdown_grace: Duration::from_secs(3),
-            max_bridge_bytes: 1024 * 1024,
-            max_boot_concurrency: 2,
-            max_live_kernels: 0,
-            fanout: 8,
-            output: OutputLimits::default(),
-            job_limits: JobLimits::default(),
-            idle_lifetime: Duration::ZERO,
-            absolute_lifetime: Duration::ZERO,
+            ..Self::settings()
         })
     }
 }
@@ -370,13 +407,6 @@ impl Stop {
 
 impl KernelManager {
     pub fn open(config: KernelConfig) -> Result<Self> {
-        worker::profile(&config.profile)?;
-        ensure!(
-            config.worker_stream_chunk_bytes > 0
-                && config.worker_stream_cell_bytes > 0
-                && config.worker_rich_message_bytes > 0,
-            "invalid worker output limits"
-        );
         ensure!(
             config
                 .command
@@ -384,17 +414,7 @@ impl KernelManager {
                 .is_some_and(|path| Path::new(path).is_absolute()),
             "missing worker executable"
         );
-        ensure!(
-            (1..=64).contains(&config.fanout)
-                && (1024..=u32::MAX as usize).contains(&config.max_bridge_bytes),
-            "invalid bridge limits"
-        );
-        ensure!(
-            config.max_boot_concurrency > 0
-                && config.max_boot_concurrency <= Semaphore::MAX_PERMITS
-                && config.max_live_kernels <= Semaphore::MAX_PERMITS,
-            "invalid kernel concurrency limit"
-        );
+        config.validate_limits()?;
         let registry = Registry {
             ledger: Some(Arc::new(Ledger::open(&config)?)),
             ..Default::default()

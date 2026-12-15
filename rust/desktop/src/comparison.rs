@@ -1,4 +1,4 @@
-use crate::art::{EDGE, GREEN, INK, MUTED, PANEL, PAPER};
+use crate::art::{GREEN, INK};
 use crate::host::compare::{self, Report, Source};
 #[cfg(any(target_os = "linux", windows, test))]
 use crate::ui::directory::{Browser, Decision};
@@ -12,6 +12,7 @@ use std::{ffi::OsString, io, time::Duration};
 #[cfg(feature = "smoke")]
 mod smoke;
 mod state;
+mod summary;
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +104,11 @@ impl Comparison {
         }
     }
 
+    fn folder_changed(&mut self) {
+        self.selection.verify_artifacts = false;
+        self.check.result = None;
+    }
+
     #[cfg(any(target_os = "linux", windows, test))]
     fn browse(&mut self, field: Field) {
         let picker = Browser::new(self.value(field));
@@ -126,7 +132,7 @@ impl Comparison {
             Decision::Cancel => ctx.request_repaint(),
             Decision::Selected(path) => {
                 *self.value(field) = path;
-                self.check.result = None;
+                self.folder_changed();
                 ctx.request_repaint();
             }
         }
@@ -139,7 +145,7 @@ impl Comparison {
             match rx.try_recv() {
                 Ok(Some(path)) => {
                     *self.value(field) = path;
-                    self.check.result = None;
+                    self.folder_changed();
                 }
                 Err(TryRecvError::Empty) => self.picker = Some((field, rx)),
                 _ => (),
@@ -189,7 +195,7 @@ impl Comparison {
                     .hint_text("Full local path"),
             );
             if edit.labelled_by(label.id).changed() {
-                self.check.result = None;
+                self.folder_changed();
             }
             #[cfg(any(target_os = "linux", windows))]
             if ui.button("Choose…").clicked() && !self.choosing() {
@@ -234,6 +240,21 @@ impl Comparison {
                 }
                 ui.add_space(4.);
                 self.path_field(ui, Field::Trial);
+                ui.add_space(6.);
+                let valid = self.selection.request().is_ok();
+                if ui
+                    .add_enabled(
+                        valid,
+                        egui::Checkbox::new(
+                            &mut self.selection.verify_artifacts,
+                            "Verify saved file contents",
+                        ),
+                    )
+                    .changed()
+                {
+                    self.check.result = None;
+                }
+                ui.weak("Reads indexed files in both profiles. This can take longer.");
             },
         );
         ui.add_space(6.);
@@ -286,7 +307,7 @@ impl Comparison {
             ui.add_space(8.);
             ui.separator();
             match result {
-                Ok(report) => summary(ui, report),
+                Ok(report) => summary::show(ui, report),
                 Err(failure) => {
                     ui.strong("Comparison unavailable");
                     ui.label(failure.message);
@@ -323,60 +344,4 @@ impl eframe::App for Comparison {
                 });
             });
     }
-}
-
-fn summary(ui: &mut Ui, report: &Report) {
-    ui.strong("Saved records at the last check");
-    ui.label(format!(
-        "Existing branches extended in the trial  {}",
-        report.extended_branches
-    ));
-    let narrow = ui.available_width() < 550.;
-    Frame::new()
-        .fill(PANEL)
-        .stroke((1., EDGE))
-        .inner_margin(10)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (i, row) in report.rows.iter().enumerate() {
-                if i != 0 {
-                    ui.separator();
-                }
-                let kept = row
-                    .retained
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "—".to_string());
-                if narrow {
-                    ui.label(row.label);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if !narrow {
-                        ui.add_sized(
-                            [ui.available_width() * 0.39, 18.],
-                            egui::Label::new(row.label).wrap(),
-                        );
-                    }
-                    ui.label(RichText::new(format!("Retained  {kept}")).color(PAPER));
-                    ui.add_space(10.);
-                    ui.label(RichText::new(format!("Extra in trial  {}", row.added)).color(PAPER));
-                });
-            }
-        });
-    ui.label(RichText::new("A dash means the original had no such receipt table. Extra records do not tell you when they were created or whether an action was delivered.").color(MUTED));
-    for (heading, findings) in [
-        ("Original profile", &report.original),
-        ("Trial copy", &report.trial),
-    ] {
-        ui.add_space(4.);
-        ui.strong(heading);
-        if findings.is_empty() {
-            ui.weak("No warnings reported.");
-        } else {
-            for finding in findings {
-                ui.label(*finding);
-            }
-        }
-    }
-    ui.add_space(4.);
-    ui.label("Keep both profiles. Check delivery at its destination before trying again.");
 }

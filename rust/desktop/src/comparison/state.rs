@@ -13,6 +13,7 @@ pub(super) struct Selection {
     pub source: Option<Source>,
     pub original: String,
     pub trial: String,
+    pub verify_artifacts: bool,
 }
 
 pub(super) fn sources() -> &'static [(Source, &'static str)] {
@@ -51,6 +52,7 @@ impl Selection {
         if self.source != Some(source) {
             self.source = Some(source);
             self.original.clear();
+            self.verify_artifacts = false;
         }
     }
 
@@ -76,6 +78,7 @@ impl Selection {
             source,
             original,
             trial: trial.to_owned(),
+            verify_artifacts: self.verify_artifacts,
         })
     }
 }

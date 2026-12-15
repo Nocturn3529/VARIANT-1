@@ -15,6 +15,12 @@ pub(super) fn blocked(reason: &str) -> &'static str {
         "artifact_content_unverified" | "artifact_history_unverified" => {
             "Some saved files or access records could not be verified. Keep both copies and check the original and trial separately."
         }
+        "configuration_unavailable" => {
+            "Check the saved configuration, including the runtime profile and kernel limits. Keep the original settings with each profile."
+        }
+        "check_session_store" => {
+            "The chat database or its session controls could not be read. Preserve both copies and check the original before opening either app."
+        }
         "check_mcp_request_store" | "mcp_request_upgrade_failed" => {
             "A package connector’s request history could not be verified. Keep both profiles and check the previous results before retrying."
         }

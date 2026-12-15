@@ -1,4 +1,6 @@
 use super::*;
+mod artifacts;
+mod jobs;
 use crate::host::compare::{Failure, Request, Row};
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportEvent};
 use std::{
@@ -25,6 +27,7 @@ fn populated() -> Comparison {
             source: Some(Source::Electron),
             original: path("Original"),
             trial: path("Trial 東京"),
+            verify_artifacts: false,
         },
         ..Default::default()
     }
@@ -33,6 +36,9 @@ fn populated() -> Comparison {
 fn example() -> Report {
     Report {
         extended_branches: 2,
+        artifacts: None,
+        original_jobs: Vec::new(),
+        trial_jobs: Vec::new(),
         rows: vec![
             Row {
                 label: "Live branches",
@@ -51,10 +57,54 @@ fn example() -> Report {
 }
 
 fn simulated(request: Request, _: Arc<AtomicBool>) -> state::ResultData {
+    assert!(!request.verify_artifacts);
     assert_eq!(request.source, Source::Electron);
     assert_eq!(request.original, PathBuf::from(path("Original")));
     assert_eq!(request.trial, PathBuf::from(path("Trial 東京")));
     Ok(example())
+}
+
+fn screen(
+    ctx: &Context,
+    app: &mut Comparison,
+    width: f32,
+    click: Option<Pos2>,
+    operation: Operation,
+) -> Vec<(String, Pos2)> {
+    let mut raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 3800.))),
+        ..Default::default()
+    };
+    if let Some(pos) = click {
+        raw.events.push(Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            raw.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    let mut out = ctx.run_ui(raw, |ui| {
+        let right = ui.max_rect().right();
+        app.draw(ui, operation);
+        assert!(ui.min_rect().right() <= right + 1.);
+    });
+    out.textures_delta.clear();
+    out.shapes
+        .into_iter()
+        .filter_map(|shape| {
+            let egui::epaint::Shape::Text(text) = shape.shape else {
+                return None;
+            };
+            let center = text.visual_bounding_rect().center();
+            shape
+                .clip_rect
+                .contains(center)
+                .then(|| (text.galley.text().to_owned(), center))
+        })
+        .collect()
 }
 
 fn complete(app: &mut Comparison) {
@@ -71,6 +121,7 @@ fn folder_choice_stays_with_exact_profile_source_and_inputs() {
     for scenario in ["original", "trial", "stale", "source", "quit"] {
         let mut app = populated();
         app.check.result = Some(Ok(example()));
+        app.selection.verify_artifacts = true;
         let field = if scenario == "original" {
             Field::Original
         } else {
@@ -110,6 +161,10 @@ fn folder_choice_stays_with_exact_profile_source_and_inputs() {
         assert_eq!(
             app.check.result.is_none(),
             matches!(scenario, "original" | "trial")
+        );
+        assert_eq!(
+            app.selection.verify_artifacts,
+            matches!(scenario, "stale" | "quit")
         );
     }
 }

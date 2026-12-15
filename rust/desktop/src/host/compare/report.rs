@@ -1,8 +1,16 @@
-use super::{Failure, INVALID, Report, Row, Source};
-use serde::{Deserialize, de};
+use super::{Failure, Report, Row, Source, INVALID};
+use serde::{de, Deserialize};
 use std::collections::BTreeMap;
 
+mod artifacts;
+mod jobs;
 mod notices;
+
+fn present<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
 
 const SCHEMA: &str = "variant1.profile-check.v1";
 const RECEIPTS: [(&str, &str); 5] = [
@@ -25,6 +33,8 @@ struct Blocked {
 struct Comparison {
     verified_history: History,
     verified_receipts: Counts,
+    #[serde(default, deserialize_with = "present")]
+    verified_artifacts: Option<artifacts::Comparison>,
     trial_additions: Counts,
     trial_profile: Profile,
     #[serde(flatten)]
@@ -75,6 +85,12 @@ struct Profile {
     host_locks_verified: bool,
     warnings: Vec<String>,
     verified_upgrades: Vec<String>,
+    #[serde(default)]
+    stores: artifacts::Stores,
+    #[serde(default, deserialize_with = "present")]
+    artifact_integrity: Option<artifacts::Integrity>,
+    #[serde(default, deserialize_with = "present")]
+    work_recovery: Option<jobs::Recovery>,
 }
 
 impl Profile {
@@ -114,7 +130,12 @@ impl Profile {
     }
 }
 
-pub(super) fn parse(bytes: &[u8], code: i32, source: Source) -> Result<Report, Failure> {
+pub(super) fn parse(
+    bytes: &[u8],
+    code: i32,
+    source: Source,
+    verify_artifacts: bool,
+) -> Result<Report, Failure> {
     if code == 1 {
         let blocked: Blocked = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         return Err(if blocked.schema == SCHEMA && blocked.status == "blocked" {
@@ -131,6 +152,12 @@ pub(super) fn parse(bytes: &[u8], code: i32, source: Source) -> Result<Report, F
     let data: Comparison = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     let trial = data.trial_profile.notices(Source::Standalone, false)?;
     let original = data.original.notices(source, !trial.is_empty())?;
+    let artifacts = artifacts::project(
+        verify_artifacts,
+        data.verified_artifacts,
+        &data.original,
+        &data.trial_profile,
+    )?;
     let prior = data.verified_history;
     if prior.extended_branches > prior.branches {
         return Err(INVALID);
@@ -169,6 +196,9 @@ pub(super) fn parse(bytes: &[u8], code: i32, source: Source) -> Result<Report, F
     }
     Ok(Report {
         extended_branches: prior.extended_branches,
+        original_jobs: data.original.jobs()?,
+        trial_jobs: data.trial_profile.jobs()?,
+        artifacts,
         original,
         trial,
         rows,

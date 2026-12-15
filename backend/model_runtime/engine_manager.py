@@ -481,11 +481,16 @@ async def restart_engine(
             return "switched"
 
 
-async def activate_llama_binary(router, *, binary: str, backend: str, tag: str) -> None:
+async def activate_llama_binary(
+    router, *, binary: str, backend: str, tag: str, check_install=None, mark_activation=None,
+) -> None:
     """Publish a verified executable only after the live engine follows it."""
     async with _local_lifecycle_slot(router):
         async with _ENGINE_LOCK:
+            if check_install is not None:
+                check_install()
             engine = router.engine
+            had_local = "local" in router.cfg
             local = router.cfg.setdefault("local", {})
             keys = ("binary", "backend", "runtime_tag")
             previous = {key: local.get(key, _MISSING) for key in keys}
@@ -495,20 +500,36 @@ async def activate_llama_binary(router, *, binary: str, backend: str, tag: str) 
             was_ready = bool(getattr(engine, "ready", False))
             running = native and bool(was_ready or getattr(engine, "proc", None) is not None)
             model, mmproj = getattr(engine, "model", ""), getattr(engine, "mmproj", "")
+            applied = False
             try:
                 if native:
                     engine.binary, engine.backend = binary, backend
                     engine._runtime_probe_complete, engine._runtime_flags = False, None
                     if running:
+                        if mark_activation is not None:
+                            mark_activation()
                         await engine.restart(model, mmproj)
-                local.update(binary=binary, backend=backend, runtime_tag=tag)
-                router.save_config(strict=True)
+                if check_install is not None:
+                    check_install(restarted=True)
+                updates = dict(binary=binary, backend=backend, runtime_tag=tag)
+                local.update(updates)
+                applied = True
+                if check_install is not None:
+                    if router.save_config(strict=True, explicit={"local": updates}) is False:
+                        raise RuntimeError("The local runtime could not be saved.")
+                    if mark_activation is not None:
+                        mark_activation()
+                else:
+                    router.save_config(strict=True)
             except BaseException as error:
-                for key, value in previous.items():
-                    if value is _MISSING:
-                        local.pop(key, None)
-                    else:
-                        local[key] = value
+                if applied:
+                    for key, value in previous.items():
+                        if value is _MISSING:
+                            local.pop(key, None)
+                        else:
+                            local[key] = value
+                if not had_local and not local:
+                    router.cfg.pop("local", None)
                 if native:
                     for key, value in attrs.items():
                         if value is not _MISSING:
@@ -523,10 +544,11 @@ async def activate_llama_binary(router, *, binary: str, backend: str, tag: str) 
                                 continue
                         if not rollback.result() and was_ready:
                             error.add_note("The previous llama runtime could not be restored.")
-                try:
-                    router.save_config(strict=True)
-                except Exception as failure:
-                    error.add_note(f"Previous runtime configuration could not be saved: {failure}")
+                if check_install is None:
+                    try:
+                        router.save_config(strict=True)
+                    except Exception as failure:
+                        error.add_note(f"Previous runtime configuration could not be saved: {failure}")
                 raise
 
 

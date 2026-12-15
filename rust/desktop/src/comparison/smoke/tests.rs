@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     comparison::Comparison,
-    host::compare::{Failure, Request, Row},
+    host::compare::{Artifacts, Failure, Jobs, Request, Row},
 };
 use eframe::egui::{Pos2, RawInput, Rect, vec2};
 use std::sync::{Arc, atomic::AtomicBool};
@@ -10,6 +10,9 @@ fn expected() -> Report {
     let warning = "Some ownership locks are missing. Make sure all writers are closed.";
     Report {
         extended_branches: 1,
+        artifacts: None,
+        original_jobs: Vec::new(),
+        trial_jobs: Vec::new(),
         rows: [
             ("Live branches", 1, 0),
             ("Chat nodes", 2, 2),
@@ -30,12 +33,35 @@ fn expected() -> Report {
 #[test]
 fn comparison_requires_each_scope_count_and_both_notices() {
     assert!(matches_fixture(&expected()));
+    for original in [true, false] {
+        let mut report = expected();
+        let groups = if original {
+            &mut report.original_jobs
+        } else {
+            &mut report.trial_jobs
+        };
+        groups.push(Jobs {
+            label: "Python model launches",
+            queued: 1,
+            continuation: 0,
+            retry: 0,
+            held: 0,
+        });
+        assert!(!matches_fixture(&report));
+    }
     for modify in [
         (|r: &mut Report| r.original.clear()) as fn(&mut Report),
         |r| r.trial.clear(),
         |r| r.rows[0].retained = None,
         |r| r.rows[1].added = 3,
         |r| r.extended_branches = 0,
+        |r| {
+            r.artifacts = Some(Artifacts {
+                original: None,
+                trial: None,
+                rows: Vec::new(),
+            });
+        },
         |r| r.rows.swap(1, 2),
     ] {
         let mut report = expected();
@@ -45,6 +71,7 @@ fn comparison_requires_each_scope_count_and_both_notices() {
 }
 
 fn fixture(req: Request, _: Arc<AtomicBool>) -> Result<Report, Failure> {
+    assert!(!req.verify_artifacts);
     assert_eq!(req.source, Source::Standalone);
     assert!(req.original.ends_with("Original"));
     assert!(req.trial.ends_with("Trial 東京"));

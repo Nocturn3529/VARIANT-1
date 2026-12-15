@@ -273,7 +273,7 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   assert.throws(() => inspect(dir, {handoff, ...startup}), /production launches/);
   assert.throws(() => inspect(dir, {handoff, 'production-sha256': digest('wrong')}), /desktop digest/);
   const starts = ['regular', 'trial'].flatMap(profile => [1, 2].map(launch => ({
-    profile, launch, exit: staged.platform === 'windows' || launch === 1 ? 'abrupt' : 'quit',
+    profile, launch, exit: launch === 1 ? 'abrupt' : 'quit',
     connected: true, scheduler_running: profile === 'regular', host_released: true,
   })));
   put('handoff', {...report, desktop_starts: starts});
@@ -310,7 +310,7 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   for (const invalid of [
     [], starts.slice(0, 3), starts.toReversed(), starts.concat(starts),
     ...[{launch: 1}, {connected: false}, {scheduler_running: true}, {host_released: false},
-        {extra: true}, {profile: 'regular'}, {exit: 'unsupported'}].map(patch =>
+        {extra: true}, {profile: 'regular'}, {exit: 'abrupt'}, {exit: 'unsupported'}].map(patch =>
       starts.with(3, {...starts[3], ...patch})),
   ]) {
     put('handoff', {...report, desktop_starts: invalid});
@@ -435,6 +435,12 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   fs.appendFileSync(reportImage, 'changed');
   assert.throws(() => inspect(dir), /Capture digest mismatch/);
   fs.writeFileSync(reportImage, png);
+  put('checks', report);
+  const windows = {...staged, platform: 'windows'};
+  put('staged', windows);
+  put('checks', {...report, staged: windows});
+  checkHandoff(dir, windows, put, digest, inspect);
+  put('staged', staged);
   put('checks', report);
   const {handoff, record} = checkHandoff(dir, staged, put, digest, inspect);
   assert.throws(() => inspect(dir, {'production-browser': true}), /Supply --handoff/);

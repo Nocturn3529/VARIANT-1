@@ -131,6 +131,58 @@ def check_second_launch(home, profile, launcher, ui, host, data, version, trial,
         assert connected(owner, data["port"])
 
 
+def request_windows_close(ui, owner):
+    import ctypes
+    from ctypes import wintypes as win
+
+    dll = ctypes.WinDLL("user32", use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+
+    def function(name, result, *args):
+        fn = getattr(dll, name)
+        fn.argtypes = args
+        fn.restype = result
+        return fn
+
+    enumerate_thread = function("EnumThreadWindows", win.BOOL, win.DWORD, callback, win.LPARAM)
+    window_thread = function("GetWindowThreadProcessId", win.DWORD, win.HWND, ctypes.POINTER(win.DWORD))
+    visible = function("IsWindowVisible", win.BOOL, win.HWND)
+    owned = function("GetWindow", win.HWND, win.HWND, win.UINT)
+    title = function("GetWindowTextW", ctypes.c_int, win.HWND, win.LPWSTR, ctypes.c_int)
+    post = function("PostMessageW", win.BOOL, win.HWND, win.UINT, win.WPARAM, win.LPARAM)
+    gw_owner, wm_close = 4, 0x0010
+
+    def current():
+        return ui.poll() is None and owner.pid == ui.pid and owner.is_running()
+
+    def matches(handle, thread):
+        pid = win.DWORD()
+        if window_thread(handle, ctypes.byref(pid)) != thread or pid.value != ui.pid:
+            return False
+        if not visible(handle) or owned(handle, gw_owner):
+            return False
+        text = ctypes.create_unicode_buffer(64)
+        return title(handle, text, len(text)) == len("VARIANT-1") and text.value == "VARIANT-1"
+
+    if not current():
+        raise AssertionError("The test desktop is no longer running")
+    roots = []
+    for thread in owner.threads():
+        handles = []
+
+        @callback
+        def collect(handle, _):
+            handles.append(handle)
+            return True
+
+        enumerate_thread(thread.id, collect, 0)
+        roots.extend((handle, thread.id) for handle in handles if matches(handle, thread.id))
+    if len(roots) != 1 or not current() or not matches(*roots[0]):
+        raise AssertionError("Cannot identify a unique test desktop window")
+    if not post(roots[0][0], wm_close, 0, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def run(home, profile, launcher, host_path, version, trial, abrupt, second_launch=False, *, implicit=False):
     assert not (trial and implicit)
     port_file = profile / "backend.json"
@@ -140,6 +192,7 @@ def run(home, profile, launcher, host_path, version, trial, abrupt, second_launc
     ui = subprocess.Popen(args, cwd=cwd, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
+        windows_owner = psutil.Process(ui.pid) if os.name == "nt" and not abrupt else None
         host, data = ready(ui, port_file, host_path, version, trial)
         assert ui.poll() is None
         if second_launch:
@@ -149,7 +202,10 @@ def run(home, profile, launcher, host_path, version, trial, abrupt, second_launc
             status = ui.wait(timeout=15)
             assert status != 0 if os.name == "nt" else status == -signal.SIGKILL
         else:
-            ui.send_signal(signal.SIGINT)
+            if windows_owner is not None:
+                request_windows_close(ui, windows_owner)
+            else:
+                ui.send_signal(signal.SIGINT)
             assert ui.wait(timeout=20) == 0
     finally:
         if ui.poll() is None:
@@ -218,7 +274,7 @@ def rehearse_desktop(home, launcher, package, stage, *, second_launch=False, fir
             for path, key in [(launcher, "desktop_sha256"), (host, "host_sha256")]:
                 with path.open("rb") as handle:
                     assert file_digest(handle, "sha256").hexdigest() == stage[key]
-            abrupt = index == 1 or os.name == "nt"
+            abrupt = index == 1
             instance, token = run(location, profile, launcher, host, stage["version"], trial, abrupt,
                                   second_launch, implicit=implicit)
             if implicit:
