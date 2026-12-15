@@ -71,6 +71,48 @@ desktop tests run on Apple Silicon macOS. The Windows and Linux builds have
 cross-compilation checks. Their graphical sessions still need testing on those
 platforms.
 
+### Set up only the Rust app
+
+For a checkout dedicated to the Rust desktop, you can run Cargo directly
+without installing Node.js, Electron or the Python web server. Use a new
+checkout with no `backend/.venv`. If you already have the full development
+environment, keep it and follow the [full setup](#use-the-full-development-environment).
+
+Use CPython 3.13 with `venv` and pip, the [Rust toolchain](VALIDATION.md#rust-kernel-supervisor)
+and a graphical desktop. Match your machine's architecture. From the
+repository root on macOS or Linux, prepare the Python worker and check
+the pinned data packages.
+
+```sh
+python3.13 -m venv backend/.venv
+backend/.venv/bin/python -I -m pip install -r backend/requirements-native-source.txt
+backend/.venv/bin/python -I -m pip check
+backend/.venv/bin/python -I -B scripts/verify-backend-data.py
+```
+
+On Windows use `py -3.13 -m venv backend/.venv` for the first command and
+`backend\.venv\Scripts\python.exe` for the remaining Python commands.
+
+Fetch the two Rust workspaces' dependencies once while online. The last
+command checks the worker and builds the desktop and host offline without
+opening a profile.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+cargo native --check
+```
+
+Run `cargo native` to open the app or `cargo native --release` for
+optimized builds. The [source requirements](../backend/requirements-native-source.txt)
+use the existing worker and build constraints. This setup covers notebook
+cells and tool checks. Installing Python extensions with dependencies
+also needs pip. Edge speech, managed browsing, the Electron app and the
+Python server need additional packages. For a development checkout that
+also runs Electron, use the full setup below.
+
+### Use the full development environment
+
 Install the prerequisites above and a Rust toolchain with Cargo. On Apple
 Silicon, use an arm64 terminal, Node.js and Python. If auto-detection selects
 the wrong interpreter, set `VARIANT1_PYTHON` to the absolute path to CPython

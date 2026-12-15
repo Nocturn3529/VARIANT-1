@@ -102,11 +102,19 @@ function requested(settingsEnabled, managedBrowser, projectFiles) {
   return names;
 }
 
+function comparison(scenario) {
+  return scenario === 'compare-profiles' || scenario === 'verify-artifacts';
+}
+
 function runPlan(report, bundled) {
   const steps = requested(report.settings, report.managed_browser, report.project_files);
   if (report.compare_profiles) steps.push('compare-profiles');
+  if (report.verify_artifacts) {
+    assert.equal(report.compare_profiles, true, 'File checks require profile comparison');
+    steps.push('verify-artifacts');
+  }
   return steps.flatMap(scenario => {
-    const exits = scenario === 'compare-profiles' ? [false] : [false, true];
+    const exits = comparison(scenario) ? [false] : [false, true];
     return exits.map(abrupt => ({
       name: [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-'),
       bundled, scenario, abrupt,
@@ -130,14 +138,21 @@ function fileChecks(platform) {
 }
 
 function verifyRun(result, scenario, bundled, abrupt, platform) {
-  if (scenario === 'compare-profiles') {
+  if (comparison(scenario)) {
+    const verified = scenario === 'verify-artifacts';
+    const images = ['comparison-form.png', 'comparison-report.png'];
+    if (verified) images.push('comparison-files.png', 'comparison-jobs.png');
     assert.equal(abrupt, false);
     assert.deepEqual(result, {
       host: 'rust', service: 'offline', bundled, compareProfiles: true, profilesUnchanged: true,
       extendedBranches: 1, retainedTurns: 1, extraTurns: 1, chats: 0, turns: 0, workers: 0, webPages: 0,
-      captures: 2, relaunched: false, exit: 'quit',
+      ...(verified ? {
+        verifyArtifacts: true, originalFiles: 1, trialFiles: 2, originalBytes: 13, trialBytes: 13,
+        retainedGrants: 1, extraGrants: 1, resumedAutomations: 1,
+      } : {}),
+      captures: images.length, relaunched: false, exit: 'quit',
     });
-    return ['comparison-form.png', 'comparison-report.png'];
+    return images.sort();
   }
   const files = scenario === 'files';
   assert.equal(result.files === undefined ? false : result.files, files);
@@ -228,7 +243,8 @@ function exercise(options, report, desktop, bundled) {
     process.stderr.write(name + '\n');
     const directory = path.join(options.out, name);
     const args = [runner, '--' + scenario, '--captures', directory];
-    if (scenario !== 'compare-profiles') args.push('--relaunch');
+    if (scenario === 'verify-artifacts') args.push('--compare-profiles');
+    if (!comparison(scenario)) args.push('--relaunch');
     if (bundled) args.push('--bundled');
     if (abrupt) args.push('--abrupt');
     const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
@@ -239,7 +255,7 @@ function exercise(options, report, desktop, bundled) {
     }
     if (!bundled) {
       env.VARIANT1_RUST_HOST = options.host;
-      if (scenario !== 'compare-profiles') {
+      if (!comparison(scenario)) {
         env.VARIANT1_RUST_HOST_MODE = scenario === 'trial-profile' ? 'native-trial' : 'native';
       }
     }
@@ -253,6 +269,7 @@ function exercise(options, report, desktop, bundled) {
 }
 
 function run(options) {
+  if (options['verify-artifacts']) assert.ok(options['compare-profiles'], 'Use --verify-artifacts with --compare-profiles');
   const {out, host, worker, bundled, source} = options;
   for (const key of [...inputs, 'out']) {
     assert.ok(options[key] && path.isAbsolute(options[key]), 'Supply an absolute path for --' + key);
@@ -293,6 +310,7 @@ function run(options) {
     if (options['managed-browser']) report.managed_browser = true;
     if (options['project-files']) report.project_files = true;
     if (options['compare-profiles']) report.compare_profiles = true;
+    if (options['verify-artifacts']) report.verify_artifacts = true;
     exercise(options, report, source, false);
     const moved = process.platform === 'darwin'
       ? path.join(after, 'Contents', 'MacOS', desktopName) : path.join(after, desktopName);
@@ -315,6 +333,7 @@ if (require.main === module) {
   options['managed-browser'] = {type: 'boolean'};
   options['project-files'] = {type: 'boolean'};
   options['compare-profiles'] = {type: 'boolean'};
+  options['verify-artifacts'] = {type: 'boolean'};
   run(parseArgs({options}).values);
 }
 

@@ -11,7 +11,7 @@ use native::Native;
 use serde_json::Value;
 use std::env;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -222,17 +222,24 @@ fn run(config: Config) -> Result<ExitCode> {
     }
     if !config.packaged {
         let backend = config.root.join("backend");
+        let script = |name: &str| {
+            backend
+                .join(name)
+                .metadata()
+                .is_ok_and(|info| info.is_file() && info.len() > 0)
+        };
         match mode {
             Mode::Adapter => ensure!(
-                backend.join("server.py").is_file(),
+                script("server.py"),
                 "provide the checkout with --app-root for the Python adapter"
             ),
             Mode::Native | Mode::Trial => ensure!(
-                backend.join("kernel_runtime/worker_main.py").is_file()
-                    && backend.join("kernel_runtime/mutation_worker.py").is_file(),
+                script("kernel_runtime/worker_main.py")
+                    && script("kernel_runtime/mutation_worker.py"),
                 "provide the checkout with --app-root including the Python worker scripts"
             ),
         }
+        source_python(&config.root)?;
     }
     let worker = if config.packaged {
         Some(bundle::worker(
@@ -401,6 +408,26 @@ async fn serve(
     }
     drop(record);
     outcome
+}
+
+fn source_python(root: &Path) -> Result<PathBuf> {
+    let path = root.join(if cfg!(windows) {
+        "backend/.venv/Scripts/python.exe"
+    } else {
+        "backend/.venv/bin/python"
+    });
+    let usable = path.metadata().is_ok_and(|info| {
+        #[cfg(unix)]
+        if !variant1_workbench_files::bundle_executable(&path, &info) {
+            return false;
+        }
+        info.is_file() && info.len() > 0
+    });
+    ensure!(
+        usable,
+        "Missing or unusable Python interpreter in backend/.venv. See docs/SETUP.md"
+    );
+    Ok(path)
 }
 
 fn main() -> Result<ExitCode> {

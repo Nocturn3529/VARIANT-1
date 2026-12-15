@@ -4,17 +4,66 @@ import json
 import os
 import shutil
 import subprocess
+import venv
+from importlib.metadata import distribution
 from pathlib import Path
 
 import psutil
 import pytest
+from packaging.requirements import Requirement
 
 from tests import test_rust_host as hosts
 
 pytestmark = pytest.mark.skipif(not hosts.BINARY, reason="requires the Rust host executable")
 
 
-def source(tmp_path):
+def worker_environment(backend, env):
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(env)
+    python = env / "bin/python"
+    site = Path(subprocess.check_output(
+        [python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip())
+    assert site.resolve().is_relative_to(env.resolve())
+    required = (backend / "requirements-native-source.txt").read_text(encoding="utf-8")
+    for raw in required.splitlines():
+        line = raw.partition("#")[0].strip()
+        if not line or line.startswith("-c "):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
+            continue
+        dist = distribution(requirement.name)
+        assert dist.files
+        for name in {file.parts[0] for file in dist.files}:
+            if name in {"..", "__pycache__"}:
+                continue
+            assert Path(name).name == name and not name.startswith(".") and not name.endswith(".pth")
+            source = Path(dist.locate_file(name))
+            target = site / name
+            if name == "psutil":
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                target.symlink_to(source, target_is_directory=source.is_dir())
+    root = env.parents[1]
+    probe = backend.parent / "rust/dev-launcher/src/worker.py"
+
+    def run(code):
+        return subprocess.run(
+            [python, "-I", "-B", "-c", code, str(env.parent)], cwd=root, check=True,
+            env={"HOME": str(root), "PATH": str(python.parent), "TMPDIR": str(root)},
+            capture_output=True, timeout=60,
+        ).stdout.strip()
+
+    run(
+        "from importlib.util import find_spec\n"
+        "for module in ('fastapi', 'starlette', 'uvicorn', 'websockets', 'pip', 'playwright'):\n"
+        "    assert find_spec(module) is None, module"
+    )
+    assert run(probe.read_text(encoding="utf-8")) == b"variant1.repl-protocol.v1"
+
+
+def source(tmp_path, *, minimal=False, interpreter=True):
     root = tmp_path / "worker only 東京"
     original = hosts.ROOT / "backend"
     for raw in (original / "worker_sources.txt").read_text(encoding="utf-8").splitlines():
@@ -25,23 +74,29 @@ def source(tmp_path):
         target = root / "backend" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(original / name, target)
+    (root / "config").mkdir()
+    shutil.copyfile(hosts.ROOT / "config/llm_config.default.json", root / "config/llm_config.default.json")
+    if not interpreter:
+        return root
     venv = root / "backend/.venv"
     if os.name == "nt":
         (venv / "Scripts").mkdir(parents=True)
         shutil.copyfile(original / ".venv/Scripts/python.exe", venv / "Scripts/python.exe")
         shutil.copyfile(original / ".venv/pyvenv.cfg", venv / "pyvenv.cfg")
+    elif minimal:
+        worker_environment(original, venv)
     else:
         venv.symlink_to(original / ".venv", target_is_directory=True)
-    (root / "config").mkdir()
-    shutil.copyfile(hosts.ROOT / "config/llm_config.default.json", root / "config/llm_config.default.json")
     assert not (root / "backend/server.py").exists()
     return root
 
 
 @pytest.mark.parametrize("mode", ["native", "native-trial"])
 def test_source_host_opens_without_python_server(tmp_path, monkeypatch, mode):
-    root = source(tmp_path)
+    root = source(tmp_path, minimal=mode == "native")
     monkeypatch.setattr(hosts, "ROOT", root)
+    if os.name != "nt" and mode == "native":
+        monkeypatch.setenv("PATH", str(root / "backend/.venv/bin"))
     profile = tmp_path / "profile"
     profile.mkdir()
     with hosts.loopback_provider(profile) as provider, hosts.running(profile, mode=mode) as host, host.ws() as ws:
@@ -56,16 +111,40 @@ def test_source_host_opens_without_python_server(tmp_path, monkeypatch, mode):
     assert not (root / "backend/server.py").exists()
 
 
+@pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("mode,missing", [
     ("adapter", "server.py"),
     ("native", "kernel_runtime/worker_main.py"),
     ("native-trial", "kernel_runtime/mutation_worker.py"),
 ])
-def test_missing_mode_entrypoint_fails_before_opening_a_profile(tmp_path, mode, missing):
+def test_unavailable_entrypoint_fails_before_opening_a_profile(tmp_path, mode, missing, empty):
     root = source(tmp_path)
     if mode != "adapter":
         (root / "backend" / missing).unlink()
         (root / "backend/server.py").write_text("raise AssertionError", encoding="utf-8")
+    if empty:
+        (root / "backend" / missing).touch()
+    assert_refused(tmp_path, root, mode, "provide the checkout")
+
+
+@pytest.mark.parametrize("mode", ["native", "native-trial", "adapter"])
+@pytest.mark.parametrize("kind", ["missing", "directory", "empty"] + (["nonexecutable"] if os.name == "posix" else []))
+def test_unavailable_interpreter_fails_before_opening_a_profile(tmp_path, mode, kind):
+    root = source(tmp_path, interpreter=False)
+    (root / "backend/server.py").write_text("raise AssertionError", encoding="utf-8")
+    exe = root / "backend/.venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    exe.parent.mkdir(parents=True)
+    if kind == "directory":
+        exe.mkdir()
+    elif kind == "empty":
+        exe.touch(mode=0o700)
+    elif kind == "nonexecutable":
+        exe.write_bytes(b"inert")
+        exe.chmod(0o600)
+    assert_refused(tmp_path, root, mode, "backend/.venv")
+
+
+def assert_refused(tmp_path, root, mode, reason):
     profile = tmp_path / "profile"
     profile.mkdir()
     env = hosts.environment(profile, os.getpid())
@@ -75,10 +154,14 @@ def test_missing_mode_entrypoint_fails_before_opening_a_profile(tmp_path, mode, 
         home.mkdir()
         env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "Roaming"),
                    LOCALAPPDATA=str(home / "Local"), XDG_CONFIG_HOME=str(home / "preferences"))
-    before = {p.relative_to(profile) for p in profile.rglob("*")}
+
+    def snapshot():
+        return {p.relative_to(profile): p.read_bytes() if p.is_file() else None for p in profile.rglob("*")}
+
+    before = snapshot()
     result = subprocess.run(
         [hosts.BINARY, "--app-root", root, "--port-file", profile / "backend.json"],
         env=env, cwd=profile, capture_output=True, text=True, timeout=10,
     )
-    assert result.returncode and "provide the checkout" in result.stderr
-    assert {p.relative_to(profile) for p in profile.rglob("*")} == before
+    assert result.returncode and reason in result.stderr
+    assert snapshot() == before

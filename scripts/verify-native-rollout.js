@@ -105,6 +105,11 @@ function inspect(folder, options = {}) {
   if (options['project-files']) assert.equal(report.project_files, true, 'Missing project file checks');
   assert.ok(report.managed_browser === undefined || report.managed_browser === true);
   if (options['managed-browser']) assert.equal(report.managed_browser, true, 'Missing managed browser checks');
+  assert.ok(report.verify_artifacts === undefined || report.verify_artifacts === true);
+  if (options['verify-artifacts']) {
+    assert.ok(options['compare-profiles'], 'Use --verify-artifacts with --compare-profiles');
+    assert.equal(report.verify_artifacts, true, 'Missing file verification');
+  }
   assert.ok(report.compare_profiles === undefined || report.compare_profiles === true);
   if (options['compare-profiles']) assert.equal(report.compare_profiles, true, 'Missing profile comparison');
   const fixture = fs.readFileSync(path.join(__dirname, 'test-rust-desktop.js'), 'utf8').replaceAll('\r\n', '\n');
@@ -169,7 +174,7 @@ if (require.main === module) {
     options: {
       target: {type: 'string'}, settings: {type: 'boolean'}, sha256: {type: 'string'},
       'managed-browser': {type: 'boolean'}, 'project-files': {type: 'boolean'},
-      'compare-profiles': {type: 'boolean'},
+      'compare-profiles': {type: 'boolean'}, 'verify-artifacts': {type: 'boolean'},
       handoff: {type: 'string'}, 'handoff-sha256': {type: 'string'},
       'production-startup': {type: 'boolean'}, 'production-sha256': {type: 'string'},
       'previous-host-sha256': {type: 'string'}, 'previous-tree-sha256': {type: 'string'},

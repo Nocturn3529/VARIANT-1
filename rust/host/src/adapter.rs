@@ -2,7 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -41,19 +41,6 @@ pub struct Adapter {
     pub key: String,
 }
 
-fn interpreter(root: &Path) -> Result<PathBuf> {
-    let path = root.join(if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
-    } else {
-        "backend/.venv/bin/python"
-    });
-    ensure!(
-        path.is_file(),
-        "backend environment is missing; run npm run setup:backend"
-    );
-    Ok(path)
-}
-
 impl Adapter {
     pub async fn start(
         root: &Path,
@@ -81,9 +68,9 @@ impl Adapter {
         #[cfg(unix)]
         let http = http.unix_socket(socket.clone());
         #[cfg(windows)]
-        let socket: Option<PathBuf> = None;
+        let socket: Option<std::path::PathBuf> = None;
         let http = http.build()?;
-        let python = interpreter(root)?;
+        let python = crate::source_python(root)?;
         let mut command = Command::new(&python);
         command
             .arg("-u")

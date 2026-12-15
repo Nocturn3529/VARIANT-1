@@ -1,14 +1,12 @@
 """A desktop registration does not install a managed Chromium runtime."""
 
-import os
-import shutil
-
 import pytest
 
 from tests import test_rust_host as development
 from tests.test_rust_host import BINARY, frame, native_session, running
 from tests.test_rust_host_browser_settings import request
 from tests.test_rust_host_managed_only import choose, chromium, register, state
+from tests.test_rust_host_source_worker import source
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires a Rust host")
 
@@ -31,17 +29,9 @@ def test_headless_runtime_availability_does_not_approve_a_selection(tmp_path):
 
 
 def test_missing_headless_browser_has_consistent_settings_and_tools(tmp_path, monkeypatch):
-    root = tmp_path / "source"
+    root = source(tmp_path, minimal=True)
     profile = tmp_path / "profile"
     profile.mkdir()
-    (root / "config").mkdir(parents=True)
-    defaults = "config/llm_config.default.json"
-    shutil.copyfile(development.ROOT / defaults, root / defaults)
-    python = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
-    for name in ["server.py", "kernel_runtime/worker_main.py", "kernel_runtime/mutation_worker.py", python]:
-        target = root / "backend" / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.touch()
     monkeypatch.setattr(development, "ROOT", root)
     with running(profile, mode="native") as host, host.ws() as ws:
         chat = native_session(ws)

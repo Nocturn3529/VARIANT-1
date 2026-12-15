@@ -56,6 +56,20 @@ fn counts_keep_absent_stores_distinct_from_zero_and_split_trial_findings() {
 }
 
 #[test]
+fn separates_profile_and_config_permissions_on_each_side() {
+    let mut data = sample();
+    data["status"] = json!("review");
+    data["warnings"] = json!(["profile_directory_permissions", "trial_needs_review"]);
+    data["trial_profile"]["status"] = json!("review");
+    data["trial_profile"]["warnings"] = json!(["config_directory_permissions"]);
+    let result = parse(&data).unwrap();
+    assert_eq!(result.original.len(), 1);
+    assert!(result.original[0].contains("profile folder permissions"));
+    assert_eq!(result.trial.len(), 1);
+    assert!(result.trial[0].contains("config folder permissions"));
+}
+
+#[test]
 fn requires_matched_scope_complete_counts_and_both_stopped_checks() {
     let mut data = sample();
     data["profile_scope"] = json!("electron");

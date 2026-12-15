@@ -68,6 +68,7 @@ const {values} = parseArgs({
     'details-window': {type: 'boolean'},
     'get-started': {type: 'boolean'},
     'compare-profiles': {type: 'boolean'},
+    'verify-artifacts': {type: 'boolean'},
     'trial-profile': {type: 'boolean'},
     'history-pages': {type: 'boolean'},
     terminal: {type: 'boolean'},
@@ -90,6 +91,8 @@ const {values} = parseArgs({
     captures: {type: 'string'},
   },
 });
+const verifyArtifacts = !!values['verify-artifacts'];
+if (verifyArtifacts) assert.ok(values['compare-profiles'], '--verify-artifacts requires --compare-profiles');
 const replyConfirmation = !!values['reply-confirmation'];
 if (replyConfirmation) {
   values['reply-recovery'] = true;
@@ -1406,8 +1409,8 @@ async function comparisonInventory(home) {
 }
 
 async function compareProfiles() {
-  assert.ok(Object.keys(values).every(k => ['compare-profiles', 'bundled', 'captures'].includes(k)),
-    'Run --compare-profiles on its own, optionally with --bundled and --captures');
+  assert.ok(Object.keys(values).every(k => ['compare-profiles', 'verify-artifacts', 'bundled', 'captures'].includes(k)),
+    'Run --compare-profiles separately, optionally with --verify-artifacts, --bundled and --captures');
   const host = bundleBin ? path.join(bundleBin, 'variant1-host' + suffix) : process.env.VARIANT1_RUST_HOST;
   assert.ok(host && path.isAbsolute(host) && (await exists(host)), 'Set an absolute path to the native inspection host');
   const profile = createSmokeProfile({});
@@ -1443,9 +1446,13 @@ store.append_messages(chat, [{"role":"user","text":"First note"},{"role":"assist
 shutil.copytree(original, trial)
 copy = build_chat_sessions(data_dir=str(trial / "data"))
 copy.append_messages(chat, [{"role":"user","text":"Extra note"},{"role":"assistant","text":"Saved an extra note"}])
-`, home], {cwd: root, env, timeout: 15000, windowsHide: true});
+if sys.argv[2] == '1':
+    from tests.desktop_profile_fixture import add_transfer_records
+    add_transfer_records(original, trial, chat)
+`, home, verifyArtifacts ? '1' : '0'], {cwd: root, env, timeout: 15000, windowsHide: true});
     await fs.mkdir(output, {mode: 0o700});
-    await fs.writeFile(path.join(output, 'fixture'), 'stopped', {mode: 0o600, flag: 'wx'});
+    await fs.writeFile(path.join(output, 'fixture'), verifyArtifacts ? 'stopped+artifacts' : 'stopped',
+      {mode: 0o600, flag: 'wx'});
     const before = await comparisonInventory(home);
     env.VARIANT1_NATIVE_SMOKE = env.VARIANT1_COMPARE_SMOKE = '1';
     env.VARIANT1_NATIVE_DATA_DIR = path.join(home, 'VariantData');
@@ -1453,14 +1460,26 @@ copy.append_messages(chat, [{"role":"user","text":"Extra note"},{"role":"assista
     try {
       await promisify(execFile)(binary, ['--compare-profiles'], {env, cwd: home, timeout: 80000, maxBuffer: 65536});
     } catch (error) {
-      const step = error.stderr?.match(/comparison stalled at (Start|Original|OriginalPath|Trial|TrialPath|Form|Compare|Result|Finish|Done)\b/)?.[1];
+      const step = error.stderr?.match(/comparison stalled at (Start|Original|OriginalPath|Trial|TrialPath|Verify|Form|Compare|Result|Report|ScrollFiles|Files|ScrollJobs|Jobs|Finish|Done)\b/)?.[1];
       throw new Error(step ? 'Comparison stalled at ' + step : 'The comparison window did not finish cleanly');
     }
     assert.deepEqual(await comparisonInventory(home), before);
     assert.ok(!(await exists(env.VARIANT1_NATIVE_DATA_DIR)), 'The regular profile must stay unopened');
-    assert.equal(await fs.readFile(path.join(output, 'checked'), 'utf8'), 'compared');
+    const checked = await fs.readFile(path.join(output, 'checked'), 'utf8');
+    const names = ['comparison-form.png', 'comparison-report.png'];
+    let details = {};
+    if (verifyArtifacts) {
+      details = JSON.parse(checked);
+      assert.deepEqual(details, {
+        verifyArtifacts: true, originalFiles: 1, trialFiles: 2, originalBytes: 13, trialBytes: 13,
+        retainedGrants: 1, extraGrants: 1, resumedAutomations: 1,
+      });
+      names.push('comparison-files.png', 'comparison-jobs.png');
+    } else {
+      assert.equal(checked, 'compared');
+    }
     if (values.captures) await fs.mkdir(values.captures, {recursive: true});
-    for (const name of ['comparison-form.png', 'comparison-report.png']) {
+    for (const name of names) {
       const bytes = await fs.readFile(path.join(output, name));
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
       assert.ok(bytes.readUInt32BE(16) >= 440 && bytes.readUInt32BE(20) >= 360 && bytes.length > 4096);
@@ -1469,7 +1488,7 @@ copy.append_messages(chat, [{"role":"user","text":"Extra note"},{"role":"assista
     console.log(JSON.stringify({
       host: 'rust', service: 'offline', bundled: !!values.bundled, compareProfiles: true, profilesUnchanged: true,
       extendedBranches: 1, retainedTurns: 1, extraTurns: 1, chats: 0, turns: 0, workers: 0, webPages: 0,
-      captures: 2, relaunched: false, exit: 'quit',
+      ...details, captures: names.length, relaunched: false, exit: 'quit',
     }));
   } finally {
     await profile.remove();
@@ -1947,7 +1966,7 @@ async function main() {
       child.stderr.on('data', (chunk) => {
         const text = chunk.toString();
         const latest = text
-          .match(/Native smoke step \d+(?: (?:MCP|continuity) \d+)?/g)
+          .match(/Native smoke step \d+(?: (?:MCP|continuity|recipe) \d+)?/g)
           ?.at(-1);
         if (latest) step = latest;
         const sample = text.match(/^Native smoke frames logic=\d{1,5} ui=\d{1,5} focused=[01?] minimized=[01?] occluded=[01?]$/gm)?.at(-1);

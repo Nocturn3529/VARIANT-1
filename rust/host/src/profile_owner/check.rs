@@ -86,6 +86,8 @@ struct Check {
     ledgers: receipts::Ledgers,
     history: Option<rusqlite::Connection>,
     entries: Vec<Entry>,
+    #[cfg(unix)]
+    directories: Vec<(Directory, bool)>,
     locks: Vec<FileLock>,
     warnings: Vec<&'static str>,
     stores: serde_json::Map<String, Value>,
@@ -188,9 +190,20 @@ impl Check {
         Ok(verified)
     }
 
+    #[cfg(unix)]
+    fn directory_allowed(&mut self, dir: &Directory, warning: &'static str) -> Result<bool> {
+        let allowed = crate::native::Native::directory_permissions(&dir.metadata()?, false);
+        if !allowed {
+            self.warnings.push(warning);
+        }
+        Ok(allowed)
+    }
+
     fn run(&mut self, path: &Path, key: Option<&Path>) -> Result<Value> {
         self.step = "profile_unavailable";
         let root = Directory::open(path, false)?;
+        #[cfg(unix)]
+        let root_allowed = self.directory_allowed(&root, "profile_directory_permissions")?;
         let source = match self.scope {
             super::Scope::Profile => None,
             super::Scope::Development => {
@@ -269,6 +282,8 @@ impl Check {
             ] {
                 self.retain(&dir, name)?;
             }
+            #[cfg(unix)]
+            let allowed = self.directory_allowed(&dir, "config_directory_permissions")?;
             self.messaging_inventory(&dir)?;
             self.step = "configuration_unavailable";
             self.electron_startup(&dir);
@@ -338,7 +353,11 @@ impl Check {
                     self.warnings.push("enabled_automations");
                 }
             }
+            #[cfg(unix)]
+            self.directories.push((dir, allowed));
         }
+        #[cfg(unix)]
+        self.directories.push((root, root_allowed));
         if accounts {
             self.warnings.push("review_credential_access");
         }
@@ -392,6 +411,16 @@ impl Check {
     }
 
     fn recheck(&self) -> Result<()> {
+        #[cfg(unix)]
+        for (dir, allowed) in &self.directories {
+            let current = Directory::open(&dir.path, false)?;
+            ensure!(
+                dir.same_directory(&current)?
+                    && crate::native::Native::directory_permissions(&current.metadata()?, false)
+                        == *allowed,
+                "profile directory changed"
+            );
+        }
         if let Some(contents) = &self.artifacts {
             contents.recheck()?;
         }

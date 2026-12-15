@@ -51,6 +51,12 @@ pub(super) fn warning(code: &str) -> &'static str {
         "custom_settings_locations" => {
             "Settings overrides may select other files or a different messaging database."
         }
+        "profile_directory_permissions" => {
+            "Check the profile folder permissions. You must own the folder, and group and other users must have no write access."
+        }
+        "config_directory_permissions" => {
+            "Check the config folder permissions. You must own the folder, and group and other users must have no write access."
+        }
         "custom_kernel_worker" => {
             "The source app can use a custom Python worker for cells. The packaged app requires its own worker. Review the saved setting before switching."
         }

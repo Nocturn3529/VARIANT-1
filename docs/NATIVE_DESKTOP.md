@@ -546,6 +546,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--compare-profiles` | Create two stopped profiles with a single extra turn in the trial. Click **Compare**, check both warnings and all four history counts, then verify both folders stayed unchanged. Run separately with optional `--bundled` and `--captures`. No chat service or provider starts. |
+| `--compare-profiles --verify-artifacts` | In the smoke driver, select **Verify saved file contents** and click **Compare**. Check a 13-byte file in both stopped profiles, an empty file added to the trial, the access grants and one automation result awaiting continuation. Capture the form, report, file counts and jobs. Neither profile changes and no automation runs. |
 | `--files` | Open a file with a Unicode name in two chats sharing a disposable project. Check saving, line endings, conflict and quit prompts, then verify the saved contents on relaunch. On Windows, also check that the updated folder entry matches the saved file. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--worker-review` | Use a disposable paused task across four launches. Change its Python assignment while stopped, cancel one review, confirm a fresh review and verify the saved task stays paused. Only the explicit manual run may reach the loopback provider. Requires the checkout’s Python test environment. |
@@ -617,6 +618,9 @@ node scripts/test-rust-desktop.js --files --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 node scripts/test-rust-desktop.js --compare-profiles
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+node scripts/test-rust-desktop.js --compare-profiles --verify-artifacts
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \

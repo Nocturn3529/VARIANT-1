@@ -65,6 +65,15 @@ fn file_exists(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(unix)]
+impl super::Native {
+    pub(crate) fn directory_permissions(info: &fs::Metadata, private: bool) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let mask = if private { 0o077 } else { 0o022 };
+        info.uid() == unsafe { libc::getuid() } && info.mode() & mask == 0
+    }
+}
+
 fn directory(path: &Path, create: bool, private: bool) -> Result<()> {
     if create {
         #[cfg(unix)]
@@ -81,14 +90,10 @@ fn directory(path: &Path, create: bool, private: bool) -> Result<()> {
     let info = entry(path)?.context(BAD_PATH)?;
     ensure!(info.is_dir() && path.canonicalize()? == path, BAD_PATH);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mask = if private { 0o077 } else { 0o022 };
-        ensure!(
-            info.uid() == unsafe { libc::getuid() } && info.mode() & mask == 0,
-            BAD_PATH
-        );
-    }
+    ensure!(
+        super::Native::directory_permissions(&info, private),
+        BAD_PATH
+    );
     #[cfg(windows)]
     let _ = private;
     Ok(())

@@ -59,6 +59,11 @@ fn check_name(name: &OsStr) -> Result<()> {
 
 impl Directory {
     #[cfg(unix)]
+    pub fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.fd.metadata()
+    }
+
+    #[cfg(unix)]
     pub fn same_directory(&self, other: &Self) -> Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let a = self.fd.metadata()?;

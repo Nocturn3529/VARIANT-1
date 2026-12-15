@@ -4,7 +4,7 @@ The standard app still launches Electron and the Python server. A development bu
 
 ## Launch the native development app
 
-Set up the [backend virtual environment](SETUP.md) and [Rust toolchain](VALIDATION.md#rust-kernel-supervisor) first. The two Rust workspaces have separate lockfiles. If the dependency cache is empty, populate it once from the repository root.
+For a dedicated checkout, follow [Set up only the Rust app](SETUP.md#set-up-only-the-rust-app) to prepare the worker and both Rust workspaces without npm. You can also use the [full development environment](SETUP.md#use-the-full-development-environment). The two Rust workspaces have separate lockfiles. If the dependency cache is empty, populate it once from the repository root.
 
 ```sh
 cargo fetch --locked
@@ -86,6 +86,14 @@ an ordinary directory inside the profile. A file or redirected directory at
 either location blocks the check and native startup. A new profile can omit
 both directories. Inspection leaves them absent. Keep the profile and its
 worker directories in place until the host exits.
+
+On macOS and Linux, `profile_directory_permissions` flags the profile
+folder and `config_directory_permissions` flags the `config` folder inside
+it. To open that profile, the native host requires the current user to own
+both folders. Neither folder can allow group or other users to write to it.
+The stopped check leaves permissions unchanged. You can still make a
+separate copy. The copy report describes the source. Check the new copy
+separately before launch because its folder permissions can differ.
 
 A `custom_kernel_worker` warning means `action_surface.kernel.worker_executable`
 in `config/llm_config.json` selects a custom worker. The source host can use
@@ -677,6 +685,13 @@ both profiles stayed unchanged and the regular app profile was never opened.
 These two cases use a normal quit without a relaunch. All four flags together
 run 74 cases.
 
+To also check files and pending work, add `--verify-artifacts` alongside
+`--compare-profiles`. Each desktop runs a second comparison and selects the
+file check. The trial adds an empty file, so its file count increases while
+the total bytes stay the same. Only the trial has an expired reservation for
+a saved automation result. The check verifies both reports and captures the
+file and work sections. All five flags together run 76 cases.
+
 The output contains one record and a screenshot folder per successful run.
 Only a complete run writes `checks.json`, after all requested cases, decoding and
 hashing every screenshot, verifying the moved application again and removing
@@ -726,6 +741,7 @@ Use `--project-files` to require all four project checks for the recorded
 platform. Each result must include the edit and conflict screenshots and
 report `filesReadOnly: false`. Use `--compare-profiles` to require the two offline
 comparisons, including the form and result images from each desktop.
+Require the extra file checks with `--compare-profiles --verify-artifacts`.
 Without `--sha256` the command
 reports the digest but cannot tell whether the report and its files were
 replaced together. It checks the recorded build identities, desktop fixture,

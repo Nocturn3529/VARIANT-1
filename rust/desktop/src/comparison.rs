@@ -242,16 +242,19 @@ impl Comparison {
                 self.path_field(ui, Field::Trial);
                 ui.add_space(6.);
                 let valid = self.selection.request().is_ok();
-                if ui
-                    .add_enabled(
-                        valid,
-                        egui::Checkbox::new(
-                            &mut self.selection.verify_artifacts,
-                            "Verify saved file contents",
-                        ),
-                    )
-                    .changed()
-                {
+                let verification = ui.add_enabled(
+                    valid,
+                    egui::Checkbox::new(
+                        &mut self.selection.verify_artifacts,
+                        "Verify saved file contents",
+                    ),
+                );
+                #[cfg(feature = "smoke")]
+                if let Some(driver) = &mut self.driver {
+                    driver.verification =
+                        verification.enabled().then(|| verification.rect.center());
+                }
+                if verification.changed() {
                     self.check.result = None;
                 }
                 ui.weak("Reads indexed files in both profiles. This can take longer.");
@@ -293,6 +296,17 @@ impl Comparison {
         response
     }
 
+    fn contents(&mut self, ui: &mut Ui, run: Operation) {
+        let area = ScrollArea::vertical().auto_shrink([false, false]);
+        #[cfg(feature = "smoke")]
+        let area = area.animated(self.driver.is_none());
+        area.show(ui, |ui| {
+            Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
+                self.draw(ui, run);
+            });
+        });
+    }
+
     fn draw(&mut self, ui: &mut Ui, run: Operation) {
         ui.heading("Compare profiles");
         ui.label("Quit both apps and stop their hosts first. This check compares saved records and tests upgrades on temporary copies.");
@@ -306,12 +320,20 @@ impl Comparison {
         if let Some(result) = &self.check.result {
             ui.add_space(8.);
             ui.separator();
+            #[cfg(feature = "smoke")]
+            if let Some(driver) = &mut self.driver {
+                driver.reveal(ui, egui::Align::TOP);
+            }
             match result {
                 Ok(report) => summary::show(ui, report),
                 Err(failure) => {
                     ui.strong("Comparison unavailable");
                     ui.label(failure.message);
                 }
+            }
+            #[cfg(feature = "smoke")]
+            if let Some(driver) = &mut self.driver {
+                driver.reveal(ui, egui::Align::BOTTOM);
             }
         }
     }
@@ -336,12 +358,6 @@ impl eframe::App for Comparison {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
-                    self.draw(ui, compare::run);
-                });
-            });
+        self.contents(ui, compare::run);
     }
 }

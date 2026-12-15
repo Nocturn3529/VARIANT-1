@@ -21,6 +21,29 @@ function offline(bundled) {
   };
 }
 
+function verifiedFiles(bundled) {
+  return {
+    ...offline(bundled), verifyArtifacts: true, originalFiles: 1, trialFiles: 2,
+    originalBytes: 13, trialBytes: 13, retainedGrants: 1, extraGrants: 1, resumedAutomations: 1, captures: 4,
+  };
+}
+
+test('file verification needs a separate opt-in and exact file and work counts', () => {
+  assert.throws(() => run({'verify-artifacts': true}), /--compare-profiles/);
+  for (const moved of [false, true]) {
+    const result = verifiedFiles(moved);
+    const check = (patch, abrupt = false) => verifyRun({...result, ...patch}, 'verify-artifacts', moved, abrupt);
+    assert.deepEqual(check({}), ['comparison-files.png', 'comparison-form.png', 'comparison-jobs.png', 'comparison-report.png']);
+    assert.throws(() => verifyRun(result, 'compare-profiles', moved, false));
+    assert.throws(() => check({}, true));
+    for (const change of [
+      {verifyArtifacts: false}, {originalFiles: 2}, {trialFiles: 1}, {originalBytes: '13'}, {trialBytes: 0},
+      {retainedGrants: 2}, {extraGrants: 0}, {resumedAutomations: 0}, {jobId: 'private'}, {captures: 2},
+      {profilesUnchanged: false}, {workers: 1}, {service: 'native'}, {relaunched: true}, {exit: 'abrupt'},
+    ]) assert.throws(() => check(change));
+  }
+});
+
 test('offline comparisons require both stopped profiles and no chat activity', () => {
   for (const moved of [false, true]) {
     const result = offline(moved);
@@ -427,6 +450,36 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   const verified = inspect(dir, comparison).summary;
   assert.equal(verified.runs, 30);
   assert.equal(verified.captures, 124);
+  const artifacts = {...comparison, 'verify-artifacts': true};
+  assert.throws(() => inspect(dir, artifacts), /Missing file verification/);
+  assert.throws(() => inspect(dir, {'verify-artifacts': true}), /--compare-profiles/);
+  for (const patch of [
+    {verify_artifacts: 1}, {verify_artifacts: false}, {verify_artifacts: true, compare_profiles: undefined},
+    {verify_artifacts: true},
+  ]) {
+    put('checks', {...combined, ...patch});
+    assert.throws(() => inspect(dir));
+  }
+  const files = {...combined, verify_artifacts: true, runs: []};
+  for (const bundled of [false, true]) {
+    files.runs.push(...combined.runs.filter(row => row.result.bundled === bundled));
+    const name = (bundled ? 'moved' : 'source') + '-verify-artifacts-quit';
+    const row = {name, result: verifiedFiles(bundled), images: {}};
+    fs.mkdirSync(path.join(dir, name));
+    for (const file of verifyRun(row.result, 'verify-artifacts', bundled, false)) {
+      row.images[file] = digest(png);
+      fs.writeFileSync(path.join(dir, name, file), png);
+    }
+    put(name, row);
+    files.runs.push(row);
+  }
+  put('checks', files);
+  const fileCheck = inspect(dir, artifacts).summary;
+  assert.equal(fileCheck.runs, 32);
+  assert.equal(fileCheck.captures, 132);
+  fs.appendFileSync(path.join(dir, files.runs.at(-1).name, 'comparison-jobs.png'), 'changed');
+  assert.throws(() => inspect(dir), /Capture digest mismatch/);
+  put('checks', combined);
   const moved = combined.runs.at(-1);
   put(moved.name, {...moved, result: {...moved.result, profilesUnchanged: false}});
   assert.throws(() => inspect(dir), /Run record mismatch/);
