@@ -304,6 +304,8 @@ impl Admission {
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
                     "local_attachment_required" => Some("Review the local server in Settings → Models → Existing server before sending from this window."),
                     "model_selection_required" => Some("Choose an available model for this chat before sending a message."),
+                    "project_rebind_required" => Some("Choose a local folder in Manage chat before sending a message."),
+                    "project_root_unavailable" => Some("The saved project folder is unavailable. Restore it or choose a folder in Manage chat before sending again."),
                     "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
                     "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
                     "catalog_repair_required" => Some("This chat’s saved tools need review. Open Context → Tools and review Repair catalog before sending again."),

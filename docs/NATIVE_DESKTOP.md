@@ -111,6 +111,8 @@ If ownership is uncertain, choose **Check status**. A connection loss returns un
 
 ## Project files
 
+When a chat moves between Windows and macOS or Linux, the saved folder may belong to the other system. Open the chat in the main window and select **Choose a local folder** in the sidebar or **Folder…** above the composer. Your draft stays in the composer until you send it. Finish any turn, resolve queued input and save or discard file edits. Enter the full path to an existing local folder and choose **Apply folder**. This changes the workspace for this chat and can restart Python. No files are copied. If another window changed the folder, select **Refresh project** and check the current location before choosing again.
+
 Open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs, even when two chats share a folder.
 
 On Windows, enter the full path to a local project, such as `C:\Projects\Notes`. You can select and copy text in the read-only view. **Reload** checks the original file and folder before reading again. If the file was replaced, close its tab, refresh the folder and open the new file. Network paths and linked files are unavailable.

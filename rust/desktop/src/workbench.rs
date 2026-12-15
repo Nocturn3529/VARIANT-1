@@ -317,6 +317,12 @@ impl Files {
                 .any(|(o, w)| o.chat == chat && w.tabs.iter().any(Tab::dirty))
     }
 
+    pub(crate) fn forget_project(&mut self, chat: &str) {
+        if !self.locked(chat) {
+            self.workspaces.retain(|owner, _| owner.chat != chat);
+        }
+    }
+
     pub fn workspace(&mut self, owner: &Owner) -> &mut Workspace {
         if !self.busy()
             && self

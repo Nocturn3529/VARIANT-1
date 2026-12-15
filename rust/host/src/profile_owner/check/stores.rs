@@ -21,6 +21,41 @@ pub(super) fn require(db: &Connection, tables: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn foreign_projects(db: &Connection) -> Result<u64> {
+    if scalar(
+        db,
+        "SELECT count(*) FROM sqlite_schema WHERE name='conversation_session_state' COLLATE NOCASE",
+    )? == 0
+    {
+        return Ok(0);
+    }
+    require(db, &["conversation_session_state"])?;
+    let mut query = db.prepare(
+        "SELECT s.state_json -> '$.project'
+         FROM conversation_branch b JOIN conversation c ON c.conversation_id=b.conversation_id
+         JOIN conversation_session_state s ON s.runtime_chat_id=b.runtime_chat_id AND s.branch_id=b.branch_id
+         WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL AND b.runtime_chat_id<>''
+           AND CASE WHEN json_valid(s.state_json) THEN
+             json_type(s.state_json,'$.project_revision') IS NULL OR
+             (json_type(s.state_json,'$.project_revision')='integer'
+              AND json_extract(s.state_json,'$.project_revision') BETWEEN 0 AND ?1)
+           END",
+    )?;
+    let mut rows = query.query([i64::MAX - 1])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let rusqlite::types::ValueRef::Text(encoded) = row.get_ref(0)? else {
+            continue;
+        };
+        if serde_json::from_slice::<Value>(encoded).is_ok_and(|value| {
+            variant1_host::sessions::SessionStore::foreign_project_binding(&value)
+        }) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 fn conversations(db: &Connection) -> Result<Value> {
     require(
         db,
@@ -386,6 +421,13 @@ impl Check {
                 continue;
             };
             let mut report = probe(&db)?;
+            if key == "conversations" {
+                let foreign = foreign_projects(&db)?;
+                if foreign > 0 {
+                    report["foreign_project_paths"] = foreign.into();
+                    self.warnings.push("foreign_project_paths");
+                }
+            }
             if report["bound_worktrees"].as_i64().is_some_and(|n| n > 0) {
                 self.warnings.push("managed_worktree_paths");
                 if self.verify_upgrade {

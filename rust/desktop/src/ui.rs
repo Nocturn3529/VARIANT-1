@@ -1728,7 +1728,9 @@ impl Desktop {
                     .and_then(|c| (!c.controls.error.is_empty()).then_some(c.controls.error))
             })
             .or_else(|| (self.deck.epoch == 0).then_some("Connecting to the local host…"));
-        if let Some(text) = notice {
+        let project = self.deck.project_shortcut(self.project_owner(), notice);
+        if let Some(text) = notice.or(project.map(|_| crate::library::project::FOLDER_INSTRUCTION))
+        {
             let copy = notice_text(ui.painter(), text, w);
             let height = (copy.size().y + 14.).max(31.);
             let line =
@@ -1757,6 +1759,8 @@ impl Desktop {
                             "Retry"
                         } else if reload {
                             "Reload"
+                        } else if project.is_some() {
+                            "Folder…"
                         } else {
                             "Dismiss"
                         })
@@ -1766,6 +1770,10 @@ impl Desktop {
                 {
                     if reload {
                         self.post(self.deck.reload_history());
+                    } else if let Some(item) = project {
+                        self.deck.library.edit = Some(crate::library::Edit::new(item));
+                        self.manager.focus_path = true;
+                        self.menu = false;
                     } else {
                         if retry {
                             self.link.take();

@@ -1,3 +1,4 @@
+use crate::library::project::Binding;
 use crate::models::{Change, Choice, ModelKey, Pick, catalog};
 use serde_json::{Value, json};
 use std::{
@@ -29,6 +30,7 @@ fn nonce() -> String {
 
 #[derive(Default, Clone)]
 pub struct Summary {
+    pub(crate) binding: Binding,
     pub id: String,
     pub title: String,
     pub project: String,
@@ -247,6 +249,7 @@ pub fn settlement_unknown(msg: &Value) -> bool {
 
 #[derive(Default)]
 pub struct Chat {
+    pub(crate) binding: Binding,
     pub inline_attachments: bool,
     pub files: attachments::Files,
     pub lines: Vec<Line>,
@@ -427,6 +430,7 @@ impl Chat {
             });
         }
         self.lines = lines;
+        self.binding = Binding::read(s);
         self.loaded = true;
         self.history_unavailable = false;
         self.controls.bind(self.pending.as_ref());
@@ -533,6 +537,9 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        if epoch != self.epoch {
+            self.invalidate_project_choices();
+        }
         #[cfg(any(target_os = "windows", target_os = "linux", test))]
         self.managed_browser.reset();
         self.release_worker = None;
@@ -948,6 +955,9 @@ impl Deck {
                     .collect();
             }
             "chat:search:results" | "chat:project:result" => {
+                if let Some(result) = self.rebind_result(&msg) {
+                    return result;
+                }
                 let Some(refresh) = self.library.ingest(&msg) else {
                     return vec![];
                 };
@@ -961,14 +971,7 @@ impl Deck {
             "chat:sessions" => {
                 self.sessions = list(&msg["items"])
                     .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
-                    .map(|s| Summary {
-                        id: string(&s["id"]),
-                        title: string(&s["title"]),
-                        pinned: s["pinned"] == true,
-                        archived: s["archived"] == true,
-                        project: string(&s["project"]["name"]),
-                        root: string(&s["project"]["root"]),
-                    })
+                    .map(Summary::from_list)
                     .collect();
                 self.library.reconcile(&self.sessions);
                 if self.switching.is_none()

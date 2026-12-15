@@ -8,16 +8,17 @@ use variant1_runtime::execution_ws;
 
 pub(super) fn workspace(store: &SessionStore, chat: &str, home: &Path) -> Result<(PathBuf, Value)> {
     let head = store.head(chat)?;
-    let binding = store.project_snapshot(chat)?;
-    let root = binding["project"]["root"]
-        .as_str()
-        .map(Path::new)
-        .unwrap_or(home);
-    ensure!(
-        root.is_absolute() && root.is_dir(),
-        "chat project unavailable"
-    );
-    let root = root.canonicalize()?;
+    let (binding, project) = store.project_workspace(chat)?;
+    let root = match project {
+        Some(root) => root,
+        None => {
+            ensure!(
+                home.is_absolute() && home.is_dir(),
+                "chat project unavailable"
+            );
+            home.canonicalize()?
+        }
+    };
     let namespace = json!({
         "work_scope":{"chat_id":chat, "conversation_id":head.conversation_id, "branch_id":head.branch_id,
             "workspace_revision":binding["project_revision"]},

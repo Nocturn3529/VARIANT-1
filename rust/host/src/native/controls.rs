@@ -1,3 +1,5 @@
+mod project;
+
 use super::{field, send, Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -194,6 +196,9 @@ impl Native {
     }
 
     async fn bind(self: &Arc<Self>, peer: &Peer, chat: &str, msg: &Value) -> Result<Value> {
+        if msg.get("expected_project_revision").is_some() {
+            return self.rebind_foreign(peer, chat, msg).await;
+        }
         let root = match &msg["root"] {
             Value::Null => None,
             Value::String(path) => Some(path.clone()),
@@ -217,14 +222,7 @@ impl Native {
                 })
                 .await?;
             if changed {
-                host.revoke_desktop(&chat).await?;
-                host.browser.external.release(&chat).await?;
-                host.integrations.grants.revoke(&chat, None);
-                host.integrations.connectors.disconnect_chat(&chat).await?;
-                let status = host.kernels.live_status(&chat)?;
-                if let Some(generation) = status["generation"].as_u64().filter(|n| *n > 0) {
-                    host.kernels.retire(&chat, generation).await?;
-                }
+                host.release_project(&chat).await?;
             }
             host.db(move |s| s.set_project_snapshot(&chat, root.as_deref()))
                 .await
@@ -254,6 +252,7 @@ impl Native {
                     | "project_root_not_absolute"
                     | "project_root_not_directory"
                     | "project_binding_corrupt"
+                    | "project_review_stale"
                     | "session_busy"
                     | "unknown_chat" => &error,
                     _ => "project_update_failed",

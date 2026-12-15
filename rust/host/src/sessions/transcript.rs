@@ -1,6 +1,6 @@
 pub(super) mod pages;
 
-use super::project::stored as project;
+use super::project::project_fields;
 use super::projection::DISPLAY;
 use super::{display, history, peer};
 use super::{SessionStore, Snapshot};
@@ -103,9 +103,9 @@ impl SessionStore {
 impl Snapshot<'_> {
     pub(super) fn summaries(&self) -> Result<Vec<Value>> {
         let mut stmt = self.db.prepare(
-            "WITH RECURSIVE targets(id,cid,head,title,created,updated,pinned,archived) AS (
+            "WITH RECURSIVE targets(id,cid,head,title,created,updated,pinned,archived,branch) AS (
                 SELECT b.runtime_chat_id,c.conversation_id,b.head_node_id,c.title,c.created_at,
-                       max(c.updated_at,b.updated_at),c.pinned,c.archived
+                       max(c.updated_at,b.updated_at),c.pinned,c.archived,b.branch_id
                 FROM conversation c JOIN conversation_branch b ON b.conversation_id=c.conversation_id
                 WHERE c.tombstoned_at IS NULL AND b.tombstoned_at IS NULL
             ), ancestry(id,cid,node) AS (
@@ -117,11 +117,11 @@ impl Snapshot<'_> {
                 WHERE n.node_id=a.node AND n.conversation_id=a.cid AND n.role IN ('user','assistant')
                 GROUP BY a.id
             )
-            SELECT t.*,coalesce(counts.total,0) AS total,
+            SELECT t.id,t.cid,t.head,t.title,t.created,t.updated,t.pinned,t.archived,coalesce(counts.total,0) AS total,
                 CASE WHEN json_valid(s.state_json) THEN s.state_json -> '$.project' END AS project,
-                CASE WHEN json_valid(s.state_json) THEN json_extract(s.state_json,'$.project_revision') END AS revision
+                CASE WHEN json_valid(s.state_json) THEN s.state_json -> '$.project_revision' END AS revision
             FROM targets t LEFT JOIN counts ON counts.id=t.id
-            LEFT JOIN conversation_session_state s ON s.runtime_chat_id=t.id
+            LEFT JOIN conversation_session_state s ON s.runtime_chat_id=t.id AND s.branch_id=t.branch
             ORDER BY t.pinned DESC,t.updated DESC,t.id"
         )?;
         let mut rows = stmt.query([])?;
@@ -132,9 +132,15 @@ impl Snapshot<'_> {
                 .get::<_, Option<String>>("project")?
                 .map(|s| serde_json::from_str(&s))
                 .transpose()?;
-            summary["project"] = project(&binding.unwrap_or(Value::Null));
-            summary["project_revision"] =
-                row.get::<_, Option<i64>>("revision")?.unwrap_or(0).into();
+            let revision = row
+                .get::<_, Option<String>>("revision")?
+                .map(|s| serde_json::from_str(&s))
+                .transpose()?;
+            project_fields(
+                &mut summary,
+                &binding.unwrap_or(Value::Null),
+                revision.as_ref(),
+            );
             summary["message_count"] = row.get::<_, i64>("total")?.into();
             list.push(summary);
         }
@@ -223,11 +229,7 @@ impl Snapshot<'_> {
         };
         let state: Value = serde_json::from_str(state.as_deref().unwrap_or("{}"))?;
         ensure!(state.is_object(), "invalid session state");
-        entry["project"] = project(&state["project"]);
-        entry["project_revision"] = state["project_revision"]
-            .as_i64()
-            .unwrap_or_default()
-            .into();
+        project_fields(&mut entry, &state["project"], state.get("project_revision"));
         copy_keys(&state, &mut entry, &["model_route"]);
         if let Some(receipt) = state.get("last_run_receipt") {
             entry["last_run_receipt"] = super::receipts::sanitize(receipt);
@@ -358,4 +360,42 @@ struct Transcript {
     cid: String,
     head: String,
     state: Value,
+}
+
+#[test]
+fn summaries_require_the_chat_and_branch_that_own_the_project() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    SessionStore::migrate_schema(&mut db)?;
+    db.execute_batch(
+        "INSERT INTO conversation(conversation_id,title,created_at,updated_at) VALUES('c','Test',1,1);
+         INSERT INTO conversation_branch(branch_id,conversation_id,name,runtime_chat_id,created_at,updated_at)
+         VALUES('a','c','First','chat-a',1,1),('b','c','Second','chat-b',1,1);",
+    )?;
+    let root = if cfg!(windows) { "/old" } else { r"D:\old" };
+    let state = json!({"project":{"root":root}, "project_revision":7});
+    for sid in ["chat-b", "chat-a"] {
+        db.execute(
+            "INSERT OR REPLACE INTO conversation_session_state(runtime_chat_id,branch_id,state_json,updated_at)
+             VALUES(?,'b',?,1)", params![sid, state.to_string()],
+        )?;
+        let snapshot = Snapshot {
+            db: &db,
+            peer_path: std::path::Path::new(""),
+            peers: Default::default(),
+            fts: false,
+        };
+        let rows = snapshot.summaries()?;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let id = row["id"].as_str().unwrap();
+            let active = snapshot.header(id)?.unwrap().entry;
+            let matches = sid == "chat-b" && sid == id;
+            assert_eq!(row["project_rebind_required"] == true, matches);
+            assert_eq!(row["project_revision"], if matches { 7 } else { 0 });
+            for key in ["project", "project_revision", "project_rebind_required"] {
+                assert_eq!(row.get(key), active.get(key));
+            }
+        }
+    }
+    Ok(())
 }

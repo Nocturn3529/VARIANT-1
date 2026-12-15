@@ -76,7 +76,7 @@ pub(super) fn reads_history(listeners: &Roster, chat: &str, origin: &str) -> boo
         && can_admit(listeners, chat, origin)
 }
 
-fn invalidate_view(sockets: &mut Roster, chat: &str) {
+pub(super) fn invalidate_view(sockets: &mut Roster, chat: &str) {
     for listener in sockets.values_mut().filter(|socket| socket.viewed == chat) {
         listener.history = None;
         listener.review_scope = Arc::default();

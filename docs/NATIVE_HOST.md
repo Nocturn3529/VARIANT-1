@@ -113,6 +113,21 @@ Startup stops before publishing a connection if a database or SQLite sidecar is 
 
 The upgrade check also opens the transcript of every live branch on the temporary database. It follows the parent links and reads the saved message content and metadata, including messages older than the display limit. A missing head, a link to another conversation, a cycle or an unreadable message can cause `conversation_upgrade_failed`. The report contains no message text. Keep the original profile and backup intact while investigating. A failed switch in the native host leaves the previous chat selected.
 
+If the report lists `foreign_project_paths`, check the affected chats before
+running project tools. `stores.conversations.foreign_project_paths` counts
+live chats whose saved project folder uses another operating system’s path
+format. The check reads the stored text without opening folders or printing
+their names. It cannot tell whether a local path still exists or refers to
+the same files on another machine. Select the intended local folder in the
+chat after transferring the project files separately.
+
+The chat list shows the saved folder. If that folder or one of its parents
+becomes a link to another directory, the host will refuse to use the new
+destination as the chat’s working directory. Select the intended directory
+explicitly to update the chat. On Windows, choose a folder on a local drive.
+A replacement directory at the same ordinary path can still have different
+contents. Check the files before resuming work.
+
 ### Review what can run after startup
 
 On a stopped profile, `--check-profile` and `--copy-profile` report two saved

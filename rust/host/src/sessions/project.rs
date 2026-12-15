@@ -1,3 +1,5 @@
+mod rebind;
+
 use super::{now, store::resolve, trimmed, SessionHead, SessionStore};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -94,7 +96,58 @@ pub(super) fn stored(value: &Value) -> Value {
     else {
         return Value::Null;
     };
-    binding(&canonical(root), value["name"].as_str())
+    binding(root, value["name"].as_str())
+}
+
+#[cfg(windows)]
+fn local_folder(path: &Path) -> Result<Vec<std::fs::File>> {
+    let raw = path.to_str().context("invalid project path")?;
+    let drive = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let (_, handles) = variant1_workbench_files::windows::pin_project(Path::new(drive))?;
+    Ok(handles)
+}
+
+fn saved_directory(root: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    let _folder = variant1_runtime::artifacts::files::Directory::open(root, false)?;
+    #[cfg(windows)]
+    let _folder = local_folder(root)?;
+    let resolved = root.canonicalize()?;
+    #[cfg(unix)]
+    ensure!(resolved == root, "project folder changed");
+    Ok(resolved)
+}
+
+pub(super) fn project_fields(target: &mut Value, raw: &Value, revision: Option<&Value>) {
+    let revision = revision.map_or(Some(0), Value::as_i64);
+    if rebind::foreign(raw) {
+        target["project"] = Value::Null;
+        target["project_revision"] = json!(revision);
+        if revision.is_some_and(|n| (0..i64::MAX).contains(&n)) {
+            target["project_rebind_required"] = true.into();
+        }
+    } else {
+        target["project"] = stored(raw);
+        target["project_revision"] = revision.unwrap_or_default().into();
+    }
+}
+
+fn write(tx: &Connection, head: &SessionHead, project: Value, revision: i64) -> Result<Value> {
+    let revision = revision
+        .checked_add(1)
+        .context("project revision exhausted")?;
+    let changed = tx.execute(
+                    "INSERT INTO conversation_session_state(runtime_chat_id,branch_id,state_json,updated_at)
+                     VALUES(?1,?2,json_object('project',json(?3),'project_revision',?4),?5)
+                     ON CONFLICT(runtime_chat_id) DO UPDATE SET
+                       state_json=CASE WHEN ?3='null' THEN json_remove(json_set(state_json,'$.project_revision',?4),'$.project')
+                            ELSE json_set(state_json,'$.project',json(?3),'$.project_revision',?4) END,
+                       version=version+1,updated_at=?5
+                     WHERE branch_id=?2 AND json_type(state_json)='object'",
+                    params![head.session_id, head.branch_id, project.to_string(), revision, now()?],
+                )?;
+    ensure!(changed == 1, "invalid session state");
+    Ok(json!({"project":project,"project_revision":revision}))
 }
 
 fn selected(raw: Option<&str>) -> Result<Value> {
@@ -103,6 +156,8 @@ fn selected(raw: Option<&str>) -> Result<Value> {
         return Ok(Value::Null);
     }
     ensure!(path.is_absolute(), "project_root_not_absolute");
+    #[cfg(windows)]
+    let _folder = local_folder(&path).context("project_root_not_directory")?;
     let path = canonical(&path);
     ensure!(
         path.is_dir() && path.to_str().is_some(),
@@ -115,7 +170,7 @@ fn state(db: &Connection, head: &SessionHead) -> Result<(Value, i64)> {
     let current = db
         .query_row(
             "SELECT branch_id, json_type(state_json), state_json -> '$.project',
-                coalesce(json_extract(state_json,'$.project_revision'),0)
+                coalesce(json_extract(state_json,'$.project_revision'),0), json_type(state_json,'$.project_revision')
          FROM conversation_session_state WHERE runtime_chat_id=?",
             [&head.session_id],
             |row| {
@@ -124,11 +179,12 @@ fn state(db: &Connection, head: &SessionHead) -> Result<(Value, i64)> {
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((branch, kind, data, revision)) = current else {
+    let Some((branch, kind, data, revision, revision_type)) = current else {
         return Ok((Value::Null, 0));
     };
     ensure!(
@@ -136,6 +192,10 @@ fn state(db: &Connection, head: &SessionHead) -> Result<(Value, i64)> {
         "invalid session state"
     );
     let value: Value = serde_json::from_str(data.as_deref().unwrap_or("null"))?;
+    ensure!(
+        matches!(revision_type.as_deref(), None | Some("integer")) || !rebind::foreign(&value),
+        "invalid project revision"
+    );
     Ok((value, revision))
 }
 
@@ -146,17 +206,30 @@ impl SessionStore {
     }
 
     pub fn project_snapshot(&self, sid: &str) -> Result<Value> {
+        self.project_workspace(sid).map(|(binding, _)| binding)
+    }
+
+    pub fn project_workspace(&self, sid: &str) -> Result<(Value, Option<PathBuf>)> {
         self.read(|snapshot| {
             let head = resolve(snapshot.db, sid)?;
             let (raw, revision) = state(snapshot.db, &head)?;
+            ensure!(
+                !Self::foreign_project_binding(&raw) || !(0..i64::MAX).contains(&revision),
+                "project_rebind_required"
+            );
             let project = stored(&raw);
-            if !raw.is_null() {
+            let location = if raw.is_null() {
+                None
+            } else {
                 let root = project["root"]
                     .as_str()
                     .context("project_binding_corrupt")?;
-                ensure!(Path::new(root).is_dir(), "project_root_unavailable");
-            }
-            Ok(json!({"project":project, "project_revision":revision}))
+                Some(saved_directory(Path::new(root)).context("project_root_unavailable")?)
+            };
+            Ok((
+                json!({"project":project, "project_revision":revision}),
+                location,
+            ))
         })
     }
 
@@ -182,22 +255,12 @@ impl SessionStore {
     pub fn set_project_snapshot(&self, sid: &str, root: Option<&str>) -> Result<Value> {
         let project = Self::validate_project(root)?.unwrap_or_default();
         self.mutate(sid, |tx, head| {
-            let (raw, mut revision) = state(tx, head)?;
-            if stored(&raw) != project {
-                revision = revision.checked_add(1).context("project revision exhausted")?;
-                let changed = tx.execute(
-                    "INSERT INTO conversation_session_state(runtime_chat_id,branch_id,state_json,updated_at)
-                     VALUES(?1,?2,json_object('project',json(?3),'project_revision',?4),?5)
-                     ON CONFLICT(runtime_chat_id) DO UPDATE SET
-                       state_json=CASE WHEN ?3='null' THEN json_remove(json_set(state_json,'$.project_revision',?4),'$.project')
-                            ELSE json_set(state_json,'$.project',json(?3),'$.project_revision',?4) END,
-                       version=version+1,updated_at=?5
-                     WHERE branch_id=?2 AND json_type(state_json)='object'",
-                    params![head.session_id, head.branch_id, project.to_string(), revision, now()?],
-                )?;
-                ensure!(changed == 1, "invalid session state");
+            let (raw, revision) = state(tx, head)?;
+            ensure!(!rebind::foreign(&raw), "project_review_stale");
+            if stored(&raw) == project {
+                return Ok(json!({"project":project,"project_revision":revision}));
             }
-            Ok(json!({"project":project,"project_revision":revision}))
+            write(tx, head, project, revision)
         })
     }
 }

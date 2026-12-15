@@ -19,6 +19,7 @@ impl Desktop {
             .sessions
             .iter()
             .find(|item| item.id == self.deck.active)
+            .filter(|item| self.deck.local_project(item))
             .and_then(Owner::from_chat)
     }
 
@@ -95,9 +96,14 @@ impl Desktop {
             ui.weak("Waiting for the current chat…");
             return;
         };
-        let Some(owner) = Owner::from_chat(item) else {
+        let local = self.deck.local_project(item);
+        let Some(owner) = local.then_some(item).and_then(Owner::from_chat) else {
             ui.add_space(12.);
-            ui.weak("Choose a project for this chat to browse its files.");
+            ui.weak(if local {
+                "Choose a project for this chat to browse its files."
+            } else {
+                "Choose a project folder on this computer to browse this chat’s files."
+            });
             if ui.button("Choose project folder").clicked() {
                 self.deck.library.edit = Some(crate::library::Edit::new(item));
                 #[cfg(windows)]

@@ -26,7 +26,7 @@ impl Native {
         self.catalog.servers.shutdown();
     }
 
-    fn attachment_idle(&self, chat: &str, owner: &str) -> Result<u64> {
+    pub(in crate::native) fn attachment_idle(&self, chat: &str, owner: &str) -> Result<u64> {
         ensure!(
             !*self.stopping.borrow() && !self.deletions.blocked(chat) && {
                 let listeners = self.listeners.lock().unwrap();

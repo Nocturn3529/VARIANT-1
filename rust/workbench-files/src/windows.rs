@@ -3,10 +3,10 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod disk;
 mod launcher;
-mod names;
+use crate::windows_names as names;
 mod records;
 #[cfg(windows)]
-pub use disk::{attachment, list, load};
+pub use disk::{attachment, list, load, pin_project};
 #[cfg(windows)]
 pub use launcher::{venv_child, VenvChild};
 #[cfg(test)]

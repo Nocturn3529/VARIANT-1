@@ -58,6 +58,14 @@ fn check_name(name: &OsStr) -> Result<()> {
 }
 
 impl Directory {
+    #[cfg(unix)]
+    pub fn same_directory(&self, other: &Self) -> Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let a = self.fd.metadata()?;
+        let b = other.fd.metadata()?;
+        Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+
     pub fn open(path: &Path, create: bool) -> Result<Self> {
         let path = std::path::absolute(path)?;
         #[cfg(target_os = "macos")]

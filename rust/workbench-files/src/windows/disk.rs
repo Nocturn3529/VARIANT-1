@@ -165,6 +165,11 @@ impl Folder {
     }
 }
 
+pub fn pin_project(root: &Path) -> io::Result<(Node, Vec<File>)> {
+    let folder = Folder::open(root, Path::new(""), 0)?;
+    Ok((folder.location.root, folder.pins))
+}
+
 pub fn list(root: &Path, relative: &Path, expected: Option<Node>) -> io::Result<Listing> {
     let dir = Folder::open(root, relative, FILE_LIST_DIRECTORY)?;
     if expected.is_some_and(|n| n != dir.location.root) {

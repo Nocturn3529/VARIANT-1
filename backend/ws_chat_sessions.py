@@ -321,6 +321,10 @@ def register(on):
             "project": None,
         }
         try:
+            if "expected_project_revision" in msg:
+                error = ValueError("This project review requires the native host.")
+                error.code = "project_review_stale"
+                raise error
             if not chat_id or not _sessions(srv).has_session(chat_id):
                 error = ValueError("unknown chat session")
                 error.code = "unknown_chat"

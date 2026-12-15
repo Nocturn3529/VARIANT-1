@@ -7,6 +7,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod project;
+
 const TIMEOUT: Duration = Duration::from_secs(12);
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
@@ -22,6 +24,7 @@ struct Pending {
     request: String,
     sent: Instant,
     action: Action,
+    rebind: Option<i64>,
 }
 
 pub struct Edit {
@@ -30,6 +33,7 @@ pub struct Edit {
     pub root: String,
     pub error: String,
     pending: Option<Pending>,
+    refresh_project: bool,
 }
 
 impl Edit {
@@ -40,6 +44,7 @@ impl Edit {
             root: item.root.clone(),
             error: String::new(),
             pending: None,
+            refresh_project: false,
         }
     }
     pub fn busy(&self) -> bool {
@@ -50,7 +55,7 @@ impl Edit {
             return None;
         }
         let id = &self.original.id;
-        let mut msg = match action {
+        let msg = match action {
             Action::Pin => json!({"type":"chat:session:pin","id":id,"value":!self.original.pinned}),
             Action::Archive => {
                 json!({"type":"chat:session:archive","id":id,"value":!self.original.archived})
@@ -70,7 +75,10 @@ impl Edit {
                 json!({"type":"chat:session:rename","id":id,"title":self.title})
             }
             Action::Project => {
-                if self.root == self.original.root {
+                if self.refresh_project
+                    || self.original.binding != project::Binding::Local
+                    || self.root == self.original.root
+                {
                     return None;
                 }
                 if !self.root.is_empty()
@@ -82,27 +90,38 @@ impl Edit {
                 json!({"type":"chat:project:set","chat_id":id,"root":(!self.root.is_empty()).then_some(&self.root)})
             }
         };
+        self.begin(action, msg, None)
+    }
+
+    fn begin(&mut self, action: Action, mut msg: Value, rebind: Option<i64>) -> Option<Value> {
         let request = Uuid::new_v4().to_string();
         msg["request_id"] = json!(request);
         self.pending = Some(Pending {
             request,
             sent: Instant::now(),
             action,
+            rebind,
         });
         self.error.clear();
         Some(msg)
     }
 
     fn interrupted(&mut self) {
-        self.pending = None;
-        self.error = "Change unconfirmed. Check the chat before retrying.".into();
+        if self.pending.take().is_some_and(|p| p.rebind.is_some()) {
+            self.root.clear();
+            self.refresh_project = true;
+            self.error =
+                "Folder change unconfirmed. Refresh the project before choosing again.".into();
+        } else {
+            self.error = "Change unconfirmed. Check the chat before retrying.".into();
+        }
     }
 
     fn sync(&mut self, latest: &Summary) {
         if self.title == self.original.title {
             self.title.clone_from(&latest.title);
         }
-        if self.root == self.original.root {
+        if self.original.binding != latest.binding || self.root == self.original.root {
             self.root.clone_from(&latest.root);
         }
         self.original.clone_from(latest);
@@ -184,10 +203,13 @@ impl Library {
 
     pub fn offline(&mut self) {
         self.reset_search();
-        if let Some(editor) = &mut self.edit
-            && editor.busy()
-        {
-            editor.interrupted();
+        if let Some(editor) = &mut self.edit {
+            if editor.original.binding != project::Binding::Local {
+                editor.root.clear();
+            }
+            if editor.busy() {
+                editor.interrupted();
+            }
         }
     }
 
@@ -205,8 +227,9 @@ impl Library {
                 .as_ref()
                 .is_some_and(|p| p.sent.elapsed() >= TIMEOUT)
         {
+            let moved = edit.pending.as_ref().is_some_and(|p| p.rebind.is_some());
             edit.interrupted();
-            return Some(json!({"type":"chat:sessions"}));
+            return (!moved).then(|| json!({"type":"chat:sessions"}));
         }
         if self.query.trim() != self.term {
             self.reset_search();
@@ -265,6 +288,11 @@ impl Library {
             return;
         };
         if let Some(pending) = &edit.pending {
+            if pending.rebind.is_some() && latest.binding != edit.original.binding {
+                edit.interrupted();
+                edit.sync(latest);
+                return;
+            }
             let matched = match pending.action {
                 Action::Rename => latest.title == edit.title,
                 Action::Pin => latest.pinned != edit.original.pinned,
@@ -331,6 +359,7 @@ impl Library {
         let pending = edit.pending.as_ref()?;
         if msg["type"] != "chat:project:result"
             || pending.action != Action::Project
+            || pending.rebind.is_some()
             || msg["chat_id"] != edit.original.id
             || msg["request_id"] != pending.request
         {

@@ -4,6 +4,10 @@ use std::path::Path;
 
 pub mod profile;
 
+#[path = "windows/names.rs"]
+mod windows_names;
+pub use windows_names::is_windows_project_path;
+
 #[cfg(any(windows, test))]
 pub mod windows;
 

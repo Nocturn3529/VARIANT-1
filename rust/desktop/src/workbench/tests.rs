@@ -152,6 +152,36 @@ fn wait(files: &mut Files) {
 }
 
 #[test]
+fn reassigning_one_folder_only_retires_clean_idle_tabs_in_that_chat() {
+    let (_tmp, root) = project();
+    fs::write(root.join("one.txt"), "saved").unwrap();
+    let a = Owner {
+        chat: "a".into(),
+        root: root.clone(),
+    };
+    let b = Owner {
+        chat: "b".into(),
+        root,
+    };
+    let mut files = Files::default();
+    for owner in [&a, &b] {
+        files.workspace(owner);
+        files.forget_project(&owner.chat);
+        assert!(files.workspaces.contains_key(owner));
+        wait(&mut files);
+        files.start(owner, Action::Open(0));
+        wait(&mut files);
+    }
+    files.workspace(&a).tabs[0].draft = "unsaved".into();
+    files.forget_project("a");
+    assert_eq!(files.workspaces[&a].tabs[0].draft, "unsaved");
+    files.workspace(&a).tabs[0].draft = "saved".into();
+    files.forget_project("a");
+    assert!(!files.workspaces.contains_key(&a));
+    assert_eq!(files.workspaces[&b].tabs[0].draft, "saved");
+}
+
+#[test]
 fn chats_share_disk_not_drafts_or_async_completions_and_conflicts_do_not_replay() {
     let (_tmp, root) = project();
     let path = root.join("shared");

@@ -1,11 +1,14 @@
 use super::*;
-use crate::library::{Action, Edit};
+use crate::library::{Action, Edit, project::Folder};
+
+mod project;
+use project::FolderAction;
 
 #[derive(Default)]
 pub(crate) struct Manager {
     pub(super) focus_path: bool,
     #[cfg(target_os = "macos")]
-    picker: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    picker: Option<project::FolderPicker>,
     #[cfg(feature = "smoke")]
     pub targets: std::collections::HashMap<String, Pos2>,
 }
@@ -86,8 +89,13 @@ impl Desktop {
             .iter()
             .find(|item| item.id == self.deck.active);
         let choose = ui.interact(project, Id::unique("project-folder"), Sense::click());
-        let folder = current.map_or("", |s| s.project.as_str());
-        let title = if folder.is_empty() {
+        let moved = current.is_some_and(|s| !self.deck.local_project(s));
+        let folder = current
+            .filter(|_| !moved)
+            .map_or("", |s| s.project.as_str());
+        let title = if moved {
+            "Choose a local folder"
+        } else if folder.is_empty() {
             "Choose project folder"
         } else {
             folder
@@ -111,7 +119,9 @@ impl Desktop {
         choose.widget_info(|| WidgetInfo::labeled(Role::Button, current.is_some(), title));
         if let Some(item) = current
             && choose
-                .on_hover_text(if folder.is_empty() {
+                .on_hover_text(if moved {
+                    "Choose a project folder on this computer"
+                } else if folder.is_empty() {
                     "Set the project for this chat"
                 } else {
                     &item.root
@@ -343,7 +353,16 @@ impl Desktop {
         }
     }
 
+    pub(super) fn project_owner(&self) -> bool {
+        self.config.runtime == Runtime::Native
+            && !self.pinned
+            && !self.windows.contains(&self.deck.active)
+    }
+
     pub(super) fn manage_chat(&mut self, ctx: &Context) {
+        let main = self.project_owner();
+        let folder_mode = self.deck.folder_mode(main);
+        let mut refresh_folder = false;
         let Some(edit) = &mut self.deck.library.edit else {
             #[cfg(target_os = "macos")]
             {
@@ -351,6 +370,10 @@ impl Desktop {
             }
             return;
         };
+        #[cfg(not(target_os = "macos"))]
+        let picking = false;
+        #[cfg(target_os = "macos")]
+        let mut picking = self.manager.poll_folder(edit, self.deck.epoch, folder_mode);
         let id = &edit.original.id;
         let busy = self
             .deck
@@ -360,39 +383,11 @@ impl Desktop {
             || self.deck.questions.pending(id);
         let mut action = None;
         let mut close = false;
-        #[cfg(not(target_os = "macos"))]
-        let picking = false;
-        #[cfg(target_os = "macos")]
-        let mut picking = false;
-        #[cfg(target_os = "macos")]
-        if let Some(rx) = &self.manager.picker {
-            match rx.try_recv() {
-                Ok(result) => {
-                    if let Some(path) = result {
-                        edit.root = path;
-                    }
-                    self.manager.picker = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => picking = true,
-                Err(_) => self.manager.picker = None,
-            }
-        }
         let enabled = self.deck.epoch > 0 && !edit.busy() && !picking;
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         let files_locked = self.files.locked(id);
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let files_locked = false;
-        let folder_hint = if files_locked {
-            if cfg!(target_os = "windows") {
-                "Wait for the project files to load before changing folders."
-            } else {
-                "Finish saving or discard file edits before changing folders."
-            }
-        } else if busy {
-            "Finish the current turn before changing folders."
-        } else {
-            "Changing folders can restart this chat’s Python session and clear variables in memory."
-        };
         let modal = Modal::new(Id::unique(("manage-chat", id)))
             .frame(
                 Frame::new()
@@ -450,57 +445,22 @@ impl Desktop {
                                 }
                             });
                             ui.add_space(10.);
-                            ui.weak("Project folder");
-                            ui.horizontal(|ui| {
-                                let entry = ui.add_sized(
-                                    [
-                                        width - if cfg!(target_os = "macos") { 86. } else { 0. },
-                                        28.,
-                                    ],
-                                    TextEdit::singleline(&mut edit.root)
-                                        .hint_text("Full path to a folder"),
-                                );
-                                #[cfg(feature = "smoke")]
-                                self.manager
-                                    .targets
-                                    .insert("Folder".into(), entry.rect.center());
-                                if self.manager.focus_path {
-                                    entry.request_focus();
-                                    self.manager.focus_path = false;
-                                }
+                            match self.manager.project_editor(
+                                ui,
+                                edit,
+                                folder_mode,
+                                busy,
+                                files_locked,
+                            ) {
+                                FolderAction::Apply => action = Some(Action::Project),
+                                FolderAction::Refresh => refresh_folder = true,
                                 #[cfg(target_os = "macos")]
-                                if ui.button("Browse…").clicked() {
-                                    self.manager.picker = Some(open_folder(ctx.clone()));
+                                FolderAction::Browse => {
+                                    self.manager
+                                        .pick_folder(ctx, &edit.original.id, self.deck.epoch, folder_mode);
                                     picking = true;
                                 }
-                            });
-                            let changed = edit.root != edit.original.root;
-                            if changed {
-                                ui.label(RichText::new(folder_hint).size(12.).color(MUTED));
-                                ui.horizontal(|ui| {
-                                    let apply = ui.add_enabled(
-                                        !busy && !files_locked,
-                                        Button::new(if edit.root.is_empty() {
-                                            "Remove folder"
-                                        } else {
-                                            "Apply folder"
-                                        }),
-                                    );
-                                    #[cfg(feature = "smoke")]
-                                    self.manager
-                                        .targets
-                                        .insert("Apply".into(), apply.rect.center());
-                                    if apply.clicked() {
-                                        action = Some(Action::Project);
-                                    }
-                                    if ui.button("Cancel change").clicked() {
-                                        edit.root.clone_from(&edit.original.root)
-                                    }
-                                });
-                            } else if !edit.root.is_empty()
-                                && ui.small_button("Remove folder…").clicked()
-                            {
-                                edit.root.clear();
+                                FolderAction::None => {}
                             }
                             ui.add_space(10.);
                             ui.separator();
@@ -544,31 +504,23 @@ impl Desktop {
             });
         if !edit.busy() && !picking && (close || modal.should_close()) {
             self.deck.library.edit = None;
+        } else if enabled && refresh_folder {
+            for cmd in self.deck.refresh_folder(main) {
+                self.post(Some(cmd));
+            }
+        } else if enabled
+            && action == Some(Action::Project)
+            && matches!(folder_mode, Folder::Select(_))
+        {
+            let cmd = self.deck.choose_local_folder(main, files_locked);
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+            if cmd.is_some() {
+                self.files.forget_project(&self.deck.active);
+            }
+            self.post(cmd);
         } else if enabled && let Some(choice) = action {
             let cmd = edit.submit(choice);
             self.post(cmd);
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn open_folder(ctx: Context) -> std::sync::mpsc::Receiver<Option<String>> {
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-    let panel = NSOpenPanel::openPanel(objc2::MainThreadMarker::new().expect("Main thread"));
-    panel.setCanChooseDirectories(true);
-    panel.setCanChooseFiles(false);
-    panel.setAllowsMultipleSelection(false);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let selected = panel.clone();
-    let done = block2::RcBlock::new(move |response| {
-        let folder = if response == NSModalResponseOK {
-            selected.URL().and_then(|v| v.path()).map(|v| v.to_string())
-        } else {
-            None
-        };
-        let _ = tx.send(folder);
-        ctx.request_repaint();
-    });
-    panel.beginWithCompletionHandler(&done);
-    rx
 }

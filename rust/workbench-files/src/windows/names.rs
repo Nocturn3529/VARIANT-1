@@ -50,6 +50,7 @@ pub(super) fn parts(path: &str) -> io::Result<Vec<&str>> {
         .collect()
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn attachment_path(path: &str) -> io::Result<(char, Vec<&str>)> {
     if path.ends_with(['\\', '/']) {
         return Err(invalid());
@@ -71,4 +72,87 @@ pub(super) fn drive(root: &str) -> io::Result<(char, Vec<&str>)> {
         char::from(bytes[0].to_ascii_uppercase()),
         parts(components.strip_suffix(['\\', '/']).unwrap_or(components))?,
     ))
+}
+
+fn drive_root(path: &str) -> bool {
+    !matches!(path.as_bytes().get(3), Some(b'/' | b'\\')) && drive(path).is_ok()
+}
+
+pub fn is_windows_project_path(path: &str) -> bool {
+    let unc = if let Some(full) = path.strip_prefix(r"\\?\") {
+        if full.contains('/') {
+            return false;
+        }
+        if !full
+            .get(..4)
+            .is_some_and(|name| name.eq_ignore_ascii_case(r"UNC\"))
+        {
+            return drive_root(full);
+        }
+        &full[4..]
+    } else if let Some(unc) = path.strip_prefix(r"\\") {
+        unc
+    } else {
+        return drive_root(path);
+    };
+    let mut parts = unc.strip_suffix('\\').unwrap_or(unc).split('\\');
+    parts.next().is_some_and(safe)
+        && parts.next().is_some_and(|share| {
+            safe(share)
+                && !["pipe", "mailslot", "ipc$"]
+                    .iter()
+                    .any(|s| share.eq_ignore_ascii_case(s))
+        })
+        && parts.all(safe)
+}
+
+#[cfg(test)]
+mod projects {
+    use super::is_windows_project_path;
+
+    #[test]
+    fn recognizes_only_absolute_filesystem_paths_without_opening_them() {
+        for path in [
+            r"C:\",
+            "d:/Tools/new",
+            r"C:\my project\日本",
+            r"\\?\D:\Demo\",
+            r"\\shares\Public",
+            r"\\?\unc\SERVER\workspace$\src",
+            r"\\?\UNC\server\share",
+        ] {
+            assert!(is_windows_project_path(path), "{path}");
+        }
+        for path in [
+            "",
+            "docs",
+            "C:",
+            r"\file",
+            "D:folder",
+            r"D:\\folder",
+            "D:/x/../y",
+            "C:/./tool",
+            "C:/tool:stream",
+            "C:/bad*/x",
+            "C:/bad ",
+            r"C:\COM1.txt",
+            r"\\?\C:relative",
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1",
+            r"\\server",
+            r"\\server\",
+            r"\\server\pipe\p",
+            r"\\server\IPC$",
+            r"\\server\\share",
+            r"\\server\share\..",
+            r"\\?\UNC\host",
+            r"\\?\unc\server\share\foo:bar",
+            "/usr/bin",
+            "//server/share",
+            "C:/a\0b",
+            "C:/a\u{202e}b",
+        ] {
+            assert!(!is_windows_project_path(path), "{path}");
+        }
+    }
 }
