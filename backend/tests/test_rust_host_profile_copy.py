@@ -231,6 +231,8 @@ def test_rehearsal_uses_a_separate_copy_and_cannot_claim_the_stale_backup_matche
     assert compared["verified_history"]["extended_branches"] == 1
     assert compared["verified_history"]["branches"] == 1
     assert compared["verified_history"]["turns"] == rehearsal["stores"]["conversations"]["turns"]
+    assert compared["trial_additions"]["live_branches"] == 0
+    assert compared["trial_additions"]["turns"] == compared["trial_additions"]["run_settlements"] == 1
     assert check(copy, history=root, blocked=True)["reason"] == "history_unverified"
     assert "astb" in check(copy, upgrade=True)["verified_upgrades"]
     with open_profile(copy, "adapter", monkeypatch) as (ws, reopened):

@@ -2,11 +2,14 @@ mod browser;
 mod context;
 pub(super) mod copy;
 mod deliveries;
+mod environment;
 mod extensions;
 mod history;
 mod receipts;
 mod rehearsal;
 mod stores;
+
+pub(crate) use environment::trial_storage;
 
 use super::{lock, same_file};
 use anyhow::{ensure, Context, Result};
@@ -208,32 +211,7 @@ impl Check {
                 Some(("electron", copy::application_dirs(&root)?))
             }
         };
-        for (key, name) in [
-            (
-                "VARIANT1_CONVERSATION_DB",
-                "data/conversations/conversations.sqlite3",
-            ),
-            ("VARIANT1_WORK_DB", "data/work/work.sqlite3"),
-            ("VARIANT1_AGENT_SNAPSHOT_DB", "data/agent/snapshots.sqlite3"),
-            ("VARIANT1_AGENT_SNAPSHOT_DIR", "data/agent"),
-            ("VARIANT1_EXECUTION_DB", "data/execution/execution.sqlite3"),
-            ("VARIANT1_CODING_DB", "data/coding/coding.sqlite3"),
-            ("VARIANT1_CODING_WORKTREE_ROOT", "data/coding/worktrees"),
-            (
-                "VARIANT1_BROWSER_FABRIC_DB",
-                "data/browser/browser-fabric.sqlite3",
-            ),
-            ("VARIANT1_BROWSER_PROFILE_ROOT", "data/browser/profiles"),
-        ] {
-            if std::env::var_os(key).is_some_and(|value| {
-                !value.is_empty()
-                    && Path::new(&value) != path.join(name)
-                    && Path::new(&value) != root.path.join(name)
-            }) {
-                self.warnings.push("custom_database_locations");
-                break;
-            }
-        }
+        self.environment(path, &root.path);
         self.step = "profile_busy_or_unsafe";
         self.retain(&root, variant1_workbench_files::activation::WINDOW_LOCK)?;
         self.retain(&root, "desktop.lock")?;
@@ -435,9 +413,12 @@ impl Check {
                 let before = self.history.as_ref().context("missing original history")?;
                 let after = other.history.as_ref().context("missing trial history")?;
                 self.step = "history_unverified";
-                report["verified_history"] = history::compare(before, after)?;
+                let (history, mut additions) = history::compare(before, after)?;
+                report["verified_history"] = history;
                 self.step = "receipts_unverified";
-                report["verified_receipts"] = receipts::compare(&self.ledgers, &other.ledgers)?;
+                report["verified_receipts"] =
+                    receipts::compare(&self.ledgers, &other.ledgers, &mut additions)?;
+                report["trial_additions"] = additions;
                 if !other.warnings.is_empty() {
                     self.warnings.push("trial_needs_review");
                     report["warnings"] = json!(self.warnings);

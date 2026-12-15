@@ -298,7 +298,7 @@ impl Admission {
                 let mut reply = self.event("chat:rejected");
                 reply["request_id"] = msg["request_id"].clone();
                 reply["error"] = "legacy_resume_requires_python".into();
-                reply["text"] = "Open this chat in the previous app to review the interrupted task. To start new work here, describe it in a new message.".into();
+                reply["text"] = "The previous app opens its usual profile. If you used a trial copy, keep both profiles and compare their history and receipts before retrying. Describe new work in a separate message.".into();
                 let _ = send(&self.out, reply).await;
                 return;
             }

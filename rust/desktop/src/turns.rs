@@ -478,6 +478,13 @@ impl Deck {
     }
 }
 
+pub(crate) const LEGACY_SAVE: &str = "Choose “Review reply” then “Finish saving” if available. \
+    Electron opens its usual profile, which may lack trial changes. Keep both profiles. \
+    Compare history and check delivery before switching back or retrying.";
+pub(crate) const LEGACY_RESUME: &str = "This task can’t resume here. \
+    Electron opens its usual profile, which may lack trial changes. Keep both profiles. \
+    Compare history and check delivery before switching back or retrying. Use a new message for new work.";
+
 fn queue_rejection(action: &Action, error: &Value) -> &'static str {
     const CHANGED: &str = "The queue changed. Review it before trying again.";
     if !matches!(action, Action::Continue(_)) {
@@ -494,9 +501,7 @@ fn queue_rejection(action: &Action, error: &Value) -> &'static str {
             "Open Context → Tools and review Repair catalog before continuing."
         }
         Some("transcript_commit_required") => "Finish saving the previous reply before continuing.",
-        Some("legacy_transcript_commit_required") => {
-            "Choose “Review reply” then “Finish saving” if available. Otherwise, open this chat in the previous app."
-        }
+        Some("legacy_transcript_commit_required") => LEGACY_SAVE,
         Some("model_selection_required") => {
             "Choose an available model for this chat before continuing."
         }

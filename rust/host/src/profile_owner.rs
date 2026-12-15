@@ -1,5 +1,7 @@
 mod check;
 
+pub(super) use check::trial_storage;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     #[default]

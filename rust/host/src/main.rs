@@ -218,6 +218,7 @@ fn run(config: Config) -> Result<ExitCode> {
         let checkout = (!config.packaged).then_some(config.root.as_path());
         variant1_workbench_files::profile::validate_trial(&data, checkout)
             .map_err(anyhow::Error::msg)?;
+        profile_owner::trial_storage(&data)?;
     }
     if !config.packaged {
         let backend = config.root.join("backend");

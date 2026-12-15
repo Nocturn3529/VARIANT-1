@@ -131,6 +131,20 @@ for (const platform of ['darwin', 'linux', 'win32']) {
   });
 }
 
+test('rejects privileged desktop, host, worker and driver inputs without publishing a bundle',
+    {skip: process.platform === 'win32'}, (t) => {
+  const {args, executable} = driverFixture(t, 'linux');
+  for (const input of [args.desktop, args.host, args.worker, executable]) {
+    for (const mode of [0o4700, 0o2700]) {
+      fs.chmodSync(input, mode);
+      assert.throws(() => stage(args, 'linux'), /set-user-ID or set-group-ID/);
+      assert.equal(fs.existsSync(args.out), false);
+    }
+    fs.chmodSync(input, 0o700);
+  }
+  assert.equal(fs.existsSync(stage(args, 'linux').desktop), true);
+});
+
 test('requires the adjacent manifest and a matching worker executable', (t) => {
   const {args, manifest} = fixture(t);
   const valid = JSON.parse(fs.readFileSync(manifest));

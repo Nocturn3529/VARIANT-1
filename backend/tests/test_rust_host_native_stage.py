@@ -161,6 +161,22 @@ def test_stage_verifies_copied_components_and_moves_without_a_checkout(tmp_path)
     assert "managed_browser_sha256" not in report and not (root / "runtimes").exists()
     assert "desktop_driver_sha256" not in report and not (root / "bin/cua-driver").exists()
 
+    if os.name == "posix":
+        installed = ui / "variant1-desktop"
+        before = installed.stat().st_mode & 0o7777
+        for mode in (0o600, 0o601, 0o610, 0o4700, 0o2700):
+            installed.chmod(mode)
+            if mode in (0o601, 0o610) and os.access(installed, os.X_OK):
+                continue
+            assert verify(tmp_path, moved, record, 1)["reason"] == "desktop_unverified"
+            assert inspect(host, tmp_path, code=1)["reason"] == "desktop_unverified"
+        installed.chmod(before)
+        desktop.chmod(0o4700)
+        rejected = tmp_path / "Rejected.app"
+        assert stage(tmp_path, desktop, WORKER, rejected, 1)["reason"] == "executable_unavailable"
+        assert not rejected.exists()
+        desktop.chmod(0o700)
+
     inside = moved / "inside.json"
     inside.write_bytes(record.read_bytes())
     assert verify(tmp_path, moved, inside, 1)["reason"] == "record_unavailable"

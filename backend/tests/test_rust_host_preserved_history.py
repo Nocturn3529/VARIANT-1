@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from tests.test_rust_host import BINARY, provider
+from tests.test_rust_host import BINARY, finish, frame, native_session, provider, running, submit
 from tests.test_rust_host_profile_check import check, database
 from tests.test_rust_host_profile_history import _seed
 
@@ -35,6 +35,28 @@ def test_history_can_match_without_file_equality(profiles):
     counts = report["verified_history"]
     assert counts["branches"] == 2 and counts["extended_branches"] == 0
     assert counts["turns"] >= 2 and counts["nodes"] == 4 and counts["edges"] >= 2
+    assert "trial_additions" not in check(root)
+    assert report["trial_additions"]["live_branches"] == 0
+    assert set(report["trial_additions"].values()) == {0}
+
+
+def test_trial_additions_count_new_chats_even_without_a_changed_head(profiles):
+    root, trial, _ = profiles
+    with running(trial, mode="native-trial") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            ws.send('{"type":"chat:session:new","request_id":"trial-only"}')
+            chat = frame(ws, "chat:session")["navigation"]["effective_id"]
+            submit(ws, chat, "third", "private-sentinel")
+            finish(ws, chat, "third")
+        host.shutdown()
+    result = check(root, history=trial)
+    assert result["verified_history"]["extended_branches"] == 0
+    extra = result["trial_additions"]
+    assert extra["live_branches"] == extra["turns"] == extra["run_settlements"] == 1
+    assert extra["nodes"] == 2 and extra["edges"] > 0
+    assert check(root, history=trial, upgrade=True)["trial_additions"] == extra
+    assert check(trial, history=root, blocked=True)["reason"] == "history_unverified"
 
 
 def test_history_comparison_reports_work_enabled_only_in_the_trial(profiles):

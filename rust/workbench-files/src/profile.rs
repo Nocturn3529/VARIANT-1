@@ -3,6 +3,40 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub fn isolate_trial(command: &mut std::process::Command) {
+    for name in [
+        "VARIANT1_RUST_MESSAGING",
+        "VARIANT1_RUST_MESSAGING_PLUGINS",
+        "VARIANT1_RUST_PEER_DISCOVERY",
+        "VARIANT1_RUST_GROK_HOME",
+        "VARIANT1_RUST_GROK_EXECUTABLE",
+        "VARIANT1_RUST_PROVISION_CREDENTIALS",
+        "VARIANT1_RUST_MODEL_CREDENTIALS",
+        "VARIANT1_RUST_SERVICE_CREDENTIALS",
+        "VARIANT1_RUST_GOOGLE_OAUTH_CLIENT",
+        "VARIANT1_SECRETSTORE_KEY",
+        "VARIANT1_PROJECT_ROOT",
+        "VARIANT1_WORK_DB",
+        "VARIANT1_AGENT_SNAPSHOT_DB",
+        "VARIANT1_AGENT_SNAPSHOT_DIR",
+        "VARIANT1_CONVERSATION_DB",
+        "VARIANT1_CONFIG",
+        "VARIANT1_AUTOMATIONS",
+        "VARIANT1_DESKTOP_FABRIC_DB",
+        "VARIANT1_LLM_CONFIG",
+        "VARIANT1_TOOLS_CONFIG",
+        "VARIANT1_MESSAGING_CONFIG",
+        "VARIANT1_DEV_RESET",
+        "VARIANT1_EXECUTION_DB",
+        "VARIANT1_CODING_DB",
+        "VARIANT1_CODING_WORKTREE_ROOT",
+        "VARIANT1_BROWSER_PROFILE_ROOT",
+        "VARIANT1_BROWSER_FABRIC_DB",
+    ] {
+        command.env_remove(name);
+    }
+}
+
 pub fn native_profile() -> Result<PathBuf, String> {
     let home = PathBuf::from(
         env::var_os(if cfg!(windows) {

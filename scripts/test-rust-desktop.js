@@ -1385,13 +1385,6 @@ async function checkTrialConflict(home, env) {
   }
 }
 
-async function fileIdentity(file) {
-  const stat = await fs.lstat(file, {bigint: true});
-  assert.ok(stat.isFile() && stat.nlink === 1n);
-  const {dev, ino, size, mtimeNs, ctimeNs} = stat;
-  return {dev, ino, size, mtimeNs, ctimeNs};
-}
-
 async function main() {
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
@@ -1429,8 +1422,7 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
-  const filesReadOnly = !!values.files && process.platform === 'win32';
-  const fileImages = filesReadOnly ? ['files.png'] : values.files ? ['files.png', 'conflict.png'] : [];
+  const fileImages = values.files ? ['files.png', 'conflict.png'] : [];
   const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
   const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
@@ -1651,12 +1643,10 @@ async function main() {
     if (values.messaging) env.VARIANT1_NATIVE_MESSAGING = '1';
     if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
     if (checkpointRestore) env.VARIANT1_NATIVE_CHECKPOINT_RESTORE = '1';
-    let originalFile;
     if (values.files) {
       const project = path.join(out, 'Field notes');
       await fs.mkdir(project);
       await fs.writeFile(path.join(project, 'Notes 東京.md'), '# Field notes\r\n\r\n', {flag: 'wx', mode: 0o640});
-      if (filesReadOnly) originalFile = await fileIdentity(path.join(project, 'Notes 東京.md'));
       env.VARIANT1_NATIVE_FILES = '1';
     }
     if (mcpGrant) {
@@ -1946,9 +1936,10 @@ async function main() {
         const project = path.join(out, 'Field notes');
         assert.deepEqual(await fs.readdir(project), ['Notes 東京.md']);
         const file = path.join(project, 'Notes 東京.md');
-        if (filesReadOnly) assert.deepEqual(await fileIdentity(file), originalFile, 'Read-only file changed');
+        const stat = await fs.lstat(file);
+        assert.ok(stat.isFile() && stat.nlink === 1);
         assert.equal(await fs.readFile(file, 'utf8'),
-          filesReadOnly ? '# Field notes\r\n\r\n' : '# Field notes\r\n\r\nIndigo notebook\r\n\r\nCheck the latest release.');
+          '# Field notes\r\n\r\nIndigo notebook\r\n\r\nCheck the latest release.');
       }
       if (values.summaries) {
         for (const name of ['amber', 'indigo']) assert.ok(await exists(path.join(out, 'summary-' + name)), 'Missing live summary for ' + name);
@@ -2204,7 +2195,7 @@ async function main() {
         dictation: !!values.dictation,
         mcpGrant,
         files: !!values.files,
-        filesReadOnly,
+        filesReadOnly: false,
         summaries: !!values.summaries,
         recipes: !!values.recipes,
         engine: !!values.engine,

@@ -22,7 +22,7 @@ fn index(state: &Workspace, name: &str) -> usize {
 }
 
 #[test]
-fn read_only_tabs_follow_the_original_file_and_keep_the_last_verified_text() {
+fn tabs_follow_the_original_file_and_keep_the_last_verified_text() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let path = root.join("notes Ω.txt");
@@ -33,17 +33,17 @@ fn read_only_tabs_follow_the_original_file_and_keep_the_last_verified_text() {
     open(&mut ws, root, Action::Open(0));
     let tab = ws.current().unwrap();
     assert!(!tab.dirty());
-    assert_eq!(tab.text(), "First\nSecond\nThird\n");
+    assert_eq!(tab.draft, "First\nSecond\nThird\n");
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
     fs::write(&path, "Updated").unwrap();
     open(&mut ws, root, Action::Reload);
-    assert_eq!(ws.current().unwrap().text(), "Updated");
+    assert_eq!(ws.current().unwrap().draft, "Updated");
     fs::rename(&path, root.join("old.txt")).unwrap();
     fs::write(&path, "Replacement").unwrap();
     open(&mut ws, root, Action::Reload);
     assert!(ws.error.is_some());
-    assert_eq!(ws.current().unwrap().text(), "Updated");
+    assert_eq!(ws.current().unwrap().draft, "Updated");
     open(&mut ws, root, Action::Select(None));
     open(&mut ws, root, Action::Refresh);
     let id = index(&ws, "notes Ω.txt");
@@ -53,7 +53,100 @@ fn read_only_tabs_follow_the_original_file_and_keep_the_last_verified_text() {
     open(&mut ws, root, Action::Close);
     assert!(ws.tabs.is_empty());
     open(&mut ws, root, Action::Open(id));
-    assert_eq!(ws.current().unwrap().text(), "Replacement");
+    assert_eq!(ws.current().unwrap().draft, "Replacement");
+}
+
+#[test]
+fn saving_updates_only_this_listing_and_preserves_the_original_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("notes Ω.txt");
+    fs::write(&path, "\u{feff}First\r\nSecond\r\n").unwrap();
+    let mut ws = Workspace::default();
+    let mut stale = Workspace::default();
+    for state in [&mut ws, &mut stale] {
+        open(state, root, Action::Refresh);
+        open(state, root, Action::Open(0));
+    }
+    for line in ["Third", "Fourth"] {
+        ws.tabs[0].draft = format!("First\n{line}\n");
+        open(&mut ws, root, Action::Save);
+        assert_eq!(ws.error, None);
+        assert!(!ws.tabs[0].dirty());
+        let listing = ws.listing.as_ref().unwrap();
+        let fresh = disk::list(root, Path::new(""), Some(listing.location.root)).unwrap();
+        assert_eq!(listing.entries[0].node, fresh.entries[0].node);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("\u{feff}First\r\n{line}\r\n")
+        );
+        open(&mut ws, root, Action::Close);
+        open(&mut ws, root, Action::Open(0));
+        assert_eq!(ws.current().unwrap().draft, format!("First\n{line}\n"));
+        open(&mut ws, root, Action::Reload);
+        assert_eq!(ws.error, None);
+    }
+    stale.tabs[0].draft = "Separate chat draft".into();
+    open(&mut stale, root, Action::Save);
+    assert!(stale.error.is_some() && stale.tabs[0].dirty());
+    assert_eq!(stale.tabs[0].draft, "Separate chat draft");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "\u{feff}First\r\nFourth\r\n"
+    );
+}
+
+#[test]
+fn changed_contents_or_a_replaced_file_never_take_the_draft() {
+    for replace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("original.txt");
+        fs::write(&path, "same").unwrap();
+        let mut ws = Workspace::default();
+        open(&mut ws, root, Action::Refresh);
+        open(&mut ws, root, Action::Open(0));
+        ws.tabs[0].draft = "pending".into();
+        let expected = if replace {
+            fs::rename(&path, root.join("backup.txt")).unwrap();
+            "same"
+        } else {
+            "edit"
+        };
+        fs::write(&path, expected).unwrap();
+        assert!(ws.request(Action::Reload).is_none());
+        open(&mut ws, root, Action::Save);
+        assert!(ws.error.is_some());
+        assert!(ws.current().unwrap().dirty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        open(&mut ws, root, Action::Close);
+        assert!(ws.confirming);
+        open(&mut ws, root, Action::Keep);
+        assert!(!ws.confirming);
+        assert_eq!(ws.current().unwrap().draft, "pending");
+        open(&mut ws, root, Action::Close);
+        open(&mut ws, root, Action::Discard);
+        assert!(ws.tabs.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    }
+}
+
+#[test]
+fn invalid_or_overlong_drafts_are_rejected_before_disk_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("a.txt");
+    fs::write(&path, "one\r\n").unwrap();
+    let mut ws = Workspace::default();
+    open(&mut ws, root, Action::Refresh);
+    open(&mut ws, root, Action::Open(0));
+    for invalid in ["wrong\0input".to_string(), "\n".repeat(text::LIMIT / 2 + 1)] {
+        ws.tabs[0].draft = invalid.clone();
+        open(&mut ws, root, Action::Save);
+        assert!(ws.error.is_some() && ws.tabs[0].dirty());
+        assert_eq!(ws.tabs[0].draft, invalid);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\r\n");
+    }
 }
 
 #[test]
@@ -114,7 +207,12 @@ fn opening_a_file_does_not_cross_chat_or_folder_owners() {
         }
     }
     assert!(!files.locked("a"));
-    assert_eq!(files.workspaces[&a].current().unwrap().text(), "one");
+    assert_eq!(files.workspaces[&a].current().unwrap().draft, "one");
+    files.workspaces.get_mut(&a).unwrap().tabs[0].draft = "unsaved".into();
+    assert!(files.locked("a") && !files.locked("b"));
+    assert_eq!(files.dirty_count(), 1);
+    files.forget_project("a");
+    assert_eq!(files.workspaces[&a].current().unwrap().draft, "unsaved");
     assert!(!files.workspaces.contains_key(&b));
     assert!(!files.workspaces.contains_key(&c));
 }

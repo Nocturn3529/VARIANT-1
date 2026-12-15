@@ -15,7 +15,7 @@ mod dictation;
 mod dock;
 mod endpoints;
 mod external;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod files;
 #[cfg(windows)]
 mod files_windows;

@@ -29,6 +29,8 @@ mod smoke;
 mod speech;
 mod tool_catalog;
 mod transport;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod tray;
 mod ui;
 mod voice;
 mod widgets;

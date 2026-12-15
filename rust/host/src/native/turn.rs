@@ -388,7 +388,7 @@ impl Admission {
                 let message = match code.as_str() {
                     "history_unavailable" => Some("The saved chat could not be read. Check the profile before sending another message."),
                     "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
-                    "legacy_transcript_commit_required" => Some("Choose Review reply and Finish saving if available. Otherwise finish saving the reply in the previous app."),
+                    "legacy_transcript_commit_required" => Some("Choose Review reply and Finish saving if available. Otherwise keep both profiles and compare the stopped copies before retrying. The previous app opens its usual profile."),
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
                     "local_attachment_required" => Some("Review the local server in Settings → Models → Existing server before sending from this window."),
                     "model_selection_required" => Some("Choose an available model for this chat before sending a message."),

@@ -5,6 +5,18 @@ use std::path::Path;
 pub mod activation;
 pub mod profile;
 
+#[cfg(unix)]
+pub fn bundle_executable(path: &Path, info: &fs::Metadata) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let mode = info.permissions().mode();
+    info.is_file()
+        && mode & 0o6000 == 0
+        && mode & 0o111 != 0
+        && CString::new(path.as_os_str().as_bytes())
+            .is_ok_and(|name| unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 })
+}
+
 #[path = "windows/names.rs"]
 mod windows_names;
 pub use windows_names::is_windows_project_path;

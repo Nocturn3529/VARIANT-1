@@ -23,9 +23,8 @@ fn entry(path: &Path, directory: bool, executable: bool) -> Result<()> {
     );
     #[cfg(unix)]
     if executable {
-        use std::os::unix::fs::PermissionsExt;
         ensure!(
-            info.permissions().mode() & 0o111 != 0,
+            variant1_workbench_files::bundle_executable(path, &info),
             "component is not executable"
         );
     }

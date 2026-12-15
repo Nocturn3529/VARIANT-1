@@ -114,16 +114,13 @@ function browserChecks(platform) {
 
 function fileChecks(platform) {
   assert.ok(['macos', 'linux', 'windows'].includes(platform), 'Unknown project test platform');
-  const images = [...conversation, 'files'];
-  if (platform !== 'windows') images.push('conflict');
-  return {chat: true, images};
+  return {chat: true, images: [...conversation, 'files', 'conflict']};
 }
 
 function verifyRun(result, scenario, bundled, abrupt, platform) {
   const files = scenario === 'files';
-  const readOnly = files && platform === 'windows';
   assert.equal(result.files === undefined ? false : result.files, files);
-  assert.equal(result.filesReadOnly === undefined ? false : result.filesReadOnly, readOnly);
+  if (files || result.filesReadOnly !== undefined) assert.equal(result.filesReadOnly, false);
   const browser = scenario === 'managed-browser';
   assert.ok(files || browser || Object.hasOwn(scenarios, scenario) || Object.hasOwn(settings, scenario));
   assert.equal(result.host, 'rust');

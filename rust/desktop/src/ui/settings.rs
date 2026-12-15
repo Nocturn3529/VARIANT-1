@@ -976,6 +976,14 @@ impl Desktop {
                             ui.add_space(6.);
                             ui.strong("Desktop");
                             ui.label(self.config.runtime.label());
+                            #[cfg(any(target_os = "macos", target_os = "windows"))]
+                            self.status_menu.preferences(
+                                ui,
+                                self.config.runtime,
+                                self.pinned,
+                                self.trial_profile,
+                                self.deck.epoch != 0,
+                            );
                             ui.weak("Native profile");
                             ui.add(
                                 Label::new(self.config.data.display().to_string())

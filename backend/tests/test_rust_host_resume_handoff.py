@@ -47,6 +47,7 @@ def test_interrupted_python_resume_is_not_a_new_submission(tmp_path, provider):
             assert len(provider.calls) == 1
             assert reply["type"] == "chat:rejected" and reply["error"] == "legacy_resume_requires_python"
             assert reply["request_id"] == ticket and "previous app" in reply["text"]
+            assert "usual profile" in reply["text"] and "history and receipts" in reply["text"]
         host.shutdown()
     assert (transcript(tmp_path), immutable(tmp_path)) == before
     with running(tmp_path, mode="adapter") as host, host.ws() as ws:

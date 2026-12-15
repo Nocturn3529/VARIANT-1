@@ -101,31 +101,7 @@ fn desktop(root: &Path, ui: &Path, host: &Path, args: &Args) -> Command {
         app.env("VARIANT1_NATIVE_DATA_DIR", dir);
     }
     if args.trial {
-        for name in [
-            "VARIANT1_RUST_MESSAGING",
-            "VARIANT1_RUST_MESSAGING_PLUGINS",
-            "VARIANT1_RUST_PEER_DISCOVERY",
-            "VARIANT1_RUST_GROK_HOME",
-            "VARIANT1_RUST_GROK_EXECUTABLE",
-            "VARIANT1_RUST_PROVISION_CREDENTIALS",
-            "VARIANT1_RUST_MODEL_CREDENTIALS",
-            "VARIANT1_RUST_SERVICE_CREDENTIALS",
-            "VARIANT1_RUST_GOOGLE_OAUTH_CLIENT",
-            "VARIANT1_SECRETSTORE_KEY",
-            "VARIANT1_PROJECT_ROOT",
-            "VARIANT1_WORK_DB",
-            "VARIANT1_AGENT_SNAPSHOT_DB",
-            "VARIANT1_AGENT_SNAPSHOT_DIR",
-            "VARIANT1_CONVERSATION_DB",
-            "VARIANT1_AUTOMATIONS",
-            "VARIANT1_EXECUTION_DB",
-            "VARIANT1_CODING_DB",
-            "VARIANT1_CODING_WORKTREE_ROOT",
-            "VARIANT1_BROWSER_PROFILE_ROOT",
-            "VARIANT1_BROWSER_FABRIC_DB",
-        ] {
-            app.env_remove(name);
-        }
+        variant1_workbench_files::profile::isolate_trial(&mut app);
     }
     app
 }

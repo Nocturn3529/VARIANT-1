@@ -21,6 +21,8 @@ impl Smoke {
     pub(super) fn files(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
         let project = self.fixture_root().join("Field notes");
         assert_eq!(project.canonicalize().unwrap(), project);
+        #[cfg(windows)]
+        let project = super::files_windows::local_project(project);
         if self.assign_project(app, project.clone()) {
             return true;
         }
@@ -72,6 +74,8 @@ impl Smoke {
             (13, 12)
                 if draft == Some(INDIGO) && !view.as_ref().unwrap().current().unwrap().dirty() =>
             {
+                #[cfg(windows)]
+                super::files_windows::verify_saved_listing(&project, view.as_ref().unwrap());
                 assert_eq!(
                     fs::read_to_string(project.join("Notes 東京.md")).unwrap(),
                     INDIGO.replace('\n', "\r\n")
@@ -81,6 +85,11 @@ impl Smoke {
             }
             (13, 13) if app.deck.active == self.first && draft == Some(AMBER) => "Save file",
             (13, 14) if draft == Some(AMBER) && view.as_ref().unwrap().error.is_some() => {
+                assert!(view.as_ref().unwrap().current().unwrap().dirty());
+                assert_eq!(
+                    fs::read_to_string(project.join("Notes 東京.md")).unwrap(),
+                    INDIGO.replace('\n', "\r\n")
+                );
                 self.snapshot(ctx, "conflict");
                 ""
             }

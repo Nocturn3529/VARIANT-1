@@ -49,7 +49,23 @@ def test_new_receipts_in_any_key_order_and_new_charges_can_coexist(pair, provide
     assert counts["run_settlements"] == 2
     assert counts["budget_events"] == counts["budget_charges"] == 2
     assert counts["tool_admissions"] == counts["tool_outcomes"] == 1
+    extra = report["trial_additions"]
+    assert extra["run_settlements"] == 1
+    assert extra["budget_events"] == extra["budget_charges"] == 2
+    assert extra["tool_admissions"] == extra["tool_outcomes"] == 2
+    assert extra["live_branches"] == extra["turns"] == 0
     assert len(provider.calls) == before
+
+
+def test_first_tool_store_is_counted_without_implying_any_prior_receipts(pair):
+    root, trial, chat = pair
+    _tools(root).unlink()
+    _admit(trial, chat, "extra", finished=False)
+    report = check(root, history=trial)
+    assert "tool_admissions" not in report["verified_receipts"]
+    assert "tool_outcomes" not in report["verified_receipts"]
+    assert report["trial_additions"]["tool_admissions"] == 2
+    assert report["trial_additions"]["tool_outcomes"] == 1
 
 
 @pytest.mark.parametrize(("tools", "change"), [

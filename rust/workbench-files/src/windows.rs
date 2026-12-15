@@ -5,15 +5,17 @@ mod disk;
 mod launcher;
 use crate::windows_names as names;
 mod records;
+mod version;
 #[cfg(windows)]
-pub use disk::{attachment, list, load, pin_project};
+pub use disk::{attachment, list, load, load_versioned, pin_project, save};
 #[cfg(windows)]
 pub use launcher::{venv_child, VenvChild};
+#[cfg(windows)]
+pub use version::Version;
 #[cfg(test)]
 mod tests;
 
 const ROW_LIMIT: usize = 4096;
-#[cfg(windows)]
 const BYTE_LIMIT: u64 = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

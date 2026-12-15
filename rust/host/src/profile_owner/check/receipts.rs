@@ -1,5 +1,5 @@
 use super::history;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -34,22 +34,34 @@ fn verify(
     after: Option<&Connection>,
     tables: &[(&str, &str, &[&str])],
     report: &mut Value,
+    extra: &mut Value,
 ) -> Result<()> {
-    let Some(source) = before else {
-        return Ok(());
-    };
     for &(name, table, columns) in tables {
-        if !present(source, table, columns)? {
+        let original = match before {
+            Some(source) if present(source, table, columns)? => Some(source),
+            _ => None,
+        };
+        let Some(target) = after else {
+            ensure!(original.is_none(), "missing receipt store");
+            continue;
+        };
+        if !present(target, table, columns)? {
+            ensure!(original.is_none(), "missing receipt table");
             continue;
         }
-        let target = after.context("missing receipt store")?;
-        ensure!(present(target, table, columns)?, "missing receipt table");
-        report[name] = history::records(source, target, table, columns)?.into();
+        let count = if let Some(source) = original {
+            let count = history::records(source, target, table, columns)?;
+            report[name] = count.into();
+            count
+        } else {
+            0
+        };
+        extra[name] = history::additions(target, table, count)?.into();
     }
     Ok(())
 }
 
-pub(super) fn compare(before: &Ledgers, after: &Ledgers) -> Result<Value> {
+pub(super) fn compare(before: &Ledgers, after: &Ledgers, extra: &mut Value) -> Result<Value> {
     let mut report = json!({});
     verify(
         before.sessions.as_ref(),
@@ -64,6 +76,7 @@ pub(super) fn compare(before: &Ledgers, after: &Ledgers) -> Result<Value> {
             ),
         ],
         &mut report,
+        extra,
     )?;
     verify(
         before.tools.as_ref(),
@@ -73,6 +86,7 @@ pub(super) fn compare(before: &Ledgers, after: &Ledgers) -> Result<Value> {
             ("tool_outcomes", "kernel_tool_outcome", &["id"]),
         ],
         &mut report,
+        extra,
     )?;
     Ok(report)
 }

@@ -22,11 +22,19 @@ function inside(directory, target) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+function checkExecutable(file, info) {
+  if (process.platform !== 'win32' && (info.mode & 0o6000))
+    throw new Error('Cannot stage an executable with set-user-ID or set-group-ID permissions');
+  fs.accessSync(file, fs.constants.X_OK);
+}
+
 function copyFile(input, output, executable = false) {
-  if (!fs.lstatSync(input).isFile()) throw new Error('Expected regular file ' + input);
-  if (executable) fs.accessSync(input, fs.constants.X_OK);
+  const info = fs.lstatSync(input);
+  if (!info.isFile()) throw new Error('Expected regular file ' + input);
+  if (executable) checkExecutable(input, info);
   fs.mkdirSync(path.dirname(output), {recursive: true});
   fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
+  if (executable) checkExecutable(output, fs.lstatSync(output));
 }
 
 function copyTree(input, output, label) {
@@ -90,7 +98,7 @@ function copyDriver(input, output, platform) {
   const executable = fs.lstatSync(file);
   if (!executable.isFile() || !executable.size || fs.realpathSync(file) !== path.join(fs.realpathSync(input), name))
     throw new Error('Expected the installed desktop driver binary');
-  fs.accessSync(file, fs.constants.X_OK);
+  checkExecutable(file, executable);
   fs.mkdirSync(output);
   if (platform === 'darwin') {
     if (process.platform !== 'darwin') throw new Error('Use macOS to verify CuaDriver.app');

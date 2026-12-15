@@ -4,7 +4,7 @@ mod document;
 mod history;
 mod schedule;
 
-use super::{empty, text, JobContext, JobOutcome, WorkService};
+use super::{empty, service::WriteMode, text, JobContext, JobOutcome, WorkService};
 use crate::sessions::now;
 pub(super) use admission::manual_receipt;
 pub use admission::Webhook;
@@ -61,7 +61,7 @@ impl AutomationService {
     ) -> Result<Webhook> {
         let service = self.clone();
         spawn_blocking(move || {
-            service.0.work.write(|db| {
+            service.0.work.transaction(WriteMode::WhileOpen, |db| {
                 ensure!(service.enabled(), "automation executor unavailable");
                 let tasks = Document::tasks(service.0.work.automation_profile())?;
                 admission::webhook(db, tasks, &token, &request, &payload, &service)
@@ -253,7 +253,7 @@ impl AutomationService {
         if !self.enabled() {
             return Ok(());
         }
-        self.0.work.write(|db| {
+        self.0.work.transaction(WriteMode::WhileOpen, |db| {
             if !self.enabled() {
                 return Ok(());
             }
@@ -284,6 +284,9 @@ impl AutomationService {
             while !*shutdown.borrow() {
                 let Some(owner) = weak.upgrade() else { break };
                 let result = spawn_blocking(move || Self(owner).poll_due(now()?)).await;
+                if *shutdown.borrow() {
+                    break;
+                }
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("[automation] durable occurrence reconciliation pending");
                 }
@@ -362,7 +365,12 @@ impl AutomationService {
                 Ok(vec![value])
             });
         }
-        self.0.work.transaction(action == "run", |db| {
+        let mode = if action == "run" {
+            WriteMode::Reservation
+        } else {
+            WriteMode::Normal
+        };
+        self.0.work.transaction(mode, |db| {
             if action == "run" {
                 if msg.get("request_id").is_some() {
                     ensure!(

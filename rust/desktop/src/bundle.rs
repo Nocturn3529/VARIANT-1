@@ -19,8 +19,7 @@ fn file(path: &Path, executable: bool) -> Result<(), String> {
     let valid = fs::symlink_metadata(path).is_ok_and(|m| {
         #[cfg(unix)]
         if executable {
-            use std::os::unix::fs::PermissionsExt;
-            return m.is_file() && m.permissions().mode() & 0o111 != 0;
+            return variant1_workbench_files::bundle_executable(path, &m);
         }
         #[cfg(not(unix))]
         let _ = executable;

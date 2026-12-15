@@ -1455,12 +1455,19 @@ impl Deck {
                             chat.recover("A mention changed. Your message was not sent.");
                             return vec![];
                         }
-                        chat.recover(
-                            msg["text"]
+                        let guidance = match (kind, msg["error"].as_str()) {
+                            ("chat:rejected", Some("legacy_transcript_commit_required")) => {
+                                turns::LEGACY_SAVE
+                            }
+                            ("chat:rejected", Some("legacy_resume_requires_python")) => {
+                                turns::LEGACY_RESUME
+                            }
+                            _ => msg["text"]
                                 .as_str()
                                 .or_else(|| msg["error"].as_str())
                                 .unwrap_or("Message was not accepted."),
-                        )
+                        };
+                        chat.recover(guidance)
                     }
                     _ => {}
                 }

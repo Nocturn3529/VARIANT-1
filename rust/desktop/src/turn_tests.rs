@@ -219,6 +219,46 @@ fn queue_uses_monotonic_revisions_and_explicit_remove_or_continue() {
 }
 
 #[test]
+fn interrupted_work_keeps_the_draft_and_checks_both_profiles_before_retrying() {
+    for (code, input, instruction) in [
+        (
+            "legacy_transcript_commit_required",
+            "Follow up",
+            "“Review reply” then “Finish saving” if available",
+        ),
+        (
+            "legacy_resume_requires_python",
+            "continue",
+            "can’t resume here",
+        ),
+    ] {
+        let (mut deck, _) = ready();
+        let sent = send(&mut deck, input);
+        let mut reply = json!({
+            "type":"chat:rejected", "session_id":"a", "ticket_id":"old",
+            "error":code, "text":"Open this chat in the previous app."
+        });
+        assert!(deck.ingest(reply.clone()).is_empty());
+        assert!(deck.current().unwrap().pending.is_some());
+        assert!(deck.current().unwrap().notice.is_empty());
+        deck.chats.get_mut("a").unwrap().draft = "Later draft".into();
+        reply["ticket_id"] = sent["ticket_id"].clone();
+        assert!(deck.ingest(reply.clone()).is_empty());
+        assert!(deck.ingest(reply).is_empty());
+        assert_eq!(deck.active, "a");
+        let chat = deck.current().unwrap();
+        assert!(chat.pending.is_none() && chat.lines.is_empty());
+        assert_eq!(chat.draft, format!("{input}\n\nLater draft"));
+        assert!(chat.notice.contains(instruction));
+        assert!(chat.notice.contains("Electron opens its usual profile"));
+        assert!(chat.notice.contains("trial changes"));
+        assert!(chat.notice.contains("Keep both profiles"));
+        assert!(chat.notice.contains("Compare history and check delivery"));
+        assert!(!chat.notice.contains("Open this chat in the previous app"));
+    }
+}
+
+#[test]
 fn rejected_continuation_keeps_the_ticket_and_explains_the_next_step() {
     for (code, copy) in [
         (
@@ -229,10 +269,7 @@ fn rejected_continuation_keeps_the_ticket_and_explains_the_next_step() {
         ("catalog_update_required", "Update catalog"),
         ("catalog_repair_required", "Repair catalog"),
         ("transcript_commit_required", "previous reply"),
-        (
-            "legacy_transcript_commit_required",
-            "“Review reply” then “Finish saving” if available. Otherwise, open this chat in the previous app.",
-        ),
+        ("legacy_transcript_commit_required", turns::LEGACY_SAVE),
         ("model_selection_required", "available model"),
         ("local_attachment_required", "Existing server"),
         ("ticket_not_available", "Check chat history"),

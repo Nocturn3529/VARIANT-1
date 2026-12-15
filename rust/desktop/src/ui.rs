@@ -63,12 +63,20 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
         PAPER,
         (width - 90.).max(1.),
     );
-    job.wrap.max_rows = 4;
+    job.wrap.max_rows = if text.starts_with(crate::deck::turns::LEGACY_SAVE)
+        || text.starts_with(crate::deck::turns::LEGACY_RESUME)
+    {
+        7
+    } else {
+        4
+    };
     p.layout_job(job)
 }
 
 pub struct Desktop {
     exit: exit::Exit,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    status_menu: crate::tray::Menu,
     focus_request: Option<crate::host::activation::Focus>,
     pub(crate) windows: windows::Windows,
     pinned: bool,
@@ -153,6 +161,8 @@ impl Desktop {
         Self {
             focus_request: None,
             exit: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            status_menu: Default::default(),
             windows: Default::default(),
             pinned,
             trial_profile: false,
@@ -2491,6 +2501,13 @@ mod tests {
                 let action = super::notice_text(ui.painter(), "This conversation could not be safely shortened for the selected model. Keep the current model or choose one with a larger context window.", width);
                 assert!(!action.elided);
                 assert!(action.size().x <= width - 90. + 1.);
+                for hint in [
+                    crate::deck::turns::LEGACY_SAVE,
+                    crate::deck::turns::LEGACY_RESUME,
+                ] {
+                    let copy = super::notice_text(ui.painter(), hint, width);
+                    assert!(!copy.elided && copy.size().x <= width - 90. + 1.);
+                }
                 let long = super::notice_text(ui.painter(), &"A long message. ".repeat(160), width);
                 assert!(long.elided && long.rows.len() <= 4);
             }

@@ -4,6 +4,9 @@ mod installation;
 mod outbox;
 mod scheduler;
 mod scoped;
+mod writer;
+
+pub(super) use writer::WriteMode;
 
 pub use scheduler::{JobCommit, JobContext, JobOutcome};
 pub use scoped::job_metadata;
@@ -12,7 +15,7 @@ use super::jobs::Lease;
 use super::{events, jobs, records, recovery, store, text, WorkReader};
 use crate::sessions::now;
 use anyhow::{anyhow, ensure, Context, Result};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -85,47 +88,6 @@ impl WorkService {
         action(&mut lock.as_mut().context("work writer closed")?.db)
     }
 
-    pub(super) fn write<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.transaction(false, action)
-    }
-
-    fn reserve<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.transaction(true, action)
-    }
-
-    pub(super) fn transaction<T>(
-        &self,
-        admitting: bool,
-        action: impl FnOnce(&Connection) -> Result<T>,
-    ) -> Result<T> {
-        self.access(|db| {
-            ensure!(
-                !admitting || !self.0.dispatch.stopping(),
-                "work service stopping"
-            );
-            let before = db.total_changes();
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            super::validate_schema(&tx)?;
-            let result = action(&tx)?;
-            let active: usize = tx.query_row(
-                "SELECT count(*) FROM work_job
-                 WHERE status IN ('leased','running') AND lease_owner=?",
-                [self.0.worker.as_ref()],
-                |r| r.get(0),
-            )?;
-            ensure!(
-                !admitting || !self.0.dispatch.stopping(),
-                "work service stopping"
-            );
-            tx.commit()?;
-            self.0.active.store(active, Ordering::Release);
-            if db.total_changes() != before {
-                self.0.changed.send_modify(|rev| *rev = rev.wrapping_add(1));
-            }
-            Ok(result)
-        })
-    }
-
     pub fn artifact(&self, request: &Value) -> Result<Value> {
         self.write(|db| {
             variant1_runtime::artifact_tools::versioned::apply(db, request, &|event| {
@@ -163,40 +125,42 @@ impl WorkService {
                 request,
             );
         }
-        self.transaction(
-            matches!(
-                request["action"].as_str(),
-                Some("spawn" | "restart" | "send")
-            ),
-            |db| {
-                variant1_runtime::children::apply(
-                    db,
-                    request,
-                    &|req| {
-                        ensure!(!self.0.dispatch.stopping(), "work service stopping");
-                        jobs::enqueue(db, req)
-                    },
-                    &|req| {
-                        let chat = store::field(req, "chat_id", 512, true)?;
-                        let id = store::field(req, "job_id", 512, true)?;
-                        let reason = store::field(req, "reason", 4000, false)?;
-                        let job = jobs::cancel(db, chat, id, reason, &Value::Null)?
-                            .context("unknown child job")?;
-                        ensure!(
-                            job["kind"] == variant1_runtime::children::JOB_KIND
-                                && job["owner"]["kind"] == "child"
-                                && job["owner"]["id"] == req["child_id"]
-                                && job["scope"]["chat_id"] == chat
-                                && job["job_id"] == id
-                                && job["input_manifest"]["child_id"] == req["child_id"]
-                                && job["input_manifest"]["generation"] == req["generation"],
-                            "child job owner changed"
-                        );
-                        Ok(job)
-                    },
-                )
-            },
-        )
+        let mode = if matches!(
+            request["action"].as_str(),
+            Some("spawn" | "restart" | "send")
+        ) {
+            WriteMode::Reservation
+        } else {
+            WriteMode::Normal
+        };
+        self.transaction(mode, |db| {
+            variant1_runtime::children::apply(
+                db,
+                request,
+                &|req| {
+                    ensure!(!self.0.dispatch.stopping(), "work service stopping");
+                    jobs::enqueue(db, req)
+                },
+                &|req| {
+                    let chat = store::field(req, "chat_id", 512, true)?;
+                    let id = store::field(req, "job_id", 512, true)?;
+                    let reason = store::field(req, "reason", 4000, false)?;
+                    let job = jobs::cancel(db, chat, id, reason, &Value::Null)?
+                        .context("unknown child job")?;
+                    ensure!(
+                        job["kind"] == variant1_runtime::children::JOB_KIND
+                            && job["owner"]["kind"] == "child"
+                            && job["owner"]["id"] == req["child_id"]
+                            && job["scope"]["chat_id"] == chat
+                            && job["job_id"] == id
+                            && job["input_manifest"]["child_id"] == req["child_id"]
+                            && job["input_manifest"]["generation"] == req["generation"],
+                        "child job owner changed"
+                    );
+                    Ok(job)
+                },
+            )
+        })
     }
 
     pub fn append_event(&self, event: &Value) -> Result<Value> {
@@ -348,7 +312,11 @@ impl WorkService {
     }
 
     pub fn reconcile(&self) -> Result<Value> {
-        let report = self.write(|db| recovery::reconcile(db, now()?))?;
+        self.reconcile_with(WriteMode::Normal)
+    }
+
+    fn reconcile_with(&self, mode: WriteMode) -> Result<Value> {
+        let report = self.transaction(mode, |db| recovery::reconcile(db, now()?))?;
         self.0.last.send_replace(report.clone());
         Ok(report)
     }
@@ -395,10 +363,13 @@ impl WorkService {
                     _ = tokio::time::sleep(Duration::from_secs(5))=>{}
                 }
                 let Some(inner) = weak.upgrade() else { break };
-                if !matches!(
-                    spawn_blocking(move || WorkService(inner).reconcile()).await,
-                    Ok(Ok(_))
-                ) {
+                let background = WorkService(inner.clone());
+                let result =
+                    spawn_blocking(move || background.reconcile_with(WriteMode::WhileOpen)).await;
+                if inner.dispatch.stopping() {
+                    break;
+                }
+                if !matches!(result, Ok(Ok(_))) {
                     eprintln!("[work] periodic reconciliation failed");
                 }
             }

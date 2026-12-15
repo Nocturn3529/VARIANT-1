@@ -113,6 +113,14 @@ The `custom_database_locations` warning means that a database override points ou
 
 Keep custom database names separate from other services, their lock files, profile settings and `backend.json`. A database file cannot double as a directory containing another store.
 
+Before returning to Python, run the check in the environment you plan to use. The report flags overrides visible to that process. It cannot predict the environment of a future login or desktop launch.
+
+- `custom_database_locations` also covers a custom Desktop database selected by `VARIANT1_DESKTOP_FABRIC_DB`.
+- `custom_settings_locations` flags nonstandard paths in `VARIANT1_CONFIG`, `VARIANT1_LLM_CONFIG`, `VARIANT1_TOOLS_CONFIG`, `VARIANT1_MESSAGING_CONFIG` or `VARIANT1_AUTOMATIONS`. A messaging override also selects the adjacent inbox and outbox database with the same basename and a `.sqlite3` extension. Check the files separately. A setting that matches the original can still point outside the trial.
+- `python_dev_reset` means `VARIANT1_DEV_RESET` requests a development reset. The Python host can rebase older chat catalogs on startup. Remove the setting before opening a profile you intend to preserve.
+
+These warnings compare settings without opening the override targets or reporting their values.
+
 Startup stops before publishing a connection if a database or SQLite sidecar is redirected through a link, shared between writers, or left behind without its database. Exit code 78 identifies this storage check. Keep the files together and let the previous host finish any pending recovery.
 
 The upgrade check also opens the transcript of every live branch on the temporary database. It follows the parent links and reads the saved message content and metadata, including messages older than the display limit. A missing head, a link to another conversation, a cycle or an unreadable message can cause `conversation_upgrade_failed`. The report contains no message text. Keep the original profile and backup intact while investigating. A failed switch in the native host leaves the previous chat selected.
@@ -243,7 +251,7 @@ Both directories must pass inspection. The comparison reads every regular file, 
 
 An unavailable copy, differences, overlapping trees, links, special files or a detected concurrent change block verification. Keep both hosts closed until it finishes. The check does not validate permissions, extended attributes or references outside the profile. Restrict access to the copy separately.
 
-Use the disposable copy for the trial. Quit the native app before reopening that same copy with the prior host. Check the original chat IDs and transcript, completed replies, pending work and tool receipts. Do not restore an earlier backup over newer committed work.
+Use the disposable copy for the trial. Quit the native app and [compare the two stopped profiles](#return-to-the-previous-app) before returning to the prior app.
 
 To check whether the old model credentials can be opened, explicitly add `--verify-model-key "/absolute/path/to/secretstore.key"` on macOS or Linux. Use the private key file from the original installation. On Windows run as the original user and add `--verify-model-key current-user` to use that account's DPAPI protection. Never supply a key value. This optional check decrypts the saved model keys, pool entries and OAuth access and refresh tokens in memory. It never copies a key, enables access or tests the account online. It does not check messaging credentials.
 
@@ -274,6 +282,8 @@ The Rust host repeats the profile checks before taking ownership, even when star
 
 The trial host ignores environment overrides for model and service keys, key creation, the Google OAuth client and the default project. It honors credential access saved in the copy. A chat without a selected project starts in the copy.
 
+The native launchers clear inherited storage selectors for trials. A directly started trial host also refuses alternate conversation, work, agent, terminal, coding, browser and automation paths before taking ownership. Use the standard locations in the copy. If the original used custom paths, verify that the data you need is present before you try the copy. A regular source launch can still use its supported overrides.
+
 Both desktops check that the host reports a paused scheduler before connecting. Look for **Trial profile · Background jobs paused**. The trial leaves queued work, expired job leases and the outbox for a later normal startup. It blocks new job submissions and changes to automations. It also skips pending deletion cleanup, Git worktree reconciliation, messaging links, peer discovery, local model prewarming and managed search autostart. The launcher clears inherited credential, project and database selectors. The profile can still contain its own saved credentials.
 
 **The copy is writable.** The host can migrate its databases, reconcile session state and save new turns. Inspect the active model, projects and tools before sending a message. An explicit turn or service action can still use a provider, launch a process, run code or change external files. Use `--check-profile` for offline inspection with no running host.
@@ -298,7 +308,29 @@ If the check reports `history_unavailable`, confirm that the directories are sep
 
 The `verified_receipts` counts cover the original run settlements, budget events, budget charges, tool admissions and tool outcomes in the stores present before the trial. The host compares the original records by their stored keys and allows new entries. A `receipts_unverified` result means it could not confirm that those earlier records are intact. Keep both profiles for review. An intact receipt does not prove the outcome of an external action.
 
+Read `trial_additions` to see what would stay behind if you went back to the original. It counts extra live branches, nodes, edges, turns and rows in each available receipt table. For example, a conversation started in the trial can increase `trial_additions.live_branches` while `verified_history.extended_branches` stays at zero. A receipt table created during the trial contributes its full count. A missing field means the table was absent from both inspected stores. A zero count covers only that category.
+
 Use `--verify-copy` before a trial for file equality and `--verify-history` afterward for conversation and receipt checks. External files, credentials, projects, job state, pending inputs and mutable chat settings are outside the history check. You can combine either option with `--verify-upgrade` to check the other supported stores.
+
+### Return to the previous app
+
+**Electron opens its usual profile.** An installed app uses its own user data directory. Running `npm start` from the checkout normally uses the development profile. Neither launch imports changes from a native trial. The trial flag applies only to the native app.
+
+1. Quit both apps and keep independent backups of both current profiles. Include external project files in your backup plan. Check whether a login item could restart the previous app.
+2. Compare the current original against the stopped trial. Choose the command for the original profile. For an installed Electron app, use the same trusted host and paths as in [Copy data from an installed Electron app](#copy-data-from-an-installed-electron-app).
+
+   ```sh
+   "$HOST" --check-electron-profile "$SOURCE" --verify-history "$TRIAL" --verify-upgrade
+   ```
+
+   For the development profile, run this from the original checkout.
+
+   ```sh
+   cargo native --check-development-profile --verify-history "/absolute/path/to/trial" --verify-upgrade
+   ```
+
+3. Read the status and warnings for both profiles. A successful comparison shows that the trial retained the checked original records. It allows new work in the trial. Check pending inputs, changed settings, files, jobs and delivery status separately. If the copies diverged or a delivery is uncertain, keep both and reconcile the outcome before retrying anything.
+4. To revisit the trial, use the same native `--trial-profile` path. To resume the original, first review its [startup settings](#review-what-can-run-after-startup). Starting Electron can resume queued work and network services. Keep the trial closed and launch the original app as usual. Never copy one profile over the other or submit a task again just because its reply is absent from the original.
 
 ## Stage a private native application with Cargo
 
@@ -326,7 +358,7 @@ cargo native --verify-installation "/absolute/path/to/moved/VARIANT-1.app" --rec
 
 The checkout builds a local verifier. It reads the staged files without starting any program from the app or opening a user profile. On Linux and Windows, pass the installation directory containing `bin`. On macOS, pass the `.app` directory. A successful `variant1.installation-verification.v1` report has `status` set to `ok`.
 
-The verifier compares the original component digests and `tree_sha256`, which covers relative names, entry types, file contents and link targets. Even adding a file changes the result. Permissions and extended attributes are outside the digest. Keep the app closed during verification. Use a fresh staging report if the old one predates the tree digest. This comparison depends on a trustworthy original record and does not authenticate the publisher.
+The verifier compares the original component digests and `tree_sha256`, which covers relative names, entry types, file contents and link targets. Even adding a file changes the result. Permissions and extended attributes are outside the digest. On macOS and Linux, staging and verification separately require the desktop, host and worker executables to allow execution by the current user and to have neither the set-user-ID nor the set-group-ID bit. The desktop checks the host and worker again before starting the host. Keep the app closed during verification. Use a fresh staging report if the old one predates the tree digest. This comparison depends on a trustworthy original record and does not authenticate the publisher.
 
 ### Inspect components from a trusted app
 
@@ -433,6 +465,10 @@ original data, conversation, receipts and one-time effect are checked again.
 A second copy made just before rollback lets the check compare the two
 completed runs, their budget entries and the trial cell’s session-status
 request and outcome after Python reopens the chat.
+
+This fixture gives the Python server an explicit disposable data directory.
+It does not switch the profile used by the Electron desktop. Follow the
+[return instructions](#return-to-the-previous-app) for an actual trial.
 
 Run it from the checkout on each platform. With `WORKER` set as above, use
 
@@ -554,9 +590,10 @@ does not start a browser session. With `--settings` and `--managed-browser` the 
 
 Add `--project-files` for four more cases. The fixture opens a disposable
 project in the source and relocated apps and tests both quit and forced exit.
-On macOS and Linux it checks editing and conflict handling. On Windows it
-checks read-only browsing and confirms the file is unchanged. Use all three
-flags for 72 cases.
+On all three platforms it checks a successful save and verifies that a
+conflicting edit leaves the external change intact. Use all three flags for
+72 cases. The [Windows project checks](NATIVE_MIGRATION.md#check-windows-project-files)
+also cover file identity and permissions.
 
 The output contains one record and a screenshot folder per successful run.
 Only a complete run writes `checks.json`, after all requested cases, decoding and
@@ -596,8 +633,8 @@ If the handoff also includes the browser, the two payload digests must match.
 Use `--production-browser` with `--handoff` to require this match. Add
 `--production-startup` to require actual production desktop launches too.
 Use `--project-files` to require all four project checks for the recorded
-platform. Windows results must identify the read-only view. Editing builds
-must include the conflict screenshot. Without `--sha256` the command
+platform. Each result must include the edit and conflict screenshots and
+report `filesReadOnly: false`. Without `--sha256` the command
 reports the digest but cannot tell whether the report and its files were
 replaced together. It checks the recorded build identities, desktop fixture,
 application version and worker source digest. It then checks the run order,
@@ -898,6 +935,16 @@ unknown. The read uses the existing input queue and in-memory records.
 It does not reserve the host, interrupt a task or stop new work. Check local
 drafts and unsaved edits separately before closing.
 
+An authenticated `POST /shutdown` closes admission for scheduled work.
+If a Python worker may still need to stop, the native host adds
+`X-Variant1-Kernel-Drain: pending` to its `202` response. The desktop then
+allows its host up to 90 seconds to exit, including time for any configured
+checkpoint. It stops waiting as soon as the process exits. The usual limit
+is nine seconds. The header can also appear when the worker count is
+unavailable. It says nothing about whether a checkpoint was requested or
+saved. Check the chat's Python settings and the last checkpoint result
+after restarting.
+
 ### Review a local search service
 
 On a regular main connection advertising `searxng_review`, request
@@ -916,6 +963,8 @@ the local service. Only ask for a live check after operator approval.
    If the result is unclear, inspect the service again before deciding what to do.
 
 ### Reviewing speech and dictation
+
+The [private worker build](../backend/variant1_worker.spec) includes Edge TTS, which uses a network service. It excludes the Python modules for Piper, KittenTTS, NeuTTS and offline Kokoro. Copying voice models into a packaged installation will not enable those engines. A separately configured Kokoro HTTP service and a user-supplied whisper.cpp executable have their own setup requirements. A configured endpoint can still be unreachable.
 
 The main window reads `speech:settings:get` with a fresh `request_id` and the viewed `session_id`. A successful `speech:settings` response contains `voice.tts`, `voice.stt` and a single-use `revision` for that window and chat. Showing the providers makes no network requests. Review the destination before sending any text or audio. A local server can forward requests to another service.
 
@@ -1003,6 +1052,7 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 - A main window registered with `selection_recovery: true` can offer a choice when a browser command is blocked. After saving, read the state again. Require a separate Retry or Cancel with the original `pending_operation_id` in `browser:resolve.operation_id`. The request expires after two minutes or when the owner disconnects or switches chats.
 - For native WebKit, inspect `browser.read().elements` or `page.observe().elements` and each element’s `metadata`. Use the current observation’s `element.click()`, `element.fill(text)` or `element.keys("Shift+Tab")` when available. A fresh observation supersedes older references. Input is scoped to the main document of the selected target tab, including a background tab. These are page events and some sites require hardware input. After an `unknown_effect` result, inspect the page before taking further action.
 - Child runs and automations verify their saved worker identity and restricted tool catalog before contacting a model. A pinned assignment can outlive the process. An incompatible assignment is unavailable until resolved. Other workers remain inspectable.
+- If you customized `config/prompts/subagent.txt`, review the assignment when switching hosts. Python checks the profile template first, then the application template. The Rust host uses built-in instructions, the assigned task and context supplied by the parent. It does not apply the template override. Include any needed task-specific guidance in the assignment.
 - For a webhook task, send a POST to the loopback host at `/hook/<token>`. Treat the per-task URL as private. Include an `Idempotency-Key` or `X-Request-ID` to identify one occurrence. The host admits up to 8,000 bytes of payload as untrusted input, with a 1 MiB request limit. The same key and admitted payload recover the same job across restart. A changed payload for that key is rejected. Without a key each request starts a new occurrence.
 - When moving a stopped profile between hosts, leave queued child jobs with their original host. A host skips jobs owned by the other implementation during dispatch, cancellation and recovery. Returning to the original host can resume eligible work. Deleting a parent chat prevents either host from starting work for the retired chat.
 - Inspect an owned child with `children:snapshot:get` and `children:detail:get`. A subscription follows the authorized chat and closes on navigation. Reconnect by requesting the current snapshot. When the host can verify the run, `native_receipts` in the detail response gives the recorded tool kinds, identifiers and outcomes for that child. Missing receipts leave the outcome unknown. A truncated list shows only the most recent entries.
@@ -1082,13 +1132,14 @@ If the previous Python host stopped after a complete chat answer was settled,
 **Review reply → Finish saving** can save the original pair of messages.
 It requires the same chat head, original input, complete reply, matching
 receipts and a fresh review. It does not run the model or any tool again.
-If the records disagree or a tool outcome is uncertain, keep the profile
-intact and inspect the receipts in the previous app.
+If the records disagree or a tool outcome is uncertain, keep both profiles
+intact and inspect the receipts in the profile that recorded the work.
 
 An interrupted model call or unfinished tool step remains with the previous
 host. A request such as `continue` or `resume the previous task` in that chat
-cannot start a replacement call. Stop the native host and reopen the previous
-app to review the interrupted task. If you choose to submit different work in
+cannot start a replacement call. Stop the native host and
+[compare the profiles](#return-to-the-previous-app) before returning to the
+previous app. If you choose to submit different work in
 the same chat, a newer saved reply supersedes recovery of the older run there.
 
 ### Interactive turns and context

@@ -94,8 +94,16 @@ async fn shutdown(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response
     if !authorized(&host, &headers) {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
+    let pending = matches!(&host.runtime, Runtime::Native(native) if native.may_drain_kernels());
     host.begin_shutdown();
-    (StatusCode::ACCEPTED, Json(json!({"ok":true}))).into_response()
+    let mut response = (StatusCode::ACCEPTED, Json(json!({"ok":true}))).into_response();
+    if pending {
+        response.headers_mut().insert(
+            "x-variant1-kernel-drain",
+            header::HeaderValue::from_static("pending"),
+        );
+    }
+    response
 }
 
 async fn session(State(host): State<Arc<Host>>, request: Request) -> Response {

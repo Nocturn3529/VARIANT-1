@@ -6,6 +6,10 @@ use std::time::Duration;
 const RESULT: &str = "desktop:exit:activity:result";
 
 impl Native {
+    pub(crate) fn may_drain_kernels(&self) -> bool {
+        self.kernels.activity_counts() != Some((0, 0))
+    }
+
     async fn activity_snapshot(&self, request: &str) -> Option<Value> {
         let ledger = self.ledger.clone();
         let queued_inputs = tokio::time::timeout(

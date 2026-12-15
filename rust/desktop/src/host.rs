@@ -1,6 +1,7 @@
 pub(crate) mod activation;
 #[path = "bundle.rs"]
 mod bundle;
+mod drain;
 mod greeting;
 mod handshake;
 mod trial;
@@ -281,6 +282,7 @@ impl Host {
         } else {
             command.env_remove("VARIANT1_RUST_PACKAGED");
             if config.trial {
+                variant1_workbench_files::profile::isolate_trial(&mut command);
                 command.env("VARIANT1_RUST_HOST_MODE", "native-trial");
             }
             let node = config.root.join(if cfg!(windows) {
@@ -484,13 +486,15 @@ impl Drop for Host {
         if self.running() {
             self.pin_record();
             if let Some(record) = self.verified() {
-                let _ = self
+                let grace = self
                     .agent
                     .post(format!("http://127.0.0.1:{}/shutdown", record.port))
                     .header("Authorization", format!("Bearer {}", record.token))
-                    .send_empty();
+                    .send_empty()
+                    .map(|response| drain::grace(self.runtime, &response))
+                    .unwrap_or(drain::DEFAULT);
                 let start = Instant::now();
-                while self.running() && start.elapsed() < Duration::from_secs(9) {
+                while self.running() && start.elapsed() < grace {
                     thread::sleep(Duration::from_millis(45));
                 }
             }

@@ -141,7 +141,7 @@ test('baseline scenarios require the actual counts and named captures for both b
   }
 });
 
-test('project file checks distinguish Windows inspection from editing and conflict review', () => {
+test('project file checks require editing and conflict review on all desktop platforms', () => {
   const {requested} = require('./test-native-rollout');
   assert.deepEqual(requested(true, true, true), [...requested(true, true), 'files']);
   assert.deepEqual(requested(false, false, true), [...requested(false), 'files']);
@@ -149,22 +149,20 @@ test('project file checks distinguish Windows inspection from editing and confli
     for (const abrupt of [true, false]) {
       const shared = {...setup, bundled, exit: abrupt ? 'abrupt' : 'quit', getStarted: false,
         chats: 2, turns: 2, files: true};
-      const windows = {...shared, filesReadOnly: true};
+      const inspection = {...shared, filesReadOnly: true};
       const editing = {...shared, filesReadOnly: false, captures: 5};
       const check = (row, target) => verifyRun(row, 'files', bundled, abrupt, target);
       const expected = ['conversation.png', 'files.png', 'models.png', 'welcome.png'];
-      assert.deepEqual(check(windows, 'windows'), expected);
-      for (const platform of ['macos', 'linux']) {
+      for (const platform of ['macos', 'linux', 'windows']) {
         assert.deepEqual(check(editing, platform), ['conflict.png', ...expected]);
-        assert.throws(() => check(windows, platform));
+        assert.throws(() => check(inspection, platform));
         assert.throws(() => check({...editing, filesReadOnly: true}, platform));
       }
-      assert.throws(() => check(editing, 'windows'));
       assert.throws(() => check(editing, 'unknown'));
       for (const change of [
-        {files: false}, {filesReadOnly: undefined}, {filesReadOnly: false}, {filesReadOnly: 1},
-        {captures: 5}, {workers: 1}, {turns: 1}, {chats: 1}, {webPages: 1}, {managedBrowser: true},
-      ]) assert.throws(() => check({...windows, ...change}, 'windows'));
+        {files: false}, {filesReadOnly: undefined}, {filesReadOnly: true}, {filesReadOnly: 1},
+        {captures: 4}, {workers: 1}, {turns: 1}, {chats: 1}, {webPages: 1}, {managedBrowser: true},
+      ]) assert.throws(() => check({...editing, ...change}, 'windows'));
     }
   }
   assert.throws(() => verifyRun({...setup, files: true}, 'get-started', true, false, 'macos'));

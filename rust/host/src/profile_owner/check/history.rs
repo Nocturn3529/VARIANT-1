@@ -75,7 +75,12 @@ pub(super) fn records(
     Ok(count)
 }
 
-pub(super) fn compare(before: &Connection, after: &Connection) -> Result<Value> {
+pub(super) fn additions(db: &Connection, table: &str, retained: u64) -> Result<u64> {
+    let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+    count.checked_sub(retained).context("missing trial rows")
+}
+
+pub(super) fn compare(before: &Connection, after: &Connection) -> Result<(Value, Value)> {
     let mut branches = before.prepare(
         "SELECT b.branch_id,b.conversation_id,b.runtime_chat_id,b.parent_branch_id,b.base_node_id,b.head_node_id
          FROM conversation_branch b JOIN conversation c USING(conversation_id)
@@ -118,11 +123,22 @@ pub(super) fn compare(before: &Connection, after: &Connection) -> Result<Value> 
         }
         checked += 1;
     }
-    Ok(json!({
-        "branches":checked,
-        "extended_branches":extended,
-        "nodes":records(before, after, "conversation_node", &["node_id"])?,
-        "edges":records(before, after, "conversation_edge", &["edge_id"])?,
-        "turns":records(before, after, "conversation_turn", &["turn_id"])?
-    }))
+    let live: u64 = after.query_row(
+        "SELECT count(*) FROM conversation_branch b JOIN conversation c USING(conversation_id)
+         WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    let mut retained = json!({"branches": checked, "extended_branches": extended});
+    let mut extra = json!({"live_branches": live.checked_sub(checked).context("missing branch")?});
+    for (name, table, key) in [
+        ("nodes", "conversation_node", "node_id"),
+        ("edges", "conversation_edge", "edge_id"),
+        ("turns", "conversation_turn", "turn_id"),
+    ] {
+        let count = records(before, after, table, &[key])?;
+        retained[name] = count.into();
+        extra[name] = additions(after, table, count)?.into();
+    }
+    Ok((retained, extra))
 }

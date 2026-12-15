@@ -1,7 +1,6 @@
 use std::io::{Error, Result};
 
 pub(super) const LIMIT: usize = 512 * 1024;
-#[cfg(not(windows))]
 const BREAKS: [&str; 3] = ["\n", "\r\n", "\r"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,7 +45,6 @@ impl Text {
         Ok(Self { body, bom, breaks })
     }
 
-    #[cfg(not(windows))]
     pub fn encode(&self, draft: &str) -> Result<Vec<u8>> {
         if draft.len() > LIMIT {
             return Err(Error::other("The file exceeds 512 KiB."));

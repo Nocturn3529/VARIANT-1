@@ -6,11 +6,13 @@ The desktop crate has its own workspace and lockfile under [rust/desktop](../rus
 
 ## Try the native desktop
 
-Follow the [source setup instructions](NATIVE_HOST.md#launch-the-native-development-app), then run `cargo native --check` from the checkout root. This checks the worker and builds the desktop and host without opening a profile. Use `cargo native` or `npm start -- --native` to launch. Unless you supply a profile path, the app uses its dedicated native profile. To return to Electron, quit the app and run `npm start` in a shell with the Rust selectors unset. Changes stay in the profile where you made them.
+Follow the [source setup instructions](NATIVE_HOST.md#launch-the-native-development-app), then run `cargo native --check` from the checkout root. This checks the worker and builds the desktop and host without opening a profile. Use `cargo native` or `npm start -- --native` to launch. Unless you supply a profile path, the app uses its dedicated native profile.
 
 To try an existing profile, quit the app that owns it, [make a copy](NATIVE_HOST.md#create-a-trial-copy) and [verify it](NATIVE_HOST.md#check-a-copy-before-a-trial). Keep the copy outside the checkout and separate from regular app profiles. Use `cargo native --trial-profile "/absolute/path/to/copy"` for [each trial launch](NATIVE_HOST.md#open-a-copy-with-background-work-paused). A regular launch can start scheduled work.
 
 The connected trial window shows **Trial profile · Background jobs paused**. The copy is writable. Check the selected model, project and tool access before sending a message. Explicit actions can still contact a provider or change files. Disconnecting clears the strip.
+
+**Returning to Electron** opens its usual profile. Changes made in a native profile or trial copy stay there. Quit the native desktop first. If you worked in a trial, keep both profiles and [compare history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) with both apps closed. Check which messages or actions already went through before trying again. When ready, run `npm start` in a shell with the Rust selectors unset. This does not select the trial copy or merge changes.
 
 ## Set up a model
 
@@ -26,6 +28,8 @@ Opening the guide uses the current chat’s model information. It does not sign 
 Launching the desktop again with the same profile and host mode asks the existing main window to come forward. Your operating system decides whether it gets focus. The second launch sends no arguments or chat input and starts no additional host. If the profile is open in another mode, quit the first app before switching modes. If the window does not respond, check the existing app before trying again.
 
 ## Closing the app
+
+On macOS and Windows you can add a shortcut for this launch in **Settings → Workspace → General** in a regular native profile. Look for **V1** in the Mac menu bar or the VARIANT-1 icon in the Windows notification area. **Show VARIANT-1** restores the main window. **Quit VARIANT-1** runs the same checks as closing it. Turn the shortcut off at any time in General. It starts off each time you launch the app.
 
 Closing the main window or using the quit shortcut checks for unsent drafts, open edits and pending work across chat windows. Supported native hosts also report activity across the profile. Older hosts and compatibility modes rely on local checks. An idle app closes without a prompt.
 
@@ -103,6 +107,8 @@ If the host kept a completed reply after an interruption, open that chat and cho
 
 If the save is unconfirmed, choose **Check status**. After switching chats, reconnecting or letting a review expire, check the current offer again before confirming.
 
+If the task cannot resume here, [check the profiles before switching back](#try-the-native-desktop). Electron may have an earlier version of the chat. A saved receipt alone cannot confirm an external action. Check delivery at the destination and keep both profiles. Never replace a newer profile with an older copy.
+
 ## Arrange the workspace
 
 Open **Project files**, **Review changes**, **Browser**, **Terminal** or **Conversation details** from the top bar where available. Each panel opens once and follows the selected chat. The panel heading shows its chat. Use the × in a heading to hide that panel.
@@ -131,9 +137,9 @@ When a chat moves between Windows and macOS or Linux, the saved folder may belon
 
 Open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs, even when two chats share a folder.
 
-On Windows, enter the full path to a local project, such as `C:\Projects\Notes`. You can select and copy text in the read-only view. **Reload** checks the original file and folder before reading again. If the file was replaced, close its tab, refresh the folder and open the new file. Network paths and linked files are unavailable.
+On Windows, enter the full path to a local project, such as `C:\Projects\Notes`. Network paths and linked files are unavailable. If a save cannot be confirmed, keep your draft and check the file and any named backup before trying again.
 
-On macOS and Linux, use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
+Use **Save** or press Command-S on macOS or Ctrl-S on Windows and Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. If another program replaced the file, close its tab, refresh the folder and open the replacement. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
 
 This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs.
 
@@ -513,7 +519,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
-| `--files` | Open a file with a Unicode name in two chats sharing a disposable project. Windows checks that typing, pasting and Ctrl+S leave the file unchanged through relaunch. macOS and Linux exercise saving, line endings, conflict and quit prompts, then verify the saved contents on relaunch. |
+| `--files` | Open a file with a Unicode name in two chats sharing a disposable project. Check saving, line endings, conflict and quit prompts, then verify the saved contents on relaunch. On Windows, also check that the updated folder entry matches the saved file. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--worker-review` | Use a disposable paused task across four launches. Change its Python assignment while stopped, cancel one review, confirm a fresh review and verify the saved task stays paused. Only the explicit manual run may reach the loopback provider. Requires the checkout’s Python test environment. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |

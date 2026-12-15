@@ -9,6 +9,8 @@ use std::path::Path;
 use std::time::Duration;
 use variant1_kernel_supervisor::bridge::canonicalize;
 
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(super) struct Writer {
     pub db: Connection,
     _ownership: crate::FileLock,
@@ -178,7 +180,7 @@ pub(super) fn open(profile: &Path, path: &Path) -> Result<Writer> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.busy_timeout(Duration::from_secs(30))?;
+    db.busy_timeout(WRITE_TIMEOUT)?;
     compatible(&db)?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
     super::WorkService::migrate_schema(&mut db)?;

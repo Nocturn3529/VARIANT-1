@@ -16,6 +16,9 @@ use windows_sys::Win32::{
     System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE},
 };
 
+mod editor;
+pub use editor::{load_versioned, save};
+
 fn changed() -> io::Error {
     io::Error::other("The file or project folder changed. Refresh the file list.")
 }
@@ -92,6 +95,10 @@ fn open(path: &Path, folder: bool, access: u32) -> io::Result<(File, Node)> {
     } else {
         FILE_SHARE_READ
     };
+    open_shared(path, folder, access, share)
+}
+
+fn open_shared(path: &Path, folder: bool, access: u32, share: u32) -> io::Result<(File, Node)> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | access)
         .share_mode(share)
@@ -236,26 +243,36 @@ fn read(dir: &Folder, name: &str, expected: Option<Node>, limit: u64) -> io::Res
     if expected.is_some_and(|leaf| leaf != id) {
         return Err(changed());
     }
+    read_checked(dir, &path, &file, id, limit, expected.is_some())
+}
+
+fn read_checked(
+    dir: &Folder,
+    path: &Path,
+    file: &File,
+    id: Node,
+    limit: u64,
+    project: bool,
+) -> io::Result<Vec<u8>> {
     let before = file.metadata()?;
     if before.len() > limit {
-        return Err(io::Error::other(if expected.is_some() {
+        return Err(io::Error::other(if project {
             "Choose a text file of 512 KiB or less."
         } else {
             "The file exceeds the attachment size limit."
         }));
     }
     let mut content = Vec::new();
-    (&file)
-        .take(before.len().saturating_add(1))
+    file.take(before.len().saturating_add(1))
         .read_to_end(&mut content)?;
     dir.check()?;
-    verify_path(&file, &path)?;
+    verify_path(file, path)?;
     let after = file.metadata()?;
     if content.len() as u64 != before.len()
         || after.len() != before.len()
         || before.modified()? != after.modified()?
-        || metadata(&file)?.nNumberOfLinks != 1
-        || node(&file)? != id
+        || metadata(file)?.nNumberOfLinks != 1
+        || node(file)? != id
     {
         return Err(changed());
     }

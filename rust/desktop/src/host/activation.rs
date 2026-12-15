@@ -9,6 +9,17 @@ use variant1_workbench_files::activation::{Entry, Mode, Owner, acquire};
 
 const INTERVAL: Duration = Duration::from_millis(180);
 
+pub(crate) fn show_root(ctx: &Context) {
+    for command in [
+        ViewportCommand::Visible(true),
+        ViewportCommand::Minimized(false),
+        ViewportCommand::Focus,
+    ] {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
+    }
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
 impl Config {
     fn window_mode(&self) -> Result<Mode, String> {
         match (self.runtime, self.trial) {
@@ -67,16 +78,7 @@ impl Focus {
         if now >= self.next {
             self.next = now + INTERVAL;
             if !ctx.input(|i| i.viewport().close_requested()) {
-                self.owner.poll(|| {
-                    for command in [
-                        ViewportCommand::Visible(true),
-                        ViewportCommand::Minimized(false),
-                        ViewportCommand::Focus,
-                    ] {
-                        ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
-                    }
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                }).map_err(|_| "Could not verify incoming window requests. Reopen the app to restore this shortcut.")?;
+                self.owner.poll(|| show_root(ctx)).map_err(|_| "Could not verify incoming window requests. Reopen the app to restore this shortcut.")?;
             }
         }
         ctx.request_repaint_after(self.next.saturating_duration_since(now));

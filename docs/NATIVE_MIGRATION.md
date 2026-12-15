@@ -4,7 +4,9 @@ Use the [native launch guide](NATIVE_DESKTOP.md#try-the-native-desktop) to try t
 `npm start` still opens Electron with the Python server by default.
 The two desktops have separate default profiles. For a trial with existing chats,
 stop the original app and [make a copy](NATIVE_HOST.md#create-a-trial-copy).
-Leave the original closed until you decide which copy to keep.
+Leave the original closed during the trial. [Compare both stopped profiles](NATIVE_HOST.md#return-to-the-previous-app)
+before switching back. Electron opens its usual profile. Chats and changes saved only
+in the trial stay there.
 
 ## Which process owns the work?
 
@@ -53,7 +55,7 @@ Use a disposable profile and trusted code for these checks.
   and review the startup findings. A trial pauses background work.
   A turn you send explicitly can still run code or contact its chosen provider.
 - [Compare the history](NATIVE_HOST.md#compare-chat-history-after-a-trial)
-  after quitting. On return to Python, the child inventory can show saved
+  after quitting. When the Python host opens the same data, the child inventory can show saved
   native child status. Inspect that child in the native app for its full
   report. Each host resumes its own eligible child jobs.
 - Check [interrupted work](NATIVE_HOST.md#interrupted-work-when-changing-hosts)
@@ -92,6 +94,16 @@ Run `cargo test --locked -p variant1-workbench-files` on Windows. The
 a replaced project, a replaced file, a hard link and the 512 KiB limit.
 The [Windows backend](../rust/workbench-files/src/windows/disk.rs) compares
 the volume and [file identifier](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
-from the listing with the opened file. Use a disposable local project to
-check the window and file selection on the target machine. Saving and Git
-review need separate Windows support.
+from the listing with the opened file. Run the
+[save tests](../rust/workbench-files/src/windows/disk/editor/tests.rs)
+on a local Windows drive. Check that two consecutive saves succeed and
+that an external edit, replaced folder or additional hard link blocks
+the next save. Use a disposable project for the desktop `--files` check.
+Keep the conflict screenshot for both normal and abrupt exits.
+
+The editor uses [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
+with a backup in the same folder. A file with permissions that differ
+from the new temporary file can be opened but cannot be saved here.
+If a save is unconfirmed, copy the draft elsewhere and compare the target
+with the named temporary file and backup before making further changes.
+Git review still requires macOS or Linux.

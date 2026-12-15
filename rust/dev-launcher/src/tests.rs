@@ -294,6 +294,12 @@ fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
         options[std::ffi::OsStr::new("VARIANT1_NATIVE_DATA_DIR")],
         Some(std::ffi::OsStr::new("copy Ω"))
     );
+    let regular = desktop(
+        Path::new("source"),
+        Path::new("desktop"),
+        Path::new("host"),
+        &defaults,
+    );
     for isolated in [
         "VARIANT1_RUST_PEER_DISCOVERY",
         "VARIANT1_RUST_GROK_HOME",
@@ -302,8 +308,25 @@ fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
         "VARIANT1_RUST_PROVISION_CREDENTIALS",
         "VARIANT1_RUST_MODEL_CREDENTIALS",
         "VARIANT1_RUST_SERVICE_CREDENTIALS",
+        "VARIANT1_CONFIG",
+        "VARIANT1_AUTOMATIONS",
+        "VARIANT1_CONVERSATION_DB",
+        "VARIANT1_AGENT_SNAPSHOT_DIR",
+        "VARIANT1_AGENT_SNAPSHOT_DB",
+        "VARIANT1_WORK_DB",
+        "VARIANT1_EXECUTION_DB",
+        "VARIANT1_CODING_DB",
+        "VARIANT1_CODING_WORKTREE_ROOT",
+        "VARIANT1_BROWSER_FABRIC_DB",
+        "VARIANT1_BROWSER_PROFILE_ROOT",
+        "VARIANT1_DESKTOP_FABRIC_DB",
+        "VARIANT1_MESSAGING_CONFIG",
+        "VARIANT1_LLM_CONFIG",
+        "VARIANT1_TOOLS_CONFIG",
+        "VARIANT1_DEV_RESET",
     ] {
         assert_eq!(options[std::ffi::OsStr::new(isolated)], None);
+        assert!(!regular.get_envs().any(|(name, _)| name == isolated));
     }
     for bad in [
         vec!["--profile-dir"],

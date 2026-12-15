@@ -64,7 +64,8 @@ def test_completed_python_answer_is_not_repeated(tmp_path, provider, preceding):
         assert task["status"] == "awaiting_transcript" and task["admission_id"] == prior["admission_id"]
         assert "Answer from" not in json.dumps(task) and "answer once" not in json.dumps(task)
         submit(ws, sid, "blocked", "a different request")
-        frame(ws, "chat:rejected", ticket_id="blocked", error="legacy_transcript_commit_required")
+        blocked = frame(ws, "chat:rejected", ticket_id="blocked", error="legacy_transcript_commit_required")
+        assert "Finish saving" in blocked["text"] and "usual profile" in blocked["text"]
         assert len(provider.calls) == 1 + int(preceding)
         with host.ws() as other:
             assert native_session(other) == sid

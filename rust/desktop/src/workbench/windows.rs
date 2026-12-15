@@ -16,9 +16,23 @@ impl Location {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Snapshot {
-    pub body: String,
+    pub text: Text,
     pub location: Location,
+    version: windows::Version,
+}
+
+impl Snapshot {
+    pub(super) fn update_listing(&self, listing: &mut Listing, path: &Path, prior: &Self) {
+        if listing.location == prior.location.parent
+            && let Some(entry) = listing.entries.iter_mut().find(|e| {
+                !e.folder && e.node == prior.location.leaf && listing.path.join(&e.name) == path
+            })
+        {
+            entry.node = self.location.leaf;
+        }
+    }
 }
 
 pub(super) fn enter(root: &Path, path: &Path, project: Node, folder: Node) -> io::Result<Listing> {
@@ -32,7 +46,32 @@ pub(super) fn enter(root: &Path, path: &Path, project: Node, folder: Node) -> io
 }
 
 pub(super) fn load(root: &Path, path: &Path, location: Location) -> io::Result<Snapshot> {
-    let bytes = windows::load(root, path, location.parent, location.leaf)?;
-    let body = Text::decode(bytes)?.body;
-    Ok(Snapshot { body, location })
+    let (bytes, version) = windows::load_versioned(root, path, location.parent, location.leaf)?;
+    if version.node != location.leaf {
+        return Err(io::Error::other(
+            "This file changed. Refresh the folder and open it again.",
+        ));
+    }
+    Ok(Snapshot {
+        text: Text::decode(bytes)?,
+        location,
+        version,
+    })
+}
+
+pub(super) fn save(
+    root: &Path,
+    path: &Path,
+    before: &Snapshot,
+    draft: &str,
+) -> io::Result<Snapshot> {
+    let bytes = before.text.encode(draft)?;
+    let text = Text::decode(bytes.clone())?;
+    let parent = before.location.parent;
+    let version = windows::save(root, path, parent, &before.version, &bytes)?;
+    Ok(Snapshot {
+        text,
+        location: Location::new(parent, version.node),
+        version,
+    })
 }

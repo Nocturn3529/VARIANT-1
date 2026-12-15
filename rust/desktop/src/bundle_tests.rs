@@ -102,12 +102,18 @@ fn rejects_redirected_installation_files_and_non_executable_workers() {
         fs::remove_file(&path).unwrap();
         fs::rename(&parked, &path).unwrap();
     }
-    fs::set_permissions(
-        root.join("bin/variant1-worker"),
-        fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
-    assert!(resolve(&desktop, &profile, false, "").is_err());
+    for name in ["bin/variant1-worker", "bin/variant1-host"] {
+        let path = root.join(name);
+        for mode in [0o644, 0o4700, 0o2700] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                resolve(&desktop, &profile, false, "").is_err(),
+                "{name} {mode:o}"
+            );
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(resolve(&desktop, &profile, false, "").is_ok());
+    }
 }
 
 #[test]

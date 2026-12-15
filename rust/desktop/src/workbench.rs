@@ -53,26 +53,13 @@ impl Owner {
 pub(crate) struct Tab {
     pub id: Uuid,
     pub path: PathBuf,
-    #[cfg(not(windows))]
     pub draft: String,
     saved: Snapshot,
 }
 
 impl Tab {
     pub fn dirty(&self) -> bool {
-        #[cfg(not(windows))]
-        {
-            self.draft != self.saved.text.body
-        }
-        #[cfg(windows)]
-        {
-            false
-        }
-    }
-
-    #[cfg(windows)]
-    pub fn text(&self) -> &str {
-        &self.saved.body
+        self.draft != self.saved.text.body
     }
 }
 
@@ -81,7 +68,6 @@ pub(crate) struct Workspace {
     pub listing: Option<Listing>,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
-    #[cfg(not(windows))]
     pub confirming: bool,
     pub error: Option<String>,
 }
@@ -92,12 +78,9 @@ pub(crate) enum Action {
     Open(usize),
     Select(Option<usize>),
     Reload,
-    #[cfg(not(windows))]
     Save,
     Close,
-    #[cfg(not(windows))]
     Discard,
-    #[cfg(not(windows))]
     Keep,
 }
 
@@ -106,14 +89,12 @@ enum Task {
     #[cfg(windows)]
     Enter(PathBuf, Node, Node),
     Open(PathBuf, Location),
-    #[cfg(not(windows))]
     Save(PathBuf, Box<Snapshot>, String),
 }
 
 enum Done {
     List(Listing),
     File(PathBuf, Snapshot),
-    #[cfg(not(windows))]
     Saved(PathBuf, Snapshot),
 }
 
@@ -129,7 +110,6 @@ impl Task {
                 let snapshot = disk::load(root, &path, location)?;
                 Ok(Done::File(path, snapshot))
             }
-            #[cfg(not(windows))]
             Self::Save(path, snapshot, draft) => {
                 let saved = disk::save(root, &path, &snapshot, &draft)?;
                 Ok(Done::Saved(path, saved))
@@ -145,7 +125,6 @@ impl Workspace {
 
     fn request(&mut self, action: Action) -> Option<Task> {
         self.error = None;
-        #[cfg(not(windows))]
         let confirmed = std::mem::take(&mut self.confirming);
         match action {
             Action::Refresh => {
@@ -208,7 +187,6 @@ impl Workspace {
                     return Some(Task::Open(tab.path.clone(), tab.saved.location));
                 }
             }
-            #[cfg(not(windows))]
             Action::Save => {
                 let tab = self.current()?;
                 if tab.dirty() {
@@ -219,13 +197,9 @@ impl Workspace {
                     ));
                 }
             }
-            #[cfg(not(windows))]
             Action::Close if self.current()?.dirty() => self.confirming = true,
-            #[cfg(not(windows))]
             Action::Discard if !confirmed && self.current()?.dirty() => self.confirming = true,
-            #[cfg(not(windows))]
             Action::Discard => self.close_tab(),
-            #[cfg(not(windows))]
             Action::Keep => (),
             Action::Close => self.close_tab(),
         }
@@ -245,9 +219,12 @@ impl Workspace {
                 self.listing = Some(listing);
                 self.active = None;
             }
-            #[cfg(not(windows))]
             Ok(Done::Saved(path, saved)) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) {
+                    #[cfg(windows)]
+                    if let Some(listing) = &mut self.listing {
+                        saved.update_listing(listing, &path, &tab.saved);
+                    }
                     tab.draft.clone_from(&saved.text.body);
                     tab.saved = saved;
                 }
@@ -260,7 +237,6 @@ impl Workspace {
                     .unwrap_or(self.tabs.len());
                 let tab = Tab {
                     path,
-                    #[cfg(not(windows))]
                     draft: saved.text.body.clone(),
                     saved,
                     id: Uuid::new_v4(),

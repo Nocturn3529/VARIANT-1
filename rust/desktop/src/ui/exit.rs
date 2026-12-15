@@ -173,6 +173,12 @@ impl Desktop {
             return;
         }
         let shortcut = self.windows.take_quit();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let shortcut = self
+            .status_menu
+            .poll()
+            .is_some_and(|action| action.request_quit(ctx, self.quit_active()))
+            || shortcut;
         if self.exit.signal.swap(false, Ordering::AcqRel) {
             self.exit.state.direct(self.exit_risk());
         } else if shortcut || ctx.input(|i| i.viewport().close_requested()) {
@@ -195,10 +201,7 @@ impl Desktop {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
         if s.wake() {
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
-            ctx.request_repaint_of(ViewportId::ROOT);
+            crate::host::activation::show_root(ctx);
         }
         if s.checking() || s.finishing_file() {
             ctx.request_repaint_after(Duration::from_millis(60));
