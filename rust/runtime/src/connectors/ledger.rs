@@ -8,9 +8,28 @@ use tokio::task::spawn_blocking;
 
 pub(super) struct Ledger(Arc<Mutex<Connection>>);
 
+impl super::Connectors {
+    pub fn verify_request_schema(copy: &Connection) -> Result<()> {
+        Ledger::migrate_schema(copy)?;
+        let mut statement =
+            copy.prepare("SELECT substr(result, 1, ?) FROM calls WHERE state='succeeded'")?;
+        let mut rows = statement.query([MAX_FRAME + 1])?;
+        while let Some(row) = rows.next()? {
+            Ledger::decode_receipt(row.get_ref(0)?.as_blob()?)?;
+        }
+        Ok(())
+    }
+}
+
 impl Ledger {
-    pub(super) fn open(root: &Path) -> Result<Self> {
-        let (_, db) = crate::mcp_registry::open_connector_db(root, "mcp-requests.sqlite3")?;
+    fn decode_receipt(bytes: &[u8]) -> Result<Value> {
+        ensure!(bytes.len() <= MAX_FRAME, "invalid MCP receipt");
+        let result: Value = serde_json::from_slice(bytes)?;
+        ensure!(result.is_object(), "invalid MCP receipt");
+        Ok(result)
+    }
+
+    fn migrate_schema(db: &Connection) -> Result<()> {
         db.execute_batch("
             CREATE TABLE IF NOT EXISTS retired_chat(chat_id TEXT PRIMARY KEY,retired_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS sequence(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
@@ -21,6 +40,12 @@ impl Ledger {
                 result BLOB
             );
         ")?;
+        Ok(())
+    }
+
+    pub(super) fn open(root: &Path) -> Result<Self> {
+        let (_, db) = crate::mcp_registry::open_connector_db(root, "mcp-requests.sqlite3")?;
+        Self::migrate_schema(&db)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
 
@@ -100,10 +125,7 @@ impl Ledger {
                 ));
             }
             let bytes = result.ok_or_else(|| unresolved(rpc))?;
-            ensure!(bytes.len() <= MAX_FRAME, "invalid MCP receipt");
-            let result: Value = serde_json::from_slice(&bytes)?;
-            ensure!(result.is_object(),"invalid MCP receipt");
-            Ok(Some(result))
+            Self::decode_receipt(&bytes).map(Some)
         })
         .await
     }

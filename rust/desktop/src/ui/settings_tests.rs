@@ -63,6 +63,44 @@ pub(super) fn render(
 }
 
 #[test]
+fn queued_recipe_review_shows_only_the_exact_job_and_waits_for_confirmation() {
+    for width in [280., 580.] {
+        let ctx = Context::default();
+        crate::ui::desktop_style(&ctx);
+        let mut panel = crate::recipes::tests::queued::sample(Instant::now());
+        let mut draw = |hit| {
+            render(&ctx, hit, width, |ui| {
+                recipes::draw(ui, &mut panel, &mut sidebar::Manager::default())
+            })
+        };
+        for label in ["Back", "Cancel queued launch"] {
+            let (list, cmd) = draw(None);
+            assert!(cmd.is_none());
+            assert!(!list.contains_key("Cancel launch…") && !list.contains_key("New recipe…"));
+            assert!(draw(Some(list["Review cancellation…"])).1.is_none());
+            let (review, cmd) = draw(None);
+            assert!(cmd.is_none());
+            for key in ["Studio", "Remote recipe · llamacpp", "recipe-1", "job-1"] {
+                assert!(review.contains_key(key), "{key}");
+            }
+            assert!(review.keys().any(|line| line.contains("automatic startup")));
+            assert!(review.keys().all(|line| !line.contains("private")
+                && !line.contains("aaaaaaaa")
+                && !line.contains("Indigo.gguf")));
+            let action = draw(Some(review[label])).1;
+            if label == "Back" {
+                assert!(action.is_none());
+            } else {
+                let cmd = action.unwrap();
+                assert_eq!(cmd["type"], "inference:recipe:cancel-queued");
+                assert_eq!(cmd["job_id"], "job-1");
+                assert!(draw(None).1.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn engine_distinguishes_unconfirmed_changes_on_refresh_and_completion() {
     use crate::engine::tests::{load, page};
     let now = Instant::now();

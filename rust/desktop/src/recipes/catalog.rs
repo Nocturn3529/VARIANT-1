@@ -1,4 +1,4 @@
-use super::{Action, Draft};
+use super::{Action, Draft, queued::Queued};
 use crate::local_models::{Inventory, hex, path, text};
 use serde_json::{Number, Value, json};
 use std::collections::HashSet;
@@ -7,7 +7,7 @@ fn id(s: &str) -> bool {
     text(s, 240) && s.trim() == s
 }
 
-fn optional<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn optional<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     match v.get(key) {
         None => Some(""),
         Some(v) => v.as_str(),
@@ -66,11 +66,16 @@ pub(crate) struct Book {
     pub guarded: bool,
     pub busy: bool,
     pub failed: bool,
+    pub(super) queued: Option<Box<Queued>>,
     instance: String,
 }
 
 impl Book {
-    pub fn parse(page: &Value, inventory: &Inventory) -> Option<Self> {
+    pub fn parse(
+        page: &Value,
+        inventory: &Inventory,
+        queued_read: Option<std::time::Instant>,
+    ) -> Option<Self> {
         let active = page["active_recipe_id"].as_str()?;
         let starting = page["launching_recipe_id"].as_str()?;
         let job = page["launch_job_id"].as_str()?;
@@ -121,13 +126,24 @@ impl Book {
                 && inventory.instance == instance
                 && engine["model"] == inventory.current;
         }
-        guarded &= starting.is_empty() || pending_index.is_some_and(|i| rows[i].local);
         let busy = inventory.switching
             || [page, engine]
                 .iter()
                 .any(|v| v.get("busy").is_some_and(|busy| busy != false));
+        let queued = if guarded
+            && active.is_empty()
+            && !busy
+            && let (Some(issued), Some(i)) = (queued_read, pending_index)
+        {
+            Queued::parse(page, &items[i], &rows[i], issued).map(Box::new)
+        } else {
+            None
+        };
+        guarded &= page.get("queued_python_launch").is_none()
+            && (starting.is_empty() || pending_index.is_some_and(|i| rows[i].local));
         Some(Self {
             rows,
+            queued,
             active: active_index,
             starting: pending_index,
             job: job.into(),
@@ -183,7 +199,7 @@ impl Book {
                     && row.version.is_some()
                     && row.available
             }
-            Action::Cancel => false,
+            Action::Cancel | Action::CancelQueued => false,
         }
     }
 
@@ -219,6 +235,7 @@ impl Book {
             }
             Action::Stop(_) | Action::Restart(_) => cmd["expected_instance"] = json!(self.instance),
             Action::Cancel => cmd["job_id"] = json!(self.job),
+            Action::CancelQueued => return None,
             Action::Launch(_) | Action::Remove(_) => {}
         }
         Some(cmd)

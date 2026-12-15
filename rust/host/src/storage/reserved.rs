@@ -111,6 +111,8 @@ pub(super) fn check(
         ".host-lifecycle.lock",
         ".host-writer.lock",
         "astb/kernels.owner.lock",
+        "astb/kernels",
+        "astb/mutation-workers",
         "astb/kernel-cells.sqlite3.owner.lock",
         "browser/operations/profile.key",
         "browser/operations.identity",

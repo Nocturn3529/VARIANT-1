@@ -1,4 +1,5 @@
 mod catalog;
+mod queued;
 use crate::local_models::{Inventory, text};
 use catalog::Book;
 use serde_json::{Value, json};
@@ -6,7 +7,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
@@ -16,13 +17,14 @@ pub(crate) enum Action {
     Restart(usize),
     Stop(usize),
     Cancel,
+    CancelQueued,
 }
 
 impl Action {
     pub fn row(self) -> Option<usize> {
         match self {
             Self::Save(index) => index,
-            Self::Cancel => None,
+            Self::Cancel | Self::CancelQueued => None,
             Self::Remove(i) | Self::Launch(i) | Self::Restart(i) | Self::Stop(i) => Some(i),
         }
     }
@@ -35,6 +37,7 @@ impl Action {
             Self::Restart(_) => "inference:runtime:restart",
             Self::Stop(_) => "inference:runtime:evict",
             Self::Cancel => "inference:recipe:cancel",
+            Self::CancelQueued => "inference:recipe:cancel-queued",
         }
     }
 
@@ -44,7 +47,7 @@ impl Action {
             Self::Remove(_) => "inference:recipe:removed",
             Self::Launch(_) | Self::Restart(_) => "inference:runtime:process",
             Self::Stop(_) => "inference:recipes",
-            Self::Cancel => "inference:recipe:cancelled",
+            Self::Cancel | Self::CancelQueued => "inference:recipe:cancelled",
         }
     }
 }
@@ -75,7 +78,7 @@ impl Draft {
 #[derive(Clone, Copy)]
 enum Request {
     Inventory,
-    List,
+    List(Instant),
     Change(Action),
 }
 
@@ -97,6 +100,7 @@ pub(crate) struct Panel {
     poll: Option<Instant>,
     checked_again: bool,
     launch_pending: bool,
+    owner: Option<(u64, String)>,
 }
 
 impl Panel {
@@ -167,12 +171,16 @@ impl Panel {
     }
 
     fn command(&self, action: Action) -> Option<Value> {
+        if action == Action::CancelQueued {
+            return self.queued_command();
+        }
         self.book
             .as_ref()?
             .command(self.models.as_ref()?, action, self.draft.as_ref())
     }
 
     pub fn choose(&mut self, action: Action, now: Instant) {
+        self.expire(now);
         if !self.waiting()
             && self.review.is_none()
             && self.draft.is_some() == matches!(action, Action::Save(_))
@@ -195,15 +203,22 @@ impl Panel {
         Some(self.issue(cmd, Request::Change(action), now))
     }
 
-    fn unconfirmed(&mut self) {
+    fn finish(&mut self, notice: &'static str) {
         *self = Self {
-            notice: Some("The recipe status is unconfirmed. Refresh before making another change."),
+            owner: self.owner.take(),
+            notice: Some(notice),
             ..Default::default()
         };
     }
 
+    fn unconfirmed(&mut self) {
+        self.finish("The recipe status is unconfirmed. Refresh before making another change.");
+    }
+
     fn expire(&mut self, now: Instant) {
-        if self.pending.as_ref().is_some_and(|p| p.deadline <= now)
+        if !self.waiting() && self.queued().is_some_and(|q| q.expires <= now) {
+            self.finish("The queued launch review expired. Refresh to check this job again.");
+        } else if self.pending.as_ref().is_some_and(|p| p.deadline <= now)
             || self.review.as_ref().is_some_and(|r| r.1 <= now)
         {
             self.unconfirmed();
@@ -219,12 +234,17 @@ impl Panel {
     }
 
     pub fn failed(&mut self, frame: &Value) -> bool {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| frame["request_id"] == p.id)
+        if let Some(pending) = &self.pending
+            && frame["request_id"] == pending.id
         {
-            self.unconfirmed();
+            if matches!(pending.request, Request::Change(Action::CancelQueued))
+                && frame
+                    == &json!({"type":"error","request_id":pending.id,"error":"queued_recipe_unavailable"})
+            {
+                self.finish("The queued launch could not be cancelled. Refresh to check the job.");
+            } else {
+                self.unconfirmed();
+            }
             return true;
         }
         false
@@ -244,15 +264,29 @@ impl Panel {
                     self.unconfirmed();
                     return None;
                 }
-                return Some(self.issue(json!({"type":"inference:recipes"}), Request::List, now));
+                return Some(self.issue(
+                    json!({"type":"inference:recipes"}),
+                    Request::List(now),
+                    now,
+                ));
             }
-            Request::List if kind == "inference:recipes" => {
+            Request::List(issued) if kind == "inference:recipes" => {
                 self.pending = None;
-                let Some(book) = self.models.as_ref().and_then(|m| Book::parse(frame, m)) else {
+                let queued_read = self.owner.as_ref().map(|_| issued);
+                let Some(book) = self
+                    .models
+                    .as_ref()
+                    .and_then(|m| Book::parse(frame, m, queued_read))
+                else {
                     self.unconfirmed();
                     return None;
                 };
-                if !book.guarded && frame["guarded_controls"] == true && !self.checked_again {
+                if !book.guarded
+                    && frame["guarded_controls"] == true
+                    && !self.checked_again
+                    && frame.get("queued_python_launch").is_none()
+                    && book.job.is_empty()
+                {
                     self.checked_again = true;
                     return Some(self.read(now));
                 }
@@ -264,6 +298,16 @@ impl Panel {
                 }
                 self.checked_again = false;
                 self.book = Some(book);
+            }
+            Request::Change(Action::CancelQueued) => {
+                if self
+                    .queued()
+                    .is_some_and(|q| q.accepted(frame, &current.id))
+                {
+                    self.finish("Queued launch cancelled. Refresh to check the latest recipes.");
+                } else {
+                    self.unconfirmed();
+                }
             }
             Request::Change(a) if kind == a.reply() => {
                 self.notice = Some(match a {

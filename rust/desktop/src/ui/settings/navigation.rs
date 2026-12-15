@@ -120,7 +120,7 @@ impl Page {
                     && deck.ready()
                     && deck.current().is_some_and(|chat| !chat.history_unavailable)
             }
-            Self::Plugins => deck.plugin_review && deck.ready(),
+            Self::Plugins => (deck.plugin_review || deck.plugin_queue) && deck.ready(),
             Self::Voice
             | Self::Mcp
             | Self::Peers
@@ -202,7 +202,8 @@ pub(super) fn sections(
     let show_keys = native && owned && deck.service_key_review;
     let dense = !compact && native && owned;
     let height = if dense {
-        22. - u8::from(deck.plugin_review) as f32 - u8::from(deck.usage_summary) as f32
+        22. - u8::from(deck.plugin_review || deck.plugin_queue) as f32
+            - u8::from(deck.usage_summary) as f32
     } else {
         27.
     };
@@ -236,7 +237,8 @@ pub(super) fn sections(
                 if (page == Page::ServiceKeys && !show_keys)
                     || (page == Page::Usage && (!owned || !deck.usage_summary))
                     || (matches!(page, Page::Routing | Page::External) && !owned)
-                    || (page == Page::Plugins && (!owned || !deck.plugin_review))
+                    || (page == Page::Plugins
+                        && !(owned && (deck.plugin_review || deck.plugin_queue)))
                 {
                     continue;
                 }

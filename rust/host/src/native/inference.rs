@@ -21,6 +21,8 @@ mod performance;
 mod prewarm;
 pub(super) use prewarm::PrewarmReview;
 mod probe;
+mod queued;
+pub(super) use queued::QueuedRecipeReview;
 mod runtime;
 
 pub(super) struct Inference {
@@ -264,10 +266,22 @@ impl Native {
 
     pub(super) async fn inference_request(
         self: &Arc<Self>,
-        peer: &Peer,
+        peer: &mut Peer,
         msg: &Value,
     ) -> Result<()> {
         let kind = field(msg, "type");
+        if kind == "inference:recipe:cancel-queued" {
+            return self.cancel_queued_recipe(peer, msg).await;
+        }
+        if kind == "inference:recipes"
+            || kind.starts_with("inference:recipe:")
+            || kind.starts_with("inference:runtime:")
+        {
+            peer.queued_recipe_review = None;
+            if queued::marked(msg) {
+                return send(&peer.out, queued::refusal(msg)).await;
+            }
+        }
         if kind.starts_with("inference:attachment:") {
             return self.attachment_request(peer, msg).await;
         }
@@ -331,7 +345,7 @@ impl Native {
         if matches!(
             field(&reply, "type"),
             "inference:recipes" | "inference:operations" | "inference:platform"
-        ) && self.project_launches(&mut reply).await.is_err()
+        ) && self.describe_launches(peer, msg, &mut reply).await.is_err()
         {
             reply = json!({"type":"error","error":"inference_operation_unavailable"});
         }

@@ -10,6 +10,17 @@ fn detail(ui: &mut Ui, s: &str) {
     );
 }
 
+fn queued_launch(ui: &mut Ui, panel: &Panel) {
+    if let Some(job) = panel.queued() {
+        ui.strong(&job.name);
+        ui.weak(format!("{} · {}", job.category, job.runtime));
+        ui.weak("Recipe ID");
+        detail(ui, &job.id);
+        ui.weak("Job ID");
+        detail(ui, &job.job);
+    }
+}
+
 fn review(
     ui: &mut Ui,
     p: &mut Panel,
@@ -56,6 +67,11 @@ fn review(
             "Only the job shown below will be cancelled. A launch that has already finished may still be running.",
             "Cancel launch",
         ),
+        Action::CancelQueued => (
+            "Cancel this queued launch?",
+            "Only this pending job will be cancelled. Your recipe and startup settings stay the same. The previous app can queue another launch if automatic startup is enabled.",
+            "Cancel queued launch",
+        ),
     };
     ui.strong(title);
     ui.label(description);
@@ -63,7 +79,9 @@ fn review(
         ui.label("The current engine settings apply. Saved extra arguments and environment variables are ignored.");
     }
     ui.add_space(8.);
-    if let Some(row) = row {
+    if action == Action::CancelQueued {
+        queued_launch(ui, p);
+    } else if let Some(row) = row {
         ui.strong(&row.name);
         detail(ui, &row.model);
         if matches!(action, Action::Launch(_) | Action::Restart(_))
@@ -176,7 +194,11 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
     if p.waiting() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.weak("Checking the local engine…");
+            ui.weak(if p.queued().is_some() {
+                "Waiting for cancellation confirmation…"
+            } else {
+                "Checking the local engine…"
+            });
         });
         return None;
     }
@@ -209,7 +231,17 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
     };
     let mut chosen = None;
     let mut editing = None;
-    if !book.guarded {
+    if let Some(job) = p.queued() {
+        ui.ctx()
+            .request_repaint_after(job.expires.saturating_duration_since(now));
+        ui.label("The previous app queued this launch. It blocks other recipe launches here.");
+        queued_launch(ui, p);
+        let cancel = ui.button("Review cancellation…");
+        manager.watch("Review queued launch cancellation", &cancel);
+        if cancel.clicked() {
+            chosen = Some(Action::CancelQueued);
+        }
+    } else if !book.guarded {
         ui.weak("Read-only. Refresh to check the saved versions and engine status.");
     } else if let Some(i) = book.starting {
         ui.horizontal_wrapped(|ui| {

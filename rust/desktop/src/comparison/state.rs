@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Selection {
     pub source: Option<Source>,
     pub original: String,

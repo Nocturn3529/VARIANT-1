@@ -1,6 +1,13 @@
 use super::*;
 use crate::recipes::{Action, Panel};
 
+fn replacement(owner: (u64, &str)) -> (Panel, Option<serde_json::Value>) {
+    let mut next = Panel::default();
+    next.bind(Some(owner));
+    let read = next.refresh(Instant::now());
+    (next, read)
+}
+
 impl Smoke {
     pub(super) fn recipes(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
         if !matches!(self.step, 13 | 32) {
@@ -72,8 +79,7 @@ impl Smoke {
             (13, 13) if root.join("recipes.png").exists() => "Stop recipe 0",
             (13, 14) if review == Some(Action::Stop(0)) => {
                 self.prior_recipe = app.settings.recipes.take();
-                let mut next = Panel::default();
-                let read = next.refresh(Instant::now());
+                let (next, read) = replacement((app.deck.epoch, &app.deck.active));
                 app.settings.recipes = Some(next);
                 app.post(read);
                 ""
@@ -148,5 +154,20 @@ impl Smoke {
             self.step, self.answer_step
         );
         true
+    }
+}
+
+#[test]
+fn stale_stop_fixture_keeps_the_new_read_only_for_the_same_owner() {
+    let owner = (19, "chat-a");
+    for changed in [None, Some((20, "chat-a")), Some((19, "chat-b"))] {
+        let (mut next, read) = replacement(owner);
+        assert_eq!(read.unwrap()["type"], "local-models:get");
+        next.bind(Some(owner));
+        assert!(next.waiting());
+        assert!(next.notice.is_none());
+        next.bind(changed);
+        assert!(!next.waiting());
+        assert!(next.notice.is_some());
     }
 }

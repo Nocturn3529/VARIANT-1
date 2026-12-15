@@ -363,6 +363,13 @@ impl Check {
                 "check_conversation_store",
                 conversations as Probe,
             ),
+            (
+                "extensions",
+                "mcp_requests",
+                "mcp-requests.sqlite3",
+                "check_mcp_request_store",
+                super::mcp_requests::inventory,
+            ),
             ("work", "work", "work.sqlite3", "check_work_store", work),
             (
                 "astb",
@@ -471,6 +478,9 @@ impl Check {
                     self.history = Some(copy);
                 }
                 if let Some(preview) = preview {
+                    if preview.get("host_review").is_some() {
+                        self.warnings.push("review_job_ownership");
+                    }
                     if ["unknown_effect_jobs", "recovered_operations"]
                         .iter()
                         .any(|key| preview[key].as_u64().is_some_and(|n| n != 0))

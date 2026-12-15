@@ -160,6 +160,7 @@ function managerFor(portFile, overrides = {}) {
 
 async function testDevelopmentHost(tempDir) {
   const previous = process.env.VARIANT1_RUST_HOST;
+  const previousMode = process.env.VARIANT1_RUST_HOST_MODE;
   const portFile = path.join(tempDir,'rust-host.json');
   const args = ['--port-file',portFile];
   const binary = process.execPath;
@@ -172,17 +173,38 @@ async function testDevelopmentHost(tempDir) {
       assert.equal(call.command,binary);
       assert.deepEqual(call.args,[flag,'123']);
     }
-    assert.equal(path.basename(resolveBackendLaunch(tempDir,null,['--cleanup-searxng',tempDir],binary).args[0]),'server.py');
+    for (const input of [
+      ['--cleanup-searxng', tempDir],
+      ['--workbench-file', 'rename', tempDir, tempDir],
+      ['--workbench-file', 'metadata', tempDir, tempDir],
+    ]) {
+      const native = resolveBackendLaunch(tempDir, null, input, binary, 'native');
+      assert.equal(native.command, binary);
+      assert.deepEqual(native.args, input);
+      assert.throws(() => resolveBackendLaunch(tempDir, null, input, 'relative', 'native'), /absolute/);
+      for (const mode of [undefined, 'adapter', 'native-trial']) {
+        const call = resolveBackendLaunch(tempDir, null, input, binary, mode);
+        assert.equal(path.basename(call.args[0]), 'server.py');
+      }
+      assert.equal(path.basename(resolveBackendLaunch(tempDir, null, input, undefined, 'native').args[0]), 'server.py');
+    }
+    const other = resolveBackendLaunch(tempDir, null, ['--extension-worker'], binary, 'native');
+    assert.equal(path.basename(other.args[0]), 'server.py');
     assert.throws(()=>resolveBackendLaunch(tempDir,null,args,'relative-path'),/absolute/);
     assert.throws(()=>resolveBackendLaunch(tempDir,null,args,tempDir),/executable/);
     assert.throws(()=>resolveBackendLaunch(tempDir,tempDir,args,binary),/Packaged backend executable is missing/);
     assert.equal(backendSpawnEnv({VARIANT1_RUST_HOST:binary},tempDir,123).VARIANT1_RUST_HOST,undefined);
+    process.env.VARIANT1_RUST_HOST_MODE = 'native';
     process.env.VARIANT1_RUST_HOST='invalid';
+    const {workbenchFileOperations} = require('../electron-workbench-files');
+    const files = workbenchFileOperations(tempDir, null);
     let spawned = 0;
     const invalid = managerFor(portFile,{deps:{spawnProcess:()=>{spawned++;}}});
     await invalid.manager.startBackend();
     assert.equal(spawned,0,'An invalid opt-in must not fall back to the default backend');
     process.env.VARIANT1_RUST_HOST=binary;
+    await assert.rejects(files('rename', portFile, portFile), /absolute/);
+    await testProfileSearchCleanup(path.join(tempDir, 'rust helpers'), true);
     for(const rust of [false,true]) {
       const checked = [];
       writeRecord(portFile,{pid:process.pid,port:12345,instance_id:'other',version:VERSION,token:'other',
@@ -204,11 +226,13 @@ async function testDevelopmentHost(tempDir) {
   } finally {
     if (previous===undefined) delete process.env.VARIANT1_RUST_HOST;
     else process.env.VARIANT1_RUST_HOST=previous;
+    if (previousMode === undefined) delete process.env.VARIANT1_RUST_HOST_MODE;
+    else process.env.VARIANT1_RUST_HOST_MODE = previousMode;
     fs.rmSync(portFile,{force:true});
   }
 }
 
-async function testProfileSearchCleanup(tempDir) {
+async function testProfileSearchCleanup(tempDir, native = false) {
   for (const runtime of ['external', 'docker', 'podman']) {
     const profile = path.join(tempDir, 'search ' + runtime);
     const receipts = path.join(profile, 'data', 'searxng');
@@ -232,8 +256,17 @@ async function testProfileSearchCleanup(tempDir) {
           return {stdout:''};
         }
         assert.deepEqual(args.slice(-2), ['--cleanup-searxng', profile]);
-        if (packaged) assert.equal(command, binary);
-        else assert.equal(path.basename(args[0]), 'server.py');
+        if (packaged) {
+          assert.equal(command, binary);
+          assert.equal(options.env, undefined);
+        } else if (native) {
+          assert.equal(command, process.execPath);
+          assert.equal(args.length, 2);
+          assert.equal(options.env.VARIANT1_RUST_PACKAGED, '0');
+        } else {
+          assert.equal(path.basename(args[0]), 'server.py');
+          assert.equal(options.env, undefined);
+        }
         assert.ok(options.windowsHide);
         await Promise.resolve();
         calls.push('cleanup');

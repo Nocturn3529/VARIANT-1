@@ -30,6 +30,8 @@ struct Pending {
 
 pub struct Edit {
     pub original: Summary,
+    #[cfg(any(target_os = "linux", windows, test))]
+    pub(crate) editor_id: Uuid,
     pub title: String,
     pub root: String,
     pub error: String,
@@ -41,6 +43,8 @@ impl Edit {
     pub fn new(item: &Summary) -> Self {
         Self {
             original: item.clone(),
+            #[cfg(any(target_os = "linux", windows, test))]
+            editor_id: Uuid::new_v4(),
             title: item.title.clone(),
             root: item.root.clone(),
             error: String::new(),

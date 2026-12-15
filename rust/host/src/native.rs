@@ -162,6 +162,7 @@ struct Peer {
     hub_reviews: local::HubReviews,
     search_review: Option<web::ChoiceReview>,
     prewarm_review: Option<inference::PrewarmReview>,
+    queued_recipe_review: Option<inference::QueuedRecipeReview>,
     plugin_review: Option<extensions::PluginReview>,
     recovery_edit: Option<recovery::Edit>,
     live_review: Option<variant1_host::gateway::ConnectionReview>,
@@ -665,6 +666,7 @@ impl Native {
             hub_reviews: Default::default(),
             search_review: None,
             prewarm_review: None,
+            queued_recipe_review: None,
             plugin_review: None,
             recovery_edit: None,
             live_review: None,
@@ -710,6 +712,7 @@ impl Native {
                 "service_key_review":peer.pinned.is_none(),
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
                 "plugin_review":peer.pinned.is_none() && !self.trial,
+                "plugin_queue":peer.pinned.is_none() && !self.trial,
                 "provider_recovery_edit":peer.pinned.is_none() && !self.trial,
                 "automation_revision":peer.pinned.is_none() && !self.trial,
                 "messaging_live":peer.pinned.is_none() && !self.trial && self.messaging.reviewable(),
@@ -814,6 +817,7 @@ impl Native {
             peer.hub_reviews = Default::default();
             peer.search_review = None;
             peer.prewarm_review = None;
+            peer.queued_recipe_review = None;
             peer.plugin_review = None;
             peer.recovery_edit = None;
             peer.live_review = None;

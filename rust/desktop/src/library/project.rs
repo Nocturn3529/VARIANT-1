@@ -42,6 +42,8 @@ impl Summary {
             archived: row["archived"] == true,
             project: project["name"].as_str().unwrap_or_default().into(),
             root: project["root"].as_str().unwrap_or_default().into(),
+            #[cfg(any(target_os = "linux", windows, test))]
+            project_revision: row["project_revision"].as_i64(),
             binding,
         }
     }
@@ -55,7 +57,7 @@ pub(crate) enum Folder {
     Blocked(&'static str),
 }
 
-fn local_folder(root: &str, windows: bool) -> bool {
+pub(crate) fn local_folder(root: &str, windows: bool) -> bool {
     let unsafe_char = |c: char| {
         c.is_control()
             || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

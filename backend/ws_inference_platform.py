@@ -6,11 +6,14 @@ from ws_protocol import request_id
 
 
 async def _reject_native_recipe_review(websocket, msg) -> bool:
-    if "expected_updated_at" not in msg and "expected_instance" not in msg:
+    markers = {"expected_updated_at", "expected_instance", "expected_proof", "checked_proof", "proof"}
+    if msg.get("type") == "inference:recipe:cancel":
+        markers.add("id")
+    if markers.isdisjoint(msg):
         return False
     await websocket.send_json({
         "type": "error", "error": "native_host_required",
-        "operation": msg["type"], "request_id": request_id(msg),
+        "operation": msg.get("type", ""), "request_id": request_id(msg),
     })
     return True
 
@@ -121,6 +124,8 @@ def register(on):
 
     @on("inference:recipe:cancel")
     async def _cancel_recipe(srv, websocket, session, msg):
+        if await _reject_native_recipe_review(websocket, msg):
+            return
         cancelled = await srv.runtime_recipes.cancel_launch(expected_job_id=str(msg.get("job_id") or ""))
         await websocket.send_json({"type": "inference:recipe:cancelled", "cancelled": cancelled})
         await websocket.send_json(srv.runtime_recipes.list())

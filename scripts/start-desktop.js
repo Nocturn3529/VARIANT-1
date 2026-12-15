@@ -59,7 +59,8 @@ const nativeOptions = new Set([
   'native', 'compare-profiles', 'trial-profile', 'trail-profile', 'profile-dir',
   'check-profile', 'copy-profile', 'check-electron-profile', 'copy-electron-profile',
   'check-development-profile', 'copy-development-profile', 'verify-upgrade', 'verify-model-key',
-  'verify-copy', 'verify-history', 'check-installation', 'verify-installation', 'desktop-sha256',
+  'verify-copy', 'verify-history', 'verify-artifacts', 'check-installation', 'verify-installation', 'desktop-sha256',
+  'stage', 'managed-browser', 'desktop-driver',
 ]);
 
 function nativeOption(name) {

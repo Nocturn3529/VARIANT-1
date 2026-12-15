@@ -32,6 +32,8 @@ fn nonce() -> String {
 #[derive(Default, Clone)]
 pub struct Summary {
     pub(crate) binding: Binding,
+    #[cfg(any(target_os = "linux", windows, test))]
+    pub(crate) project_revision: Option<i64>,
     pub id: String,
     pub title: String,
     pub project: String,
@@ -481,6 +483,7 @@ pub struct Deck {
     pub(crate) service_key_review: bool,
     pub(crate) prewarm_review: bool,
     pub(crate) plugin_review: bool,
+    pub(crate) plugin_queue: bool,
     pub(crate) kernel_release_review: bool,
     pub(crate) kernel_recent: bool,
     pub(crate) kernel_cell_review: bool,
@@ -638,6 +641,7 @@ impl Deck {
         self.service_key_review = false;
         self.prewarm_review = false;
         self.plugin_review = false;
+        self.plugin_queue = false;
         self.kernel_release_review = false;
         self.kernel_recent = false;
         self.kernel_cell_review = false;

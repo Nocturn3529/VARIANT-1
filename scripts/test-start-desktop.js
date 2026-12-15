@@ -14,7 +14,8 @@ const reserved = [
   '--compare-profiles', '--compare_profiles', '-Compare-Profiles', '--Native', '--trail-profile', '--Trial-profile', '--trial_profile', '-trial-profile',
   '--profile_dir', '--check-profile', '--copy-profile', '--check-electron-profile',
   '--copy-electron-profile', '--check-development-profile', '--copy-development-profile',
-  '--verify-upgrade', '--verify-model-key', '--verify-copy', '--verify-history',
+  '--verify-upgrade', '--verify-artifacts', '--verify-model-key', '--verify-copy', '--verify-history',
+  '--stage', '--managed-browser', '--desktop-driver',
   '--check-installation', '--verify-installation', '--desktop-sha256',
 ];
 
@@ -23,7 +24,10 @@ for (const [script, flag] of [['start', '--start'], ['dev', '--dev']]) {
   assert.equal(scripts[script], 'node scripts/start-desktop.js ' + flag);
   const flags = flag === '--dev' ? ['--enable-logging'] : [];
   assert.deepEqual(plan(flag, '--extra'), {kind: 'electron', build: true, args: ['.', ...flags, '--extra']});
-  for (const arg of ['--user-data-dir=/tmp/example', '--profile-directory=Default', '--native-window-open', 'trial-profile.txt']) {
+  for (const arg of [
+    '--user-data-dir=/tmp/example', '--profile-directory=Default', '--native-window-open', 'trial-profile.txt',
+    '--stage-name=dev', '--worker', '--record', '--desktop-driver-log', 'verify-artifacts.txt',
+  ]) {
     assert.deepEqual(plan(flag, arg), {kind: 'electron', build: true, args: ['.', ...flags, arg]});
   }
   for (const arg of reserved) {
@@ -46,6 +50,7 @@ for (const [script, flag] of [['start', '--start'], ['dev', '--dev']]) {
     ['--native', '--compare-profiles', '--profile-dir', profile],
     ['--native', '--trial-profile', profile, '--compare-profiles'],
     ['--native=yes'], ['--extra', '--native'], ['--check'], ['--trial-profile', profile],
+    ['--stage', profile, '--worker', profile], ['--VERIFY_ARTIFACTS'], ['--native', '--verify-artifacts'],
     ['--native', '--stage'], ['--native', '--profile-dir'], ['--native', '--profile-dir', 'relative'],
     ['--native', '--native'], ['--native', '--release', '--release'],
     ['--native', '--trial-profile', profile, '--profile-dir', profile],
@@ -71,7 +76,10 @@ try {
   assert.equal(missing.status, 1, missing.stderr);
   assert.match(missing.stderr, /Cargo is unavailable/);
   assert.doesNotMatch(missing.stderr, /building deck|Cannot find module/);
-  for (const option of ['--Native', '--check-electron-profile', '--copy-profile', '--trail-profile', '--compare-profiles']) {
+  for (const option of [
+    '--Native', '--check-electron-profile', '--copy-profile', '--trail-profile', '--compare-profiles',
+    '--stage', '--verify-artifacts',
+  ]) {
     const rejected = run('--start', option, profile);
     assert.equal(rejected.status, 1, rejected.stderr);
     assert.match(rejected.stderr, /npm start -- --native/);

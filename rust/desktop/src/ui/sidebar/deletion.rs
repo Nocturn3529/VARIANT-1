@@ -30,6 +30,10 @@ impl Desktop {
     }
 
     pub(super) fn delete_clear(&self) -> bool {
+        #[cfg(any(target_os = "linux", windows, test))]
+        if self.manager.directory.is_some() {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         if self.manager.picker.is_some()
             || self.speech.can_stop()

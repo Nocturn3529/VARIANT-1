@@ -15,6 +15,9 @@ pub(super) fn blocked(reason: &str) -> &'static str {
         "artifact_content_unverified" | "artifact_history_unverified" => {
             "Some saved files or access records could not be verified. Keep both copies and check the original and trial separately."
         }
+        "check_mcp_request_store" | "mcp_request_upgrade_failed" => {
+            "A package connector’s request history could not be verified. Keep both profiles and check the previous results before retrying."
+        }
         "pending_sqlite_journal" => {
             "A database needs recovery. Keep its companion files together and preserve both profiles."
         }
@@ -42,6 +45,9 @@ pub(super) fn warning(code: &str) -> &'static str {
         "custom_settings_locations" => {
             "Settings overrides may select other files or a different messaging database."
         }
+        "custom_kernel_worker" => {
+            "The source app can use a custom Python worker for cells. The packaged app requires its own worker. Review the saved setting before switching."
+        }
         "python_dev_reset" => "Remove the development reset setting before starting Python.",
         "connection_record_present" => {
             "A connection record remains. Check whether a host is still running."
@@ -56,6 +62,9 @@ pub(super) fn warning(code: &str) -> &'static str {
         "review_electron_startup" => "Check Electron startup preferences.",
         "enabled_automations" | "startup_automation_jobs" => {
             "Review scheduled and queued automations before launch."
+        }
+        "review_job_ownership" => {
+            "Some jobs need the Python host or have unclear ownership. Check both profiles before starting a service or retrying work."
         }
         "startup_goal_pauses" => "Review goals that may be paused during startup.",
         "managed_search_autostart" => "Managed search may start automatically.",

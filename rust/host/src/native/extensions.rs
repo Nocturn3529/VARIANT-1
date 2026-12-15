@@ -293,7 +293,12 @@ impl Native {
         };
         if matches!(
             operation.as_str(),
-            "review" | "confirm" | "sources" | "install-reviewed"
+            "review"
+                | "confirm"
+                | "sources"
+                | "install-reviewed"
+                | "review-queued"
+                | "cancel-queued"
         ) {
             return self.plugin_review(peer, msg, &operation).await;
         }

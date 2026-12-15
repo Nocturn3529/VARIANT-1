@@ -18,7 +18,7 @@ The connected trial window shows **Trial profile · Background jobs paused**. Th
 
 Quit both apps and stop any hosts using either folder. From the checkout, run `cargo native --compare-profiles`. For an installed build, run the desktop executable with `--compare-profiles` as its only argument. The comparison window opens without starting a chat or reading either profile.
 
-Choose **Installed Electron** for the installed app’s data folder or **Standalone** for a separate profile. When running from source, **Development checkout** uses the checkout as the original. Enter the full local paths to the original and trial folders where prompted. On macOS you can also use **Choose…**. Select **Compare** to [check history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) and test upgrades on temporary copies. **Cancel** stops the check.
+Choose **Installed Electron** for the installed app’s data folder or **Standalone** for a separate profile. When running from source, **Development checkout** uses the checkout as the original. Enter the full local paths to the original and trial folders or select **Choose…** beside a field. On [Windows and Linux](#select-a-folder-on-windows-or-linux), open a starting folder and choose **Use folder**. Select **Compare** to [check history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial) and test upgrades on temporary copies. **Cancel** stops the check.
 
 Read each profile’s warnings. **Retained** counts records from the original that the check verified in the trial. **Extra in trial** counts records absent from the current original. The check cannot tell you when an extra record was created or confirm delivery. A successful comparison leaves both profiles separate. Check again after either profile changes.
 
@@ -152,6 +152,12 @@ On Windows, enter the full path to a local project, such as `C:\Projects\Notes`.
 Use **Save** or press Command-S on macOS or Ctrl-S on Windows and Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. If another program replaced the file, close its tab, refresh the folder and open the replacement. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
 
 This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs.
+
+### Select a folder on Windows or Linux
+
+Choose **Browse…** in **Manage chat** or **Choose…** beside a profile path in **Compare profiles**. Enter a full path and select **Open**. Windows accepts local drive paths such as `C:\Projects`. On Linux, opening a mounted location can contact its storage provider.
+
+Select a folder to open it or **Up** to see its parent. The picker checks up to 4,096 entries in one folder and skips links. You can always type the path directly. **Cancel** leaves the field alone. **Use folder** fills the field after checking that the folder still matches. Review the path, then select **Apply folder** or **Compare**.
 
 ## Review local Git changes
 
@@ -290,6 +296,8 @@ After repeated failures the host can pause launches for that recipe. Wait a few 
 
 Refresh after a lost connection or an unexpected change. The app checks status without repeating the action. Remote recipes, recipes with automatic startup enabled and recipes on older hosts are read-only.
 
+If the previous app queued a remote recipe or a runtime this desktop cannot run, that job can block other launches. In the regular main window, choose **Review cancellation…** when available. Check the recipe, runtime and job ID, then choose **Cancel queued launch** or **Back**. Cancellation affects only this pending job. The previous app can queue another launch if automatic startup is enabled. Choose **Refresh** to check the latest status after a cancellation attempt.
+
 ## Choose credential access for this profile
 
 Open **Settings → Accounts → Credential access** in the native main window. Compare the access in effect now with the saved choices. Select **Model providers**, **Connected services**, or both. Clear both to disable access. Select **Review changes** and check the proposed access before you save.
@@ -421,6 +429,8 @@ Open **Settings → Tools → Plugins** in the main window of a regular native p
 **Review disable…** shows the active version and how many chat pins will be cleared across the profile. Installed files and developer mounts stay in place. Choose **Back** to decline a change or **Refresh** to read the current list again. Each review expires after two minutes.
 
 To inspect local packages, choose **Inspect folder**. Only direct folders in `config/plugins` are considered. Unsupported and ambiguous packages are skipped. Select **Review install…** and check the folder, version, digest and file totals. **Install disabled** copies one package without enabling it, launching its code or installing dependencies. Any active version stays in place. Select **Refresh** for a separate review before enabling or switching.
+
+**Review queued requests…** checks eligible plugin requests from the previous app for the current chat. It shows up to 32 requests that have never started. Other jobs may still be queued. To cancel one, select **Review cancellation…** and check the action, package, version and job ID. The digest identifies the queued work record. Choose **Cancel queued request** or **Back**. Installed versions, activation settings and developer mounts stay unchanged. Check the queue again manually after a cancellation or lost connection. Each new review replaces the previous review.
 
 ## Connect an MCP server
 

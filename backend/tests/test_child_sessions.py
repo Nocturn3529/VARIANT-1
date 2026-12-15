@@ -371,8 +371,11 @@ async def test_child_pins_parent_route_across_dispatch_restart_and_nested_spawn(
         return "DONE: fixture"
     monkeypatch.setattr(child_worker, "run_child_worker", run)
     async def dispatch(generation):
+        job_id = manager._admit_job(child["child_id"])
+        job = manager.work.jobs.require(job_id)
+        assert job.input_manifest == {"child_id": child["child_id"], "generation": generation}
         await manager._work_handler(SimpleNamespace(
-            job=SimpleNamespace(input_manifest={"child_id": child["child_id"], "generation": generation}),
+            job=job,
             cancellation_requested=lambda: False,
         ))
     await dispatch(1)

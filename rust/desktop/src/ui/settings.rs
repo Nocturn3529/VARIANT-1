@@ -186,6 +186,13 @@ impl Control {
 }
 
 impl Settings {
+    pub(super) fn permits_plugin_queue(&self, deck: &Deck, value: &Value) -> bool {
+        self.open
+            && self.plugins.as_ref().is_some_and(|panel| {
+                panel.current(deck) && panel.permits_queue(value, Instant::now())
+            })
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.messaging
             .as_ref()
@@ -294,7 +301,14 @@ impl Settings {
             Some("extension-v2:accepted" | "extension-v2:rejected")
         ) && matches!(
             value["operation"].as_str(),
-            Some("review" | "confirm" | "sources" | "install-reviewed")
+            Some(
+                "review"
+                    | "confirm"
+                    | "sources"
+                    | "install-reviewed"
+                    | "review-queued"
+                    | "cancel-queued"
+            )
         ) {
             if let Some(panel) = self.plugins.as_mut() {
                 panel.receive(value, Instant::now());
@@ -506,6 +520,15 @@ fn controls(
 }
 
 impl Desktop {
+    pub(super) fn queued_recipe_owner(&self) -> bool {
+        self.settings.open
+            && self.config.runtime == Runtime::Native
+            && !self.pinned
+            && !self.trial_profile
+            && self.deck.ready()
+            && !self.windows.contains(&self.deck.active)
+    }
+
     pub(super) fn live_messaging_owner(&self) -> bool {
         self.settings.open
             && self.config.runtime == Runtime::Native
@@ -629,6 +652,10 @@ impl Desktop {
                 if self.pinned || self.trial_profile || self.windows.contains(&self.deck.active) {
                     return None;
                 }
+                if !self.deck.plugin_review {
+                    self.settings.plugins = plugins::Panel::new(&self.deck).map(Box::new);
+                    return None;
+                }
                 let (panel, cmd) = plugins::Panel::open(&self.deck, now)?;
                 self.settings.plugins = Some(Box::new(panel));
                 return Some(cmd);
@@ -735,7 +762,14 @@ impl Desktop {
                 panel.startup_supported = self.deck.prewarm_review && !self.trial_profile;
                 return panel.refresh(now);
             }
-            Page::Recipes => return self.settings.recipes.get_or_insert_default().refresh(now),
+            Page::Recipes => {
+                let owner = self
+                    .queued_recipe_owner()
+                    .then_some((self.deck.epoch, self.deck.active.as_str()));
+                let panel = self.settings.recipes.get_or_insert_default();
+                panel.bind(owner);
+                return panel.refresh(now);
+            }
             Page::Voice => {
                 let (panel, query) = crate::voice::Panel::open(&self.deck, now);
                 self.settings.voice = Some(panel);
@@ -748,6 +782,12 @@ impl Desktop {
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
+        }
+        let owner = self
+            .queued_recipe_owner()
+            .then_some((self.deck.epoch, self.deck.active.as_str()));
+        if let Some(panel) = self.settings.recipes.as_mut() {
+            panel.bind(owner);
         }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if self.settings.managed.as_ref().is_some_and(|p| {

@@ -38,6 +38,7 @@ when retiring Python server code.
 | --- | --- | --- |
 | A chat’s persistent interpreter and cell output | [Kernel worker](../rust/runtime/src/kernel/worker.rs) | [REPL](../backend/kernel_runtime/repl_worker.py) |
 | Python tool authoring and validation | [Mutation worker](../rust/runtime/src/mutation_worker.rs) | [Authoring worker](../backend/kernel_runtime/mutation_worker.py) |
+| Extension dependencies | [Installer launch](../rust/runtime/src/extensions/launch.rs) | The source app uses `python -m pip`. The [packaged worker](../backend/kernel_runtime/native_worker.py) runs `--extension-install install` with its bundled pip. |
 | Installed extension code | [Extensions](../rust/runtime/src/extensions.rs) | [Extension entry point](../backend/extensions/worker_entry.py) |
 | Speech engine discovery and optional synthesis | [Speech](../rust/runtime/src/speech.rs) | [Speech worker](../backend/kernel_runtime/speech_worker.py) |
 
@@ -59,6 +60,11 @@ Use a disposable profile and trusted code for these checks.
   after quitting. When the Python host opens the same data, the child inventory can show saved
   native child status. Inspect that child in the native app for its full
   report. Each host resumes its own eligible child jobs.
+- Check `work_recovery.host_review` in the [upgrade rehearsal](NATIVE_HOST.md#inspect-a-stopped-profile)
+  for each profile. A child job needs a matching owner, parent, generation
+  and scope. If a link is missing or conflicts with another assignment,
+  preserve the job and child records together for review. Starting Python
+  again can also resume queued installs, model launches or extension requests.
 - Check [interrupted work](NATIVE_HOST.md#interrupted-work-when-changing-hosts)
   before trying again. An unconfirmed installer may have changed files.
   Inspect the installation before requesting another one.
@@ -75,10 +81,15 @@ session on the target.
 2. [Rehearse a return to Python](NATIVE_HOST.md#rehearse-a-return-to-the-python-host)
    with the production desktop, host and worker. Check the original profile,
    conversation, tool receipts, budget entries and one-time cell effect.
+   Include `--first-launch` and `--second-launch` to check the default
+   profile and activation of an existing window. Include the previous
+   release's staging report, trusted hashes and relocated app to check its
+   own host and worker after a return.
 3. [Run the desktop fixtures](NATIVE_HOST.md#rehearse-a-release-on-a-desktop)
    with the same host and worker. Include the settings and managed browser
-   checks for builds that ship that browser. Keep normal quit and forced
-   exit results separate.
+   checks for builds that ship that browser. Include `--compare-profiles`
+   to check both offline windows. Keep normal quit and forced exit results
+   separate.
 4. [Verify the saved results](NATIVE_HOST.md#check-saved-desktop-results)
    together with the handoff report and the independently recorded hashes.
    Retain any initial failures alongside later runs.

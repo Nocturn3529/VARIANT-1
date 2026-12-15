@@ -1,5 +1,7 @@
 use super::*;
 
+pub(crate) mod queued;
+
 fn file() -> String {
     std::env::temp_dir()
         .join("Indigo.gguf")

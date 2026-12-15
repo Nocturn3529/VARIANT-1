@@ -31,6 +31,7 @@ pub enum Event {
         service_key_review: bool,
         prewarm_review: bool,
         plugin_review: bool,
+        plugin_queue: bool,
         kernel_release_review: bool,
         kernel_recent: bool,
         kernel_cell_review: bool,
@@ -251,7 +252,14 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             if runtime != Runtime::Native
                 && matches!(
                     frame["operation"].as_str(),
-                    Some("review" | "confirm" | "sources" | "install-reviewed")
+                    Some(
+                        "review"
+                            | "confirm"
+                            | "sources"
+                            | "install-reviewed"
+                            | "review-queued"
+                            | "cancel-queued"
+                    )
                 ) =>
         {
             return None;
@@ -692,6 +700,11 @@ impl Link {
                                         config.runtime,
                                         &frame,
                                         "plugin_review",
+                                    ),
+                                    plugin_queue: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "plugin_queue",
                                     ),
                                     service_key_review: main_offer(
                                         config.runtime,

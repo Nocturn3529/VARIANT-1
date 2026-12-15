@@ -25,12 +25,10 @@ from project_context import ProjectBindingError
 from tools import Tool, ToolError
 from work_fabric.handles import remote_handle_envelope
 from work_fabric.jobs import JobExecutionContext, JobResult
-from work_fabric.scope import WorkScope, coerce_work_scope
 
+from .child_assignment import CHILD_EXECUTION_JOB, RUNNABLE, ChildAssignment
 from .profiles import ACTION_SURFACE
 
-
-CHILD_EXECUTION_JOB = "child.execute.v1"
 _CHILD_PROVENANCE_SUFFIX = "\n(Self-reported by the child; verify critical results.)"
 
 
@@ -366,7 +364,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         self._work_registered = True
         with self._lock, closing(self._connect()) as conn:
             pending = conn.execute(
-                "SELECT child_id,parent_chat_id FROM astb_child_handle "
+                "SELECT child_id,parent_chat_id,child_chat_id,run_generation,work_job_id,"
+                "work_scope_json,deletion_state,status FROM astb_child_handle "
                 "WHERE status IN ('queued','running','interrupted') "
                 "ORDER BY created_at,child_id"
             ).fetchall()
@@ -393,8 +392,9 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             work.repository.retire_chats(inherited)
             retired.update(inherited)
         for row in pending:
-            if row["parent_chat_id"] not in retired:
-                self._admit_job(str(row["child_id"]))
+            if (row["parent_chat_id"] not in retired and row["child_chat_id"]
+                    and not row["work_job_id"] and not row["deletion_state"]):
+                self._admit_job(row["child_id"], pending=row)
 
     async def reconcile_runtime_sagas(self) -> dict[str, int]:
         """Drain legacy unpublished child births before the Work scheduler starts."""
@@ -665,13 +665,16 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             inherited = getter(parent_chat_id) if callable(getter) else None
         return normalize_model_route(router, inherited or router.bound_model_route())
 
-    def _child_model_route(self, row) -> dict:
+    def _child_model_route(self, row, *, assignment: ChildAssignment | None = None) -> dict:
         route = json.loads(row["model_route_json"] or "{}")
         if route:
             return route
         candidate = self._parent_model_route(row["parent_chat_id"])
         revision = None
         with self._lock, self._connect() as conn:
+            if assignment is not None:
+                conn.execute("BEGIN IMMEDIATE")
+                assignment.check_in_transaction(conn, row["child_id"], running=False)
             changed = conn.execute(
                 "UPDATE astb_child_handle SET model_route_json=? WHERE child_id=? AND model_route_json='{}'",
                 (json.dumps(candidate, sort_keys=True), row["child_id"]),
@@ -768,6 +771,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         error: str = "",
         terminal_reason: str = "",
         parent_message: bool = False,
+        assignment: ChildAssignment | None = None,
     ) -> bool:
         encoded_usage = json.dumps(
             usage, sort_keys=True, separators=(",", ":")
@@ -777,9 +781,11 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             owner = conn.execute(
-                "SELECT parent_chat_id FROM astb_child_handle WHERE child_id=?",
+                "SELECT * FROM astb_child_handle WHERE child_id=?",
                 (str(child_id),),
             ).fetchone()
+            if assignment is not None and not assignment.matches(owner):
+                return False
             parent_chat_id = str(
                 owner["parent_chat_id"] if owner is not None else ""
             )
@@ -816,44 +822,50 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         self._rollup_usage(child_id)
         return True
 
-    def _admit_job(self, child_id: str) -> str:
+    def _admit_job(self, child_id: str, *, pending: sqlite3.Row | None = None) -> str:
         work = self._require_work()
-        row = self._row(child_id)
-        if row is None:
-            raise LookupError("unknown child handle")
-        generation = max(1, int(row["run_generation"] or 1))
-        scope = coerce_work_scope(json.loads(row['work_scope_json'] or '{}')).with_updates(
-            chat_id=str(row["parent_chat_id"] or ""))
-        job = work.jobs.create(
-            CHILD_EXECUTION_JOB,
-            owner_kind="child",
-            owner_id=str(child_id),
-            scope=scope,
-            input_manifest={
-                "child_id": str(child_id),
-                "generation": generation,
-            },
-            max_attempts=3,
-            retry_policy={
-                "on_lease_expiry": "retry",
-                "base_delay_s": 0.25,
-                "max_delay_s": 5.0,
-            },
-            idempotency_key=f"child:{child_id}:{generation}",
-        )
-        revision = None
         with self._lock, self._connect() as conn:
-            changed = conn.execute(
-                "UPDATE astb_child_handle SET work_job_id=?,updated_at=? "
-                "WHERE child_id=? AND run_generation=?",
-                (job.job_id, time.time(), str(child_id), generation),
+            conn.execute("BEGIN IMMEDIATE")
+            row = ChildAssignment.stored(conn, child_id)
+            if pending is not None and (row is None or any(row[k] != pending[k] for k in pending.keys())):
+                return ""
+            if row is None:
+                raise LookupError("unknown child handle")
+            if row["status"] not in RUNNABLE:
+                raise RuntimeError("Child is no longer active")
+            try:
+                assignment = ChildAssignment.capture(row)
+            except (RuntimeError, TypeError, ValueError):
+                if pending is None:
+                    raise
+                _LOG.warning("Skipped unassigned child with invalid saved identity or scope")
+                return ""
+            if assignment.job_id:
+                existing = work.jobs.require(assignment.job_id)
+                assignment.require_job(existing)
+                return assignment.job_id
+            job = work.jobs.create(
+                CHILD_EXECUTION_JOB,
+                owner_kind="child",
+                owner_id=child_id,
+                scope=assignment.scope,
+                input_manifest={"child_id": child_id, "generation": assignment.generation},
+                max_attempts=3,
+                retry_policy={
+                    "on_lease_expiry": "retry",
+                    "base_delay_s": 0.25,
+                    "max_delay_s": 5.0,
+                },
+                idempotency_key=f"child:{child_id}:{assignment.generation}",
             )
-            if changed.rowcount == 1:
-                revision = self._clock_revision(conn)
-        if revision is not None:
-            self._notify_committed_change(
-                str(row["parent_chat_id"]), str(child_id), revision
+            replace(assignment, job_id=job.job_id).require_job(job)
+            assignment.check_in_transaction(conn, child_id, running=False)
+            conn.execute(
+                "UPDATE astb_child_handle SET work_job_id=?,updated_at=? WHERE child_id=?",
+                (job.job_id, time.time(), child_id),
             )
+            revision = self._clock_revision(conn)
+        self._notify_committed_change(assignment.parent_chat, child_id, revision)
         return job.job_id
 
     async def _enqueue(self, child_id: str) -> str:
@@ -903,23 +915,32 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 self._spawn_pumps.pop(key, None)
 
     async def _work_handler(self, execution: JobExecutionContext) -> JobResult:
-        manifest = dict(execution.job.input_manifest or {})
-        child_id = str(manifest.get("child_id") or "")
-        generation = int(manifest.get("generation") or 0)
+        job = execution.job
+        child_id = job.input_manifest.get("child_id")
+        if not isinstance(child_id, str) or not child_id:
+            raise RuntimeError("Missing child Work identity")
         row = self._row(child_id)
         if row is None:
             raise LookupError(f"unknown child handle: {child_id}")
-        if int(row["run_generation"] or 0) != generation:
-            raise RuntimeError("stale child Work job generation")
-        with self.host.router.bind_model_route(self._child_model_route(row)):
-            async with self._execution_slot():
-                await self._run(
-                    child_id,
-                    cancellation_requested=execution.cancellation_requested,
-                )
+        assignment = ChildAssignment.bind(row, job)
+        if row["status"] in RUNNABLE:
+            with self.host.router.bind_model_route(self._child_model_route(row, assignment=assignment)):
+                async with self._execution_slot():
+                    if await asyncio.to_thread(execution.cancellation_requested):
+                        raise asyncio.CancelledError
+                    assignment.require_job(execution.job)
+                    current = self._row(child_id)
+                    assignment.require_current(current)
+                    if current["status"] in RUNNABLE:
+                        await self._run(
+                            child_id,
+                            cancellation_requested=execution.cancellation_requested,
+                            assignment=assignment,
+                        )
+        assignment.require_job(execution.job)
         result = self._row(child_id)
-        if result is None:
-            raise LookupError(f"child disappeared: {child_id}")
+        assignment.require_current(result)
+        generation = assignment.generation
         return JobResult(
             result_ref=str(result["artifact_ref"] or ""),
             progress={
@@ -1160,13 +1181,19 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         child_id: str,
         *,
         cancellation_requested=None,
+        assignment: ChildAssignment | None = None,
     ) -> None:
-        row = self._row(child_id)
-        if row is None:
-            return
         started = time.time()
         claimed_revision = None
         with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM astb_child_handle WHERE child_id=?", (child_id,)
+            ).fetchone()
+            if assignment is not None:
+                assignment.require_current(row)
+            if row is None:
+                return
             claimed = conn.execute(
                 "UPDATE astb_child_handle SET status='running', started_at=?, updated_at=? "
                 "WHERE child_id=? AND status IN ('queued','running','interrupted')",
@@ -1196,7 +1223,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             from run_context import bind_run_context
             from model_runtime.context import validate_worker_model_route
 
-            validate_worker_model_route(self.host.router, self._child_model_route(row))
+            validate_worker_model_route(self.host.router, self._child_model_route(row, assignment=assignment))
 
             def observe(event: dict[str, Any]) -> None:
                 usage["llm_calls"] += 1
@@ -1255,6 +1282,9 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             ):
                 outcome_run_revision = None
                 with self._lock,self._connect() as conn:
+                    if assignment is not None:
+                        conn.execute("BEGIN IMMEDIATE")
+                        assignment.check_in_transaction(conn, child_id)
                     changed = conn.execute(
                         'UPDATE astb_child_handle SET outcome_run_id=? '
                         'WHERE child_id=? AND outcome_run_id<>?',
@@ -1271,18 +1301,22 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 self.runtimes.begin_run(admission_id, run_id=ctx.run_id,
                                         thread_id=ctx.run_id, source="subagent")
                 ports=self.host.child_worker_ports()
-                if isinstance(ports,ChildWorkerPorts):
-                    ports=replace(ports,bind_execution_run=lambda run_id:self.bind_outcome_run(child_id,row['run_generation'],run_id))
+                if isinstance(ports, ChildWorkerPorts):
+                    ports = replace(ports, bind_execution_run=lambda run_id: self.bind_outcome_run(
+                        child_id, row["run_generation"], run_id, assignment=assignment,
+                    ))
                 result = await run_child_worker(
                     ports,
                     row["task_text"],
                     row["context_text"],
-                    inbound_messages=lambda: self._drain_messages(child_id),
+                    inbound_messages=lambda: self._drain_messages(child_id, assignment=assignment),
                     ack_inbound=lambda message_ids: self._ack_messages(
-                        child_id, message_ids
+                        child_id, message_ids, assignment=assignment
                     ),
                     cancellation_requested=cancellation_requested,
                 )
+            if assignment is not None:
+                assignment.require_current(self._row(child_id))
             raw = str(result or "")
             artifact_ref = ""
             projected = raw
@@ -1302,7 +1336,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             completed = time.time()
             finish_usage(completed)
             self._finish_child(
-                child_id,
+                child_id, assignment=assignment,
                 status=status,
                 usage=usage,
                 completed=completed,
@@ -1316,7 +1350,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             completed = time.time()
             finish_usage(completed)
             self._finish_child(
-                child_id,
+                child_id, assignment=assignment,
                 status="cancelled",
                 usage=usage,
                 completed=completed,
@@ -1327,7 +1361,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             completed = time.time()
             finish_usage(completed)
             self._finish_child(
-                child_id,
+                child_id, assignment=assignment,
                 status="failed",
                 usage=usage,
                 completed=completed,
@@ -1337,6 +1371,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         finally:
             if admission_id:
                 terminal = self._row(child_id)
+                if assignment is not None and not assignment.matches(terminal):
+                    terminal = None
                 self.runtimes.finish_run(admission_id, status=str(terminal["status"] if terminal else "failed"))
 
     def send(self, parent_chat_id: str, child_id: str, text: str) -> dict[str, Any]:
@@ -1363,10 +1399,15 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             )
         return self.inspect(parent_chat_id, child_id)
 
-    def _drain_messages(self, child_id: str) -> list[dict[str, Any]]:
+    def _drain_messages(
+        self, child_id: str, *, assignment: ChildAssignment | None = None
+    ) -> list[dict[str, Any]]:
         """Read pending parent messages without acknowledging delivery."""
 
         with self._lock, self._connect() as conn:
+            if assignment is not None:
+                conn.execute("BEGIN")
+                assignment.check_in_transaction(conn, child_id)
             rows = conn.execute(
                 "SELECT message_id, text, created_at FROM astb_child_message "
                 "WHERE child_id=? AND direction='parent_to_child' AND consumed_at IS NULL "
@@ -1375,7 +1416,9 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def _ack_messages(self, child_id: str, message_ids) -> int:
+    def _ack_messages(
+        self, child_id: str, message_ids, *, assignment: ChildAssignment | None = None
+    ) -> int:
         """Acknowledge IDs only after their worker boundary is durable."""
 
         identities = tuple(dict.fromkeys(
@@ -1389,6 +1432,9 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         parent_chat_id = ""
         revision = None
         with self._lock, self._connect() as conn:
+            if assignment is not None:
+                conn.execute("BEGIN IMMEDIATE")
+                assignment.check_in_transaction(conn, child_id)
             owner = conn.execute(
                 "SELECT parent_chat_id FROM astb_child_handle WHERE child_id=?",
                 (str(child_id),),
@@ -1418,6 +1464,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         row = self._row(child_id)
         if row is None or row["parent_chat_id"] != str(parent_chat_id):
             raise LookupError("unknown child handle")
+        if row["deletion_state"]:
+            raise RuntimeError("Child cleanup is pending")
         if request_id and row['restart_request_id']==request_id:
             if row['restart_message']!=message:
                 raise RuntimeError('restart request_id already has different guidance')
@@ -1439,12 +1487,15 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         restart_revision = None
         restart_origin = self._turn_origin(str(parent_chat_id))
         with self._lock, self._connect() as conn:
-            latest=conn.execute('SELECT * FROM astb_child_handle WHERE child_id=?',(child_id,)).fetchone()
+            conn.execute("BEGIN IMMEDIATE")
+            latest = conn.execute("SELECT * FROM astb_child_handle WHERE child_id=?", (child_id,)).fetchone()
+            if latest is None or latest["deletion_state"] or latest["parent_chat_id"] != str(parent_chat_id):
+                raise RuntimeError("Child is unavailable for restart")
             if request_id and latest['restart_request_id']==request_id:
                 if latest['restart_message']!=message:
                     raise RuntimeError('restart request_id already has different guidance')
                 return self._public(latest)
-            if latest['run_generation']!=row['run_generation'] or latest['status'] in {'queued','running'}:
+            if latest["run_generation"] != row["run_generation"] or latest["status"] in {"queued", "running"}:
                 raise RuntimeError('child changed before restart; refresh its handle')
             conn.execute(
                 'UPDATE astb_child_handle SET outcome_json=?,outcome_run_id=?,'
@@ -1547,16 +1598,15 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             "items": items,
         }
 
-    async def cancel(self, parent_chat_id: str, child_id: str) -> dict[str, Any]:
+    async def cancel(
+        self, parent_chat_id: str, child_id: str, *, expected: ChildAssignment | None = None,
+    ) -> dict[str, Any]:
         row = self._row(child_id)
         if row is None or row["parent_chat_id"] != str(parent_chat_id):
             raise LookupError("unknown child handle")
+        assignment = expected or ChildAssignment.capture(row)
+        assignment.require_current(row)
         work = self._require_work()
-        job_id = str(row["work_job_id"] or "")
-        job = work.jobs.get(job_id) if job_id else None
-        if job is not None and not job.terminal:
-            work.jobs.cancel(job_id, reason="cancelled by parent")
-            work.scheduler.cancel_active(job_id)
         completed = time.time()
         empty_usage = json.dumps(
             {
@@ -1570,6 +1620,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         )
         cancelled_revision = None
         with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            job = assignment.request_stop(conn, work, "cancelled by parent")
             changed = conn.execute(
                 "UPDATE astb_child_handle SET status='cancelled', "
                 "error='cancelled by parent', "
@@ -1581,15 +1633,19 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             )
             if changed.rowcount == 1:
                 cancelled_revision = self._clock_revision(conn)
+        if job is not None:
+            work.scheduler.cancel_active(job.job_id)
         if cancelled_revision is not None:
             self._notify_committed_change(
                 str(parent_chat_id), str(child_id), cancelled_revision
             )
         if job is not None and job.status == "running":
             try:
-                await work.jobs.wait(job_id, timeout_s=10)
+                settled = await work.jobs.wait(job.job_id, timeout_s=10)
+                assignment.require_job(settled)
             except TimeoutError:
                 pass
+        assignment.require_current(self._row(child_id))
         return self.inspect(parent_chat_id, child_id)
 
     async def delete_chat(self, chat_id: str) -> None:
@@ -1605,34 +1661,29 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             child_id = str(row["child_id"])
             child_chat_id = str(row.get("child_chat_id") or "")
             parent_chat_id = str(row.get("parent_chat_id") or chat_id)
-            cleaning_revision = None
-            with self._lock, self._connect() as conn:
-                changed = conn.execute(
-                    "UPDATE astb_child_handle SET deletion_state='cleaning', "
-                    "deletion_error='', updated_at=? WHERE child_id=?",
-                    (time.time(), child_id),
-                )
-                if changed.rowcount == 1:
-                    cleaning_revision = self._clock_revision(conn)
-            if cleaning_revision is not None:
-                self._notify_committed_change(
-                    parent_chat_id, child_id, cleaning_revision
-                )
+            cleaning = None
             try:
-                job_id = str(row.get("work_job_id") or "")
-                if self.work is not None and job_id:
-                    job = self.work.jobs.get(job_id)
-                    if job is not None and not job.terminal:
-                        self.work.jobs.cancel(
-                            job_id, reason="parent chat deleted",
-                        )
-                        self.work.scheduler.cancel_active(job_id)
-                        try:
-                            await self.work.jobs.wait(job_id, timeout_s=10)
-                        except TimeoutError:
-                            raise RuntimeError(
-                                f"child Work job did not stop: {job_id}"
-                            )
+                assignment = ChildAssignment.capture(row, cleanup=True)
+                with self._lock, self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    job = assignment.request_stop(conn, self.work, "parent chat deleted")
+                    conn.execute(
+                        "UPDATE astb_child_handle SET deletion_state='cleaning', "
+                        "deletion_error='', updated_at=? WHERE child_id=?",
+                        (time.time(), child_id),
+                    )
+                    cleaning_revision = self._clock_revision(conn)
+                cleaning = replace(assignment, deletion_state="cleaning")
+                if job is not None:
+                    self.work.scheduler.cancel_active(job.job_id)
+                self._notify_committed_change(parent_chat_id, child_id, cleaning_revision)
+                if job is not None:
+                    try:
+                        settled = await self.work.jobs.wait(job.job_id, timeout_s=10)
+                    except TimeoutError as exc:
+                        raise RuntimeError(f"child Work job did not stop: {job.job_id}") from exc
+                    cleaning.require_job(settled)
+                cleaning.require_current(self._row(child_id))
                 if child_chat_id:
                     await self.runtimes.delete_child_runtime(
                         child_chat_id,
@@ -1640,6 +1691,8 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                     )
                 deleted_revision = None
                 with self._lock, self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    cleaning.require_current(cleaning.stored(conn, child_id))
                     conn.execute(
                         "DELETE FROM astb_child_message WHERE child_id=?",
                         (child_id,),
@@ -1658,8 +1711,14 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 detail = f"{type(exc).__name__}: {exc}"[:2000]
+                failures.append(f"{child_id}: {detail}")
+                if cleaning is None:
+                    continue
                 failed_revision = None
                 with self._lock, self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if not cleaning.matches(cleaning.stored(conn, child_id)):
+                        continue
                     changed = conn.execute(
                         "UPDATE astb_child_handle SET deletion_state='failed', "
                         "deletion_error=?, updated_at=? WHERE child_id=?",
@@ -1671,7 +1730,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                     self._notify_committed_change(
                         parent_chat_id, child_id, failed_revision
                     )
-                failures.append(f"{child_id}: {detail}")
         if failures:
             raise RuntimeError(
                 "child cleanup remains incomplete: " + "; ".join(failures[:20])
@@ -1698,25 +1756,25 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 """,
                 (str(chat_id),),
             ).fetchall()
-        items = [self._public(row) for row in rows]
         cancelled = 0
         kernel = self.host.require_runtime().kernel
-        for item in items:
-            status = str(item.get("status") or "")
+        for item in rows:
+            assignment = ChildAssignment.capture(item, cleanup=True)
+            status = item["status"]
             if status not in {"completed", "failed", "cancelled"}:
                 settled = await self.cancel(
-                    str(item.get("parent_chat_id") or chat_id),
-                    str(item.get("child_id") or ""),
+                    assignment.parent_chat, assignment.child_id, expected=assignment,
                 )
                 if str(settled.get("status") or "") not in {
                     "completed", "failed", "cancelled",
                 }:
                     raise RuntimeError(
                         "child Work job did not stop before parent tombstone: "
-                        + str(item.get("child_id") or "")
+                        + assignment.child_id
                     )
                 cancelled += 1
-            child_chat_id = str(item.get("child_chat_id") or "")
+            child_chat_id = assignment.child_chat
+            assignment.require_current(self._row(assignment.child_id))
             if child_chat_id:
                 await kernel.close_chat(
                     child_chat_id,
@@ -1773,7 +1831,15 @@ async def _child_handle_router(
     if str(identity.get("kind") or "") != "child":
         raise ToolError("children handle kind is unsupported")
     child_id = str(identity.get("id") or "")
-    row = manager.inspect(context.chat_id, child_id)
+    stop = None
+    if method == "cancel" and not control_only:
+        stored = manager._row(child_id)
+        if stored is None or stored["parent_chat_id"] != str(context.chat_id):
+            raise LookupError("unknown child handle")
+        stop = ChildAssignment.capture(stored)
+        row = dict(stored)
+    else:
+        row = manager.inspect(context.chat_id, child_id)
     if method == "refresh" and not control_only:
         if arguments:
             raise ToolError("children.child.refresh takes no arguments")
@@ -1822,7 +1888,7 @@ async def _child_handle_router(
     if method == "cancel":
         if arguments:
             raise ToolError("children.child.cancel takes no arguments")
-        row = await manager.cancel(context.chat_id, child_id)
+        row = await manager.cancel(context.chat_id, child_id, expected=stop)
         return _child_handle(manager, context, row)
     if method == "restart":
         if arguments:

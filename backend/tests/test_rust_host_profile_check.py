@@ -316,8 +316,9 @@ def test_trial_catches_migrations_that_record_counts_cannot(tmp_path, provider, 
     assert "verified_upgrades" not in report
     assert set(report["stores"]) == {
         "conversations", "work", "astb", "cells", "tools", "execution", "coding", "catalog", "context", "extensions",
-        "artifacts",
+        "artifacts", "mcp_requests",
     }
+    assert report["stores"]["mcp_requests"] == {"calls": 0, "unknown_effects": 0, "retired_chats": 0}
     assert report["stores"]["artifacts"] == {"objects": 0, "grants": 0, "semantic_grants": 0, "retired_scopes": 0}
     assert check(tmp_path, upgrade=True, blocked=True)["reason"] == reason
     assert not provider.calls

@@ -54,7 +54,7 @@ def recipes():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,fields,guard,method", COMMANDS)
 async def test_late_recipe_actions_cannot_change_another_model_or_process(recipes, name, fields, guard, method):
-    for marker in (guard, {key: None for key in guard}, {"expected_instance": ""}):
+    for marker in (guard, {key: None for key in guard}, {"expected_instance": ""}, {"expected_proof": None}):
         replies = await recipes.call(name, {**fields, **marker})
         getattr(recipes.service, method).assert_not_called()
         assert not recipes.service.mock_calls
@@ -69,6 +69,16 @@ async def test_unmarked_recipe_handlers_keep_the_original_contract(recipes, name
     replies = await recipes.call(name, fields)
     assert replies and replies[0]["type"] != "error"
     getattr(recipes.service, method).assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["expected_proof", "proof", "checked_proof", "id", "expected_instance"])
+async def test_reviewed_cancellation_never_reaches_legacy_service(recipes, key):
+    for value in ("3" * 64, None):
+        reply, = await recipes.call("recipe:cancel", {"job_id": "prior-job", key: value})
+        assert reply == {"type": "error", "request_id": "fixture",
+                         "operation": "inference:recipe:cancel", "error": "native_host_required"}
+        assert not recipes.service.mock_calls
 
 
 @pytest.mark.asyncio

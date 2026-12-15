@@ -1,6 +1,8 @@
 """Exercise the optional launch check without opening a window."""
 
+from contextlib import closing
 import json
+import sqlite3
 from types import SimpleNamespace
 
 import psutil
@@ -20,6 +22,33 @@ def test_desktop_launch_environment_is_fresh_and_never_inherits_host_or_credenti
     assert env["VARIANT1_NATIVE_DATA_DIR"] == str(profile)
     assert {key for key in env if key.startswith("VARIANT1_")} == {"VARIANT1_NATIVE_DATA_DIR"}
     assert env["HOME"] == env["CFFIXED_USER_HOME"] == env["APPDATA"] == env["TMPDIR"] == str(tmp_path)
+
+
+def test_implicit_launch_preserves_a_fresh_chat_and_both_old_profiles(tmp_path, monkeypatch):
+    from tests import production_desktop as desktop
+
+    home = tmp_path.resolve() / "Home Ω"
+    monkeypatch.setenv("VARIANT1_NATIVE_DATA_DIR", "inherited")
+    profile = desktop.prepare_default(home)
+    assert not profile.exists()
+    directory, env = desktop.launch_context(home, profile, True)
+    assert directory.is_dir() and directory != home and not any(directory.iterdir())
+    assert not any(name.startswith("VARIANT1_") for name in env)
+    assert env["HOME"] == env["LOCALAPPDATA"] == env["CFFIXED_USER_HOME"] == str(home)
+    with pytest.raises(AssertionError):
+        desktop.launch_context(home, tmp_path / "other", True)
+    db = profile / "data/conversations/conversations.sqlite3"
+    db.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE conversation_branch(branch_id TEXT,runtime_chat_id TEXT)")
+        conn.execute("INSERT INTO conversation_branch VALUES('b', 'chat')")
+    assert desktop.check_default(home) == ("b", "chat")
+    for file in list(home.rglob("sentinel")) + [directory / "unexpected"]:
+        file.write_text("changed")
+        with pytest.raises(AssertionError):
+            desktop.check_default(home)
+        if file.name == "sentinel":
+            file.write_bytes(b"previous app")
 
 
 def test_desktop_check_requires_the_matching_private_record(tmp_path):

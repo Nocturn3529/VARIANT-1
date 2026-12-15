@@ -84,7 +84,7 @@ function backendSpawnEnv(
   return env;
 }
 
-function resolveBackendLaunch(appRoot, packagedResources, backendArgs, rustHost) {
+function resolveBackendLaunch(appRoot, packagedResources, backendArgs, rustHost, rustMode) {
   if (packagedResources) {
     const exe = path.join(packagedResources, 'backend',
       process.platform === 'win32' ? 'Variant1Backend.exe' : 'Variant1Backend');
@@ -93,7 +93,9 @@ function resolveBackendLaunch(appRoot, packagedResources, backendArgs, rustHost)
     }
     throw new Error('Packaged backend executable is missing: ' + exe + '. Repair or reinstall VARIANT-1.');
   }
-  if (rustHost !== undefined && ['--port-file', '--check-backend-owner', '--check-backend-group', '--engine-identity'].includes(backendArgs[0])) {
+  const nativeHelper = rustMode === 'native' && ['--cleanup-searxng', '--workbench-file'].includes(backendArgs[0]);
+  if (rustHost !== undefined && (nativeHelper ||
+      ['--port-file', '--check-backend-owner', '--check-backend-group', '--engine-identity'].includes(backendArgs[0]))) {
     if (!path.isAbsolute(rustHost) || !fs.statSync(rustHost, {throwIfNoEntry: false})?.isFile()) {
       throw new Error('VARIANT1_RUST_HOST must be an absolute path to a host executable');
     }
@@ -169,6 +171,7 @@ function createBackendManager(deps) {
   const expectedVersion = typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '';
   const resourcesPath = deps.resourcesPath || process.resourcesPath;
   const rustHost = app.isPackaged ? undefined : process.env.VARIANT1_RUST_HOST;
+  const rustMode = process.env.VARIANT1_RUST_HOST_MODE;
   const matchesRuntime = record => (record.host_runtime || 'python') === (rustHost === undefined ? 'python' : 'rust');
   const spawnProcess = typeof deps.spawnProcess === 'function' ? deps.spawnProcess : spawn;
   const runFile = deps.runFile || promisify(execFile);
@@ -371,7 +374,7 @@ function createBackendManager(deps) {
 
   function resolveBackendCommand(args = ['--port-file', portFile], owner) {
     const selected = !owner || owner.host_runtime === 'rust' ? rustHost : undefined;
-    return resolveBackendLaunch(appRoot, app.isPackaged ? resourcesPath : null, args, selected);
+    return resolveBackendLaunch(appRoot, app.isPackaged ? resourcesPath : null, args, selected, rustMode);
   }
 
   async function checkBackendProcess(record) {
@@ -627,7 +630,11 @@ function createBackendManager(deps) {
         if (!validPortRecord(current) || !(current.pid > 1) || processIsAlive(current.pid)) return;
       }
       const {command, args} = resolveBackendCommand(['--cleanup-searxng', dataDir]);
-      await runFile(command, args, {windowsHide: true, timeout: 45000});
+      const options = {windowsHide: true, timeout: 45000};
+      if (command === rustHost && rustMode === 'native') {
+        options.env = {...process.env, VARIANT1_RUST_PACKAGED: '0'};
+      }
+      await runFile(command, args, options);
     } catch (error) {
       log('[backend] SearXNG cleanup could not be confirmed (code ' + (error.code || 'unknown') + ')');
     }

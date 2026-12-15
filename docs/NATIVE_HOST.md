@@ -81,16 +81,26 @@ If you already have the host executable, run it directly.
 variant1-host --check-profile "/absolute/path/to/profile-copy"
 ```
 
-If `data/astb/kernels` exists, it must be a directory inside the
-profile. A file or a redirected directory there blocks the check. A new
-profile can omit this directory. Inspection leaves it absent. Keep the
-profile and its worker directories in place until the host exits.
+If `data/astb/kernels` or `data/astb/mutation-workers` exists, it must be
+an ordinary directory inside the profile. A file or redirected directory at
+either location blocks the check and native startup. A new profile can omit
+both directories. Inspection leaves them absent. Keep the profile and its
+worker directories in place until the host exits.
+
+A `custom_kernel_worker` warning means `action_surface.kernel.worker_executable`
+in `config/llm_config.json` selects a custom worker. The source host can use
+that executable for notebook cells, including on a trial. The packaged host
+requires its bundled worker and refuses this setting. Review the setting on
+the stopped copy before changing hosts. The offline check does not open or
+validate the executable.
 
 The command takes existing desktop, host, settings, work, messaging, kernel, execution and coding locks. Close the desktop even if its host has already stopped. It reads local configuration and checks the databases for conversations, work, sessions, cells, kernel file grants, tool receipts, tool catalogs, agent snapshots, execution, coding, external context and extensions. The snapshot counts cover saved threads, checkpoints and unfinished runs. The report omits checkpoint contents. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
 
 `stores.context` counts saved context views and any sources that still need conversion to the stream index. The upgrade rehearsal checks the saved views and searchable text on a temporary copy. It verifies that each older source still resolves to the same record in its view. It reports counts only.
 
 `stores.extensions` counts installed package versions, active choices, chat pins and development mounts. With `review_active_plugins`, review these settings before opening the profile. A development mount may refer to code outside the copy. The check leaves the source folders alone and runs no plugin code. With `archive_legacy_plugins`, the upgrade rehearsal tests the native archive step on a temporary copy. The counts describe the original catalog.
+
+`stores.mcp_requests` counts requests from package connectors, requests with unknown outcomes and retired chats. These records live in `data/extensions/mcp-requests.sqlite3`. The host checks that index separately from directly configured MCP servers. An `uncertain_effects` warning means you should confirm the result of earlier work before retrying it.
 
 `stores.artifacts` counts indexed kernel files, access grants, grants for specific uses and retired scopes. The upgrade rehearsal checks the index on a temporary copy, including the rows that an older grant-only database needs. It leaves the original index and files untouched.
 
@@ -168,6 +178,10 @@ The stopped-profile check and copy commands report `enabled_automations` when sa
 Check `startup_automation_jobs` separately. An earlier manual run or scheduled job can remain queued after its schedule is disabled. The count in `stores.work.active_automations` includes queued, leased and running jobs. Resolve outstanding work in the original app before starting a copy that could access the same projects.
 
 When `--verify-upgrade` finds work to recover or jobs in the queue, `work_recovery` previews the current startup reconciliation in a transaction on the temporary database. The host rolls it back before comparing the original records. `queued_jobs` includes jobs available later. `queued_automations` is the subset submitted for automation. These counts exclude cancellation requests. A job still needs an available handler and permission to run. `unknown_effect_jobs` and `recovered_operations` count interruptions with an uncertain result. Inspect the original result before considering any repeat. The check never starts the scheduler or delivers outbox messages.
+
+If you see `review_job_ownership`, inspect `work_recovery.host_review` for each stopped profile. The Python host handles `python_install`, `python_recipe` and `python_extension`. An `unmatched_child` has no native assignment. A `conflicting_child` shares an identifier with a different assignment. Check the child and job records before deciding which host can safely proceed.
+
+Each group counts first attempts (`queued`), resumed attempts (`continuation`), and later attempts (`retry`) separately. All three can include future work. The `held` count covers waiting, paused, leased or running jobs, cancellation requests, retired chats and exhausted attempts without a continuation. The counts describe the rehearsal and grant no permission to run. Matching conversation histories can still have different queues. Keep both profiles stopped until you have checked the work and its effects. Opening the previous desktop normally selects its original profile.
 
 Review `local_model_prewarm` and `managed_search_autostart` before opening the copy. These settings can start local processes. The `messaging_enabled` warning indicates a saved preference. Connecting still requires explicit activation and credentials.
 
@@ -522,8 +536,26 @@ and use a compatible tool catalog. Each layout gets both its usual Python
 handoff and a separate disposable profile for the earlier Rust host. The old
 host creates a chat, the candidate extends a copy, then the old host reopens
 that copy and adds another turn. The candidate runs from source and from the
-relocated package. The earlier host always runs from source. Test installation
-and updates separately.
+relocated package. In these two checks the earlier host runs from source.
+
+For two additional handoffs, keep a trusted staged copy of the earlier
+application and its original [staging record](#stage-a-private-native-application-with-cargo)
+outside the app. Keep the earlier host executable used for verification
+outside the app too. Add these flags to the earlier-host command.
+
+```sh
+--previous-app "$PRIOR_APP" --previous-record "$PRIOR_RECORD" \
+  --previous-tree-sha256 "$PRIOR_TREE_SHA256"
+```
+
+Use absolute paths and the independently saved `tree_sha256` for this
+exact earlier installation. The external host verifies the entire earlier
+package before and after each handoff. The package’s own host creates
+the chat and opens the copy after the candidate releases it. The candidate
+and the returning app each run one cell using their own workers. The two
+separate effects must each occur once. Expect five loopback requests for
+each of these profiles. Keep the report outside both packages and test
+installation and updates separately.
 
 Add `--managed-browser` to stage the checkout’s local Playwright and Chromium
 files in the production app. The handoff checks the installed files after
@@ -539,6 +571,14 @@ launch ends abruptly. The second uses the normal close handler on macOS
 and Linux and a forced exit on Windows. Each time the host must stop and
 remove its port record. Leave the test windows alone until they close.
 The next test covers window interactions.
+
+Add `--first-launch` with `--production-startup` for two more launches from
+a disposable home. The fixture omits `VARIANT1_NATIVE_DATA_DIR` and starts
+the executable from an unrelated directory. It checks that the first
+regular launch creates the expected native profile and that the next one
+retains the same chat. Both runs leave the simulated Electron profiles
+unchanged. These checks cover the relocated executable. Test the platform
+installer and normal OS launch shortcuts separately.
 
 Add `--second-launch` with `--production-startup` to check a second
 invocation while each desktop is connected. The same profile and mode
@@ -622,6 +662,13 @@ conflicting edit leaves the external change intact. Use all three flags for
 72 cases. The [Windows project checks](NATIVE_MIGRATION.md#check-windows-project-files)
 also cover file identity and permissions.
 
+Add `--compare-profiles` for two more cases. Each desktop opens the comparison
+window once and checks a pair of stopped, disposable profiles. It must show one
+retained turn, one extra turn and one extended branch. The fixture checks that
+both profiles stayed unchanged and the regular app profile was never opened.
+These two cases use a normal quit without a relaunch. All four flags together
+run 74 cases.
+
 The output contains one record and a screenshot folder per successful run.
 Only a complete run writes `checks.json`, after all requested cases, decoding and
 hashing every screenshot, verifying the moved application again and removing
@@ -656,6 +703,10 @@ results, including the number of calls, cell executions and retained receipts.
 If the handoff includes `previous_native`, the verifier also checks both
 earlier-host results. Use `--previous-host-sha256 "$PRIOR_SHA256"` with
 `--handoff` to require them and match the earlier host to your build record.
+Add `--previous-tree-sha256 "$PRIOR_TREE_SHA256"` to require both
+`previous_packaged` results and verify the earlier installation digest.
+Use `--first-launch` with the verifier to require the two additional
+default-profile checks.
 
 The other supported target names are `windows-x86_64` and `macos-aarch64`.
 Omit `--settings` to accept the base set of 28 cases. Add `--managed-browser`
@@ -665,7 +716,9 @@ Use `--production-browser` with `--handoff` to require this match. Add
 `--production-startup` to require actual production desktop launches too.
 Use `--project-files` to require all four project checks for the recorded
 platform. Each result must include the edit and conflict screenshots and
-report `filesReadOnly: false`. Without `--sha256` the command
+report `filesReadOnly: false`. Use `--compare-profiles` to require the two offline
+comparisons, including the form and result images from each desktop.
+Without `--sha256` the command
 reports the digest but cannot tell whether the report and its files were
 replaced together. It checks the recorded build identities, desktop fixture,
 application version and worker source digest. It then checks the run order,
@@ -783,6 +836,8 @@ Use canonical HTTPS destinations or HTTP on a literal loopback address, with no 
 
 ### Short-lived helpers
 
+In a development checkout, Electron uses the Rust host for workbench file operations and managed search cleanup when `VARIANT1_RUST_HOST` points to the executable and `VARIANT1_RUST_HOST_MODE=native`. A missing or invalid selected executable fails the operation. The default Python and adapter modes keep their Python helpers. Packaged Electron uses its bundled backend.
+
 The native executable can run the following operations without opening the listener or starting the agent. A successful operation exits with code 0. An operation failure returns 1 and invalid arguments return 2.
 
 - `--workbench-file rename <absolute-source> <absolute-target>` changes a name without overwriting a competing entry. An existing destination produces `destination_exists` on standard error. The desktop validates the project, file identity and user intent before submitting the paths. Unix paths can contain non-UTF-8 bytes.
@@ -834,6 +889,15 @@ The main window can save or remove inference recipes and nodes, and import a rec
 For a saved `llamacpp` recipe, send `inference:recipe:launch` with its `id` and a fresh `request_id`. The host uses the managed llama-server and an installed GGUF model. Launch settings come from the local engine configuration. A saved recipe’s extra arguments and environment stay private and are ignored by this launcher. Launches for remote nodes and other runtime types are unavailable here.
 
 The initial `inference:runtime:process` reply identifies the job. Read `inference:recipes` for its current state. Repeating an identical launch request returns its original job. Use `inference:recipe:cancel` with that `job_id` to cancel pending work. A queued launch belongs to the host that created it. A pending launch on either host prevents a second launch.
+
+On a regular main window, `queued_python_launch` can identify a remote or
+unsupported recipe queued by Python that has never started. To cancel only
+that request, send `inference:recipe:cancel-queued` with its `job_id`,
+`recipe_id` as `id`, `proof` as `expected_proof` and a new `request_id`.
+The proof lasts up to five minutes on the same connection. Verify the
+matching `inference:recipe:cancelled` reply, including `checked_proof`.
+Refresh if the result is uncertain. Saved automatic launch preferences
+still apply when you reopen the previous app.
 
 Each recipe exposes `crash_loop` with `failures`, `blocked` and `window_s`. Three failed launches or unexpected exits within five minutes temporarily block a new launch or restart of that recipe. A repeated request with its original ID can still retrieve its existing job. Deliberate stops and cancellations do not contribute to this count. The counters live in the host process. Refresh the list to check whether an older failure has expired. A managed llama.cpp recipe requires an explicit launch after a crash.
 
@@ -1121,6 +1185,21 @@ expires within two minutes and can be used once on its originating socket.
 If the source, installed version or pins change, read the inventory again
 before deciding. Electron's explicit **Rescan** can install and enable new
 plugins in bulk. Use it only with trusted folders.
+
+On a regular main window with `hello.plugin_queue`, send
+`extension-v2:review-queued` to inspect pending Python package requests
+for the current chat. The response lists up to 32 eligible requests
+that have never started. The digest identifies the work record. The host
+does not read or hash the package files. An empty list cannot rule out
+other work. Check `more` and the stopped profile's ownership report.
+
+To cancel one request, send `extension-v2:cancel-queued` with the current
+`chat_id`, a fresh `request_id`, the unchanged `review_id` and `item`,
+and `approved: true`. Each plugin review replaces the previous one.
+The host checks the selected record again before recording cancellation.
+Look for the matching receipt with `cancelled: true`. If the connection
+closes, refresh before deciding what to do. The installed catalog and
+other queued requests remain unchanged.
 
 ### Worker controls and background work
 

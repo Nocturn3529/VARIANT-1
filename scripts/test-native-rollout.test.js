@@ -13,6 +13,29 @@ const setup = {
   chatWindows: false, credentialAccess: false, turns: 0, workers: 0, captures: 4, chats: 1, webPages: 0,
 };
 
+function offline(bundled) {
+  return {
+    host: 'rust', service: 'offline', bundled, compareProfiles: true, profilesUnchanged: true,
+    extendedBranches: 1, retainedTurns: 1, extraTurns: 1, chats: 0, turns: 0, workers: 0, webPages: 0,
+    captures: 2, relaunched: false, exit: 'quit',
+  };
+}
+
+test('offline comparisons require both stopped profiles and no chat activity', () => {
+  for (const moved of [false, true]) {
+    const result = offline(moved);
+    const verify = (patch, abrupt = false) => verifyRun({...result, ...patch}, 'compare-profiles', moved, abrupt);
+    assert.deepEqual(verify({}), ['comparison-form.png', 'comparison-report.png']);
+    assert.throws(() => verify({}, true));
+    for (const change of [
+      {host: 'python'}, {service: 'native'}, {bundled: !moved}, {compareProfiles: false},
+      {profilesUnchanged: false}, {profilesUnchanged: undefined}, {retainedTurns: 0}, {extraTurns: 0},
+      {extendedBranches: 0}, {turns: 1}, {chats: 1}, {workers: 1}, {webPages: 1},
+      {captures: 1}, {relaunched: true}, {exit: 'abrupt'}, {adapters: 1},
+    ]) assert.throws(() => verify(change));
+  }
+});
+
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'native-rollout-'));
   t.after(() => fs.rmSync(tmp, {force: true, recursive: true}));
@@ -215,6 +238,28 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   put('handoff', {...report, previous_native: prior});
   assert.equal(inspect(dir, {handoff, ...previous}).summary.handoff.previous_host_sha256, digest('previous'));
   assert.throws(() => inspect(dir, {handoff, 'previous-host-sha256': digest('other')}), /previous native host digest/);
+  const tree = digest('prior package');
+  const required = {...previous, 'previous-tree-sha256': tree};
+  assert.throws(() => inspect(dir, {'previous-tree-sha256': tree}), /Supply --handoff/);
+  assert.throws(() => inspect(dir, {handoff, ...required}), /Missing previous package/);
+  const earlierApp = {
+    tree_sha256: tree, host_sha256: prior.host_sha256, worker_sha256: staged.worker_sha256,
+    runs: runs.map(row => ({...row, provider_calls: 5, rollback_cell_executions: 1})),
+  };
+  const packaged = {...report, previous_native: prior, previous_packaged: earlierApp};
+  put('handoff', packaged);
+  assert.equal(inspect(dir, {handoff, ...required}).summary.handoff.previous_tree_sha256, tree);
+  assert.throws(() => inspect(dir, {handoff, 'previous-tree-sha256': digest('wrong')}), /tree digest/);
+  put('handoff', {...packaged, previous_native: undefined});
+  assert.throws(() => inspect(dir, {handoff}), /previous native host/);
+  for (const row of [null, {...earlierApp, tree_sha256: production.tree_sha256},
+    {...earlierApp, host_sha256: digest('wrong')}, {...earlierApp, worker_sha256: 'wrong'},
+    {...earlierApp, runs}, {...earlierApp, runs: earlierApp.runs.slice(1)},
+    {...earlierApp, runs: earlierApp.runs.with(0, {...earlierApp.runs[0], rollback_cell_executions: 2})},
+    {...earlierApp, runs: earlierApp.runs.with(1, {...earlierApp.runs[1], original_unchanged: false})}]) {
+    put('handoff', {...packaged, previous_packaged: row});
+    assert.throws(() => inspect(dir, {handoff}));
+  }
   for (const bad of [null, {...prior, host_sha256: 'invalid'}, {...prior, host_sha256: staged.host_sha256},
     {...prior, host_sha256: production.desktop_sha256}, {...prior, runs: runs.slice(0, 1)},
     {...prior, runs: runs.with(0, {...runs[0], rejected_duplicates: 4})},
@@ -238,6 +283,21 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   assert.throws(() => inspect(dir, repeat), /production launches/);
   const second = {forwarded: true, other_mode_refused: true, same_owner: true};
   const activated = starts.map(row => ({...row, second_launch: second}));
+  put('handoff', {...report, desktop_starts: activated});
+  const first = {...repeat, 'first-launch': true};
+  assert.throws(() => inspect(dir, {'first-launch': true}), /Supply --handoff/);
+  assert.throws(() => inspect(dir, first), /production launches/);
+  const defaults = activated.concat(activated.slice(0, 2).map((row, i) => ({
+    ...row, profile: 'default', previous_profiles_unchanged: true, chat: i ? 'retained' : 'created',
+  })));
+  put('handoff', {...report, desktop_starts: defaults});
+  assert.equal(inspect(dir, first).summary.handoff.second_launches, 6);
+  assert.equal(inspect(dir, {handoff}).summary.handoff.production_starts, 6);
+  for (const patch of [{chat: 'created'}, {previous_profiles_unchanged: false}, {scheduler_running: false}]) {
+    put('handoff', {...report, desktop_starts: defaults.with(5, {...defaults[5], ...patch})});
+    assert.throws(() => inspect(dir, first), /production launches/);
+    assert.throws(() => inspect(dir, {handoff}), /production launches/);
+  }
   put('handoff', {...report, desktop_starts: activated});
   assert.equal(inspect(dir, repeat).summary.handoff.second_launches, 4);
   assert.equal(inspect(dir, {handoff}).summary.handoff.second_launches, 4);
@@ -344,6 +404,38 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   const {summary} = inspect(dir, {target: 'linux-x86_64'});
   assert.equal(summary.runs, 28);
   assert.equal(summary.captures, 120);
+  const comparison = {'compare-profiles': true};
+  assert.throws(() => inspect(dir, comparison), /Missing profile comparison/);
+  put('checks', {...report, compare_profiles: 'true'});
+  assert.throws(() => inspect(dir));
+  put('checks', {...report, compare_profiles: true});
+  assert.throws(() => inspect(dir), /Incomplete run list/);
+  const combined = {...report, compare_profiles: true, runs: []};
+  for (const moved of [false, true]) {
+    combined.runs.push(...report.runs.filter(row => row.result.bundled === moved));
+    const name = (moved ? 'moved' : 'source') + '-compare-profiles-quit';
+    const row = {name, result: offline(moved), images: {}};
+    fs.mkdirSync(path.join(dir, name));
+    for (const file of ['comparison-form.png', 'comparison-report.png']) {
+      row.images[file] = digest(png);
+      fs.writeFileSync(path.join(dir, name, file), png);
+    }
+    put(name, row);
+    combined.runs.push(row);
+  }
+  put('checks', combined);
+  const verified = inspect(dir, comparison).summary;
+  assert.equal(verified.runs, 30);
+  assert.equal(verified.captures, 124);
+  const moved = combined.runs.at(-1);
+  put(moved.name, {...moved, result: {...moved.result, profilesUnchanged: false}});
+  assert.throws(() => inspect(dir), /Run record mismatch/);
+  put(moved.name, moved);
+  const reportImage = path.join(dir, moved.name, 'comparison-report.png');
+  fs.appendFileSync(reportImage, 'changed');
+  assert.throws(() => inspect(dir), /Capture digest mismatch/);
+  fs.writeFileSync(reportImage, png);
+  put('checks', report);
   const {handoff, record} = checkHandoff(dir, staged, put, digest, inspect);
   assert.throws(() => inspect(dir, {'production-browser': true}), /Supply --handoff/);
   assert.throws(() => inspect(dir, {target: 'windows-x86_64'}), /target mismatch/);

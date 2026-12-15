@@ -1,5 +1,6 @@
 use super::Check;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
 use std::{env, path::Path};
 
 const DATABASES: &[(&str, &str)] = &[
@@ -65,6 +66,16 @@ pub(crate) fn trial_storage(profile: &Path) -> Result<()> {
 }
 
 impl Check {
+    pub(super) fn inspect_worker_selection(&mut self, settings: &Value) -> Result<()> {
+        if let Some(worker) = settings["action_surface"]["kernel"].get("worker_executable") {
+            let path = worker.as_str().context("invalid worker executable")?;
+            if !path.trim().is_empty() {
+                self.warnings.push("custom_kernel_worker");
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn environment(&mut self, path: &Path, root: &Path) {
         for (native, legacy, warning) in [
             (DATABASES, PYTHON_DATABASES, "custom_database_locations"),

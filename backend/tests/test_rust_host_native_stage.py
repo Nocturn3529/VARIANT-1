@@ -94,11 +94,11 @@ def digest(file):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify(home, app, record, code=0):
+def verify(home, app, record, code=0, *, inspector=BINARY):
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(home / "no helpers"),
                VARIANT1_DATA_DIR=str(home / "no-profile"), VARIANT1_RUST_HOST_MODE="adapter")
-    run = subprocess.run([BINARY, "--verify-installation", app, "--record", record],
+    run = subprocess.run([inspector, "--verify-installation", app, "--record", record],
                          cwd=home, env=env, capture_output=True, text=True, timeout=90)
     assert run.returncode == code and not run.stderr, (run.stdout, run.stderr)
     assert not (home / "no-profile").exists() and not (home / "backend.json").exists()

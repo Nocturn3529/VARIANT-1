@@ -38,6 +38,11 @@ impl Check {
                     } else {
                         other.step
                     };
+                } else if matches!(
+                    other.step,
+                    "check_mcp_request_store" | "mcp_request_upgrade_failed"
+                ) {
+                    self.step = other.step;
                 } else if !self.compare_history && other.step == "coding_worktree_location_conflict"
                 {
                     self.step = "copy_worktree_location_conflict";

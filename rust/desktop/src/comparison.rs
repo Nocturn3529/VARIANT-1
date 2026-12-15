@@ -1,5 +1,7 @@
 use crate::art::{EDGE, GREEN, INK, MUTED, PANEL, PAPER};
 use crate::host::compare::{self, Report, Source};
+#[cfg(any(target_os = "linux", windows, test))]
+use crate::ui::directory::{Browser, Decision};
 use eframe::egui::{
     self, Button, Context, Frame, Key, Margin, Modifiers, Response, RichText, ScrollArea, TextEdit,
     Ui, ViewportCommand, vec2,
@@ -70,6 +72,8 @@ struct Comparison {
     driver: Option<smoke::Driver>,
     #[cfg(target_os = "macos")]
     picker: Option<(Field, std::sync::mpsc::Receiver<Option<String>>)>,
+    #[cfg(any(target_os = "linux", windows, test))]
+    directory: Option<(Field, Selection, Browser)>,
 }
 
 #[derive(Clone, Copy, Debug, Hash)]
@@ -80,9 +84,15 @@ enum Field {
 
 impl Comparison {
     fn choosing(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", test))]
+        if self.picker.is_some() {
+            return true;
+        }
+        #[cfg(any(target_os = "linux", windows, test))]
+        return self.directory.is_some();
+        #[cfg(all(target_os = "macos", not(test)))]
         return self.picker.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows, test)))]
         false
     }
 
@@ -90,6 +100,35 @@ impl Comparison {
         match field {
             Field::Original => &mut self.selection.original,
             Field::Trial => &mut self.selection.trial,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows, test))]
+    fn browse(&mut self, field: Field) {
+        let picker = Browser::new(self.value(field));
+        self.directory = Some((field, self.selection.clone(), picker));
+    }
+
+    #[cfg(any(target_os = "linux", windows, test))]
+    fn directory_dialog(&mut self, ctx: &Context) {
+        let Some((field, target, mut browser)) = self.directory.take() else {
+            return;
+        };
+        if self.closing || self.check.running() || target != self.selection {
+            return;
+        }
+        let title = match field {
+            Field::Original => "Choose the original profile",
+            Field::Trial => "Choose the trial copy",
+        };
+        match browser.show(ctx, title, true) {
+            Decision::Pending => self.directory = Some((field, target, browser)),
+            Decision::Cancel => ctx.request_repaint(),
+            Decision::Selected(path) => {
+                *self.value(field) = path;
+                self.check.result = None;
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -137,7 +176,12 @@ impl Comparison {
             Field::Trial => "Trial copy folder",
         });
         ui.horizontal(|ui| {
-            let width = ui.available_width() - if cfg!(target_os = "macos") { 96. } else { 0. };
+            let width = ui.available_width()
+                - if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+                    96.
+                } else {
+                    0.
+                };
             let edit = ui.add(
                 TextEdit::singleline(self.value(field))
                     .id(egui::Id::unique(field))
@@ -146,6 +190,10 @@ impl Comparison {
             );
             if edit.labelled_by(label.id).changed() {
                 self.check.result = None;
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            if ui.button("Choose…").clicked() && !self.choosing() {
+                self.browse(field);
             }
             #[cfg(target_os = "macos")]
             if ui.button("Choose…").clicked() && !self.choosing() {
@@ -232,6 +280,8 @@ impl Comparison {
         ui.separator();
         ui.add_space(4.);
         self.form(ui, run);
+        #[cfg(any(target_os = "linux", windows, test))]
+        self.directory_dialog(ui.ctx());
         if let Some(result) = &self.check.result {
             ui.add_space(8.);
             ui.separator();

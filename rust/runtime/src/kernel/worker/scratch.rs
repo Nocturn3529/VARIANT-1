@@ -4,7 +4,10 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(in crate::kernel) struct Scratch {
+#[cfg(test)]
+mod tests;
+
+pub(crate) struct Scratch {
     dir: Directory,
     #[cfg(windows)]
     handle: std::fs::File,
@@ -32,7 +35,7 @@ fn identity(file: &std::fs::File) -> Result<(u32, u32, u32)> {
 }
 
 impl Scratch {
-    pub(in crate::kernel) fn pin(dir: Directory) -> Result<Self> {
+    pub(crate) fn pin(dir: Directory) -> Result<Self> {
         #[cfg(windows)]
         let handle = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -69,9 +72,17 @@ impl Scratch {
     }
 
     pub(in crate::kernel) fn generation(self: &Arc<Self>) -> Result<Generation> {
+        self.allocate("worker")
+    }
+
+    pub(crate) fn mutation(self: &Arc<Self>) -> Result<Generation> {
+        self.allocate("mutation")
+    }
+
+    fn allocate(self: &Arc<Self>, purpose: &str) -> Result<Generation> {
         self.check()?;
         let id = u128::from_ne_bytes(super::random::<16>()?);
-        let name = format!("worker-{id:032x}");
+        let name = format!("{purpose}-{id:032x}");
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
@@ -92,22 +103,27 @@ impl Scratch {
     }
 }
 
-pub(in crate::kernel) struct Generation {
+pub(crate) struct Generation {
     root: Arc<Scratch>,
     private: Scratch,
 }
 
 impl Generation {
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn remove(&self) -> std::io::Result<()> {
+        self.check().map_err(std::io::Error::other)?;
+        std::fs::remove_dir_all(self.path())
+    }
+
+    pub(crate) fn path(&self) -> &Path {
         &self.private.dir.path
     }
 
-    pub(super) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         self.root.check()?;
         self.private.check()
     }
 
-    pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn publish(&self, name: &str, bytes: &[u8]) -> Result<()> {
         self.check()?;
         let dir = &self.private.dir;
         let mut stage = Stage::new(dir)?;
@@ -118,8 +134,6 @@ impl Generation {
 
 impl Drop for Generation {
     fn drop(&mut self) {
-        if self.check().is_ok() {
-            let _ = std::fs::remove_dir_all(self.path());
-        }
+        let _ = self.remove();
     }
 }

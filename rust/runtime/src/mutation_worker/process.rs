@@ -1,17 +1,15 @@
 use super::{error, path_text, protocol, suffix, MutationWorkerClient};
-use crate::identity;
+use crate::{identity, kernel::ScratchDirectory};
 use anyhow::Result;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
     io::{self, ErrorKind, Write},
     path::Path,
     thread,
     time::{Duration, Instant},
 };
-use tempfile::TempDir;
 use tokio::time::sleep;
 use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
 use variant1_kernel_supervisor::bridge::{canonicalize, parse_payload};
@@ -20,7 +18,7 @@ const POLL: Duration = Duration::from_millis(2);
 
 pub(super) struct Worker {
     process: Process,
-    directory: TempDir,
+    directory: ScratchDirectory,
     pending: Vec<u8>,
     stderr: Vec<u8>,
     pub limit: usize,
@@ -77,14 +75,7 @@ fn environment(cwd: &str, gate: &Path, token: &str) -> Result<BTreeMap<String, S
 
 impl Worker {
     pub(super) fn spawn(client: MutationWorkerClient) -> Result<Self> {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("mutation-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let directory = builder.tempdir_in(client.root)?;
+        let directory = client.root.mutation()?;
         let cwd = path_text(directory.path())?;
         let gate = directory.path().join("parent-owned.gate");
         let mut random = [0u8; 32];
@@ -101,6 +92,7 @@ impl Worker {
             cols: 0,
             rows: 0,
         };
+        directory.check()?;
         let process = Process::spawn_with_limits(spec, client.limits.job())?;
         #[cfg(windows)]
         if !process.active_process_ids()?.contains(&process.pid()) {
@@ -109,16 +101,7 @@ impl Worker {
                 "mutation worker ownership check failed",
             ));
         }
-        let mut options = OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut output = options.open(gate)?;
-        output.write_all(token.as_bytes())?;
-        output.sync_all()?;
+        directory.publish("parent-owned.gate", token.as_bytes())?;
         Ok(Self {
             process,
             directory,
@@ -228,14 +211,13 @@ fn retire_tree(process: &Process) -> io::Result<()> {
     Ok(())
 }
 
-fn remove_workspace(directory: TempDir) -> io::Result<()> {
-    let path = directory.path().to_path_buf();
-    let mut result = directory.close();
+fn remove_workspace(directory: ScratchDirectory) -> io::Result<()> {
+    let mut result = directory.remove();
     for attempt in 0..15 {
         match result {
             Err(ref e) if e.kind() == ErrorKind::PermissionDenied => {
                 thread::sleep(Duration::from_millis(if attempt == 0 { 250 } else { 500 }));
-                result = fs::remove_dir_all(&path)
+                result = directory.remove()
             }
             Err(ref e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             _ => break,

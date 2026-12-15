@@ -122,6 +122,17 @@ pub fn check_native_databases(profile: &Path, record: &Path, packaged: bool) -> 
     let lock = work.parent().context(BAD)?.join(".native-work.lock");
     check_work_lock(&lock)?;
     let root = Directory::open(profile, false)?;
+    let astb = root.path.join("data/astb");
+    for name in ["kernels", "mutation-workers"] {
+        let path = astb.join(name);
+        match path.symlink_metadata() {
+            Ok(_) => {
+                Directory::open(&path, false)?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
     reserved::check(
         &root.path,
         record,

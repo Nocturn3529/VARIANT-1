@@ -269,6 +269,7 @@ impl Window {
                     service_key_review: false,
                     prewarm_review: false,
                     plugin_review: false,
+                    plugin_queue: false,
                     kernel_release_review: false,
                     kernel_recent: false,
                     kernel_cell_review: false,

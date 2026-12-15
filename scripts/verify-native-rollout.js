@@ -5,7 +5,7 @@ const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {parseArgs} = require('node:util');
-const {decode, requested, screenshots, verifyRun} = require('./test-native-rollout');
+const {decode, runPlan, screenshots, verifyRun} = require('./test-native-rollout');
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const platforms = new Set(['macos-aarch64', 'linux-x86_64', 'windows-x86_64']);
@@ -56,13 +56,34 @@ function handoffRecord(options, stage, builds) {
     assert.deepEqual(prior.runs, data.runs, 'Previous native host handoff did not preserve the transcript or receipts');
     result.previous_host_sha256 = prior.host_sha256;
   }
+  if (data.previous_packaged !== undefined || options['previous-tree-sha256'] !== undefined) {
+    const earlier = data.previous_packaged;
+    assert.ok(earlier, 'Missing previous package handoff');
+    assert.ok(result.previous_host_sha256, 'Missing previous native host checks');
+    assert.match(earlier.tree_sha256, /^[0-9a-f]{64}$/);
+    assert.match(earlier.worker_sha256, /^[0-9a-f]{64}$/);
+    assert.ok(![stage.tree_sha256, tree].includes(earlier.tree_sha256), 'Expected a distinct previous package');
+    if (options['previous-tree-sha256'] !== undefined) {
+      assert.equal(earlier.tree_sha256, options['previous-tree-sha256'], 'Unexpected previous tree digest');
+    }
+    assert.deepEqual(earlier, {
+      tree_sha256: earlier.tree_sha256, host_sha256: result.previous_host_sha256, worker_sha256: earlier.worker_sha256,
+      runs: data.runs.map(row => ({...row, provider_calls: 5, rollback_cell_executions: 1})),
+    }, 'Earlier package did not preserve receipts or rerun the previous worker exactly once');
+    result.previous_tree_sha256 = earlier.tree_sha256;
+    result.previous_worker_sha256 = earlier.worker_sha256;
+  }
   if (withBrowser) result.managed_browser_sha256 = stage.managed_browser_sha256;
-  if (data.desktop_starts !== undefined || options['production-startup'] || options['second-launch']) {
+  if (data.desktop_starts !== undefined || options['production-startup'] || options['second-launch'] || options['first-launch']) {
     const second = options['second-launch'] || (Array.isArray(data.desktop_starts) &&
       data.desktop_starts.some(row => row && Object.hasOwn(row, 'second_launch')));
-    const expected = ['regular', 'trial'].flatMap(profile => [1, 2].map(launch => ({
+    const profiles = ['regular', 'trial'];
+    if (options['first-launch'] || (Array.isArray(data.desktop_starts) &&
+      data.desktop_starts.some(row => row?.profile === 'default'))) profiles.push('default');
+    const expected = profiles.flatMap(profile => [1, 2].map(launch => ({
       profile, launch, exit: stage.platform === 'windows' || launch === 1 ? 'abrupt' : 'quit',
-      connected: true, scheduler_running: profile === 'regular', host_released: true,
+      connected: true, scheduler_running: profile !== 'trial', host_released: true,
+      ...(profile === 'default' ? {previous_profiles_unchanged: true, chat: launch === 1 ? 'created' : 'retained'} : {}),
       ...(second ? {second_launch: {forwarded: true, other_mode_refused: true, same_owner: true}} : {}),
     })));
     assert.deepEqual(data.desktop_starts, expected, 'Missing or invalid production launches');
@@ -84,6 +105,8 @@ function inspect(folder, options = {}) {
   if (options['project-files']) assert.equal(report.project_files, true, 'Missing project file checks');
   assert.ok(report.managed_browser === undefined || report.managed_browser === true);
   if (options['managed-browser']) assert.equal(report.managed_browser, true, 'Missing managed browser checks');
+  assert.ok(report.compare_profiles === undefined || report.compare_profiles === true);
+  if (options['compare-profiles']) assert.equal(report.compare_profiles, true, 'Missing profile comparison');
   const fixture = fs.readFileSync(path.join(__dirname, 'test-rust-desktop.js'), 'utf8').replaceAll('\r\n', '\n');
   assert.ok([hash(fixture), hash(fixture.replaceAll('\n', '\r\n'))].includes(report.fixture),
     'The desktop fixture differs from this checkout');
@@ -112,30 +135,24 @@ function inspect(folder, options = {}) {
   assert.ok(options.handoff !== undefined || options['handoff-sha256'] === undefined,
     'Supply --handoff with --handoff-sha256');
   assert.ok(options.handoff !== undefined ||
-    (!options['production-startup'] && !options['second-launch'] && !options['production-browser'] && options['production-sha256'] === undefined &&
-      options['previous-host-sha256'] === undefined),
+    (!options['production-startup'] && !options['first-launch'] && !options['second-launch'] && !options['production-browser'] && options['production-sha256'] === undefined &&
+      options['previous-host-sha256'] === undefined && options['previous-tree-sha256'] === undefined),
   'Supply --handoff with production checks');
   const handoff = options.handoff === undefined ? null : handoffRecord(options, stage, builds);
-  const scenarios = requested(report.settings, report.managed_browser, report.project_files);
+  const plan = [...runPlan(report, false), ...runPlan(report, true)];
   assert.ok(Array.isArray(report.runs));
-  assert.equal(report.runs.length, scenarios.length * 4, 'Incomplete run list');
-  let index = 0;
+  assert.equal(report.runs.length, plan.length, 'Incomplete run list');
   let captures = 0;
-  for (const moved of [false, true]) {
-    for (const scenario of scenarios) {
-      for (const abrupt of [false, true]) {
-        const name = [moved ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
-        const row = report.runs[index++];
-        assert.equal(row.name, name, 'Incomplete or misordered scenarios');
-        assert.deepEqual(readRecord(path.join(out, name + '.json'), 65536).data, row, 'Run record mismatch');
-        const expected = verifyRun(row.result, scenario, moved, abrupt, stage.platform);
-        const images = screenshots(path.join(out, name), row.result.captures, expected);
-        assert.deepEqual(images, row.images, 'Capture digest mismatch');
-        captures += expected.length;
-      }
-    }
+  for (const [index, {name, scenario, bundled, abrupt}] of plan.entries()) {
+    const row = report.runs[index];
+    assert.equal(row.name, name, 'Incomplete or misordered scenarios');
+    assert.deepEqual(readRecord(path.join(out, name + '.json'), 65536).data, row, 'Run record mismatch');
+    const expected = verifyRun(row.result, scenario, bundled, abrupt, stage.platform);
+    const images = screenshots(path.join(out, name), row.result.captures, expected);
+    assert.deepEqual(images, row.images, 'Capture digest mismatch');
+    captures += expected.length;
   }
-  const summary = {target, version: stage.version, runs: index, captures, sha256};
+  const summary = {target, version: stage.version, runs: plan.length, captures, sha256};
   if (handoff) summary.handoff = handoff;
   return {report, summary};
 }
@@ -152,10 +169,11 @@ if (require.main === module) {
     options: {
       target: {type: 'string'}, settings: {type: 'boolean'}, sha256: {type: 'string'},
       'managed-browser': {type: 'boolean'}, 'project-files': {type: 'boolean'},
+      'compare-profiles': {type: 'boolean'},
       handoff: {type: 'string'}, 'handoff-sha256': {type: 'string'},
       'production-startup': {type: 'boolean'}, 'production-sha256': {type: 'string'},
-      'previous-host-sha256': {type: 'string'},
-      'production-browser': {type: 'boolean'}, 'second-launch': {type: 'boolean'},
+      'previous-host-sha256': {type: 'string'}, 'previous-tree-sha256': {type: 'string'},
+      'production-browser': {type: 'boolean'}, 'second-launch': {type: 'boolean'}, 'first-launch': {type: 'boolean'},
     },
   });
   assert.equal(positionals.length, 1, 'Specify one completed rollout directory');

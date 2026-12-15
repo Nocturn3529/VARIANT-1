@@ -8,10 +8,12 @@ use variant1_runtime::extensions::{Extensions, PluginInventory, PluginSources};
 enum Inventory {
     Installed(PluginInventory),
     Sources(PluginSources),
+    Queue(Value),
 }
 
 const SOURCES: &str = "variant1.plugin-sources.v1";
 
+const QUEUE: &str = "variant1.plugin-queue.v1";
 const SCHEMA: &str = "variant1.plugin-review.v1";
 const TTL: Duration = Duration::from_secs(120);
 const INVALID: &str = "Review plugins again in the main window before changing them.";
@@ -58,14 +60,18 @@ impl Native {
         let fields = msg.as_object().context(INVALID)?;
         let host = self.clone();
         ensure!(msg["type"] == format!("extension-v2:{op}"), INVALID);
-        if matches!(op, "review" | "sources") {
+        if matches!(op, "review" | "sources" | "review-queued") {
             ensure!(fields.len() == 3, INVALID);
             let scan = op == "sources";
+            let queued = op == "review-queued";
+            let chat = peer.viewed.clone();
             let socket = peer.out.clone();
             let viewer = scope.clone();
             let inventory = spawn_blocking(move || {
                 let ext = &host.integrations.extensions;
-                if scan {
+                if queued {
+                    host.work.queued_extensions(&chat).map(Inventory::Queue)
+                } else if scan {
                     let until = Instant::now() + Duration::from_secs(30);
                     ext.review_sources(&|| {
                         *host.stopping.borrow()
@@ -89,6 +95,9 @@ impl Native {
             let mut result = match &inventory {
                 Inventory::Installed(data) => {
                     json!({"schema":SCHEMA,"items":data.items(),"source_review":true})
+                }
+                Inventory::Queue(data) => {
+                    json!({"schema":QUEUE,"items":data["items"],"more":data["more"]})
                 }
                 Inventory::Sources(data) => {
                     let mut value = data.result();
@@ -129,6 +138,17 @@ impl Native {
                 );
                 json!({"schema":SCHEMA,"review_id":review.id,"action":msg["action"],"item":item,"changed":approved})
             }
+            Inventory::Queue(data) => {
+                ensure!(
+                    op == "cancel-queued"
+                        && fields.len() == 6
+                        && data["items"]
+                            .as_array()
+                            .is_some_and(|items| items.contains(&item)),
+                    INVALID
+                );
+                json!({"schema":QUEUE,"review_id":review.id,"item":item,"cancelled":approved})
+            }
             Inventory::Sources(data) => {
                 ensure!(
                     op == "install-reviewed" && fields.len() == 6 && data.includes(&item),
@@ -154,6 +174,9 @@ impl Native {
                 match &review.inventory {
                     Inventory::Installed(data) => {
                         ext.decide_installed(data, &item, enable, &cancelled)
+                    }
+                    Inventory::Queue(_) => {
+                        host.work.cancel_queued_extension(&chat, &item, &cancelled)
                     }
                     Inventory::Sources(data) => ext.install_reviewed(data, &item, &cancelled),
                 }

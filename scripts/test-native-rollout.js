@@ -102,6 +102,18 @@ function requested(settingsEnabled, managedBrowser, projectFiles) {
   return names;
 }
 
+function runPlan(report, bundled) {
+  const steps = requested(report.settings, report.managed_browser, report.project_files);
+  if (report.compare_profiles) steps.push('compare-profiles');
+  return steps.flatMap(scenario => {
+    const exits = scenario === 'compare-profiles' ? [false] : [false, true];
+    return exits.map(abrupt => ({
+      name: [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-'),
+      bundled, scenario, abrupt,
+    }));
+  });
+}
+
 function browserChecks(platform) {
   if (platform === 'macos') {
     return {chat: true, turns: 3, workers: 2, images: [
@@ -118,6 +130,15 @@ function fileChecks(platform) {
 }
 
 function verifyRun(result, scenario, bundled, abrupt, platform) {
+  if (scenario === 'compare-profiles') {
+    assert.equal(abrupt, false);
+    assert.deepEqual(result, {
+      host: 'rust', service: 'offline', bundled, compareProfiles: true, profilesUnchanged: true,
+      extendedBranches: 1, retainedTurns: 1, extraTurns: 1, chats: 0, turns: 0, workers: 0, webPages: 0,
+      captures: 2, relaunched: false, exit: 'quit',
+    });
+    return ['comparison-form.png', 'comparison-report.png'];
+  }
   const files = scenario === 'files';
   assert.equal(result.files === undefined ? false : result.files, files);
   if (files || result.filesReadOnly !== undefined) assert.equal(result.filesReadOnly, false);
@@ -203,31 +224,31 @@ function save(file, data) {
 }
 
 function exercise(options, report, desktop, bundled) {
-  for (const scenario of requested(options.settings, options['managed-browser'], options['project-files'])) {
-    for (const abrupt of [false, true]) {
-      const name = [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
-      process.stderr.write(name + '\n');
-      const directory = path.join(options.out, name);
-      const args = [runner, '--' + scenario, '--relaunch', '--captures', directory];
-      if (bundled) args.push('--bundled');
-      if (abrupt) args.push('--abrupt');
-      const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
-      if (scenario === 'local-models') {
-        for (const key of ['RUSTC', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN']) {
-          if (process.env[key]) env[key] = process.env[key];
-        }
+  for (const {name, scenario, abrupt} of runPlan(report, bundled)) {
+    process.stderr.write(name + '\n');
+    const directory = path.join(options.out, name);
+    const args = [runner, '--' + scenario, '--captures', directory];
+    if (scenario !== 'compare-profiles') args.push('--relaunch');
+    if (bundled) args.push('--bundled');
+    if (abrupt) args.push('--abrupt');
+    const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
+    if (scenario === 'local-models') {
+      for (const key of ['RUSTC', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN']) {
+        if (process.env[key]) env[key] = process.env[key];
       }
-      if (!bundled) {
-        env.VARIANT1_RUST_HOST = options.host;
+    }
+    if (!bundled) {
+      env.VARIANT1_RUST_HOST = options.host;
+      if (scenario !== 'compare-profiles') {
         env.VARIANT1_RUST_HOST_MODE = scenario === 'trial-profile' ? 'native-trial' : 'native';
       }
-      const result = invoke(process.execPath, args, env);
-      const expected = verifyRun(result, scenario, bundled, abrupt, report.staged.platform);
-      const images = screenshots(directory, result.captures, expected);
-      const row = {name, result, images};
-      save(directory + '.json', row);
-      report.runs.push(row);
     }
+    const result = invoke(process.execPath, args, env);
+    const expected = verifyRun(result, scenario, bundled, abrupt, report.staged.platform);
+    const images = screenshots(directory, result.captures, expected);
+    const row = {name, result, images};
+    save(directory + '.json', row);
+    report.runs.push(row);
   }
 }
 
@@ -271,6 +292,7 @@ function run(options) {
     if (options.settings) report.settings = true;
     if (options['managed-browser']) report.managed_browser = true;
     if (options['project-files']) report.project_files = true;
+    if (options['compare-profiles']) report.compare_profiles = true;
     exercise(options, report, source, false);
     const moved = process.platform === 'darwin'
       ? path.join(after, 'Contents', 'MacOS', desktopName) : path.join(after, desktopName);
@@ -292,7 +314,8 @@ if (require.main === module) {
   options.settings = {type: 'boolean'};
   options['managed-browser'] = {type: 'boolean'};
   options['project-files'] = {type: 'boolean'};
+  options['compare-profiles'] = {type: 'boolean'};
   run(parseArgs({options}).values);
 }
 
-module.exports = {decode, requested, run, screenshots, verifyRun};
+module.exports = {decode, requested, run, runPlan, screenshots, verifyRun};

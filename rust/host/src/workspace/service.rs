@@ -1,4 +1,5 @@
 mod automations;
+mod extension_queue;
 mod inference;
 mod installation;
 mod outbox;

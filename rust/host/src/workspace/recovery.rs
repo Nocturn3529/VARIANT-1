@@ -1,3 +1,5 @@
+mod handoff;
+
 use super::{events, records, store};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -11,6 +13,7 @@ impl super::WorkService {
         );
         let tx = copy.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut report = reconcile(&tx, crate::sessions::now()?)?;
+        let review = handoff::counts(&tx)?;
         let (queued, automations) = tx.query_row(
             "SELECT count(*), count(*) FILTER (WHERE kind=?) FROM work_job
              WHERE status='queued' AND cancel_requested=0",
@@ -26,6 +29,10 @@ impl super::WorkService {
         fields.remove("ran_at");
         fields.insert("queued_jobs".into(), queued.into());
         fields.insert("queued_automations".into(), automations.into());
+        if !review.is_empty() {
+            fields.insert("host_review".into(), Value::Object(review));
+            return Ok(Some(report));
+        }
         Ok(fields
             .values()
             .any(|n| n.as_u64().is_some_and(|v| v > 0))

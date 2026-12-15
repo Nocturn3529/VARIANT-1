@@ -10,6 +10,8 @@ pub(crate) struct Manager {
     pub(super) focus_path: bool,
     #[cfg(target_os = "macos")]
     picker: Option<project::FolderPicker>,
+    #[cfg(any(target_os = "linux", windows, test))]
+    directory: Option<project::Directory>,
     #[cfg(feature = "smoke")]
     pub targets: std::collections::HashMap<String, Pos2>,
 }
@@ -362,11 +364,50 @@ impl Desktop {
 
     pub(super) fn manage_chat(&mut self, ctx: &Context) {
         if self.deck.deletion.active() {
+            #[cfg(any(target_os = "linux", windows, test))]
+            {
+                self.manager.directory = None;
+            }
             self.delete_dialog(ctx);
             return;
         }
         let main = self.project_owner();
         let folder_mode = self.deck.folder_mode(main);
+        #[cfg(not(any(target_os = "linux", windows, test)))]
+        let permitted = true;
+        #[cfg(any(target_os = "linux", windows, test))]
+        let permitted = self.deck.ready()
+            && self.deck.library.edit.as_ref().is_some_and(|e| {
+                !self.files.locked(&e.original.id)
+                    && !self.deck.questions.pending(&e.original.id)
+                    && !self.windows.contains(&e.original.id)
+                    && self
+                        .deck
+                        .chats
+                        .get(&e.original.id)
+                        .is_none_or(|c| c.pending.is_none())
+            });
+        #[cfg(any(target_os = "linux", windows, test))]
+        if self.manager.directory.is_some() {
+            if let Some(edit) = &mut self.deck.library.edit
+                && permitted
+            {
+                self.manager.directory_dialog(
+                    ctx,
+                    edit,
+                    &self.deck.active,
+                    self.deck.epoch,
+                    folder_mode,
+                    main,
+                );
+            } else {
+                self.manager.directory = None;
+            }
+            if self.manager.directory.is_none() {
+                ctx.request_repaint();
+            }
+            return;
+        }
         let show_delete = main
             && !self.trial_profile
             && self.deck.session_delete_review
@@ -387,8 +428,10 @@ impl Desktop {
             }
             return;
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let picking = false;
+        #[cfg(any(target_os = "linux", windows))]
+        let mut picking = false;
         #[cfg(target_os = "macos")]
         let mut picking = self.manager.poll_folder(edit, self.deck.epoch, folder_mode);
         let id = &edit.original.id;
@@ -468,6 +511,7 @@ impl Desktop {
                                 folder_mode,
                                 busy,
                                 files_locked,
+                                permitted,
                             ) {
                                 FolderAction::Apply => action = Some(Action::Project),
                                 FolderAction::Refresh => refresh_folder = true,
@@ -475,6 +519,13 @@ impl Desktop {
                                 FolderAction::Browse => {
                                     self.manager
                                         .pick_folder(ctx, &edit.original.id, self.deck.epoch, folder_mode);
+                                    picking = true;
+                                }
+                                #[cfg(any(target_os="linux",windows))]
+                                FolderAction::Browse => {
+                                    self.manager.browse_directory(
+                                        edit, &self.deck.active, self.deck.epoch, folder_mode, main,
+                                    );
                                     picking = true;
                                 }
                                 FolderAction::None => {}

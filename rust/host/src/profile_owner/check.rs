@@ -7,6 +7,7 @@ mod deliveries;
 mod environment;
 mod extensions;
 mod history;
+mod mcp_requests;
 mod receipts;
 mod rehearsal;
 mod stores;
@@ -233,6 +234,7 @@ impl Check {
                 self.retain(&astb, "kernel-cells.sqlite3.owner.lock")?;
                 self.retain(&astb, "kernels.owner.lock")?;
                 let _ = child(&astb, "kernels")?;
+                let _ = child(&astb, "mutation-workers")?;
                 self.retain(&astb, "kernel-tool-receipts.sqlite3.owner.lock")?;
             }
             if let Some(execution) = child(data, "execution")? {
@@ -272,6 +274,7 @@ impl Check {
             self.electron_startup(&dir);
             if let Some(settings) = self.config(&dir, "llm_config.json")? {
                 configured = true;
+                self.inspect_worker_selection(&settings)?;
                 if settings["local"]["prewarm"] == true {
                     self.warnings.push("local_model_prewarm");
                 }

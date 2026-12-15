@@ -1,15 +1,14 @@
 mod process;
 
-use crate::bridge::{Cancellation, InvokeFuture};
+use crate::{
+    artifacts::files::Directory,
+    bridge::{Cancellation, InvokeFuture},
+    kernel::ScratchRoot,
+};
 use anyhow::{anyhow, Result};
 use process::Worker;
 use serde_json::{json, Value};
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 use tokio::{task::spawn_blocking, time::timeout};
 use variant1_execution_hosts::JobLimits;
 
@@ -60,7 +59,7 @@ impl WorkerLimits {
 
 #[derive(Clone)]
 pub struct MutationWorkerClient {
-    root: PathBuf,
+    root: Arc<ScratchRoot>,
     command: Vec<String>,
     limits: WorkerLimits,
 }
@@ -164,8 +163,7 @@ impl MutationWorkerClient {
                 "configured mutation worker is missing",
             ));
         }
-        let root = std::path::absolute(root)?;
-        std::fs::create_dir_all(&root)?;
+        let root = Arc::new(ScratchRoot::pin(Directory::open(root, true)?)?);
         Ok(Self {
             root,
             command,

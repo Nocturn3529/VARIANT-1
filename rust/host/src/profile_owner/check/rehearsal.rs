@@ -13,6 +13,7 @@ use variant1_runtime::{
 
 pub(super) fn failure(key: &str) -> &'static str {
     match key {
+        "mcp_requests" => "mcp_request_upgrade_failed",
         "artifacts" => "artifact_upgrade_failed",
         "extensions" => "extension_upgrade_failed",
         "context" => "context_upgrade_failed",
@@ -64,6 +65,20 @@ pub(super) fn verify(
     );
     let mut recovery = None;
     let queries: &[(&str, &str)] = match key {
+        "mcp_requests" => {
+            variant1_runtime::connectors::Connectors::verify_request_schema(&copy)?;
+            if !super::mcp_requests::has_retirements(source)? {
+                ensure!(
+                    !copy.prepare("SELECT 1 FROM retired_chat")?.exists([])?,
+                    "unexpected connector retirement"
+                );
+            }
+            &[
+                ("sequence", "* FROM sequence ORDER BY id"),
+                ("calls", "* FROM calls ORDER BY key"),
+                ("retired_chat", "* FROM retired_chat ORDER BY chat_id"),
+            ]
+        }
         "artifacts" => {
             super::artifacts::rehearse(source, &mut copy)?;
             &[]

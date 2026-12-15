@@ -1,3 +1,4 @@
+mod queue;
 mod review;
 mod sources;
 #[cfg(test)]
@@ -61,6 +62,9 @@ struct Pending {
 pub(super) struct Panel {
     viewer: String,
     epoch: u64,
+    installed: bool,
+    queue_available: bool,
+    queue: Option<queue::Review>,
     pending: Option<Pending>,
     inventory: Option<Review>,
     selection: Option<(usize, Action)>,
@@ -69,37 +73,49 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub(super) fn open(deck: &Deck, now: Instant) -> Option<(Self, Value)> {
-        if !deck.plugin_review || !deck.ready() {
+    pub(super) fn new(deck: &Deck) -> Option<Self> {
+        if !(deck.plugin_review || deck.plugin_queue) || !deck.ready() {
             return None;
         }
-        let mut panel = Self {
+        Some(Self {
             viewer: deck.active.clone(),
             epoch: deck.epoch,
+            installed: deck.plugin_review,
+            queue_available: deck.plugin_queue,
+            queue: None,
             pending: None,
             inventory: None,
             selection: None,
             notice: "",
             serial: 0,
-        };
+        })
+    }
+
+    pub(super) fn open(deck: &Deck, now: Instant) -> Option<(Self, Value)> {
+        let mut panel = Self::new(deck)?;
         let read = panel.refresh(now)?;
         Some((panel, read))
     }
 
     pub(super) fn current(&self, deck: &Deck) -> bool {
-        deck.plugin_review && deck.ready() && deck.active == self.viewer && self.epoch == deck.epoch
+        self.installed == deck.plugin_review
+            && self.queue_available == deck.plugin_queue
+            && deck.ready()
+            && deck.active == self.viewer
+            && self.epoch == deck.epoch
     }
 
     fn reset(&mut self, notice: &'static str) {
         self.pending = None;
         self.selection = None;
         self.inventory = None;
+        self.queue = None;
         self.notice = notice;
         self.serial = self.serial.wrapping_add(1);
     }
 
     fn refresh(&mut self, now: Instant) -> Option<Value> {
-        if self.pending.is_some() {
+        if !self.installed || self.pending.is_some() {
             return None;
         }
         self.reset("");
@@ -118,11 +134,9 @@ impl Panel {
         if let Some(pending) = &self.pending
             && now.duration_since(pending.started) >= LIMIT
         {
-            self.reset(if pending.receipt.is_some() {
-                UNCONFIRMED
-            } else {
-                UNAVAILABLE
-            });
+            self.reset(pending.failure());
+        } else if self.queue.as_ref().is_some_and(|q| q.deadline <= now) {
+            self.reset(queue::EXPIRED);
         } else if self.inventory.as_ref().is_some_and(|r| r.deadline <= now) {
             self.reset(EXPIRED);
         }
@@ -136,11 +150,7 @@ impl Panel {
         else {
             return false;
         };
-        self.reset(if p.receipt.is_some() {
-            UNCONFIRMED
-        } else {
-            UNAVAILABLE
-        });
+        self.reset(p.failure());
         true
     }
 
@@ -160,9 +170,19 @@ impl Panel {
             || value["type"] != "extension-v2:accepted"
         {
             self.failed(value);
+        } else if p.operation == "review-queued" {
+            let queue = queue::Review::parse(result, p.started, now);
+            self.reset(if queue.is_some() {
+                ""
+            } else {
+                queue::UNAVAILABLE
+            });
+            self.queue = queue;
         } else if let Some(expected) = &p.receipt {
             let notice = if result != expected {
-                UNCONFIRMED
+                p.failure()
+            } else if p.operation == "cancel-queued" {
+                "Queued request cancelled. Review queued requests again to see the latest list."
             } else if result["changed"] == false {
                 "No changes made. Refresh for a new review."
             } else if p.operation == "install-reviewed" {
@@ -236,8 +256,15 @@ impl Panel {
         now: Instant,
     ) -> Option<Value> {
         self.expire(now);
-        if self.inventory.is_some() || self.pending.is_some() {
+        if self.inventory.is_some() || self.queue.is_some() || self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(400));
+        }
+        if let Some(review) = &self.queue
+            && let Some(index) = review.chosen
+        {
+            return review
+                .decision(ui, index, now)
+                .and_then(|approved| self.cancel_queued(approved, now));
         }
         if let Some((index, action)) = self.selection
             && let Some(review) = &self.inventory
@@ -255,22 +282,28 @@ impl Panel {
         let mut command = None;
         ui.horizontal_wrapped(|ui| {
             let sources = self.inventory.as_ref().is_some_and(|r| r.sources.is_some());
-            ui.strong(if sources {
+            ui.strong(if self.queue.is_some() {
+                "Queued plugin requests"
+            } else if sources {
                 "Plugin folder"
+            } else if !self.installed {
+                "Plugins"
             } else {
                 "Installed plugins"
             });
-            let button = ui.add_enabled(
-                self.pending.is_none(),
-                Button::new(if sources {
-                    "Refresh installed"
-                } else {
-                    "Refresh"
-                }),
-            );
-            manager.watch("Refresh plugins", &button);
-            if button.clicked() {
-                command = self.refresh(now);
+            if self.installed {
+                let button = ui.add_enabled(
+                    self.pending.is_none(),
+                    Button::new(if sources || self.queue.is_some() {
+                        "Refresh installed"
+                    } else {
+                        "Refresh"
+                    }),
+                );
+                manager.watch("Refresh plugins", &button);
+                if button.clicked() {
+                    command = self.refresh(now);
+                }
             }
             if self.inventory.as_ref().is_some_and(|r| r.inspect) {
                 let button = ui.button("Inspect folder");
@@ -279,6 +312,16 @@ impl Panel {
                     command = self.inspect(now);
                 }
             }
+            if self.queue_available
+                && ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        Button::new("Review queued requests…"),
+                    )
+                    .clicked()
+            {
+                command = self.read_queue(now);
+            }
         });
         ui.separator();
         if self.pending.is_some() {
@@ -286,6 +329,11 @@ impl Panel {
         }
         if !self.notice.is_empty() {
             ui.label(self.notice);
+        }
+        if let Some(review) = &self.queue
+            && let Some(index) = review.list(ui)
+        {
+            self.choose_queued(index, now);
         }
         if let Some(review) = &self.inventory {
             if let Some(stats) = &review.sources {

@@ -11,6 +11,8 @@ mod console;
 mod continuity;
 #[cfg(target_os = "macos")]
 mod dictation;
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) mod directory;
 mod dock;
 use dock::{Dock, Pane};
 mod engine;
@@ -238,6 +240,22 @@ impl Desktop {
             self.settings.failed(&value);
             return;
         }
+        if value["type"] == "inference:recipe:cancel-queued" {
+            let receipt = serde_json::json!({"request_id":value["request_id"]});
+            let owner = self
+                .queued_recipe_owner()
+                .then_some((self.deck.epoch, self.deck.active.as_str()));
+            if !self
+                .settings
+                .recipes
+                .as_ref()
+                .is_some_and(|panel| panel.permits_queued(owner, &value, std::time::Instant::now()))
+                || !Link::send(self.link.as_ref(), self.deck.epoch, value)
+            {
+                self.settings.failed(&receipt);
+            }
+            return;
+        }
         if matches!(
             value["type"].as_str(),
             Some("model:usage:summary" | "performance:summary")
@@ -366,6 +384,22 @@ impl Desktop {
             if let (Some(smoke), Some(panel)) = (self.smoke.as_mut(), self.dictation.as_mut()) {
                 let mut response = smoke.transcription(&value);
                 panel.receive(&self.deck, &mut response, std::time::Instant::now());
+            }
+            return;
+        }
+        if matches!(
+            value["type"].as_str(),
+            Some("extension-v2:review-queued" | "extension-v2:cancel-queued")
+        ) {
+            let receipt = serde_json::json!({"request_id":value["request_id"]});
+            if self.config.runtime != Runtime::Native
+                || self.pinned
+                || self.trial_profile
+                || self.windows.contains(&self.deck.active)
+                || !self.settings.permits_plugin_queue(&self.deck, &value)
+                || !Link::send(self.link.as_ref(), self.deck.epoch, value)
+            {
+                self.settings.failed(&receipt);
             }
             return;
         }
@@ -654,6 +688,7 @@ impl Desktop {
                     service_key_review,
                     prewarm_review,
                     plugin_review,
+                    plugin_queue,
                     kernel_release_review,
                     kernel_recent,
                     kernel_cell_review,
@@ -683,6 +718,7 @@ impl Desktop {
                     self.deck.service_key_review = service_key_review;
                     self.deck.prewarm_review = prewarm_review;
                     self.deck.plugin_review = plugin_review;
+                    self.deck.plugin_queue = plugin_queue && !self.pinned && !trial_profile;
                     self.deck.kernel_release_review = kernel_release_review;
                     self.deck.kernel_recent = kernel_recent && !self.pinned && !trial_profile;
                     self.deck.kernel_cell_review = self.deck.kernel_recent && kernel_cell_review;

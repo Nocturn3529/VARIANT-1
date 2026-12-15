@@ -110,7 +110,7 @@ impl Launches {
 }
 
 impl Native {
-    async fn pending_recipe(&self) -> Result<Value> {
+    pub(super) async fn pending_recipe(&self) -> Result<Value> {
         let work = self.work.clone();
         Ok(spawn_blocking(move || work.pending_recipe())
             .await??
@@ -118,9 +118,12 @@ impl Native {
     }
 
     pub(super) async fn project_launches(&self, page: &mut Value) -> Result<()> {
-        let pending = self.pending_recipe().await?;
+        self.show_launches(page, &self.pending_recipe().await?)
+    }
+
+    pub(super) fn show_launches(&self, page: &mut Value, pending: &Value) -> Result<()> {
         let state = self.inference.launches.lock()?;
-        let process = state.process(&pending)?;
+        let process = state.process(pending)?;
         let page = match field(page, "type") {
             "inference:operations" => {
                 page["runtime"] = process;
@@ -132,7 +135,7 @@ impl Native {
         page["active_recipe_id"] = process["recipe_id"].clone();
         page["guarded_controls"] = true.into();
         page["launching_recipe_id"] = process["launching_recipe_id"].clone();
-        page["launch_job_id"] = field(&pending, "job_id").into();
+        page["launch_job_id"] = field(pending, "job_id").into();
         for item in page["items"].as_array_mut().context("no recipes")? {
             let failed = state.failures.snapshot(field(item, "id"));
             item["crash_loop"] = failed;

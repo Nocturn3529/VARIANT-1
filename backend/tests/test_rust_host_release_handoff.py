@@ -45,7 +45,7 @@ def python_chat(profile):
 
 
 @contextmanager
-def trial_chat(profile, binary, package):
+def use_host(binary, package):
     with pytest.MonkeyPatch.context() as patch:
         if package:
             environment = host.environment
@@ -54,8 +54,14 @@ def trial_chat(profile, binary, package):
                 return {**environment(path, owner), "VARIANT1_RUST_PACKAGED": "1"}
 
             patch.setattr(host, "environment", installed)
-            patch.setattr(host, "BINARY", str(binary))
             patch.setattr(host, "ROOT", package)
+        patch.setattr(host, "BINARY", str(binary))
+        yield
+
+
+@contextmanager
+def trial_chat(profile, binary, package):
+    with use_host(binary, package):
         with host.running(profile, mode="native" if package else "native-trial",
                           packaged_trial=bool(package)) as running:
             assert running.call("GET", "/health").json()["work"]["scheduler_running"] is False
@@ -78,9 +84,8 @@ def reject_duplicates(ws, sid, *tickets):
 
 
 @contextmanager
-def previous_chat(profile, binary):
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(host, "BINARY", str(binary))
+def previous_chat(profile, binary, package):
+    with use_host(binary, package):
         with host.running(profile, mode="native") as running:
             assert running.call("GET", "/health").json()["work"]["scheduler_running"] is True
             with running.ws() as ws:
@@ -89,17 +94,38 @@ def previous_chat(profile, binary):
             running.shutdown()
 
 
-def rehearse(home, package=None, *, previous_host=None):
+def cell(effect, sid, frozen):
+    return {"code": (
+        f"import sys\nassert bool(getattr(sys, 'frozen', False)) is {frozen}\n"
+        f"assert session.status()['chat_id'] == {sid!r}\n"
+        f"with open({str(effect)!r}, 'a') as f: f.write('x')\nprint(6 * 7)"
+    )}
+
+
+def checked_worker(ws, provider, package):
+    result = worker_reply(provider)
+    assert result["status"] == "ok" and result["text"].strip() == "42"
+    row, = inventory(ws)
+    worker = psutil.Process(row["pid"])
+    if package:
+        assert Path(worker.exe()).samefile(package / "bin" / ("variant1-worker" + SUFFIX))
+    return worker
+
+
+def rehearse(home, package=None, *, previous_host=None, previous_package=None):
+    assert not previous_package or previous_host == previous_package / "bin" / ("variant1-host" + SUFFIX)
+
     def previous(profile):
         if previous_host is None:
             return python_chat(profile)
-        return previous_chat(profile, previous_host)
+        return previous_chat(profile, previous_host, previous_package)
 
     binary = package / "bin" / ("variant1-host" + SUFFIX) if package else Path(BINARY)
     source = desktop(home / "Previous profile Ω")
     trial = home / "Working copy 東京"
     prior = home / "Before rollback"
     effect = home / "cell-result"
+    returned = home / "rollback-cell"
     with loopback_provider(home) as provider:
         shutil.copytree(home / "config", source / "config")
         prompts = ["Before upgrade Ω"]
@@ -125,20 +151,11 @@ def rehearse(home, package=None, *, previous_host=None):
             else:
                 assert catalog(ws)["rebase_required"] is False
             assert len(provider.calls) == 1
-            provider.tool = {"code": (
-                f"import sys\nassert bool(getattr(sys, 'frozen', False)) is {bool(package)}\n"
-                f"assert session.status()['chat_id'] == {sid!r}\n"
-                f"with open({str(effect)!r}, 'a') as f: f.write('x')\nprint(6 * 7)"
-            )}
+            provider.tool = cell(effect, sid, bool(package))
             prompts.append("Run one cell")
             turn(ws, sid, "trial", prompts[-1])
             provider.tool = None
-            result = worker_reply(provider)
-            assert result["status"] == "ok" and result["text"].strip() == "42"
-            row, = inventory(ws)
-            worker = psutil.Process(row["pid"])
-            if package:
-                assert Path(worker.exe()).samefile(package / "bin" / ("variant1-worker" + SUFFIX))
+            worker = checked_worker(ws, provider, package)
         assert not worker.is_running()
         assert len(provider.calls) == 3 and effect.read_bytes() == b"x"
         with trial_chat(trial, binary, package) as (ws, session):
@@ -159,7 +176,14 @@ def rehearse(home, package=None, *, previous_host=None):
             rejections += reject_duplicates(ws, sid, "initial", "trial")
             assert len(provider.calls) == 3
             prompts.append("After rollback")
+            if previous_package:
+                provider.tool = cell(returned, sid, True)
             turn(ws, sid, "rollback", prompts[-1])
+            provider.tool = None
+            if previous_package:
+                old_worker = checked_worker(ws, provider, previous_package)
+        if previous_package:
+            assert not old_worker.is_running() and returned.read_bytes() == b"x"
         with previous(trial) as (ws, session):
             check_chat(session, sid, prompts)
             rejections += reject_duplicates(ws, sid, "rollback")
@@ -178,12 +202,15 @@ def rehearse(home, package=None, *, previous_host=None):
             assert report["trial_profile"]["artifact_integrity"]["bytes"] >= saved.bytes
             assert saved.sha256 not in json.dumps(report)
         assert snapshot(source) == original
-        assert len(provider.calls) == 4 and effect.read_bytes() == b"x"
+        assert len(provider.calls) == 4 + int(bool(previous_package)) and effect.read_bytes() == b"x"
+        if previous_package:
+            assert returned.read_bytes() == b"x"
         assert len(session["messages"]) == 6 and rejections == 5
         return {
             "layout": "relocated" if package else "source",
             "turns": len(prompts), "messages": len(session["messages"]),
             "provider_calls": len(provider.calls), "cell_executions": effect.stat().st_size,
+            **({"rollback_cell_executions": returned.stat().st_size} if previous_package else {}),
             "rejected_duplicates": rejections, "verified_receipts": rollback["verified_receipts"],
             "original_unchanged": True,
         }

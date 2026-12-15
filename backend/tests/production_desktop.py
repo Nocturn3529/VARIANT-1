@@ -1,11 +1,13 @@
 """Check a relocated production desktop and its own service without sending user input."""
 
+from contextlib import closing
 from hashlib import file_digest
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -28,7 +30,8 @@ def environment(home, profile):
                 "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                 "TEMP", "TMP", "TMPDIR"):
         env[key] = str(home)
-    env["VARIANT1_NATIVE_DATA_DIR"] = str(profile)
+    if profile is not None:
+        env["VARIANT1_NATIVE_DATA_DIR"] = str(profile)
     return env
 
 
@@ -99,36 +102,48 @@ def ready(ui, port_file, binary, version, trial):
     raise AssertionError("desktop did not connect to its ready host")
 
 
-def check_second_launch(home, profile, launcher, ui, host, data, version, trial):
+def launch_context(home, profile, implicit):
+    if not implicit:
+        return home, environment(home, profile)
+    assert profile == default_profile(home)
+    return home / "Working directory", environment(home, None)
+
+
+def check_second_launch(home, profile, launcher, ui, host, data, version, trial, *, implicit=False):
     owner = psutil.Process(ui.pid)
     for same_mode in (True, False):
         args = [launcher]
         if trial == same_mode:
             args.extend(["--trial-profile", profile])
-        result = subprocess.run(args, cwd=home, env=environment(home, profile),
+        cwd, env = launch_context(home, profile, implicit)
+        result = subprocess.run(args, cwd=cwd, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, timeout=12)
         if same_mode:
             assert result.returncode == 0, "the existing desktop did not acknowledge the second invocation"
         else:
-            assert result.returncode == 1 and b"This profile is open in another mode" in result.stderr
+            expected = (b"Choose a trial copy separate from the regular app profiles" if implicit else
+                        b"This profile is open in another mode")
+            assert result.returncode == 1 and expected in result.stderr
         assert ui.poll() is None and host.is_running()
         assert owner.children() == [host] and host.ppid() == ui.pid
         assert record(profile / "backend.json", ui.pid, version) == data
         assert connected(owner, data["port"])
 
 
-def run(home, profile, launcher, host_path, version, trial, abrupt, second_launch=False):
+def run(home, profile, launcher, host_path, version, trial, abrupt, second_launch=False, *, implicit=False):
+    assert not (trial and implicit)
     port_file = profile / "backend.json"
     assert not os.path.lexists(port_file)
     args = [launcher, "--trial-profile", profile] if trial else [launcher]
-    ui = subprocess.Popen(args, cwd=home, env=environment(home, profile),
+    cwd, env = launch_context(home, profile, implicit)
+    ui = subprocess.Popen(args, cwd=cwd, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         host, data = ready(ui, port_file, host_path, version, trial)
         assert ui.poll() is None
         if second_launch:
-            check_second_launch(home, profile, launcher, ui, host, data, version, trial)
+            check_second_launch(home, profile, launcher, ui, host, data, version, trial, implicit=implicit)
         if abrupt:
             ui.kill()
             status = ui.wait(timeout=15)
@@ -147,26 +162,78 @@ def run(home, profile, launcher, host_path, version, trial, abrupt, second_launc
     return data["instance_id"], data["token"]
 
 
-def rehearse_desktop(home, launcher, package, stage, *, second_launch=False):
+def default_profile(home):
+    if sys.platform == "darwin":
+        return home / "Library/Application Support/VARIANT-1 Native"
+    if os.name == "nt":
+        return home / "VARIANT-1 Native"
+    return home / ".local/share/variant1-native"
+
+
+def prepare_default(home):
+    home.mkdir(mode=0o700)
+    (home / "Working directory").mkdir()
+    profile = default_profile(home)
+    assert not os.path.lexists(profile)
+    support = home / "Library/Application Support" if sys.platform == "darwin" else home
+    for name in ("VARIANT-1", "variant1"):
+        previous = support / name
+        previous.mkdir(mode=0o700, parents=True)
+        (previous / "sentinel").write_bytes(b"previous app")
+    return profile
+
+
+def check_default(home):
+    support = home / "Library/Application Support" if sys.platform == "darwin" else home
+    for name in ("VARIANT-1", "variant1"):
+        previous = support / name
+        assert not previous.is_symlink()
+        mark, = previous.iterdir()
+        assert mark.name == "sentinel" and not mark.is_symlink() and mark.read_bytes() == b"previous app"
+    assert not any((home / "Working directory").iterdir())
+    profile = default_profile(home)
+    db = profile / "data/conversations/conversations.sqlite3"
+    assert db.resolve(strict=True) == db and db.is_file()
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+        row, = connection.execute("SELECT branch_id,runtime_chat_id FROM conversation_branch")
+        assert all(isinstance(s, str) and s for s in row)
+    return row
+
+
+def rehearse_desktop(home, launcher, package, stage, *, second_launch=False, first_launch=False):
     home.mkdir(mode=0o700)
     host = package / "bin" / ("variant1-host.exe" if os.name == "nt" else "variant1-host")
     rows = []
     seen, tokens = set(), set()
-    for trial in (False, True):
-        mode = "trial" if trial else "regular"
-        profile = home / (mode + " Ω")
-        profile.mkdir(mode=0o700)
+    for mode in (["regular", "trial", "default"] if first_launch else ["regular", "trial"]):
+        trial = mode == "trial"
+        implicit = mode == "default"
+        location = home / "New home Ω" if implicit else home
+        if implicit:
+            profile = prepare_default(location)
+        else:
+            profile = home / (mode + " Ω")
+            profile.mkdir(mode=0o700)
         for index in (1, 2):
             for path, key in [(launcher, "desktop_sha256"), (host, "host_sha256")]:
                 with path.open("rb") as handle:
                     assert file_digest(handle, "sha256").hexdigest() == stage[key]
             abrupt = index == 1 or os.name == "nt"
-            instance, token = run(home, profile, launcher, host, stage["version"], trial, abrupt, second_launch)
+            instance, token = run(location, profile, launcher, host, stage["version"], trial, abrupt,
+                                  second_launch, implicit=implicit)
+            if implicit:
+                chat = check_default(location)
+                if index == 1:
+                    initial_chat = chat
+                else:
+                    assert chat == initial_chat
             assert instance not in seen and token not in tokens
             seen.add(instance)
             tokens.add(token)
             rows.append({"profile": mode, "launch": index, "exit": "abrupt" if abrupt else "quit",
                          "connected": True, "scheduler_running": not trial, "host_released": True})
+            if implicit:
+                rows[-1].update(previous_profiles_unchanged=True, chat="created" if index == 1 else "retained")
             if second_launch:
                 rows[-1]["second_launch"] = {"forwarded": True, "other_mode_refused": True, "same_owner": True}
     return rows

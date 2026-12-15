@@ -14,6 +14,7 @@ mod notebook_context;
 mod resources;
 mod tombstone;
 mod worker;
+pub(crate) use worker::scratch::{Generation as ScratchDirectory, Scratch as ScratchRoot};
 
 use crate::bridge::{Cancellation, InvokeHandler};
 use crate::output::{Output, OutputLimits};

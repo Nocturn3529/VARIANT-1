@@ -67,6 +67,54 @@ fn complete(app: &mut Comparison) {
 }
 
 #[test]
+fn folder_choice_stays_with_exact_profile_source_and_inputs() {
+    for scenario in ["original", "trial", "stale", "source", "quit"] {
+        let mut app = populated();
+        app.check.result = Some(Ok(example()));
+        let field = if scenario == "original" {
+            Field::Original
+        } else {
+            Field::Trial
+        };
+        app.browse(field);
+        let chosen = path("New folder");
+        app.directory.as_mut().unwrap().2 = Browser::verified(&chosen);
+        match scenario {
+            "stale" => app.selection.original = path("Elsewhere"),
+            "source" => app.selection.change_source(Source::Standalone),
+            "quit" => app.closing = true,
+            _ => {}
+        }
+        let before = app.selection.clone();
+        assert!(app.choosing());
+        let mut output =
+            Context::default().run_ui(RawInput::default(), |ui| app.directory_dialog(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(!app.choosing() && !app.check.running());
+        assert_eq!(
+            &app.selection.original,
+            if scenario == "original" {
+                &chosen
+            } else {
+                &before.original
+            }
+        );
+        assert_eq!(
+            &app.selection.trial,
+            if scenario == "trial" {
+                &chosen
+            } else {
+                &before.trial
+            }
+        );
+        assert_eq!(
+            app.check.result.is_none(),
+            matches!(scenario, "original" | "trial")
+        );
+    }
+}
+
+#[test]
 fn dispatch_only_accepts_an_isolated_switch() {
     let parse = |args: &[&str]| requested(args.iter().map(OsString::from));
     assert!(!parse(&[]).unwrap());

@@ -45,6 +45,32 @@ def check_launcher(home, desktop, expected_hash):
     assert state() == before and not (home / "backend.json").exists()
 
 
+def earlier_installation(options, parser):
+    app, record, tree = options.previous_app, options.previous_record, options.previous_tree_sha256
+    if all(value is None for value in (app, record, tree)):
+        return None
+    if None in (app, record, tree, options.previous_host):
+        parser.error("supply --previous-app, --previous-record and --previous-tree-sha256 together with the earlier host")
+    if not app.is_absolute() or app.is_symlink() or not app.is_dir():
+        parser.error("supply the absolute path to the earlier installation")
+    app = app.resolve(strict=True)
+    if (not record.is_absolute() or record.is_symlink() or not record.is_file()
+            or record.stat().st_nlink != 1 or record.stat().st_size > 16384
+            or record.resolve().is_relative_to(app)):
+        parser.error("supply the earlier staging record outside that installation")
+    if options.previous_host.is_relative_to(app) or (options.out and options.out.resolve().is_relative_to(app)):
+        parser.error("keep the trusted inspector and report outside the earlier installation")
+    try:
+        previous = json.loads(record.read_bytes())
+    except ValueError:
+        parser.error("invalid earlier staging record")
+    if (not isinstance(previous, dict) or previous.get("host_sha256") != options.previous_host_sha256
+            or len(tree) != 64 or any(c not in "0123456789abcdef" for c in tree)
+            or previous.get("tree_sha256") != tree):
+        parser.error("earlier staging record does not match the supplied host and installation digests")
+    return app, previous
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", type=executable, required=True)
@@ -53,6 +79,8 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--production-startup", action="store_true",
                         help="also open the production desktop on fresh regular and trial profiles")
+    parser.add_argument("--first-launch", action="store_true",
+                        help="also check the default profile on first launch and relaunch using an isolated home")
     parser.add_argument("--second-launch", action="store_true",
                         help="also verify a second invocation during each production desktop launch")
     parser.add_argument("--managed-browser", action="store_true",
@@ -60,9 +88,14 @@ def main():
     parser.add_argument("--previous-host", type=executable,
                         help="also test a previous native host in this checkout, before and after the trial")
     parser.add_argument("--previous-host-sha256", help="expected digest of the previous native host")
+    parser.add_argument("--previous-app", type=Path, help="also use the earlier relocated package")
+    parser.add_argument("--previous-record", type=Path, help="separate staging record for the earlier app")
+    parser.add_argument("--previous-tree-sha256", help="expected installation digest for the earlier app")
     options = parser.parse_args()
     if (options.previous_host is None) != (options.previous_host_sha256 is None):
         parser.error("supply --previous-host and --previous-host-sha256 together")
+    if options.first_launch and not options.production_startup:
+        parser.error("--first-launch requires --production-startup")
     if options.second_launch and not options.production_startup:
         parser.error("--second-launch requires --production-startup")
     if not __debug__ or not sys.flags.isolated:
@@ -71,6 +104,7 @@ def main():
         parser.error("choose a new report filename in an existing directory")
     if len({options.host, options.worker, options.bundled}) != 3:
         parser.error("provide the three distinct local builds")
+    earlier_app = earlier_installation(options, parser)
     desktop = options.bundled.read_bytes()
     if (b"VARIANT1_NATIVE_SETUP" in desktop or b"variant1-host" not in desktop
             or b"variant1-worker" not in desktop):
@@ -93,6 +127,19 @@ def main():
     with TemporaryDirectory(prefix="variant1-handoff-") as temporary:
         home = Path(temporary).resolve()
         suffix = ".app" if sys.platform == "darwin" else ""
+        packaged_runs = []
+        if earlier_app:
+            old, old_record = earlier_app
+            old_package = old / "Contents/Resources" if suffix else old
+            old_binary = old_package / "bin" / ("variant1-host.exe" if os.name == "nt" else "variant1-host")
+
+            def check_previous():
+                assert digest(options.previous_host) == options.previous_host_sha256
+                inspected = verify(home, old, options.previous_record, inspector=options.previous_host)
+                assert inspected == {**old_record, "schema": "variant1.installation-verification.v1", "status": "ok"}
+                assert digest(old_binary) == options.previous_host_sha256
+
+            check_previous()
         original = home / ("Stage" + suffix)
         extra = ("--managed-browser-from", ROOT) if options.managed_browser else ()
         staged = stage(home, options.bundled, options.worker, original, 0, *extra)
@@ -116,7 +163,8 @@ def main():
         starts = None
         if options.production_startup:
             from tests.production_desktop import rehearse_desktop
-            starts = rehearse_desktop(home / "Desktop", launcher, package, staged, second_launch=options.second_launch)
+            starts = rehearse_desktop(home / "Desktop", launcher, package, staged,
+                                      second_launch=options.second_launch, first_launch=options.first_launch)
             assert verify(home, moved, record) == expected
         results = []
         previous = []
@@ -130,19 +178,32 @@ def main():
                 earlier.mkdir()
                 previous.append(rehearse(earlier, root, previous_host=options.previous_host))
                 assert digest(options.previous_host) == options.previous_host_sha256
+            if earlier_app:
+                check_previous()
+                prior = home / ("Previous package " + name)
+                prior.mkdir()
+                packaged_runs.append(rehearse(prior, root, previous_host=old_binary, previous_package=old_package))
+                check_previous()
         assert verify(home, moved, record) == expected
         assert hashes == {name + "_sha256": digest(path) for name, path in builds.items()}
     report = {"schema": "variant1.native-handoff.v1", "staged": staged, "runs": results,
               "desktop_check": "conflicting_profiles_refused"}
     if previous:
         report["previous_native"] = {"host_sha256": options.previous_host_sha256, "runs": previous}
+    if packaged_runs:
+        report["previous_packaged"] = {
+            "tree_sha256": options.previous_tree_sha256,
+            "host_sha256": options.previous_host_sha256,
+            "worker_sha256": old_record["worker_sha256"],
+            "runs": packaged_runs,
+        }
     if starts is not None:
         report["desktop_starts"] = starts
     raw = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if options.out:
         with options.out.open("xb") as output:
             output.write(raw)
-        print(json.dumps({"runs": len(results) + len(previous), "sha256": sha256(raw).hexdigest()}))
+        print(json.dumps({"runs": len(results) + len(previous) + len(packaged_runs), "sha256": sha256(raw).hexdigest()}))
     else:
         sys.stdout.buffer.write(raw)
 
