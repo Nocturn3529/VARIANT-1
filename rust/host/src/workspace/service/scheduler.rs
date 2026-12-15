@@ -7,13 +7,19 @@ use std::{
     collections::BTreeMap,
     future::Future,
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::Duration,
 };
 use tokio::{
     sync::watch,
     task::{spawn_blocking, JoinHandle, JoinSet},
 };
+
+#[cfg(test)]
+mod shutdown_tests;
 
 const POLL: Duration = Duration::from_millis(250);
 const LEASE: Duration = Duration::from_secs(60);
@@ -134,6 +140,7 @@ struct Registry {
 
 pub(super) struct Dispatcher {
     registry: Mutex<Registry>,
+    closed: AtomicBool,
     stop: watch::Sender<bool>,
 }
 
@@ -141,6 +148,7 @@ impl Dispatcher {
     pub(super) fn new() -> Self {
         Self {
             registry: Mutex::default(),
+            closed: AtomicBool::new(false),
             stop: watch::channel(false).0,
         }
     }
@@ -157,8 +165,12 @@ impl Dispatcher {
         action(&mut registry)
     }
 
+    pub(super) fn begin_shutdown(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
     pub(super) fn stopping(&self) -> bool {
-        *self.stop.borrow()
+        self.closed.load(Ordering::Acquire)
     }
 
     pub(super) fn state(&self, active: usize) -> Value {
@@ -194,6 +206,7 @@ impl Dispatcher {
     }
 
     pub(super) async fn stop(&self) -> Result<()> {
+        self.begin_shutdown();
         self.stop.send_replace(true);
         let (jobs, outbox) = {
             let mut registry = self
@@ -275,10 +288,7 @@ impl WorkService {
 
     fn admit(&self, eligible: &BTreeMap<String, Option<Guard>>) -> Result<Option<(Lease, Value)>> {
         let kinds = eligible.keys().map(String::as_str).collect::<Vec<_>>();
-        self.write(|db| {
-            if self.0.dispatch.stopping() {
-                return Ok(None);
-            }
+        self.reserve(|db| {
             let allowed = |kind: &str, id: &str| {
                 let Some(guard) = &eligible[kind] else {
                     return Ok(true);
@@ -308,7 +318,9 @@ impl WorkService {
                 _ if cancelled => ("cancelled", Value::Null),
                 JobOutcome::Confirmed(data) | JobOutcome::Succeeded(data) => ("succeeded", data),
                 JobOutcome::Failed(error) => ("failed", json!({"error":error})),
-                JobOutcome::Commit(_) if self.0.dispatch.stopping() => ("cancelled", Value::Null),
+                JobOutcome::Commit(_) if *self.0.dispatch.stop.borrow() => {
+                    ("cancelled", Value::Null)
+                }
                 JobOutcome::Commit(commit) => {
                     let applied = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         commit(db, &current, &|event| events::append(db, event))
@@ -346,7 +358,7 @@ async fn execute(
         JobOutcome::Cancelled
     } else {
         let invocation = AssertUnwindSafe(async move {
-            if context.cancellation_requested() {
+            if context.cancellation_requested() || context.service.0.dispatch.stopping() {
                 return JobOutcome::Cancelled;
             }
             handler(context).await
@@ -412,7 +424,7 @@ async fn run(
     while !*stop.borrow() {
         let Some(inner) = owner.upgrade() else { break };
         let service = WorkService(inner);
-        while active.len() < service.0.capacity && !*stop.borrow() {
+        while active.len() < service.0.capacity && !service.0.dispatch.stopping() {
             let eligible = registry
                 .iter()
                 .filter(|(kind, spec)| counts.get(*kind).copied().unwrap_or_default() < spec.limit)
@@ -426,6 +438,7 @@ async fn run(
             let (lease, job) = match admitted {
                 Ok(Ok(Some(leased))) => leased,
                 Ok(Ok(None)) => break,
+                _ if service.0.dispatch.stopping() => break,
                 _ => {
                     eprintln!("[work] scheduler admission failed");
                     break;
@@ -440,6 +453,9 @@ async fn run(
                 execute(worker, lease, job, handler, stopping).await;
                 kind
             });
+        }
+        if service.0.dispatch.stopping() {
+            break;
         }
         drop(service);
         tokio::select! {

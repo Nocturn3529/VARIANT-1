@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(not BINARY or os.name != "posix", reason="native
 
 
 @pytest.mark.parametrize("name", [
-    "desktop.lock", "config/llm_config.json.lock", "config/tools.json.lock",
+    "desktop.lock", "desktop.window.lock", "config/llm_config.json.lock", "config/tools.json.lock",
     "config/.native-messaging.lock", "data/work/.native-work.lock",
 ])
 def test_held_component_lock_blocks_profile_handoff(tmp_path, name):

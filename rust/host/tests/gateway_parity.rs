@@ -97,12 +97,21 @@ else:
     assert first.attempts==second.attempts==1
     assert gateway.ingress.adapter_cursor('telegram')==11
     assert gateway.session_id(original.route_key)=='pinned'
-    pending=gateway.ingress.pending_outbound(adapter='telegram')
+    import sqlite3
+    from contextlib import closing
+    assert gateway.ingress.pending_outbound(adapter='telegram')==[]
+    for envelope in (original,incoming):
+        assert gateway.ingress.outbound_delivery(envelope)==('',0)
+    with closing(sqlite3.connect(gateway.ingress.path)) as db:
+        rows=db.execute(
+            "SELECT message_id,status,reply,confirmed_chars,attempts FROM messaging_outbox "
+            "WHERE adapter='telegram' AND conversation_id='-9' ORDER BY message_id"
+        ).fetchall()
     if sys.argv[2]=='uncertain':
-        assert [p[0].message_id for p in pending]==['2']
-        assert gateway.ingress.outbound_delivery(original)==('',0)
+        assert rows==[('1','unknown_effect',first.reply,0,0),('2','pending',second.reply,0,0)]
     else:
-        assert not pending
+        assert rows==[('1','delivered',first.reply,len(first.reply),1),
+                      ('2','delivered',second.reply,len(second.reply),1)]
     print(json.dumps(dict(cursor=gateway.ingress.adapter_cursor('telegram'))))
 "#;
 
@@ -172,6 +181,7 @@ async fn python_and_native_share_identity_tickets_and_outbox_without_replaying_u
     let transport = fresh.transport("telegram", key)?;
     let pending = transport.next_delivery(key).await?.unwrap();
     assert_eq!(pending.id, second.id);
+    transport.confirm(key, &pending, "proof-2").await?;
     transport.confirm(key, &pending, "proof-2").await?;
     transport.confirm(key, &held, "proof-1").await?;
     assert!(transport.next_delivery(key).await?.is_none());

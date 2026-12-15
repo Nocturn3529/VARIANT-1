@@ -225,6 +225,16 @@ impl ExecutionService {
         })
     }
 
+    pub fn activity_counts(&self) -> Option<(usize, usize)> {
+        let registry = self.registry.try_lock().ok()?;
+        let terminals = registry
+            .jobs
+            .keys()
+            .filter(|key| key.kind == "terminal")
+            .count();
+        Some((terminals, registry.jobs.len() - terminals))
+    }
+
     pub fn start_process(
         &self,
         owner: &Value,

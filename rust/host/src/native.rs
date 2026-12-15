@@ -13,6 +13,7 @@ mod deletion;
 mod desktop;
 mod driver;
 mod execution;
+mod exit;
 mod extensions;
 mod foundry;
 mod grok;
@@ -163,6 +164,7 @@ struct Peer {
     prewarm_review: Option<inference::PrewarmReview>,
     plugin_review: Option<extensions::PluginReview>,
     recovery_edit: Option<recovery::Edit>,
+    live_review: Option<variant1_host::gateway::ConnectionReview>,
     searxng_review: Option<searxng::Review>,
     kernel_release_review: Option<kernel_release::Review>,
     kernel_cell_review: Option<kernel_cell::Review>,
@@ -179,6 +181,16 @@ struct Peer {
 
 fn field<'a>(msg: &'a Value, key: &str) -> &'a str {
     msg[key].as_str().unwrap_or_default().trim()
+}
+
+fn request_uuid_v4(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(pos, c)| match pos {
+            8 | 13 | 18 | 23 => c == b'-',
+            14 => c == b'4',
+            19 => matches!(c, b'8' | b'9' | b'a' | b'b'),
+            _ => c.is_ascii_hexdigit() && !c.is_ascii_uppercase(),
+        })
 }
 
 fn model_ready(route: &Value, local: &Value) -> bool {
@@ -480,8 +492,14 @@ impl Native {
         let _ = stop.wait_for(|value| *value).await;
     }
 
-    pub async fn stop(&self) -> Result<()> {
+    pub fn begin_shutdown(&self) {
+        self.work.begin_shutdown();
+        self.automations.begin_shutdown();
         self.stopping.send_replace(true);
+    }
+
+    pub async fn stop(&self) -> Result<()> {
+        self.begin_shutdown();
         self.detach_servers();
         self.oauth.shutdown();
         self.cancel_owned(None);
@@ -649,6 +667,7 @@ impl Native {
             prewarm_review: None,
             plugin_review: None,
             recovery_edit: None,
+            live_review: None,
             searxng_review: None,
             kernel_release_review: None,
             kernel_cell_review: None,
@@ -692,9 +711,11 @@ impl Native {
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
                 "plugin_review":peer.pinned.is_none() && !self.trial,
                 "provider_recovery_edit":peer.pinned.is_none() && !self.trial,
+                "messaging_live":peer.pinned.is_none() && !self.trial && self.messaging.reviewable(),
                 "searxng_review":peer.pinned.is_none() && !self.trial,
                 "usage_summary":peer.pinned.is_none(),
                 "performance_summary":peer.pinned.is_none(),
+                "exit_activity":peer.pinned.is_none(),
                 "kernel_recent":peer.pinned.is_none() && !self.trial,
                 "kernel_cell_review":peer.pinned.is_none() && !self.trial,
                 "session_delete_review":peer.pinned.is_none() && !self.trial,
@@ -794,6 +815,7 @@ impl Native {
             peer.prewarm_review = None;
             peer.plugin_review = None;
             peer.recovery_edit = None;
+            peer.live_review = None;
             peer.searxng_review = None;
             peer.kernel_release_review = None;
             peer.kernel_cell_review = None;
@@ -855,6 +877,9 @@ impl Native {
                 "session_id":peer.viewed,"request_id":request}),
             )
             .await;
+        }
+        if kind == "desktop:exit:activity" {
+            return self.exit_activity(peer, msg).await;
         }
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
@@ -1151,6 +1176,12 @@ impl Native {
             .await?
         {
             return Ok(());
+        }
+        if kind.starts_with("messaging:live:") {
+            return self.messaging_live(peer, msg).await;
+        }
+        if kind.starts_with("messaging:") {
+            peer.live_review = None;
         }
         if let Some(replies) = self
             .messaging

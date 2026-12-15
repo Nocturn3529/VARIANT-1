@@ -198,6 +198,18 @@ pub(crate) struct Library {
 }
 
 impl Library {
+    pub fn changing(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.action.is_some())
+            || matches!(
+                self.startup.as_deref(),
+                Some(prewarm::State::Saving { approved: true, .. })
+            )
+            || self.hub.as_ref().is_some_and(|h| h.busy())
+            || self.engine.as_ref().is_some_and(|e| {
+                e.changing() || e.data.as_ref().is_some_and(|data| data.active().is_some())
+            })
+    }
+
     pub fn busy(&self) -> bool {
         self.startup.is_some()
             || self.pending.is_some()

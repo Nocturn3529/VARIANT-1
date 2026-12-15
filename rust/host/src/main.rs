@@ -126,14 +126,27 @@ enum Runtime {
     Native(Arc<Native>),
 }
 
-async fn service_exit(runtime: &Runtime, child: &mut Option<Child>) -> Result<()> {
-    match (runtime, child) {
+impl Host {
+    fn begin_shutdown(&self) {
+        self.shutdown.send_replace(true);
+        if let Runtime::Native(native) = &self.runtime {
+            native.begin_shutdown();
+        }
+    }
+}
+
+async fn service_exit(host: &Host, child: &mut Option<Child>) -> Result<()> {
+    match (&host.runtime, child) {
         (Runtime::Attached { .. }, Some(process)) => {
             bail!("service unexpectedly exited ({})", process.wait().await?)
         }
         (Runtime::Native(native), None) => {
             native.wait_for_stop().await;
-            bail!("native service stopped unexpectedly")
+            ensure!(
+                *host.shutdown.borrow(),
+                "native service stopped unexpectedly"
+            );
+            Ok(())
         }
         _ => bail!("service ownership mismatch"),
     }
@@ -352,14 +365,14 @@ async fn serve(
     let outcome = tokio::select! {
         result = &mut signal => result,
         _ = requested.wait_for(|value| *value) => Ok(()),
-        result = service_exit(&host.runtime, &mut child) => result,
+        result = service_exit(&host, &mut child) => result,
         result = &mut listening => match result {
             Ok(Ok(())) => Ok(()),
             Ok(Err(err)) => Err(err.into()),
             Err(err) => Err(err.into()),
         },
     };
-    host.shutdown.send_replace(true);
+    host.begin_shutdown();
     if host.peer_bridge.is_some() {
         let state = host.clone();
         let _ = tokio::task::spawn_blocking(move || {

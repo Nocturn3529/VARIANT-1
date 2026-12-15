@@ -1,3 +1,4 @@
+pub(crate) mod live;
 mod policy;
 pub(crate) mod setup;
 mod snapshot;
@@ -54,6 +55,7 @@ impl Decision {
 }
 
 pub enum Action {
+    Live(live::Choice),
     Tab(Tab),
     Page(usize),
     Refresh,
@@ -90,6 +92,8 @@ impl Request {
 pub const PAGE: usize = 12;
 pub struct Panel {
     epoch: u64,
+    pub(crate) live_owner: Option<String>,
+    pub(crate) live: live::State,
     pending: Option<Request>,
     proof: Option<Zeroizing<String>>,
     expires: Instant,
@@ -111,6 +115,8 @@ impl Panel {
         }
         let mut panel = Box::new(Self {
             epoch,
+            live_owner: None,
+            live: live::State::Idle,
             pending: None,
             proof: None,
             expires: now,
@@ -128,7 +134,7 @@ impl Panel {
         Some((panel, cmd))
     }
     pub fn waiting(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.live.waiting()
     }
     pub fn editable(&self) -> bool {
         self.proof.is_some()
@@ -140,6 +146,7 @@ impl Panel {
         self.serial = self.serial.wrapping_add(1);
     }
     fn clear(&mut self, notice: &'static str) {
+        self.live = live::State::Idle;
         self.pending = None;
         self.data = None;
         self.proof = None;
@@ -171,7 +178,10 @@ impl Panel {
         }
         if self.epoch != epoch {
             self.epoch = 0;
+            self.live_owner = None;
             self.clear("Reopen Messaging after reconnecting.");
+        } else if let Some(notice) = self.live.expired(now) {
+            self.clear(notice);
         } else if self.pending.as_ref().is_some_and(|p| now >= p.deadline) {
             self.clear(if self.saving() { UNKNOWN } else { READ_FAILED });
         } else if self.proof.is_some() && now >= self.expires {
@@ -185,6 +195,12 @@ impl Panel {
         }
         if matches!(action, Action::Refresh) {
             return Some(self.read(now));
+        }
+        if let Action::Live(choice) = action {
+            return self.connection(choice, now);
+        }
+        if !self.live.idle() {
+            return None;
         }
         if self.setup.as_ref().is_some_and(|s| s.form.is_some()) {
             return self.edit_setup(action, now);
@@ -286,6 +302,10 @@ impl Panel {
     }
 
     pub fn failed(&mut self, receipt: &Value) -> bool {
+        if self.live.matched(receipt) {
+            self.clear(self.live.failure());
+            return true;
+        }
         if !self
             .pending
             .as_ref()
@@ -302,7 +322,21 @@ impl Panel {
         if self.epoch == 0 {
             return;
         }
+        if msg["type"] == "messaging:live:result" {
+            self.receive_live(msg, now);
+            return;
+        }
         let gateway = msg["type"] == "messaging:gateway";
+        if !self.live.idle()
+            && (gateway || self.live.matched(msg) || msg.get("client_request_id").is_none())
+        {
+            self.clear(if self.live.deciding() {
+                self.live.failure()
+            } else {
+                CHANGED
+            });
+            return;
+        }
         if gateway && msg["config_error"] != "" {
             self.clear(CONFIG);
             return;

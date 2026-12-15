@@ -353,6 +353,23 @@ impl KernelManager {
         Ok(result)
     }
 
+    pub fn activity_counts(&self) -> Option<(usize, usize)> {
+        let registry = self.0.registry.try_lock().ok()?;
+        let (mut busy, mut idle) = (0, 0);
+        for session in registry.sessions.values() {
+            if session.waiters.load(Ordering::Acquire) > 0 {
+                busy += 1;
+                continue;
+            }
+            match session.worker.try_lock() {
+                Err(_) => busy += 1,
+                Ok(slot) if slot.is_some() => idle += 1,
+                Ok(_) => {}
+            }
+        }
+        Some((busy, idle))
+    }
+
     pub fn live_inventory(&self) -> Result<Vec<Value>> {
         let mut chats: Vec<_> = self.registry()?.sessions.keys().cloned().collect();
         chats.sort();

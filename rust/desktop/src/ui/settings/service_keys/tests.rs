@@ -100,8 +100,10 @@ fn browser_web_and_model_rows_are_distinct_one_use_requests() {
     let now = Instant::now();
     for (index, (service, provider, _, destination)) in DESTINATIONS.iter().enumerate() {
         let mut p = load(now);
+        assert!(!p.editing() && !p.saving());
         p.act(Action::Edit(index, false), now);
         p.edit.as_mut().unwrap().key.push_str("Synthetic-key!");
+        assert!(p.editing() && !p.saving());
         assert!(p.act(Action::Confirm, now).is_none());
         p.act(Action::Review, now);
         let cmd = p.act(Action::Confirm, now).unwrap();
@@ -109,6 +111,7 @@ fn browser_web_and_model_rows_are_distinct_one_use_requests() {
             "confirmed":true,"service":service,"provider":provider,"destination":destination,"key":"Synthetic-key!"});
         assert_eq!(cmd, expected);
         assert!(p.review.is_none() && p.edit.is_none());
+        assert!(!p.editing() && p.saving());
         assert!(p.act(Action::Confirm, now).is_none());
         let mut wrong = result(&cmd);
         wrong["request_id"] = "old".into();
@@ -116,6 +119,7 @@ fn browser_web_and_model_rows_are_distinct_one_use_requests() {
         assert!(p.pending.is_some());
         p.receive(&result(&cmd), now);
         assert!(p.pending.is_none() && p.notice.starts_with("Service key saved"));
+        assert!(!p.editing() && !p.saving());
         assert!(p.act(Action::Confirm, now).is_none());
     }
 }

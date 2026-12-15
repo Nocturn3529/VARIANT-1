@@ -27,6 +27,15 @@ impl LocalEngine {
         self.state().sequence
     }
 
+    pub fn active_download_count(&self) -> Option<usize> {
+        let downloads = &self.0.downloads;
+        let _permit = downloads.admission.try_lock().ok()?;
+        match downloads.state.get() {
+            None => Some(0),
+            Some(state) => Some(state.try_lock().ok()?.active.len()),
+        }
+    }
+
     pub fn hub_job_active(&self, job_id: &str) -> Result<bool> {
         let downloads = &self.0.downloads;
         if downloads.state.get().is_none() {

@@ -40,6 +40,13 @@ use eframe::egui;
 fn main() -> eframe::Result<()> {
     let config = host::Config::load()
         .map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?;
+    let Some(owner) = config
+        .acquire_window()
+        .map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?
+    else {
+        return Ok(());
+    };
+    let activation = host::activation::Focus::new(owner.clone());
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/branding/icon-mac.png"))
             .expect("bundled application icon");
@@ -59,13 +66,25 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "VARIANT-1",
         options,
         Box::new(move |cc| {
             let exit = cc.egui_ctx.clone();
-            ctrlc::set_handler(move || exit.send_viewport_cmd(egui::ViewportCommand::Close))?;
-            Ok(Box::new(ui::Desktop::new(&cc.egui_ctx, config)))
+            let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = signal.clone();
+            ctrlc::set_handler(move || {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+                exit.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            })?;
+            Ok(Box::new(ui::Desktop::new(
+                &cc.egui_ctx,
+                config,
+                activation,
+                signal,
+            )))
         }),
-    )
+    );
+    drop(owner);
+    result
 }

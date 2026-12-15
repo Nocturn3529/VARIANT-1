@@ -11,6 +11,7 @@ pub use config::review::PairingReview;
 pub use credentials::{MessagingCredentials, OperatorCredentials};
 pub use delivery::{Delivery, Receipt};
 pub use ingress::{Admission, MessageId, RouteKey};
+pub use links::live::{ConnectionReview, Connections};
 pub use links::{CredentialResolver, Links};
 pub use media::Attachments;
 pub use route::{Router, Ticket, Turn};
@@ -69,6 +70,7 @@ struct Binding {
     issuer: String,
     health: links::Health,
     plugin: Option<Value>,
+    approval: Option<links::live::Permit>,
 }
 
 #[derive(Clone)]
@@ -170,14 +172,25 @@ impl Gateway {
     }
 
     fn bind(&self, adapter: &str, key: &[u8], plugin: Option<Value>) -> Result<Transport> {
-        ensure!(
-            valid_adapter(adapter) && (32..=4096).contains(&key.len()),
-            "invalid messaging transport"
-        );
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("gateway unavailable"))?;
+        self.bind_locked(&mut state, adapter, key, plugin, None)
+    }
+
+    fn bind_locked(
+        &self,
+        state: &mut State,
+        adapter: &str,
+        key: &[u8],
+        plugin: Option<Value>,
+        approval: Option<links::live::Permit>,
+    ) -> Result<Transport> {
+        ensure!(
+            valid_adapter(adapter) && (32..=4096).contains(&key.len()),
+            "invalid messaging transport"
+        );
         state.transports.retain(|_, weak| weak.strong_count() > 0);
         ensure!(
             !state.transports.contains_key(adapter),
@@ -194,6 +207,7 @@ impl Gateway {
             digest: Sha256::digest(key).into(),
             issuer: crate::sessions::id("binding")?,
             health: links::Health::default(),
+            approval,
             plugin,
         });
         state.failed.remove(adapter);
@@ -266,7 +280,15 @@ impl Transport {
     ) -> Result<T> {
         let binding = self.binding.clone();
         self.gateway
-            .run(move |state| callback(state, &binding.adapter))
+            .run(move |state| {
+                if let Some(permit) = &binding.approval {
+                    if permit.check(state).is_err() {
+                        binding.health.disable();
+                        anyhow::bail!("Messaging review expired.");
+                    }
+                }
+                callback(state, &binding.adapter)
+            })
             .await
     }
 }

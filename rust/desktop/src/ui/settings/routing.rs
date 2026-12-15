@@ -44,6 +44,14 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn editing(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(super) fn saving(&self) -> bool {
+        matches!(self.pending, Some((_, _, Operation::Confirm(_))))
+    }
+
     pub(super) fn open(deck: &Deck, now: Instant) -> (Self, Value) {
         let mut panel = Self {
             epoch: deck.epoch,

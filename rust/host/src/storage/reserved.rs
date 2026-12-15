@@ -89,6 +89,9 @@ pub(super) fn check(
         files.insert(root.join("backend.json"))?;
     }
     files.database(root.join("config/messaging.sqlite3"), false)?;
+    for name in variant1_workbench_files::activation::files() {
+        files.insert(root.join(name))?;
+    }
     for name in [
         "desktop.lock",
         "config/llm_config.json",

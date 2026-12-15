@@ -84,6 +84,16 @@ pub struct IdleQueues<'a> {
 }
 
 impl Ledger {
+    pub fn pending_input_count(&self) -> Result<usize> {
+        let db = self.db.try_lock().ok().context("session busy")?;
+        Ok(db.query_row(
+            "SELECT count(*) FROM astb_input_ticket INDEXED BY idx_astb_input_queue
+             WHERE state IN ('queued','resume_queued','parked','selected','preparing')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn idle_queues(&self, owners: &[String]) -> Result<IdleQueues<'_>> {
         let db = self.db.try_lock().ok().context("session busy")?;
         let mut revisions = Vec::with_capacity(owners.len());

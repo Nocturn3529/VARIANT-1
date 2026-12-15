@@ -21,7 +21,12 @@ pub(super) fn require_fresh(
     unused(db, adapter, pending_owner, true)
 }
 
-fn unused(db: &Connection, adapter: &str, pending_owner: Option<&str>, native: bool) -> Result<()> {
+pub(super) fn unused(
+    db: &Connection,
+    adapter: &str,
+    pending_owner: Option<&str>,
+    native: bool,
+) -> Result<()> {
     let history: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM messaging_adapter_cursor WHERE adapter=?1)
             OR EXISTS(SELECT 1 FROM messaging_adapter_state WHERE adapter=?1 AND key IS NOT ?2)
@@ -42,7 +47,7 @@ fn unused(db: &Connection, adapter: &str, pending_owner: Option<&str>, native: b
     Ok(())
 }
 
-fn unbound(cfg: &Value, adapter: &str) -> Result<()> {
+pub(super) fn unbound(cfg: &Value, adapter: &str) -> Result<()> {
     let prefix = format!("{adapter}:");
     let bound = cfg["sessions"]
         .as_object()

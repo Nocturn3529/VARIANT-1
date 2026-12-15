@@ -177,8 +177,19 @@ async fn cancellation_and_shutdown_settle_inflight_transfers_once() -> Result<()
         let tmp = tempfile::tempdir()?;
         let engine = LocalEngine::unavailable(tmp.path())?;
         let state = &engine.0.downloads;
+        assert_eq!(engine.active_download_count(), Some(0));
+        assert!(state.state.get().is_none());
+        {
+            let _permit = state.admission.lock().await;
+            assert_eq!(engine.active_download_count(), None);
+        }
         let request = state.begin(api, &message("wait.gguf")).await?;
         tokio::time::timeout(Duration::from_secs(4), remote.waiting.notified()).await?;
+        assert_eq!(engine.active_download_count(), Some(1));
+        {
+            let _guard = state.history()?;
+            assert_eq!(engine.active_download_count(), None);
+        }
         let id = request["id"].as_str().unwrap();
         if stop {
             engine.shutdown().await?
@@ -186,11 +197,26 @@ async fn cancellation_and_shutdown_settle_inflight_transfers_once() -> Result<()
             assert!(state.cancel(id).await?)
         }
         assert_eq!(settle(state).await["status"], "cancelled");
+        assert_eq!(engine.active_download_count(), Some(0));
         assert!(!state.cancel(id).await?);
         assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
         assert!(engine.installed()?.is_empty());
         assert_eq!(tmp.path().join("models/.downloads").read_dir()?.count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn download_count_ignores_stale_history_without_a_live_transfer() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let engine = LocalEngine::unavailable(tmp.path())?;
+    let state = &engine.0.downloads;
+    state
+        .history()?
+        .jobs
+        .push(json!({"id":"previous","status":"running"}));
+    assert_eq!(engine.active_download_count(), Some(0));
+    assert_eq!(state.history()?.jobs[0]["status"], "running");
     Ok(())
 }
 

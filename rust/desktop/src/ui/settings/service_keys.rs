@@ -175,6 +175,14 @@ pub(super) struct Panel {
     pub(super) serial: u64,
 }
 impl Panel {
+    pub(super) fn editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    pub(super) fn saving(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.row.is_some())
+    }
+
     pub(super) fn current(&self, deck: &Deck) -> bool {
         deck.service_key_review
             && deck.epoch == self.epoch

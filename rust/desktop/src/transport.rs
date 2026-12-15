@@ -36,6 +36,8 @@ pub enum Event {
         kernel_cell_review: bool,
         session_delete_review: bool,
         provider_recovery_edit: bool,
+        messaging_live: bool,
+        exit_activity: bool,
         #[cfg(target_os = "macos")]
         speech_sample: bool,
         trial_profile: bool,
@@ -233,6 +235,7 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             return None;
         }
         "external-context:result"
+        | "desktop:exit:activity:result"
         | "chat:delete:result"
         | "kernel:release:reviewed"
         | "kernel:release:confirmed"
@@ -253,6 +256,12 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             return None;
         }
         "local:prewarm:result" if runtime != Runtime::Native => return None,
+        "messaging:live:result" => {
+            if runtime != Runtime::Native {
+                return None;
+            }
+            return crate::messaging::live::project(frame);
+        }
         "messaging:gateway" | "messaging:error" => {
             if runtime != Runtime::Native {
                 return None;
@@ -663,6 +672,16 @@ impl Link {
                                         &frame,
                                         "provider_recovery_edit",
                                     ),
+                                    exit_activity: main_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "exit_activity",
+                                    ),
+                                    messaging_live: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "messaging_live",
+                                    ),
                                     plugin_review: regular_offer(
                                         config.runtime,
                                         &frame,
@@ -910,6 +929,40 @@ mod tests {
                 assert!(!regular_offer(runtime, &altered, "speech_sample"));
             }
         }
+    }
+
+    #[test]
+    fn messaging_live_only_admits_native_frames_and_matching_regular_capability() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust","service_runtime":"native",
+            "trial_profile":false,"messaging_live":true});
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut status = json!({"type":"messaging:live:result","client_request_id":id,"adapter":"discord","operation":"review",
+            "status":"unavailable","action":"","connection_id":"","review_id":"","bot_id":""});
+        for runtime in [Runtime::Adapter, Runtime::Python] {
+            assert!(!regular_offer(runtime, &hello, "messaging_live"));
+            assert!(desktop_frame(runtime, status.clone()).is_none());
+        }
+        assert!(regular_offer(Runtime::Native, &hello, "messaging_live"));
+        for (key, change) in [
+            ("trial_profile", json!(true)),
+            ("view_role", json!("detached_chat")),
+            ("messaging_live", json!(1)),
+        ] {
+            let mut altered = hello.clone();
+            altered[key] = change;
+            assert!(!regular_offer(Runtime::Native, &altered, "messaging_live"));
+        }
+        assert_eq!(
+            desktop_frame(Runtime::Native, status.clone()),
+            Some(status.clone())
+        );
+        status["extra"] = json!("unrequested");
+        assert_eq!(
+            desktop_frame(Runtime::Native, status.clone()),
+            Some(json!({"type":"messaging:live:result","client_request_id":id}))
+        );
+        status["client_request_id"] = "not a request".into();
+        assert!(desktop_frame(Runtime::Native, status).is_none());
     }
 
     #[test]

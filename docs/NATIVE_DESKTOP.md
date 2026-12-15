@@ -23,6 +23,14 @@ In an empty chat without an available model, choose **Set up a model**. You can 
 
 Opening the guide uses the current chat’s model information. It does not sign in, download a model, change defaults or send your draft.
 
+Launching the desktop again with the same profile and host mode asks the existing main window to come forward. Your operating system decides whether it gets focus. The second launch sends no arguments or chat input and starts no additional host. If the profile is open in another mode, quit the first app before switching modes. If the window does not respond, check the existing app before trying again.
+
+## Closing the app
+
+Closing the main window or using the quit shortcut checks for unsent drafts, open edits and pending work across chat windows. Supported native hosts also report activity across the profile. Older hosts and compatibility modes rely on local checks. An idle app closes without a prompt.
+
+If work is present or the activity check fails, choose **Keep working**, **Minimize** or explicitly quit. Minimizing leaves the app running. Quitting discards unsaved work and can interrupt tasks. Requests already sent can still take effect. Wait for file operations to finish before quitting. A forced exit can bypass this check. Closing a detached chat window docks that chat.
+
 ## Check this profile
 
 Open **Settings → Workspace → Diagnostics** in the main window and choose **Run checks**. The profile and model runtime reports list findings and suggested fixes. The checks read local settings without contacting providers, starting services or changing the profile. After making a change, choose **Run checks** again to update the reports.
@@ -384,7 +392,11 @@ Choose **Approve…** or **Deny…** for a pending request, or **Revoke…** for
 
 In **Policy**, review a gateway, adapter or **Allow all users** change before choosing **Save policy**. Saving starts no connection. Disabling can stop a live link. Enabled settings can take effect on a later messaging-enabled launch or when you return to the Python app. Check the listed rooms, users, pairings and prefix. Paired users bypass the user list. If rooms are listed and the user list is empty, anyone in those rooms can pass the user check even with **Allow all** off. Room limits, prefixes and Discord server mention or reply rules still apply.
 
-Choose **Refresh** before another decision, after a connection change, or if a change is unconfirmed. Each review lasts up to two minutes. A refresh or a change from another window ends the review. Hosts without these checks are read-only.
+Choose **Refresh** before another settings change or if a settings change is unconfirmed. Each review lasts up to two minutes. Refreshing or changing the configuration from another window ends the review. Hosts without these checks are read-only.
+
+On a regular native launch with connection controls, choose **Read Telegram…** or **Read Discord…**. This reads local information only. A new account may ask for the bot’s public numeric ID. Enter that ID and choose **Read connection…**. Review the identity, destinations, access rules and queued work before choosing **Connect for this launch**. The app uses the saved token to check the bot ID first. A verified connection can receive attachments, run paid model requests, send replies and reconnect automatically for this profile. **Back** discards the review.
+
+Choose the same **Read** action again to check the connection or review **Stop connection**. Starting does not confirm that the bot is connected. After an uncertain result, read the connection again before deciding what to do. Account, policy or pairing changes can end a link. Stop an ended connection before reviewing a new one. Stopping keeps the saved settings and delivery history and cannot undo work already in flight.
 
 ## Review installed plugins
 

@@ -3,6 +3,28 @@ from contextlib import suppress
 import os
 from pathlib import Path
 import stat
+import sys
+
+
+_WINDOW_FILES = frozenset({
+    "backend.json", "desktop.lock", "desktop.window.lock", "desktop.client.lock", "desktop.ack.lock",
+    *(f"desktop.{mode}.{slot}.lock" for mode in ("native", "trial", "python", "adapter")
+      for slot in ("ready", "focus")),
+})
+
+
+def _check_database_location(data: Path, path: Path) -> None:
+    for entry in (path, *path.parents):
+        name = entry.name.casefold() if os.name == "nt" or sys.platform == "darwin" else entry.name
+        if name in _WINDOW_FILES:
+            owner = data.parent
+        elif name in {".host-lifecycle.lock", ".host-writer.lock"}:
+            owner = data
+        else:
+            continue
+        with suppress(FileNotFoundError):
+            if entry.parent.samefile(owner):
+                raise ValueError("Database path reserved for profile ownership")
 
 
 def _directory(path: Path) -> None:
@@ -85,8 +107,12 @@ def _check_databases(data: Path) -> None:
         data / "astb" / "artifacts" / "artifact-grants.sqlite3",
     )
     for path in paths:
+        path = Path(os.path.abspath(path))
+        _check_database_location(data, path)
         with suppress(FileNotFoundError):
-            check_database(Path(os.path.abspath(path)), create_parent=False)
+            checked = check_database(path, create_parent=False)
+            if os.name == "nt":
+                _check_database_location(data, checked.resolve(strict=True))
 
 
 def acquire(profile: str, *, adapter: bool) -> None:

@@ -4,13 +4,6 @@ use std::path::Path;
 
 impl Desktop {
     #[cfg(not(windows))]
-    pub(super) fn confirm_quit(&mut self) -> bool {
-        self.files.quitting =
-            !self.files.allow_close && (self.files.busy() || self.files.dirty_count() > 0);
-        self.files.quitting
-    }
-
-    #[cfg(not(windows))]
     pub(super) fn changes_owner(&self) -> Option<Owner> {
         if !self.files.changes.open || !self.deck.ready() {
             return None;
@@ -34,49 +27,6 @@ impl Desktop {
         let busy = busy || self.files.changes.busy();
         if busy {
             ctx.request_repaint_after(Duration::from_millis(24));
-        }
-        #[cfg(not(windows))]
-        if ctx.input(|i| i.viewport().close_requested()) && self.confirm_quit() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        }
-    }
-
-    #[cfg(not(windows))]
-    pub(super) fn quit_with_drafts(&mut self, ctx: &Context) {
-        let count = self.files.dirty_count();
-        let mut discard = false;
-        let modal = Modal::new(Id::unique("quit-with-edits")).show(ctx, |ui| {
-            ui.set_width(330.);
-            if self.files.busy() {
-                ui.heading("Finishing file operation…");
-            } else if count > 0 {
-                ui.heading("Discard unsaved edits?");
-                ui.label(if count == 1 {
-                    "One file has unsaved edits.".to_owned()
-                } else {
-                    format!("{count} files have unsaved edits across your chats.")
-                });
-            } else {
-                discard = true;
-            }
-            ui.add_space(10.);
-            ui.horizontal(|ui| {
-                let keep = ui.button("Keep editing");
-                self.manager.watch("Keep editing", &keep);
-                if keep.clicked() {
-                    self.files.quitting = false;
-                }
-                if !self.files.busy() && ui.button("Discard and quit").clicked() {
-                    discard = true;
-                }
-            });
-        });
-        if discard {
-            self.files.allow_close = true;
-            self.files.quitting = false;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        } else if modal.should_close() {
-            self.files.quitting = false;
         }
     }
 

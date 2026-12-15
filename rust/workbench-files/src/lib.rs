@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+pub mod activation;
 pub mod profile;
 
 #[path = "windows/names.rs"]

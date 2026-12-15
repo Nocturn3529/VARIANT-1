@@ -88,8 +88,7 @@ impl Desktop {
             && self.reviews.pending.is_none()
             && self.computer.pending.is_none()
             && !self.tools.writing();
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let visible = visible && !self.files.quitting;
+        let visible = visible && !self.quit_active();
         self.tick_recent(ctx, visible && !self.trial_profile);
         for command in self
             .continuity

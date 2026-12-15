@@ -64,3 +64,41 @@ def test_desktop_connection_must_be_established_on_the_recorded_loopback_port():
     remote.ip = "127.0.0.1"
     row.status = psutil.CONN_LISTEN
     assert not connected(app, 9876)
+
+
+@pytest.mark.parametrize("trial", [False, True])
+@pytest.mark.parametrize("fault", [
+    "", "exit_code", "wrong_refusal", "new_ui", "extra_host", "host_exited", "record", "socket",
+])
+def test_second_launch_is_the_same_desktop_and_rejects_another_mode(tmp_path, monkeypatch, trial, fault):
+    from tests import production_desktop as desktop
+
+    profile = tmp_path / "profile Ω"
+    launcher = tmp_path / "app"
+    data = {"port": 1234}
+    ui = SimpleNamespace(pid=202, poll=lambda: 0 if fault == "new_ui" else None)
+    host = SimpleNamespace(ppid=lambda: ui.pid, is_running=lambda: fault != "host_exited")
+    owner = SimpleNamespace(children=lambda: [host, object()] if fault == "extra_host" else [host])
+    monkeypatch.setattr(desktop.psutil, "Process", lambda pid: owner if pid == ui.pid else None)
+    monkeypatch.setattr(desktop, "connected", lambda p, port: p == owner and port == 1234 and fault != "socket")
+    monkeypatch.setattr(desktop, "record", lambda *_: {"port": 2} if fault == "record" else data)
+    calls = []
+
+    def start(args, *, cwd, env, stdin, stdout, stderr, timeout):
+        assert cwd == tmp_path and env["VARIANT1_NATIVE_DATA_DIR"] == str(profile)
+        assert args[0] == launcher and timeout > 0
+        calls.append(args[1:])
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1 if fault == "exit_code" else 0, stderr=b"")
+        message = b"wrong profile" if fault == "wrong_refusal" else b"This profile is open in another mode"
+        return SimpleNamespace(returncode=1, stderr=message)
+
+    monkeypatch.setattr(desktop.subprocess, "run", start)
+    values = tmp_path, profile, launcher, ui, host, data, "v", trial
+    if fault:
+        with pytest.raises(AssertionError):
+            desktop.check_second_launch(*values)
+    else:
+        desktop.check_second_launch(*values)
+        args = ["--trial-profile", profile]
+        assert calls == ([args, []] if trial else [[], args])

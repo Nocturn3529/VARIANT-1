@@ -19,7 +19,7 @@ pub(super) fn webhook(
     secret: &str,
     request: &str,
     payload: &str,
-    available: &dyn Fn(&Value) -> bool,
+    service: &super::AutomationService,
 ) -> Result<Webhook> {
     ensure!(
         !secret.is_empty()
@@ -81,8 +81,12 @@ pub(super) fn webhook(
         }
         None => execution_snapshot(task),
     };
-    ensure!(available(&snapshot["model_route"]), "unavailable model");
+    ensure!(
+        service.available(&snapshot["model_route"]),
+        "unavailable model"
+    );
     let job = occurrence.enqueue(db, task, &snapshot, &key)?;
+    ensure!(service.enabled(), "automation service stopped");
     if existing.is_none() {
         ensure!(claims.len() < 100, "too many uncompleted webhooks");
         let mut claims = claims.to_vec();
@@ -282,8 +286,9 @@ pub(super) fn poll(
     db: &Connection,
     mut tasks: Document,
     at: f64,
-    available: &dyn Fn(&Value) -> bool,
+    service: &super::AutomationService,
 ) -> Result<()> {
+    let available = &|route: &Value| service.available(route);
     ensure!(at.is_finite() && at >= 0.0, "invalid automation clock");
     let mut changed = false;
     for task in tasks.rows_mut() {
@@ -337,6 +342,7 @@ pub(super) fn poll(
             }
         }
     }
+    ensure!(service.enabled(), "automation service stopped");
     if changed {
         tasks.save()?;
     }

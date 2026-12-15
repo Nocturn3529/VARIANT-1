@@ -16,8 +16,9 @@ impl Desktop {
             && !self.menu
             && self.computer.pending.is_none()
             && self.reviews.pending.is_none();
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let visible = visible && !self.files.quitting;
+        if self.quit_active() && self.console.active(&self.deck) {
+            return;
+        }
         let request = self.console.update(&mut self.deck, visible, Instant::now());
         self.post(request);
         if visible {

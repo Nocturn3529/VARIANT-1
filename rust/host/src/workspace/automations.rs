@@ -64,9 +64,7 @@ impl AutomationService {
             service.0.work.write(|db| {
                 ensure!(service.enabled(), "automation executor unavailable");
                 let tasks = Document::tasks(service.0.work.automation_profile())?;
-                admission::webhook(db, tasks, &token, &request, &payload, &|route| {
-                    service.available(route)
-                })
+                admission::webhook(db, tasks, &token, &request, &payload, &service)
             })
         })
         .await?
@@ -197,7 +195,7 @@ impl AutomationService {
                         return JobOutcome::Cancelled;
                     }
                     let marker = json!({"native_automation_started":true,"checkpoint_scope":"job"});
-                    if context.progress(&marker).await.is_err() || context.cancellation_requested()
+                    if context.progress(&marker).await.is_err() || context.cancellation_requested() || !service.enabled()
                     {
                         return JobOutcome::Cancelled;
                     }
@@ -260,7 +258,7 @@ impl AutomationService {
                 return Ok(());
             }
             let tasks = Document::tasks(self.0.work.automation_profile())?;
-            admission::poll(db, tasks, at, &|route| self.available(route))
+            admission::poll(db, tasks, at, self)
         })?;
         self.0.work.access(|db| {
             let cursor = history::reconcile(
@@ -283,7 +281,7 @@ impl AutomationService {
         let weak = Arc::downgrade(&self.0);
         let mut shutdown = self.0.shutdown.subscribe();
         *task = Some(tokio::spawn(async move {
-            loop {
+            while !*shutdown.borrow() {
                 let Some(owner) = weak.upgrade() else { break };
                 let result = spawn_blocking(move || Self(owner).poll_due(now()?)).await;
                 if !matches!(result, Ok(Ok(()))) {
@@ -329,9 +327,13 @@ impl AutomationService {
         })
     }
 
-    pub async fn shutdown(&self) -> Result<()> {
-        let mut task = self.0.task.lock().await;
+    pub fn begin_shutdown(&self) {
         self.0.shutdown.send_replace(true);
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        self.begin_shutdown();
+        let mut task = self.0.task.lock().await;
         if let Some(handle) = task.take() {
             handle.await?;
         }
@@ -360,7 +362,7 @@ impl AutomationService {
                 Ok(vec![value])
             });
         }
-        self.0.work.write(|db| {
+        self.0.work.transaction(action == "run", |db| {
             if action == "run" {
                 if msg.get("request_id").is_some() {
                     ensure!(
@@ -384,6 +386,7 @@ impl AutomationService {
                 );
                 let accepted =
                     admission::manual(db, &tasks, &id, &request, &|route| self.available(route))?;
+                ensure!(self.enabled(), "automation service stopped");
                 return Ok(vec![if request.is_empty() {
                     definitions::listing(&tasks)
                 } else {

@@ -186,6 +186,34 @@ impl Control {
 }
 
 impl Settings {
+    pub(super) fn editing(&self) -> bool {
+        self.messaging
+            .as_ref()
+            .is_some_and(|p| p.setup.as_ref().is_some_and(|s| s.form.is_some()) || !p.live.idle())
+            || self.routing.as_ref().is_some_and(|p| p.editing())
+            || self.service_keys.as_ref().is_some_and(|p| p.editing())
+            || self.recipes.as_ref().is_some_and(|p| p.draft.is_some())
+            || self.mcp.as_ref().is_some_and(|p| p.editing())
+            || self.voice.as_ref().is_some_and(|p| {
+                !p.key.is_empty()
+                    || p.review().is_some()
+                    || p.state().is_some_and(|s| s.tts.speed != p.speed)
+            })
+    }
+
+    pub(super) fn saving(&self) -> bool {
+        self.messaging
+            .as_ref()
+            .is_some_and(|p| p.saving() || p.live.deciding())
+            || self.routing.as_ref().is_some_and(|p| p.saving())
+            || self.service_keys.as_ref().is_some_and(|p| p.saving())
+            || self.recipes.as_ref().is_some_and(|p| p.saving())
+            || self.mcp.as_ref().is_some_and(|p| p.saving())
+            || self.voice.as_ref().is_some_and(|p| p.saving())
+            || self.peers.as_ref().is_some_and(|p| p.saving())
+            || self.local.as_ref().is_some_and(|p| p.changing())
+    }
+
     #[cfg(all(feature = "smoke", any(target_os = "windows", target_os = "linux")))]
     pub(crate) fn managed_browser_step(&self) -> Option<&'static str> {
         self.managed
@@ -478,6 +506,18 @@ fn controls(
 }
 
 impl Desktop {
+    pub(super) fn live_messaging_owner(&self) -> bool {
+        self.settings.open
+            && self.config.runtime == Runtime::Native
+            && !self.pinned
+            && !self.trial_profile
+            && self.deck.messaging_live
+            && self.deck.epoch != 0
+            && !self.deck.active.is_empty()
+            && self.deck.switching.is_none()
+            && !self.windows.contains(&self.deck.active)
+    }
+
     pub(super) fn tick_server(&mut self, ctx: &Context) {
         let Some(panel) = self.server.as_mut() else {
             return;
@@ -646,7 +686,10 @@ impl Desktop {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
                 }
-                let (panel, command) = crate::messaging::Panel::open(self.deck.epoch, now)?;
+                let (mut panel, command) = crate::messaging::Panel::open(self.deck.epoch, now)?;
+                if self.live_messaging_owner() {
+                    panel.enable_live(&self.deck.active);
+                }
                 self.settings.messaging = Some(panel);
                 return Some(command);
             }
@@ -754,6 +797,13 @@ impl Desktop {
                 || self.windows.contains(&panel.viewer)
         }) {
             self.settings.local = None;
+        }
+        if self.settings.messaging.as_ref().is_some_and(|panel| {
+            panel.live_owner.is_some()
+                && (!self.live_messaging_owner()
+                    || !panel.live_current(&self.deck.active, self.deck.epoch))
+        }) {
+            self.settings.messaging = None;
         }
         if self.pinned || self.windows.contains(&self.deck.active) {
             self.settings.peers = None;

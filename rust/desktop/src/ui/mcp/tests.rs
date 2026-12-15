@@ -40,6 +40,7 @@ fn preview(d: &Deck, now: Instant) -> (Panel, Value) {
     let mut p = Panel::open(d, false).unwrap();
     p.form = form();
     let req = p.prepare(d, Action::Preview, now).unwrap();
+    assert!(p.editing() && !p.saving());
     assert_eq!(req["type"], "mcp-v2:server");
     assert_eq!(req["chat_id"], "one");
     assert_eq!(req["action"], "preview");
@@ -68,6 +69,7 @@ fn grant_requires_review_and_delivers_each_value_once() {
     let cmd = p.confirm(&d, now).unwrap();
     assert_ne!(cmd["request_id"], msg["request_id"]);
     assert_eq!(cmd["action"], "connect");
+    assert!(p.saving());
     assert_eq!(cmd["server_id"], msg["server_id"]);
     assert_eq!(cmd["spec"], msg["spec"]);
     assert_eq!(cmd["approved_spec_digest"], p.form.plan().unwrap().digest);

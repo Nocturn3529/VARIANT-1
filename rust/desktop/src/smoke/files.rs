@@ -35,7 +35,7 @@ impl Smoke {
         };
         assert_eq!(PathBuf::from(&item.root), project);
         let owner = Owner::from_chat(item).unwrap();
-        let quitting = app.files.quitting;
+        let quitting = app.quit_active();
         let clean = app.files.dirty_count() == 0;
         let shown = app.files.open;
         let view = app.files.open.then(|| app.files.workspace(&owner));

@@ -201,6 +201,12 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn changing(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| !matches!(p.request, Request::Check))
+    }
+
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }

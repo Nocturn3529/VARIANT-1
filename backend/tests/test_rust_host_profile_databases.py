@@ -113,7 +113,10 @@ def test_service_overrides_reserve_files_and_sidecars_before_any_setup(tmp_path,
 
 
 @pytest.mark.parametrize("target", ["backend.json", "data/agent/snapshots.sqlite3/substore", "data/work",
-                                    "desktop.lock", "config/llm_config.json.lock", "config/tools.json.lock",
+                                    "desktop.lock", "desktop.window.lock", "desktop.client.lock",
+                                    "desktop.ack.lock", "desktop.trial.ready.lock", "desktop.native.focus.lock",
+                                    "desktop.python.focus.lock", "desktop.adapter.ready.lock",
+                                    "config/llm_config.json.lock", "config/tools.json.lock",
                                     "config/messaging.sqlite3", "config/messaging.sqlite3-wal",
                                     "config/.native-messaging.lock",
                                     "private/secretstore.key", "private/credential-access", "config/tools.json"])

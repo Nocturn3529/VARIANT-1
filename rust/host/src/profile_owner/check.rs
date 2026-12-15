@@ -235,6 +235,7 @@ impl Check {
             }
         }
         self.step = "profile_busy_or_unsafe";
+        self.retain(&root, variant1_workbench_files::activation::WINDOW_LOCK)?;
         self.retain(&root, "desktop.lock")?;
         let data = child(&root, "data")?;
         let mut guarded = false;

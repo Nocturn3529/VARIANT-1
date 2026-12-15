@@ -55,6 +55,22 @@ impl OperatorCredentials {
         authority(&self.0.read()?)
     }
 
+    pub(super) fn live_key(&self, name: &str) -> Result<[u8; 32]> {
+        let document = self.0.read()?;
+        let field = self.0.primary(name)?;
+        let value = document["values"][name][field]
+            .as_str()
+            .filter(|s| !s.is_empty() && protected(s))
+            .context(UNAVAILABLE)?;
+        Ok(Sha256::digest(value.as_bytes()).into())
+    }
+
+    pub(super) fn open_live(&self, name: &str, expected: &[u8; 32]) -> Result<Zeroizing<String>> {
+        let document = self.0.read()?;
+        ensure!(authority(&document)? == *expected, UNAVAILABLE);
+        self.0.resolve_in(name, &document)?.context(UNAVAILABLE)
+    }
+
     pub(super) fn permits_setup(&self) -> bool {
         let path = &self.0.path;
         match store::check(path, false) {
@@ -145,25 +161,26 @@ impl MessagingCredentials {
 
     pub fn resolver(&self) -> CredentialResolver {
         let service = self.clone();
-        Arc::new(move |adapter| {
-            ensure!(
-                matches!(adapter, "telegram" | "discord"),
-                "unsupported messaging link"
-            );
-            let key = service.primary(adapter)?;
-            let document = service.read()?;
-            let Some(value) = document["values"][adapter][key]
-                .as_str()
-                .filter(|v| !v.is_empty())
-            else {
-                return Ok(None);
-            };
-            let bytes = service.store.unseal(value)?;
-            let token = std::str::from_utf8(&bytes)
-                .ok()
-                .context("invalid messaging credential")?;
-            Ok(Some(Zeroizing::new(token.to_owned())))
-        })
+        Arc::new(move |adapter| service.resolve_in(adapter, &service.read()?))
+    }
+
+    fn resolve_in(&self, adapter: &str, document: &Value) -> Result<Option<Zeroizing<String>>> {
+        ensure!(
+            matches!(adapter, "telegram" | "discord"),
+            "unsupported messaging link"
+        );
+        let key = self.primary(adapter)?;
+        let Some(value) = document["values"][adapter][key]
+            .as_str()
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(None);
+        };
+        let bytes = self.store.unseal(value)?;
+        let token = std::str::from_utf8(&bytes)
+            .ok()
+            .context("invalid messaging credential")?;
+        Ok(Some(Zeroizing::new(token.to_owned())))
     }
 
     pub(super) fn plugin_fields(

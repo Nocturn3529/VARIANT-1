@@ -1270,7 +1270,7 @@ impl Smoke {
                 fs::write(self.output.join("ready"), b"two scoped chats").unwrap();
             }
             22 if self.output.join("close").exists() => {
-                ctx.send_viewport_cmd(ViewportCommand::Close)
+                app.scripted_exit(ctx);
             }
             23 => self
                 .input

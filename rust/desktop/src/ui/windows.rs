@@ -17,6 +17,7 @@ struct Window {
     reading: bool,
     focus: bool,
     dock: bool,
+    quit: bool,
     check: bool,
     #[cfg(feature = "smoke")]
     capture: Option<std::path::PathBuf>,
@@ -116,6 +117,16 @@ fn idle(view: &Desktop) -> bool {
 }
 
 impl Windows {
+    pub(super) fn take_quit(&mut self) -> bool {
+        let mut quit = false;
+        for w in self.entries.values_mut() {
+            quit |= std::mem::take(&mut w.quit);
+        }
+        quit
+    }
+    pub(super) fn for_exit(&self) -> impl Iterator<Item = &Desktop> {
+        self.entries.values().map(|w| w.view.as_ref())
+    }
     pub(super) fn focus(&mut self, id: &str) -> bool {
         if let Some(w) = self.entries.get_mut(id) {
             w.focus = true;
@@ -263,6 +274,8 @@ impl Window {
                     kernel_cell_review: false,
                     session_delete_review: false,
                     provider_recovery_edit: false,
+                    messaging_live: false,
+                    exit_activity: false,
                     #[cfg(target_os = "macos")]
                         speech_sample: false,
                     trial_profile,
@@ -339,7 +352,7 @@ impl Window {
         ViewportId::from_hash_of(("chat", &self.handoff.owner, &self.handoff.id))
     }
 
-    fn render(&mut self, ctx: &Context) {
+    fn render(&mut self, ctx: &Context, quitting: bool) {
         let id = self.viewport();
         let name = self.view.deck.title().to_string();
         let builder = ViewportBuilder::default()
@@ -354,6 +367,13 @@ impl Window {
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W)) {
                 self.dock = true
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+                self.quit = true;
+                ctx.request_repaint_of(ViewportId::ROOT);
+            }
+            if quitting {
+                ui.disable();
             }
             if std::mem::take(&mut self.focus) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -506,6 +526,7 @@ impl Desktop {
                 reading: false,
                 focus: true,
                 dock: false,
+                quit: false,
                 check: false,
                 #[cfg(feature = "smoke")]
                 capture: None,
@@ -564,9 +585,10 @@ impl Desktop {
     }
 
     pub(super) fn show_windows(&mut self, ctx: &Context) {
+        let quitting = self.quit_active();
         for window in self.windows.entries.values_mut() {
             if window.draft_moved {
-                window.render(ctx)
+                window.render(ctx, quitting)
             }
         }
     }

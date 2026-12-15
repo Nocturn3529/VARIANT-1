@@ -486,6 +486,7 @@ pub struct Deck {
     pub(crate) kernel_cell_review: bool,
     pub(crate) session_delete_review: bool,
     pub(crate) provider_recovery_edit: bool,
+    pub(crate) messaging_live: bool,
     pub(crate) mention_owner: bool,
     pub(crate) deletion: crate::library::deletion::Deletion,
     #[cfg(target_os = "macos")]
@@ -562,6 +563,7 @@ impl Deck {
             self.deletion.interrupt();
             self.session_delete_review = false;
             self.provider_recovery_edit = false;
+            self.messaging_live = false;
             self.mention_owner = false;
             for chat in self.chats.values_mut() {
                 chat.draft_mentions = false;
@@ -639,6 +641,7 @@ impl Deck {
         self.kernel_cell_review = false;
         self.session_delete_review = false;
         self.provider_recovery_edit = false;
+        self.messaging_live = false;
         self.mention_owner = false;
         self.deletion.interrupt();
         #[cfg(target_os = "macos")]

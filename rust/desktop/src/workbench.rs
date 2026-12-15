@@ -287,10 +287,6 @@ pub(crate) struct Files {
     #[cfg(not(windows))]
     pub changes: changes::Changes,
     pub open: bool,
-    #[cfg(not(windows))]
-    pub quitting: bool,
-    #[cfg(not(windows))]
-    pub allow_close: bool,
     workspaces: HashMap<Owner, Workspace>,
     pending: Option<Pending>,
 }
@@ -300,7 +296,6 @@ impl Files {
         self.pending.is_some()
     }
 
-    #[cfg(not(windows))]
     pub fn dirty_count(&self) -> usize {
         self.workspaces
             .values()

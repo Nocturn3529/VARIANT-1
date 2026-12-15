@@ -105,6 +105,26 @@ fn idle(deck: &Deck) -> bool {
 }
 
 impl Panel {
+    pub(super) fn editing(&self) -> bool {
+        !self.form.destination.is_empty()
+            || !self.form.arguments.is_empty()
+            || !self.form.bindings.is_empty()
+            || (!self.form.server.is_empty()
+                && !self
+                    .entries
+                    .as_ref()
+                    .is_some_and(|rows| rows.iter().any(|row| row.id == self.form.server)))
+    }
+
+    pub(super) fn saving(&self) -> bool {
+        self.pending.as_ref().is_some_and(|r| {
+            matches!(
+                r.action,
+                Action::Connect | Action::Disconnect | Action::Remove
+            )
+        })
+    }
+
     pub(super) fn open(deck: &Deck, trial: bool) -> Option<Self> {
         if !deck.ready() {
             return None;

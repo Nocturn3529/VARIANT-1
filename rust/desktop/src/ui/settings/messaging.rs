@@ -1,3 +1,4 @@
+mod live;
 mod policy;
 mod setup;
 use super::*;
@@ -244,7 +245,7 @@ pub(super) fn draw(
 ) -> Option<Value> {
     let now = Instant::now();
     panel.tick(epoch, now);
-    if panel.waiting() || panel.editable() {
+    if panel.waiting() || panel.editable() || !panel.live.idle() {
         ui.ctx().request_repaint_after(Duration::from_millis(300));
     }
     let mut action = None;
@@ -269,6 +270,18 @@ pub(super) fn draw(
     });
     if !panel.notice.is_empty() {
         ui.label(panel.notice);
+    }
+    if panel.live_owner.is_some() && !panel.live.idle() {
+        let event = live::draw(ui, manager, &mut panel.live, now);
+        return panel.act(epoch, action.or(event)?, Instant::now());
+    }
+    if panel.live_owner.is_some()
+        && !panel.waiting()
+        && panel.review.is_none()
+        && panel.policy_review().is_none()
+        && panel.setup.as_ref().is_none_or(|s| s.form.is_none())
+    {
+        action = action.or_else(|| live::controls(ui, manager));
     }
     if panel.waiting() {
         ui.weak(if panel.saving() {

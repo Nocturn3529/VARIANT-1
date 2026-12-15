@@ -53,9 +53,13 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--production-startup", action="store_true",
                         help="also open the production desktop on fresh regular and trial profiles")
+    parser.add_argument("--second-launch", action="store_true",
+                        help="also verify a second invocation during each production desktop launch")
     parser.add_argument("--managed-browser", action="store_true",
                         help="include this checkout's verified local browser payload in the production package")
     options = parser.parse_args()
+    if options.second_launch and not options.production_startup:
+        parser.error("--second-launch requires --production-startup")
     if not __debug__ or not sys.flags.isolated:
         parser.error("run with the checkout Python using -IB and assertions enabled")
     if options.out and (not options.out.parent.is_dir() or os.path.lexists(options.out)):
@@ -102,7 +106,7 @@ def main():
         starts = None
         if options.production_startup:
             from tests.production_desktop import rehearse_desktop
-            starts = rehearse_desktop(home / "Desktop", launcher, package, staged)
+            starts = rehearse_desktop(home / "Desktop", launcher, package, staged, second_launch=options.second_launch)
             assert verify(home, moved, record) == expected
         results = []
         for name, root in (("source", None), ("relocated", package)):

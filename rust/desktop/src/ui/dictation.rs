@@ -13,19 +13,20 @@ enum Action {
 
 impl Desktop {
     pub(super) fn tick_dictation(&mut self, ctx: &Context) {
+        let quitting = self.quit_active();
         let Some(panel) = &mut self.dictation else {
             return;
         };
+        if quitting {
+            panel.stop();
+        }
         let lost_focus = matches!(panel.phase, Phase::Recording(_)) && !ctx.input(|i| i.focused);
-        let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing
-            || lost_focus
+        if lost_focus
             || self.speech.can_stop()
             || !panel.bound(&self.deck)
             || self.computer.pending.is_some()
             || self.reviews.pending.is_some()
             || self.deck.questions.pending(&self.deck.active)
-            || self.files.quitting
         {
             let cancel = panel.cancel(&self.deck);
             self.dictation = None;

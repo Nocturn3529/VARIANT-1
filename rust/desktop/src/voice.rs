@@ -282,6 +282,10 @@ impl Panel {
         matches!(self.stage, Stage::Loading(_) | Stage::Saving(_))
     }
 
+    pub fn saving(&self) -> bool {
+        matches!(self.stage, Stage::Saving(_))
+    }
+
     pub fn refresh(&mut self, now: Instant) -> Option<Value> {
         (!self.busy()).then(|| self.read(now, None))
     }

@@ -1,3 +1,4 @@
+pub(crate) mod activation;
 #[path = "bundle.rs"]
 mod bundle;
 mod greeting;
@@ -234,18 +235,6 @@ pub struct Host {
 impl Host {
     pub fn launch(config: &Config, stopped: &AtomicBool) -> Result<Self, String> {
         let data = &config.data;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        if !config.trial {
-            builder
-                .recursive(true)
-                .create(data)
-                .map_err(|e| format!("Could not create the native profile. {e}"))?;
-        }
         let lock = handshake::lock(data)?;
         let path = data.join("backend.json");
         let previous = handshake::previous(&path, config.is_rust())?;

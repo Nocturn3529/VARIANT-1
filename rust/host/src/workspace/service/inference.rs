@@ -44,8 +44,7 @@ impl WorkService {
             120,
             true,
         )?;
-        self.write(|db| {
-            ensure!(!self.0.dispatch.stopping(), "work service stopping");
+        self.reserve(|db| {
             if let Some(current) = pending(db)? {
                 ensure!(
                     current["kind"] == Self::RECIPE_LAUNCH && current["owner"]["id"] == owner && current["idempotency_key"] == request,

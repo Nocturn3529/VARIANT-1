@@ -106,6 +106,11 @@ impl Panel {
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn saving(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.request, Request::Change(_)))
+    }
     pub fn polling(&self) -> bool {
         self.poll.is_some()
     }

@@ -32,13 +32,23 @@ fn stamp(path: &Path) -> Result<Option<(u64, SystemTime)>> {
 
 pub(in crate::gateway) fn unassigned(state: &State, cfg: &Value, adapter: &str) -> Result<()> {
     unbound(cfg, adapter)?;
+    inspect(state, |db| match db {
+        Some(db) => unused(db, adapter, None, state.writer.is_some()),
+        None => Ok(()),
+    })
+}
+
+pub(in crate::gateway) fn inspect<T>(
+    state: &State,
+    read: impl FnOnce(Option<&Connection>) -> Result<T>,
+) -> Result<T> {
     let path = state.config.with_extension("sqlite3");
     if let Some(writer) = state.writer.as_ref() {
         ensure!(store::check(&path, false)?, IN_USE);
-        return unused(&writer.db, adapter, None, true);
+        return read(Some(&writer.db));
     }
     let Some(before) = stamp(&path)? else {
-        return Ok(());
+        return read(None);
     };
     let mut url = reqwest::Url::from_file_path(&path).map_err(|_| anyhow::anyhow!(IN_USE))?;
     url.set_query(Some("immutable=1&mode=ro"));
@@ -52,7 +62,7 @@ pub(in crate::gateway) fn unassigned(state: &State, cfg: &Value, adapter: &str) 
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN;")?;
     let invalid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE name GLOB 'messaging_*' AND type<>'table')",[],|row|row.get(0))?;
     ensure!(!invalid, IN_USE);
-    unused(&db, adapter, None, false)?;
+    let result = read(Some(&db))?;
     ensure!(stamp(&path)? == Some(before), IN_USE);
-    Ok(())
+    Ok(result)
 }

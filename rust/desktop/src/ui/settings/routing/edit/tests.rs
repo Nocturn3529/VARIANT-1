@@ -41,6 +41,7 @@ fn opened(now: Instant, editable: bool) -> (Deck, Panel) {
 
 fn editing(now: Instant) -> Panel {
     let (_, mut panel) = opened(now, true);
+    assert!(!panel.editing() && !panel.saving());
     let start = panel.begin_edit(now).unwrap();
     assert_eq!(
         start,
@@ -50,6 +51,7 @@ fn editing(now: Instant) -> Panel {
     assert!(panel.begin_edit(now).is_none());
     panel.receive(&answer(&start, edit_data()), now);
     assert!(panel.draft.is_some());
+    assert!(panel.editing() && !panel.saving());
     panel
 }
 
@@ -61,6 +63,7 @@ fn submitting(now: Instant) -> (Panel, Value) {
     draft.reviewing = draft.proposal();
     let request = panel.confirm(now).unwrap();
     assert!(panel.draft.is_none() && panel.confirm(now).is_none());
+    assert!(!panel.editing() && panel.saving());
     (panel, request)
 }
 

@@ -59,6 +59,8 @@ The native mode requires a separate absolute `VARIANT1_DATA_DIR` when starting t
 
 Leave the normal app profile untouched for development. The Rust host reads and writes existing SQLite formats. Opening a store can run recovery. Never open one profile with concurrent hosts. Quit the development app before switching modes. Unset the selectors and launch normally to return to the existing server. Switching hosts ends live Python state. The chat transcript and ledger survive in their profile. An uncertain cell outcome needs inspection before any manual retry.
 
+Opening the same profile again in the same desktop mode asks the current window to come forward. A trial and a regular session are separate modes. Close the first window before switching modes. The desktop holds `desktop.window.lock` until its window exits, including while the backend reconnects. Empty `desktop.*.lock` files coordinate the request without passing command arguments or opening the backend connection record. Leave these files in place after a crash. The operating system releases the locks when the processes exit.
+
 Each host takes exclusive operating-system locks in the profile before setup, recovery or publication of a connection record. The adapter parent holds `data/.host-lifecycle.lock` and its Python child holds `data/.host-writer.lock`. The standalone hosts hold both. The files stay in place after shutdown or a crash. Leave them in place when restarting. If startup reports an existing owner, quit the other host and its worker processes before retrying. Startup also checks the kernel locks of older releases. Since those releases do not take the new locks, finish shutting them down before starting an upgrade.
 
 If the desktop and host both exit unexpectedly, reopen the native desktop with the Rust host. When a private `backend.json` remains, the desktop supplies its SHA-256 digest. The Rust host checks the file again under the profile locks, verifies that the old processes have exited or their IDs were reused, then publishes a fresh token. An unreadable, changed or ambiguous record blocks this recovery. Keep the profile and its connection file private. A direct Python desktop launch does not perform this recovery.
@@ -475,6 +477,13 @@ and Linux and a forced exit on Windows. Each time the host must stop and
 remove its port record. Leave the test windows alone until they close.
 The next test covers window interactions.
 
+Add `--second-launch` with `--production-startup` to check a second
+invocation while each desktop is connected. The same profile and mode
+must acknowledge the focus request, retain the original host and keep
+the existing connection. A switch between trial and regular mode must be
+refused. The fixture checks the acknowledgement. Verify separately that
+the operating system raises the existing window.
+
 ### Rehearse a release on a desktop
 
 Run this check on each target platform using a graphical session, a local
@@ -576,7 +585,8 @@ the platform, application version, resources, host, worker and runtime. The
 production desktop must differ from the test launchers. Add
 `--production-sha256 "$DESKTOP_SHA256"` with the production launcher's digest
 from your build record. Use `--production-startup` with the verifier to
-require all four launches in the handoff file. This also checks both handoff
+require all four launches in the handoff file. Add `--second-launch` to require
+a matching acknowledgement and a refusal of the other mode in every run. This also checks both handoff
 results, including the number of calls, cell executions and retained receipts.
 
 The other supported target names are `windows-x86_64` and `macos-aarch64`.
@@ -840,13 +850,53 @@ Leave the following selections unset when running the offline suite.
 - If `hello.service_key_review` is true, the main window can request `service-keys:get` with a fresh `request_id` and the viewed `session_id`. The reply lists editable dedicated keys for web search, model downloads and cloud browsers. Each row names its destination. Stored status describes the local record. The read never calls a provider.
 - Show the exact service, provider and destination before requesting confirmation. To save or clear one profile-wide key, send `service-keys:set` or `service-keys:clear` with those three fields, the same session, a new request ID, the returned `review_id` and `confirmed:true`. Only a set includes `key`. The review expires after two minutes and is consumed by the first decision. Read again after a change or refusal. A reviewed anonymous search stays anonymous. Model downloads require their own choice of access on each request.
 - To change a cloud browser key, switch any chat using that provider back to its embedded browser and confirm the remote session closed. Both settings interfaces protect keys for outstanding sessions. If a receipt is unreadable, check the provider's session inventory before recovering the original profile. Keep the original key available for cleanup.
-- Live messaging also requires `VARIANT1_RUST_MESSAGING=1` at startup and an enabled, authorized Telegram or Discord adapter in the profile. This can contact the provider and deliver replies. The native transport uses a separate conversation per route. Telegram and Discord accept text and attachments. Messaging plugins accept text only. It never supplies the model with Python or desktop tools. Inbound ticket recovery consults committed replies without sending a second model request.
+- The source host can start messaging with `VARIANT1_RUST_MESSAGING=1` and an enabled, authorized Telegram or Discord adapter in the profile. For an individual connection in the packaged desktop, use the [per-launch review](#review-one-messaging-connection). This can contact the provider and deliver replies. The native transport uses a separate conversation per route. Telegram and Discord accept text and attachments. Messaging plugins accept text only. It never supplies the model with Python or desktop tools. Inbound ticket recovery consults committed replies without sending a second model request.
 - On the native WebSocket, request `messaging:get` on a main window. Use a fresh lowercase hyphenated UUID as `client_request_id` for each read and decision. An explicit read returns `messaging:gateway` with a single-use `pairing_guard` valid for up to two minutes on that socket. Review the platform, sender, conversation and access rules. Send `messaging:pairing:approve` or `messaging:pairing:deny` with that platform, the exact string `user_id`, pending `request_id`, `expected_pairing_guard`, `confirmed: true` and a new `client_request_id`. Use `messaging:pairing:revoke` without the pending ID for an approved sender. Only the caller receives the correlation ID. After a change, rejection or lost response, refresh and review again. Revocation leaves other allow rules intact. Approval does not replay a previous message.
 - The built-in adapters check sender, conversation, prefix and mention policy before requesting media and check access again before delivery. Each message accepts up to eight files, each at most 40 MiB. Telegram downloads use the bot file service and Discord uses its HTTPS CDN for the original channel and attachment. Neither follows redirects.
 - Incoming files stay under the profile’s `data/attachments/messaging` directory. The host verifies the file size and SHA-256 digest before each use. The selected model can receive images within the chat image budget and UTF-8 text up to 12 KiB per file. Other files receive a short notice. Later turns retain the caption and attachment labels without replaying file bytes. Treat the files and their contents as untrusted. These checks use local simulators and disposable profiles.
 - An installed messaging plugin requires the same messaging and credential switches plus an enabled adapter and a grant in `VARIANT1_RUST_MESSAGING_PLUGINS`. Supply a JSON array of up to 16 objects, each specifying `adapter`, `package_id`, `package_digest` and `contribution_id`. A plugin runs installed code. Review the package and the account before granting access. A package update needs a new matching grant.
 - A coding check requires a matching visible review and a recipe already registered by the host. No recipes are registered by default. A cancelled or unconfirmed recipe stops the batch.
 - `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
+
+### Review one messaging connection
+
+A regular main window advertising `messaging_live` can review one built-in
+Telegram or Discord adapter for the current launch. Trials, detached windows
+and hosts already using the startup switch cannot start a connection this way.
+Messaging plugins still require their separate source configuration.
+
+- Request `messaging:live:review` with a new `client_request_id`, the `adapter`
+  and an empty `bot_id`. If this is the first use and the result asks for an
+  ID, check the public numeric bot ID and request another review with it.
+  A previously used account with missing identity records stays offline.
+- Check the bot, permissions and pending deliveries in the review. Start
+  can contact the service, receive messages and attachments, run the model
+  and send replies. It can resume eligible work from an earlier launch.
+  An uncertain send remains on hold.
+- For `messaging:live:decide`, copy the reviewed `adapter`, `bot_id`, `action`,
+  `connection_id` and `review_id`. Send a fresh `client_request_id` and a
+  boolean `approved` on the same connection within two minutes. The review
+  works once. A changed policy, credential or pending delivery can require
+  another review. The service checks the bot identity before starting work.
+- A `starting` result means the connection attempt has begun. Review again
+  to see its state or to stop that exact connection. Stopping cannot retract
+  delivered messages or requests already in flight. Returning to Python
+  leaves replies owned by the native host for native recovery.
+
+### Check activity before closing
+
+When `hello.exit_activity` is true, the main window can send
+`desktop:exit:activity` with only a fresh lowercase, hyphenated UUIDv4
+as `request_id`. The matching `desktop:exit:activity:result` covers the whole
+host, including detached chats. It counts active chats, queued or parked
+inputs, active background jobs including model downloads, terminals,
+processes, busy and idle Python workers and active messaging connections.
+
+The counts can overlap. An idle worker can still hold in-memory variables.
+A missing or late reply, `ok: false`, or a malformed count leaves activity
+unknown. The read uses the existing input queue and in-memory records.
+It does not reserve the host, interrupt a task or stop new work. Check local
+drafts and unsaved edits separately before closing.
 
 ### Review a local search service
 

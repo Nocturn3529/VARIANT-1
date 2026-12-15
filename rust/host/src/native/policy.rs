@@ -324,7 +324,7 @@ impl Native {
                     Ok(Ok(()))
                 ) {
                     host.kernels.set_new_kernel_allowed(false);
-                    host.stopping.send_replace(true);
+                    host.begin_shutdown();
                     host.cancel_owned(None);
                     break;
                 }

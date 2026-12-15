@@ -1,5 +1,6 @@
 use super::super::{field, secret, send, windows, Listener, Native, Peer, Run};
 use super::Deleted;
+use crate::native::request_uuid_v4 as request_id;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -34,16 +35,6 @@ fn identifier(id: &str) -> bool {
         && id.trim() == id
         && id.chars().count() <= 256
         && !id.chars().any(char::is_control)
-}
-
-fn request_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(pos, c)| match pos {
-            8 | 13 | 18 | 23 => c == b'-',
-            14 => c == b'4',
-            19 => matches!(c, b'8' | b'9' | b'a' | b'b'),
-            _ => c.is_ascii_hexdigit() && !c.is_ascii_uppercase(),
-        })
 }
 
 fn fresh(issued: Instant) -> bool {

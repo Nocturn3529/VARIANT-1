@@ -14,7 +14,7 @@ struct Delivery {
 }
 
 fn claim(work: &WorkService) -> Result<Option<Delivery>> {
-    work.write(|db| {
+    work.reserve(|db| {
         let at = now()?;
         let mut statement = db.prepare_cached(
             "SELECT e.*, o.outbox_id, o.status, o.lease_epoch, o.attempts, o.available_at,
@@ -94,11 +94,19 @@ pub(super) async fn run(
 ) {
     while !*stop.borrow() {
         let Some(inner) = owner.upgrade() else { break };
-        let result = spawn_blocking(move || claim(&WorkService(inner))).await;
+        if inner.dispatch.stopping() {
+            break;
+        }
+        let work = WorkService(inner);
+        let reader = work.clone();
+        let result = spawn_blocking(move || claim(&reader)).await;
         match result {
             Ok(Ok(Some(item))) => {
-                let callback =
-                    AssertUnwindSafe(async { sink(item.event.clone()).await }).catch_unwind();
+                let callback = AssertUnwindSafe(async {
+                    ensure!(!work.0.dispatch.stopping(), "work service stopping");
+                    sink(item.event.clone()).await
+                })
+                .catch_unwind();
                 let delivered = tokio::select! {
                     biased;
                     _ = stop.changed() => false,
@@ -106,17 +114,17 @@ pub(super) async fn run(
                         matches!(result, Ok(Ok(Ok(()))))
                     }
                 };
-                let Some(inner) = owner.upgrade() else { break };
-                let result =
-                    spawn_blocking(move || complete(&WorkService(inner), &item, delivered)).await;
+                let result = spawn_blocking(move || complete(&work, &item, delivered)).await;
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("[work] outbox acknowledgement unavailable");
                 }
                 continue;
             }
             Ok(Ok(None)) => {}
+            _ if work.0.dispatch.stopping() => break,
             _ => eprintln!("[work] outbox claim unavailable"),
         }
+        drop(work);
         tokio::select! {
             _ = stop.changed() => break,
             state = changed.changed() => if state.is_err() { break },

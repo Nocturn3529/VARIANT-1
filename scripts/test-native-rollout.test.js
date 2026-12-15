@@ -220,6 +220,20 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   })));
   put('handoff', {...report, desktop_starts: starts});
   assert.equal(inspect(dir, {handoff, ...startup}).summary.handoff.production_starts, 4);
+  const repeat = {handoff, ...startup, 'second-launch': true};
+  assert.throws(() => inspect(dir, {'second-launch': true}), /Supply --handoff/);
+  assert.throws(() => inspect(dir, repeat), /production launches/);
+  const second = {forwarded: true, other_mode_refused: true, same_owner: true};
+  const activated = starts.map(row => ({...row, second_launch: second}));
+  put('handoff', {...report, desktop_starts: activated});
+  assert.equal(inspect(dir, repeat).summary.handoff.second_launches, 4);
+  assert.equal(inspect(dir, {handoff}).summary.handoff.second_launches, 4);
+  for (const bad of [undefined, null, false, {}, {...second, extra: true},
+    ...Object.keys(second).map(k => ({...second, [k]: false}))]) {
+    put('handoff', {...report, desktop_starts: activated.with(0, {...starts[0], second_launch: bad})});
+    assert.throws(() => inspect(dir, repeat), /production launches/);
+    assert.throws(() => inspect(dir, {handoff}), /production launches/);
+  }
   for (const invalid of [
     [], starts.slice(0, 3), starts.toReversed(), starts.concat(starts),
     ...[{launch: 1}, {connected: false}, {scheduler_running: true}, {host_released: false},

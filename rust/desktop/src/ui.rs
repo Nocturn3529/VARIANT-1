@@ -14,6 +14,7 @@ mod dictation;
 mod dock;
 use dock::{Dock, Pane};
 mod engine;
+mod exit;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod files;
 mod history;
@@ -67,6 +68,8 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
 }
 
 pub struct Desktop {
+    exit: exit::Exit,
+    focus_request: Option<crate::host::activation::Focus>,
     pub(crate) windows: windows::Windows,
     pinned: bool,
     pub(crate) trial_profile: bool,
@@ -132,14 +135,24 @@ fn desktop_style(ctx: &Context) {
 }
 
 impl Desktop {
-    pub fn new(ctx: &Context, config: Config) -> Self {
+    pub fn new(
+        ctx: &Context,
+        config: Config,
+        activation: crate::host::activation::Focus,
+        signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
         desktop_style(ctx);
         let link = Link::launch(config.clone(), ctx.clone());
-        Self::surface(config, link, logo(ctx), false)
+        let mut desktop = Self::surface(config, link, logo(ctx), false);
+        desktop.focus_request = Some(activation);
+        desktop.exit.signal = signal;
+        desktop
     }
 
     fn surface(config: Config, link: Link, logo: TextureHandle, pinned: bool) -> Self {
         Self {
+            focus_request: None,
+            exit: Default::default(),
             windows: Default::default(),
             pinned,
             trial_profile: false,
@@ -295,6 +308,18 @@ impl Desktop {
                 assert_ne!(std::env::var("VARIANT1_NATIVE_SMOKE").as_deref(), Ok("1"));
             }
             let receipt = serde_json::json!({"client_request_id":value["client_request_id"]});
+            if value["type"]
+                .as_str()
+                .is_some_and(|ty| ty.starts_with("messaging:live:"))
+                && (!self.live_messaging_owner()
+                    || !self.settings.messaging.as_ref().is_some_and(|panel| {
+                        panel.live_current(&self.deck.active, self.deck.epoch)
+                            && panel.live_request(&value)
+                    }))
+            {
+                self.settings.failed(&receipt);
+                return;
+            }
             if !Link::send(self.link.as_ref(), self.deck.epoch, value) {
                 self.settings.failed(&receipt);
             }
@@ -622,11 +647,16 @@ impl Desktop {
                     kernel_cell_review,
                     session_delete_review,
                     provider_recovery_edit,
+                    messaging_live,
+                    exit_activity,
                     #[cfg(target_os = "macos")]
                     speech_sample,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
+                    self.exit.available = Some(
+                        exit_activity && !self.pinned && self.config.runtime == Runtime::Native,
+                    );
                     self.windows.supported = chat_windows;
                     self.deck.bind_origin(&origin);
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
@@ -648,6 +678,10 @@ impl Desktop {
                         && !self.pinned
                         && !trial_profile;
                     self.deck.provider_recovery_edit = provider_recovery_edit
+                        && self.config.runtime == Runtime::Native
+                        && !self.pinned
+                        && !trial_profile;
+                    self.deck.messaging_live = messaging_live
                         && self.config.runtime == Runtime::Native
                         && !self.pinned
                         && !trial_profile;
@@ -700,6 +734,10 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if value["type"] == exit::RESULT {
+                        self.exit.receive(&value);
+                        continue;
+                    }
                     if value["type"] == "chat:delete:result" {
                         self.receive_delete(&value);
                         continue;
@@ -782,13 +820,19 @@ impl Desktop {
                     }
                     if matches!(
                         value["type"].as_str(),
-                        Some("messaging:gateway" | "messaging:error")
+                        Some("messaging:gateway" | "messaging:error" | "messaging:live:result")
                     ) {
+                        let live = self.live_messaging_owner();
                         if !self.pinned
                             && !self.windows.contains(&self.deck.active)
                             && let Some(panel) = self.settings.messaging.as_mut()
+                            && (panel.live_owner.is_none()
+                                || (live && panel.live_current(&self.deck.active, self.deck.epoch)))
                         {
                             panel.receive(self.deck.epoch, &value, std::time::Instant::now());
+                        }
+                        if let Some(Value::String(proof)) = value.get_mut("review_id") {
+                            zeroize::Zeroize::zeroize(proof);
                         }
                         if let Some(Value::String(proof)) = value.get_mut("pairing_guard") {
                             zeroize::Zeroize::zeroize(proof);
@@ -1209,14 +1253,10 @@ impl Desktop {
     }
     fn keyboard(&mut self, ctx: &Context, width: f32) {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if self.confirm_quit() {
-                return;
-            }
-            ctx.send_viewport_cmd(ViewportCommand::Close)
+            self.request_exit(ctx);
+            return;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if self.files.quitting {
+        if self.quit_active() {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -2309,11 +2349,19 @@ impl eframe::App for Desktop {
         }
     }
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if let Some(focus) = self.focus_request.as_mut()
+            && let Err(message) = focus.poll(ctx)
+        {
+            self.focus_request = None;
+            self.deck.notice = message.into();
+        }
         #[cfg(feature = "smoke")]
         if let Some(smoke) = self.smoke.as_mut() {
             smoke.frames.logic(ctx);
         }
+        self.observe_exit(ctx);
         self.tick(ctx);
+        self.settle_exit(ctx);
     }
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -2335,10 +2383,7 @@ impl eframe::App for Desktop {
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
         #[cfg(target_os = "macos")]
         let reviewing = reviewing || self.trace_reviewing();
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let quitting = self.files.quitting;
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let quitting = false;
+        let quitting = self.quit_active();
         if reviewing || quitting || self.dictating() || self.attachments.reviewing() {
             self.menu = false;
             ui.disable();
@@ -2404,26 +2449,27 @@ impl eframe::App for Desktop {
             }
         }
         self.dock.paint_guide(&ctx);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if quitting && !reviewing {
-            self.quit_with_drafts(&ctx);
+        if quitting {
+            self.exit_dialog(&ctx);
         }
         if !reviewing && !quitting {
             self.manage_chat(&ctx);
             self.automations(&ctx);
             self.preferences(&ctx);
         }
-        #[cfg(target_os = "macos")]
-        self.dictation_modal(&ctx);
-        #[cfg(target_os = "macos")]
-        self.tab_image_modal(&ctx, quitting || reviewing);
-        self.managed_modal(&ctx, quitting || reviewing);
-        self.mention_modal(&ctx, quitting || reviewing);
-        self.sync_accounts(&ctx, !reviewing && !quitting);
-        self.review_patch(&ctx);
-        self.review_computer(&ctx);
-        #[cfg(target_os = "macos")]
-        self.review_trace(&ctx);
+        if !quitting {
+            #[cfg(target_os = "macos")]
+            self.dictation_modal(&ctx);
+            #[cfg(target_os = "macos")]
+            self.tab_image_modal(&ctx, reviewing);
+            self.managed_modal(&ctx, reviewing);
+            self.mention_modal(&ctx, reviewing);
+            self.sync_accounts(&ctx, !reviewing);
+            self.review_patch(&ctx);
+            self.review_computer(&ctx);
+            #[cfg(target_os = "macos")]
+            self.review_trace(&ctx);
+        }
         self.show_windows(&ctx);
         self.show_details_window(&ctx, reviewing || quitting);
         #[cfg(feature = "smoke")]

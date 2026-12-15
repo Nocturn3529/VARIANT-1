@@ -94,7 +94,7 @@ async fn shutdown(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response
     if !authorized(&host, &headers) {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    host.shutdown.send_replace(true);
+    host.begin_shutdown();
     (StatusCode::ACCEPTED, Json(json!({"ok":true}))).into_response()
 }
 

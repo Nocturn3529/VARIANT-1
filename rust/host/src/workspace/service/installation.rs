@@ -13,8 +13,7 @@ impl WorkService {
             manifest["target_id"] == Self::INSTALL_TARGET && manifest["runtime_id"] == "llamacpp",
             "invalid installation target"
         );
-        self.write(|db|{
-            ensure!(!self.0.dispatch.stopping(),"work service stopping");
+        self.reserve(|db| {
             let mut manifest=manifest.clone();
             let target=Self::INSTALL_TARGET;
             let mut prior=db.prepare_cached("SELECT * FROM work_job WHERE owner_kind='inference_runtime' AND owner_id=? AND kind IN (?,?) AND idempotency_key=? LIMIT 2")?;

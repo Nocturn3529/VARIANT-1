@@ -1,3 +1,5 @@
+mod live;
+
 use super::receipts::Totals;
 use super::{Admission, Native};
 use anyhow::{ensure, Context, Result};
@@ -15,6 +17,8 @@ pub(super) struct Messaging {
     credentials: Option<MessagingCredentials>,
     links: OnceLock<Links>,
     plugin_links: OnceLock<Links>,
+    live: tokio::sync::Mutex<variant1_host::gateway::Connections>,
+    watching: OnceLock<()>,
 }
 
 fn plugin_grants(raw: &OsStr) -> Result<Value> {
@@ -53,6 +57,8 @@ impl Messaging {
             credentials,
             links: OnceLock::new(),
             plugin_links: OnceLock::new(),
+            live: Default::default(),
+            watching: OnceLock::new(),
         })
     }
 
@@ -113,9 +119,10 @@ impl Messaging {
     }
 
     pub(super) async fn shutdown(&self) -> Result<()> {
+        let live = self.live.lock().await.shutdown().await;
         let (direct, plugins) =
             tokio::join!(stop_links(&self.links), stop_links(&self.plugin_links));
-        direct.and(plugins)
+        live.and(direct).and(plugins)
     }
 }
 

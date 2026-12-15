@@ -86,7 +86,23 @@ impl WorkService {
     }
 
     pub(super) fn write<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.transaction(false, action)
+    }
+
+    fn reserve<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.transaction(true, action)
+    }
+
+    pub(super) fn transaction<T>(
+        &self,
+        admitting: bool,
+        action: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         self.access(|db| {
+            ensure!(
+                !admitting || !self.0.dispatch.stopping(),
+                "work service stopping"
+            );
             let before = db.total_changes();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             super::validate_schema(&tx)?;
@@ -97,6 +113,10 @@ impl WorkService {
                 [self.0.worker.as_ref()],
                 |r| r.get(0),
             )?;
+            ensure!(
+                !admitting || !self.0.dispatch.stopping(),
+                "work service stopping"
+            );
             tx.commit()?;
             self.0.active.store(active, Ordering::Release);
             if db.total_changes() != before {
@@ -143,34 +163,40 @@ impl WorkService {
                 request,
             );
         }
-        self.write(|db| {
-            variant1_runtime::children::apply(
-                db,
-                request,
-                &|req| {
-                    ensure!(!self.0.dispatch.stopping(), "work service stopping");
-                    jobs::enqueue(db, req)
-                },
-                &|req| {
-                    let chat = store::field(req, "chat_id", 512, true)?;
-                    let id = store::field(req, "job_id", 512, true)?;
-                    let reason = store::field(req, "reason", 4000, false)?;
-                    let job = jobs::cancel(db, chat, id, reason, &Value::Null)?
-                        .context("unknown child job")?;
-                    ensure!(
-                        job["kind"] == variant1_runtime::children::JOB_KIND
-                            && job["owner"]["kind"] == "child"
-                            && job["owner"]["id"] == req["child_id"]
-                            && job["scope"]["chat_id"] == chat
-                            && job["job_id"] == id
-                            && job["input_manifest"]["child_id"] == req["child_id"]
-                            && job["input_manifest"]["generation"] == req["generation"],
-                        "child job owner changed"
-                    );
-                    Ok(job)
-                },
-            )
-        })
+        self.transaction(
+            matches!(
+                request["action"].as_str(),
+                Some("spawn" | "restart" | "send")
+            ),
+            |db| {
+                variant1_runtime::children::apply(
+                    db,
+                    request,
+                    &|req| {
+                        ensure!(!self.0.dispatch.stopping(), "work service stopping");
+                        jobs::enqueue(db, req)
+                    },
+                    &|req| {
+                        let chat = store::field(req, "chat_id", 512, true)?;
+                        let id = store::field(req, "job_id", 512, true)?;
+                        let reason = store::field(req, "reason", 4000, false)?;
+                        let job = jobs::cancel(db, chat, id, reason, &Value::Null)?
+                            .context("unknown child job")?;
+                        ensure!(
+                            job["kind"] == variant1_runtime::children::JOB_KIND
+                                && job["owner"]["kind"] == "child"
+                                && job["owner"]["id"] == req["child_id"]
+                                && job["scope"]["chat_id"] == chat
+                                && job["job_id"] == id
+                                && job["input_manifest"]["child_id"] == req["child_id"]
+                                && job["input_manifest"]["generation"] == req["generation"],
+                            "child job owner changed"
+                        );
+                        Ok(job)
+                    },
+                )
+            },
+        )
     }
 
     pub fn append_event(&self, event: &Value) -> Result<Value> {
@@ -213,10 +239,7 @@ impl WorkService {
     }
 
     pub fn enqueue(&self, request: &Value) -> Result<Value> {
-        self.write(|db| {
-            ensure!(!self.0.dispatch.stopping(), "work service stopping");
-            jobs::enqueue(db, request)
-        })
+        self.reserve(|db| jobs::enqueue(db, request))
     }
 
     pub fn get(&self, id: &str) -> Result<Value> {
@@ -246,8 +269,7 @@ impl WorkService {
     }
 
     pub fn claim(&self, kinds: &[&str], ttl: Duration) -> Result<Option<Lease>> {
-        self.write(|db| {
-            ensure!(!self.0.dispatch.stopping(), "work service stopping");
+        self.reserve(|db| {
             jobs::claim(db, &self.0.worker, self.0.capacity, kinds, ttl, |_, _| {
                 Ok(true)
             })
@@ -255,7 +277,7 @@ impl WorkService {
     }
 
     pub fn start_job(&self, lease: &Lease, sync_handler: bool) -> Result<Value> {
-        self.write(|db| jobs::start(db, lease, &self.0.worker, sync_handler))
+        self.reserve(|db| jobs::start(db, lease, &self.0.worker, sync_handler))
     }
 
     pub fn heartbeat(&self, lease: &Lease, progress: Option<&Value>) -> Result<Value> {
@@ -331,11 +353,15 @@ impl WorkService {
         Ok(report)
     }
 
+    pub fn active_jobs(&self) -> usize {
+        self.0.active.load(Ordering::Acquire)
+    }
+
     pub fn state(&self) -> Value {
-        let started = self.0.started.load(Ordering::Acquire);
+        let started = self.0.started.load(Ordering::Acquire) && !self.0.dispatch.stopping();
         json!({
             "schema":"variant1.work-runtime.v1", "started":started, "worker_id": self.0.worker.as_ref(),
-            "scheduler":self.0.dispatch.state(self.0.active.load(Ordering::Acquire)),
+            "scheduler":self.0.dispatch.state(self.active_jobs()),
             "periodic_recovery_running":started, "last_recovery": *self.0.last.borrow(),
             "scope":records::normalized_scope(&Value::Null).unwrap_or_default()
         })
@@ -381,9 +407,14 @@ impl WorkService {
         Ok(())
     }
 
-    pub async fn shutdown(&self) -> Result<()> {
-        let mut task = self.0.task.lock().await;
+    pub fn begin_shutdown(&self) {
+        self.0.dispatch.begin_shutdown();
         self.0.started.store(false, Ordering::Release);
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        self.begin_shutdown();
+        let mut task = self.0.task.lock().await;
         let stopped = self.0.dispatch.stop().await;
         self.0.shutdown.send_replace(true);
         self.0.changed.send_modify(|rev| *rev = rev.wrapping_add(1));

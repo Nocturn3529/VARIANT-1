@@ -1,6 +1,7 @@
 mod discord;
 mod identity;
 pub(super) use identity::offline::unassigned;
+pub(super) mod live;
 mod media;
 mod plugins;
 mod telegram;
@@ -152,6 +153,18 @@ impl Endpoints {
     }
 }
 
+fn client(endpoints: Endpoints) -> Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .https_only(matches!(endpoints, Endpoints::Provider))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| anyhow::anyhow!("messaging client setup unavailable"))
+}
+
 struct Link {
     endpoints: Endpoints,
     client: Client,
@@ -162,6 +175,22 @@ struct Link {
 }
 
 impl Gateway {
+    pub fn active_adapter_count(&self) -> Option<usize> {
+        let state = self.state.try_lock().ok()?;
+        let active = state
+            .transports
+            .values()
+            .filter_map(std::sync::Weak::upgrade)
+            .filter(|binding| {
+                matches!(
+                    binding.health.phase.load(Ordering::SeqCst),
+                    STARTING | ONLINE | RETRY | STOPPING
+                )
+            })
+            .count();
+        Some(active)
+    }
+
     pub async fn start_links(&self, router: Router, resolve: CredentialResolver) -> Result<Links> {
         self.start_with(router, resolve, Endpoints::Provider).await
     }
@@ -248,15 +277,7 @@ impl Gateway {
                 if revision != current || !transport.enabled(&*proof).await? {
                     continue;
                 }
-                let client = Client::builder()
-                    .no_proxy()
-                    .redirect(Policy::none())
-                    .retry(reqwest::retry::never())
-                    .https_only(matches!(endpoints, Endpoints::Provider))
-                    .connect_timeout(Duration::from_secs(15))
-                    .timeout(Duration::from_secs(30))
-                    .build()
-                    .map_err(|_| anyhow::anyhow!("messaging client setup unavailable"))?;
+                let client = client(endpoints)?;
                 pending.push((
                     Link {
                         endpoints,
@@ -398,6 +419,18 @@ impl Link {
 
     async fn connect(&self, owner: Option<String>) -> Result<()> {
         let cfg = self.settings().await?;
+        if self.transport.binding.approval.is_some() {
+            let binding = self.transport.binding.clone();
+            self.transport
+                .run(move |s, _| {
+                    binding
+                        .approval
+                        .as_ref()
+                        .context("Messaging review missing.")?
+                        .before_contact(s)
+                })
+                .await?;
+        }
         let bot = if self.telegram() {
             telegram::authenticate(self).await?
         } else {
@@ -411,6 +444,9 @@ impl Link {
                     binding.health.phase.load(Ordering::SeqCst) != STOPPING,
                     "adapter stopped"
                 );
+                if let Some(permit) = &binding.approval {
+                    return permit.verify(state, &id);
+                }
                 if adapter == "telegram" {
                     return identity::pin_bot(state, owner, &id);
                 }
