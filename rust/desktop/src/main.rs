@@ -28,6 +28,7 @@ mod review;
 mod smoke;
 #[cfg(target_os = "macos")]
 mod speech;
+mod startup;
 mod tool_catalog;
 mod transport;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -46,10 +47,9 @@ fn main() -> eframe::Result<()> {
     {
         return comparison::open();
     }
-    let config = host::Config::load()
+    let config = startup::check(host::Config::load(), startup::Phase::Configuration)
         .map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?;
-    let Some(owner) = config
-        .acquire_window()
+    let Some(owner) = startup::check(config.acquire_window(), startup::Phase::Window)
         .map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?
     else {
         return Ok(());

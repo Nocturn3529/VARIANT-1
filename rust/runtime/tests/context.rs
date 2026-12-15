@@ -643,3 +643,137 @@ async fn operator_export_cancellation_during_source_read_leaves_destination_inta
     assert_eq!(std::fs::read_dir(export.path())?.count(), 1);
     manager.shutdown().await
 }
+
+#[tokio::test]
+async fn operator_export_requires_an_exact_path_outside_the_profile() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path();
+    let data = profile.join("data");
+    let manager = setup(profile)?;
+    let (state, reader) = snapshot(2);
+    let ctx = SessionContext::open(&data, &manager, reader)?;
+    let view = op(&ctx, CHAT, "capture", "", json!({}))?;
+    let export = tempfile::tempdir()?;
+    let chosen = export.path();
+    let write = |path: &Path| {
+        op(
+            &ctx,
+            CHAT,
+            "export",
+            view["view_id"].as_str().unwrap(),
+            json!({"path":path}),
+        )
+    };
+    for relative in [
+        "invalid/",
+        "invalid/.",
+        "invalid/..",
+        "./invalid",
+        " ",
+        "invalid ",
+        "x\ny",
+        "x\u{202e}y",
+        "\u{200b}",
+    ] {
+        assert!(write(&chosen.join(relative)).is_err(), "{relative:?}");
+    }
+    assert!(write(&PathBuf::from(format!("{}//invalid", chosen.display()))).is_err());
+    std::fs::create_dir_all(profile.join("config/deep"))?;
+    for relative in [
+        "reserved",
+        "config/report",
+        "config/deep/report",
+        "data/report",
+        "DATA/report",
+    ] {
+        let path = profile.join(relative);
+        assert!(write(&path).is_err(), "{relative}");
+        assert!(!path.exists());
+    }
+    assert_eq!(std::fs::read_dir(chosen)?.count(), 0);
+    let target = chosen.join("valid.jsonl");
+    {
+        let mut guard = state.lock().unwrap();
+        guard.auth = 0;
+        guard.fail_publish = true;
+    }
+    assert!(write(&target).is_err());
+    assert!(!target.exists());
+    assert_eq!(std::fs::read_dir(chosen)?.count(), 0);
+    manager.shutdown().await
+}
+
+async fn export_during_source_read<F>(path: &Path, action: F) -> Result<anyhow::Error>
+where
+    F: FnOnce() -> Result<()> + Send + 'static,
+{
+    let root = tempfile::tempdir()?;
+    let manager = setup(root.path())?;
+    let (_, reader) = snapshot(2);
+    let pending = Arc::new(Mutex::new(None::<F>));
+    let trigger = pending.clone();
+    let ctx = SessionContext::open(
+        &root.path().join("data"),
+        &manager,
+        Arc::new(move |req| {
+            let result = reader(req)?;
+            if req["action"] == "source" {
+                if let Some(change) = trigger.lock().unwrap().take() {
+                    change()?;
+                }
+            }
+            Ok(result)
+        }),
+    )?;
+    let view = op(&ctx, CHAT, "capture", "", json!({}))?;
+    *pending.lock().unwrap() = Some(action);
+    let error = op(
+        &ctx,
+        CHAT,
+        "export",
+        view["view_id"].as_str().unwrap(),
+        json!({"path":path}),
+    )
+    .unwrap_err();
+    assert!(pending.lock().unwrap().is_none());
+    manager.shutdown().await?;
+    Ok(error)
+}
+
+#[tokio::test]
+async fn operator_export_keeps_a_file_created_during_the_read() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("report");
+    let other = file.clone();
+    let error = export_during_source_read(&file, move || {
+        std::fs::write(other, "other writer")?;
+        Ok(())
+    })
+    .await?;
+    assert!(SessionContext::export_conflict(&error));
+    assert!(!variant1_runtime::broker::is_unknown_effect(&error));
+    assert_eq!(std::fs::read_to_string(file)?, "other writer");
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn operator_export_refuses_a_replaced_parent_before_publication() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let selected = root.path().join("selected");
+    let prior = root.path().join("prior");
+    std::fs::create_dir(&selected)?;
+    let (from, to) = (selected.clone(), prior.clone());
+    let error = export_during_source_read(&selected.join("report"), move || {
+        std::fs::rename(&from, to)?;
+        std::fs::create_dir(from)?;
+        Ok(())
+    })
+    .await?;
+    assert!(!variant1_runtime::broker::is_unknown_effect(&error));
+    for dir in [selected, prior] {
+        assert_eq!(std::fs::read_dir(dir)?.count(), 0);
+    }
+    Ok(())
+}

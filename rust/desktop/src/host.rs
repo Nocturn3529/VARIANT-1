@@ -6,6 +6,8 @@ mod drain;
 mod greeting;
 mod handshake;
 mod trial;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use trial::process_serial;
 
 use serde::Deserialize;
 use std::{

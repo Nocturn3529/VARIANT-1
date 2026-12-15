@@ -710,6 +710,7 @@ impl Native {
                 "managed_browser_only":peer.pinned.is_none(),
                 "managed_browser_revoke":peer.pinned.is_none(),
                 "managed_browser_preview":peer.pinned.is_none(),
+                "context_export":peer.pinned.is_none(),
                 "web_search_choices":peer.pinned.is_none(),
                 "service_key_review":peer.pinned.is_none(),
                 "prewarm_review":peer.pinned.is_none() && !self.trial,

@@ -7,6 +7,19 @@ pub(super) use variant1_workbench_files::profile::{
     existing_copy, native_profile, validate_trial as validate,
 };
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn process_serial(args: &[OsString]) -> bool {
+    let [arg] = args else { return false };
+    arg.to_str()
+        .and_then(|s| s.strip_prefix("-psn_"))
+        .and_then(|s| s.split_once('_'))
+        .is_some_and(|(high, low)| {
+            [high, low]
+                .iter()
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 pub(super) fn requested(
     args: &[OsString],
     selected: Option<&OsStr>,
@@ -16,13 +29,7 @@ pub(super) fn requested(
         return Ok(None);
     }
     #[cfg(target_os = "macos")]
-    if let [arg] = args
-        && let Some(psn) = arg.to_str().and_then(|s| s.strip_prefix("-psn_"))
-        && let Some((high, low)) = psn.split_once('_')
-        && [high, low]
-            .iter()
-            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if process_serial(args) {
         return Ok(None);
     }
     let usage = "Use --trial-profile followed by one absolute path to an existing copy";

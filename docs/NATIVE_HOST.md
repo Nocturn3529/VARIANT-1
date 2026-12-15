@@ -1321,6 +1321,30 @@ check that each `source_chat_id` matches the chat.
   Python cell, `part` selects `source`, `result`, `text` or `output`.
   Looking up a saved cell does not launch a kernel or rerun code.
 
+Offer `export` only when the native main window gets `context_export: true`
+in its current `hello`. A trial can also write the file outside the copy.
+Show the operator the saved view, format and full destination before asking
+for confirmation. The export includes retained text, which can be sensitive.
+It omits referenced binary files.
+
+- Send the current `chat_id`, the saved `view_id`, a fresh `request_id` and
+  `format` (`markdown` or `jsonl`). Include `user_initiated: true` and
+  `overwrite: false`. If supplied, `session_id` must match the chat.
+- Use exactly the same approved absolute filename for `path` and
+  `approved_path`. Choose a new file outside the active profile in an
+  existing directory. Ask for a corrected path if it has a trailing
+  separator, empty component, `.`, `..`, surrounding whitespace or hidden
+  controls. On Windows use a local drive. On macOS the receipt may show
+  the equivalent `/private` path for `/tmp`, `/var` or `/etc`.
+- Check the matching success receipt for the view, format, saved path,
+  `bytes`, `sha256` and `omission_count`. A refusal uses
+  `context_export_refused`. If the file already exists,
+  `context_export_exists` leaves it in place.
+- A lost reply or `context_export_unconfirmed` with
+  `outcome_unconfirmed: true` means the file may already exist. Inspect
+  the destination before making another choice. Never retry automatically
+  or fall back to the older export route.
+
 The model receives a compact JSON result for each completed Python cell. This includes the chat, execution and generation identifiers, status, execution count and output text. Errors, artifact references and termination requests accompany the result when present. Shortened output includes truncation details and the available evidence reference. Full records, including runtime metadata and namespace changes, stay in local kernel history. A failed history write sets `history_available` to false in the reply. Category-only selections keep their own response format.
 
 To compare tool replies, run `backend/.venv/bin/python -IB backend/tests/benchmark_native_host.py --rust-host "$PWD/target/release/variant1-host" --chats 1 4 --rounds 2`. The loopback fixture checks the projected results and runtime profile with a real CPython worker in each chat. On Apple Silicon, median warm reply size fell from 2,038 bytes at `be61ecf` to 762 bytes with compact replies. Each host produced ten warm replies. The Python host sent 488 bytes in this workload. These are wire sizes for this fixture. Provider token counts depend on the model.

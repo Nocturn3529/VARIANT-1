@@ -45,6 +45,8 @@ async def operate(runtime, session, message):
     operation = _text(message, "operation", maximum=32)
     if operation not in _OPERATIONS:
         raise ValueError("Unsupported context operation.")
+    if operation == "export" and ("user_initiated" in message or "approved_path" in message):
+        raise ValueError("Review this export in the native app and choose a new file there.")
     chat_id = _text(message, "chat_id", default=session_chat_id(session))
     if not chat_id or not runtime.sessions.has_session(chat_id):
         raise ToolError("Choose an existing conversation.")

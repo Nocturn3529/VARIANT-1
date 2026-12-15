@@ -86,6 +86,43 @@ pub(super) fn reader(
     })
 }
 
+#[cfg(windows)]
+fn pin_export_directory(request: &Value) -> Result<Vec<std::fs::File>> {
+    let raw = request["path"].as_str().context("missing export path")?;
+    ensure!(
+        raw.chars().count() <= 32768
+            && raw.as_bytes().get(1) == Some(&b':')
+            && !raw.ends_with(['\\', '/'])
+            && variant1_workbench_files::is_windows_project_path(raw),
+        "choose a local destination"
+    );
+    let parent = std::path::Path::new(raw)
+        .parent()
+        .context("missing export directory")?;
+    let (_, pins) = variant1_workbench_files::windows::pin_project(parent)?;
+    Ok(pins)
+}
+
+fn export_failure(reply: &mut Value, error: &anyhow::Error) {
+    let (code, message) = if variant1_runtime::broker::is_unknown_effect(error)
+        || error.is::<tokio::task::JoinError>()
+    {
+        reply["outcome_unconfirmed"] = true.into();
+        (
+            "context_export_unconfirmed",
+            "Export could not be confirmed. Check the destination before trying again.",
+        )
+    } else if SessionContext::export_conflict(error) {
+        (
+            "context_export_exists",
+            "A file already exists there. Choose a new file.",
+        )
+    } else {
+        ("context_export_refused", "Export was refused. Check the selected conversation, saved view and new file outside the app profile.")
+    };
+    reply["error"] = json!({"code":code,"message":message});
+}
+
 struct Pending(Cancellation);
 
 impl Drop for Pending {
@@ -133,6 +170,8 @@ impl Native {
         if op == "export" {
             ensure!(
                 peer.pinned.is_none()
+                    && msg["chat_id"] == chat.as_str()
+                    && !field(msg, "view_id").is_empty()
                     && msg["user_initiated"] == true
                     && msg["approved_path"] == msg["path"]
                     && !field(msg, "path").is_empty()
@@ -160,7 +199,14 @@ impl Native {
         let sid = chat.clone();
         let mut request = msg.clone();
         request["chat_id"] = sid.clone().into();
-        tokio::task::spawn_blocking(move || service.operate(&sid, &request, &cancel)).await?
+        tokio::task::spawn_blocking(move || {
+            #[cfg(windows)]
+            let _pins = (request["operation"] == "export")
+                .then(|| pin_export_directory(&request))
+                .transpose()?;
+            service.operate(&sid, &request, &cancel)
+        })
+        .await?
     }
 
     pub(super) async fn context_request(&self, peer: &Peer, msg: &Value) -> Result<()> {
@@ -172,10 +218,35 @@ impl Native {
                 reply["ok"] = true.into();
                 reply["result"] = result;
             }
+            Err(error) if operation == "export" => export_failure(&mut reply, &error),
             Err(_) => {
                 reply["error"] = json!({"code":"context_request_invalid","message":"Context unavailable in this conversation. Refresh and try again."})
             }
         }
         send(&peer.out, reply).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_errors_do_not_expose_paths_or_encourage_replay() {
+        let mut refused = json!({"ok":false});
+        export_failure(&mut refused, &anyhow::anyhow!("private-path"));
+        assert_eq!(refused["error"]["code"], "context_export_refused");
+        assert!(refused.get("outcome_unconfirmed").is_none());
+        let mut uncertain = json!({"ok":false});
+        export_failure(
+            &mut uncertain,
+            &variant1_runtime::broker::unknown_effect("private-path"),
+        );
+        assert_eq!(uncertain["error"]["code"], "context_export_unconfirmed");
+        assert_eq!(uncertain["outcome_unconfirmed"], true);
+        for reply in [refused, uncertain] {
+            assert!(!reply.to_string().contains("private-path"));
+            assert!(reply.get("result").is_none());
+        }
     }
 }

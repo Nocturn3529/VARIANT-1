@@ -21,7 +21,7 @@ def context(ws, chat, operation, allowed=True, **kw):
     return result["result"]
 
 
-def test_scoped_frozen_context_across_appends_and_restart(tmp_path, provider):
+def test_scoped_frozen_context_across_appends_and_restart(tmp_path, tmp_path_factory, provider):
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         first = native_session(ws)
         assert host.call("GET", "/health").json()["execution"]["durable_cursor_replay"]
@@ -33,7 +33,7 @@ def test_scoped_frozen_context_across_appends_and_restart(tmp_path, provider):
         found = context(ws, first, "search", view_id=key, query="fixture")
         record = found["items"][0]["source_id"]
         assert "first fixture Δ" in context(ws, first, "expand", view_id=key, source_id=record)["text"]
-        path = tmp_path / "context-Δ.md"
+        path = tmp_path_factory.mktemp("exports") / "context-Δ.md"
         args = dict(view_id=key, path=str(path), format="markdown")
         context(ws, first, "export", False, **args)
         context(ws, first, "export", False, user_initiated=True, approved_path=str(tmp_path / "other"), **args)
