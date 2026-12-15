@@ -1,5 +1,7 @@
 mod live;
 
+pub(in crate::native) const FINISHED_LIMIT: usize = 512;
+
 pub(in crate::native) use live::{Metrics, RUNTIME_ID};
 
 use super::{now, Path, Value};

@@ -414,6 +414,45 @@ async def _set_default_mode(srv, websocket, msg: dict) -> None:
     await websocket.send_json(srv.require_runtime().models.config_status())
 
 
+_ACCOUNT_REVIEW_FIELDS = frozenset({
+    "approved", "expected_revision", "expected_guard", "expected_client_id",
+    "allow_free_enrollment", "expected_policy", "personal_use_confirmed",
+    "accept_key_fallback", "check_desktop", "use_saved_key",
+})
+_ACCOUNT_REVIEW_ERROR = "This account review requires the native host. Review the current account again."
+
+
+def _supported_account_check(session, provider: str, msg: dict) -> bool:
+    if _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+        return True
+    if (provider != "lmstudio" or msg.get("provider") != provider
+            or getattr(session, "view_role", None) != "main"
+            or msg.get("type") != "cloud:provider:check"
+            or msg.get("check_desktop") is not True):
+        return False
+    if msg.keys() == {"type", "provider", "request_id", "check_desktop"}:
+        request = msg["request_id"]
+        return isinstance(request, str) and bool(request.strip()) and len(request) <= 128
+    from model_runtime.lmstudio import approved_revision
+    try:
+        revision = approved_revision(msg)
+    except ValueError:
+        return False
+    return type(revision) is int and revision >= 0
+
+
+async def _reject_credential_review(websocket, msg, operation: str) -> bool:
+    if _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg) and "base_url" not in msg:
+        return False
+    await websocket.send_json({
+        "type": "cloud:credential:rejected",
+        "request_id": str(msg.get("request_id") or ""),
+        "provider": str(msg.get("provider") or "").strip(),
+        "operation": operation, "error": _ACCOUNT_REVIEW_ERROR,
+    })
+    return True
+
+
 def register(on):
 
     @on("config:get")
@@ -762,6 +801,13 @@ def register(on):
                 error="chat changed before transcription started",
             )
             return
+        if "approved" in msg or "expected_revision" in msg:
+            await voice._send_transcript_terminal(
+                websocket, session, request_id=request_id,
+                session_id=origin_session, text="",
+                error="Reviewed dictation requires the native host. Check voice settings before recording again.",
+            )
+            return
         b64 = msg.get("audio") or ""
         try:
             wav = base64.b64decode(b64) if b64 else b""
@@ -980,6 +1026,12 @@ def register(on):
                 "error": "Interactive OAuth is not available for this provider",
             })
             return
+        if not _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+            await websocket.send_json({
+                "type": "cloud:oauth:error", "provider": provider,
+                "request_id": request_id, "error": _ACCOUNT_REVIEW_ERROR,
+            })
+            return
         attempts = _oauth_attempts(srv)
         prior = attempts.get(provider) or {}
         prior_task = prior.get("task")
@@ -1191,6 +1243,12 @@ def register(on):
     async def _cloud_oauth_cancel(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "").strip()[:128]
+        if not _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+            await websocket.send_json({
+                "type": "cloud:oauth:cancelled", "provider": provider,
+                "request_id": request_id, "cancelled": False, "error": _ACCOUNT_REVIEW_ERROR,
+            })
+            return
         cancelled = await _cancel_oauth_attempt(srv, provider, request_id)
         await websocket.send_json({
             "type": "cloud:oauth:cancelled", "provider": provider,
@@ -1208,6 +1266,12 @@ def register(on):
                 "provider": provider,
                 "request_id": request_id,
                 "error": "OAuth disconnect is not available for this provider",
+            })
+            return
+        if not _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+            await websocket.send_json({
+                "type": "cloud:oauth:disconnect:error", "provider": provider,
+                "request_id": request_id, "error": _ACCOUNT_REVIEW_ERROR,
             })
             return
         await _cancel_oauth_attempt(srv, provider)
@@ -1240,6 +1304,13 @@ def register(on):
         from model_runtime.provider_accounts import check_account
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "")[:128]
+        if not _supported_account_check(session, provider, msg):
+            await websocket.send_json({
+                "type": "cloud:provider:checked", "provider": provider, "request_id": request_id,
+                "connection": {"state": "unchecked", "checked_at": 0, "detail": _ACCOUNT_REVIEW_ERROR},
+            })
+            return
+
         async def check():
             if provider == "lmstudio":
                 review = msg if getattr(session, "view_role", None) == "main" else None
@@ -1253,6 +1324,8 @@ def register(on):
 
     @on("cloud:credential:set")
     async def _cloud_credential_set(srv, websocket, session, msg):
+        if await _reject_credential_review(websocket, msg, "set"):
+            return
         prov = str(msg.get("provider") or srv.router.cloud_provider or "").strip()
         secret = str(msg.get("key") or msg.get("secret") or "")
         request_id = str(msg.get("request_id") or "")
@@ -1280,6 +1353,8 @@ def register(on):
 
     @on("cloud:credential:clear")
     async def _cloud_credential_clear(srv, websocket, session, msg):
+        if await _reject_credential_review(websocket, msg, "clear"):
+            return
         prov = str(msg.get("provider") or srv.router.cloud_provider or "").strip()
         request_id = str(msg.get("request_id") or "")
         if not prov:

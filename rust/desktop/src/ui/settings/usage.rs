@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
 
+mod performance;
 mod report;
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,9 @@ pub(super) struct Panel {
     pub(super) days: u8,
     pending: Option<(String, Instant)>,
     report: Option<report::Report>,
+    performance_enabled: bool,
+    pub(super) show_performance: bool,
+    performance: Option<performance::Report>,
 }
 
 impl Panel {
@@ -27,17 +31,23 @@ impl Panel {
             days: 1,
             pending: None,
             report: None,
+            performance_enabled: deck.performance_summary,
+            show_performance: false,
+            performance: None,
         };
         let command = panel.request(1, now)?;
         Some((panel, command))
     }
 
     pub(super) fn current(&self, deck: &Deck) -> bool {
-        Page::Usage.enabled(deck) && deck.active == self.session && deck.epoch == self.epoch
+        Page::Usage.enabled(deck)
+            && deck.active == self.session
+            && deck.epoch == self.epoch
+            && self.performance_enabled == deck.performance_summary
     }
 
     fn request(&mut self, days: u8, now: Instant) -> Option<Value> {
-        if self.pending.is_some() || !matches!(days, 1 | 7 | 30) {
+        if self.pending.is_some() || self.show_performance || !matches!(days, 1 | 7 | 30) {
             return None;
         }
         self.days = days;
@@ -76,20 +86,30 @@ impl Panel {
 
     pub(super) fn receive(&mut self, value: &Value, now: Instant) {
         self.expire(now);
-        if self.take(value)
-            && value["type"] == TYPE
-            && value["session_id"] == self.session
-            && value["days"] == self.days
-            && value["ok"] == true
-            && value.get("error").is_none()
+        if !self.take(value)
+            || value["session_id"] != self.session
+            || value["ok"] != true
+            || value.get("error").is_some()
         {
+            return;
+        }
+        if self.show_performance {
+            if value["type"] == performance::TYPE && value.as_object().is_some_and(|v| v.len() == 5)
+            {
+                self.performance = performance::Report::parse(&value["result"]);
+            }
+        } else if value["type"] == TYPE && value["days"] == self.days {
             self.report = report::Report::parse(&value["result"], self.days);
         }
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui, now: Instant) -> Option<Value> {
         self.expire(now);
+        if self.show_performance {
+            return self.draw_performance(ui, now);
+        }
         let mut read = None;
+        let mut performance = false;
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (days, label) in [(1, "Today"), (7, "7 days"), (30, "30 days")] {
@@ -101,8 +121,19 @@ impl Panel {
                 if ui.button("Refresh").clicked() {
                     read = Some(self.days);
                 }
+                if self.performance_enabled {
+                    performance = ui
+                        .button("Performance…")
+                        .on_hover_text(
+                            "Read system CPU, memory and the last five minutes of local inference",
+                        )
+                        .clicked();
+                }
             });
         });
+        if performance {
+            return self.check_performance(now);
+        }
         if let Some(days) = read {
             return self.request(days, now);
         }

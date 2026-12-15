@@ -1,11 +1,10 @@
 use super::*;
-use std::net::TcpStream;
-use tungstenite::WebSocket;
+use crate::host::Connection;
 
 pub(super) struct Open {
     pub epoch: u64,
     chat: String,
-    response: SyncSender<WebSocket<TcpStream>>,
+    response: SyncSender<Connection>,
 }
 
 impl Open {
@@ -72,7 +71,7 @@ impl Link {
                     sent
                 };
                 let deadline = Instant::now() + Duration::from_secs(10);
-                let mut socket = loop {
+                let (mut socket, greeting) = loop {
                     if quitting.load(Ordering::Acquire) {
                         return;
                     }
@@ -106,6 +105,9 @@ impl Link {
                                 break;
                             };
                             if !ready {
+                                if !greeting.accepts(&frame) {
+                                    break;
+                                }
                                 let Some(id) = window_id(&frame, &owner) else {
                                     break;
                                 };
@@ -122,6 +124,7 @@ impl Link {
                                     web_search_choices: false,
                                     searxng_review: false,
                                     usage_summary: false,
+                                    performance_summary: false,
                                     service_key_review: false,
                                     prewarm_review: false,
                                     plugin_review: false,
@@ -141,6 +144,7 @@ impl Link {
                                 break;
                             }
                         }
+                        Ok(Message::Binary(_)) if !ready => break,
                         Ok(Message::Close(_)) => break,
                         Ok(_) => (),
                         Err(ref e) if timed_out(e) => (),

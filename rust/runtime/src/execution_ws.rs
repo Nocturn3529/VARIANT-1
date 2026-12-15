@@ -27,6 +27,13 @@ pub fn handles(name: &str) -> bool {
     )
 }
 
+pub fn guarded_resize(message: &Value) -> bool {
+    message["type"] == "terminal:resize"
+        && ["expected_pid", "expected_revision", "approved"]
+            .iter()
+            .any(|&key| message.get(key).is_some())
+}
+
 pub fn needs_project(message: &Value) -> bool {
     if !matches!(
         message["type"].as_str(),
@@ -89,6 +96,9 @@ impl<'a> Request<'a> {
         let mut reply = self.header("rejected");
         reply["reason_code"] = code.into();
         reply["error"] = error.into();
+        if code == "ExecutionOutcomeUnconfirmed" {
+            reply["outcome_unconfirmed"] = true.into();
+        }
         reply
     }
 
@@ -148,7 +158,12 @@ impl<'a> Request<'a> {
         reply["guarded_controls"] = true.into();
         for (kind, plural) in [("terminal", "terminals"), ("process", "processes")] {
             ensure!(!cancelled(), "execution snapshot cancelled");
-            let records = store.list_for_chat(kind, self.chat, 200)?;
+            let mut records = store.list_for_chat(kind, self.chat, 200)?;
+            if kind == "terminal" {
+                for row in &mut records {
+                    service.project_terminal_dimensions(row);
+                }
+            }
             let recovered = service.recovery_report()[plural].as_array();
             let ids: Vec<_> = records
                 .iter()
@@ -248,9 +263,10 @@ impl<'a> Request<'a> {
     }
 
     fn guarded(&self) -> bool {
-        !matches!(self.operation, "get" | "read" | "logs")
-            && (self.message.get("expected_pid").is_some()
-                || self.message.get("expected_revision").is_some())
+        guarded_resize(self.message)
+            || (!matches!(self.operation, "get" | "read" | "logs")
+                && (self.message.get("expected_pid").is_some()
+                    || self.message.get("expected_revision").is_some()))
     }
 
     fn control(
@@ -277,7 +293,22 @@ impl<'a> Request<'a> {
             record["pid"] == pid && record["revision"] == revision,
             "stale execution handle"
         );
-        let data = match (self.family, self.operation) {
+        match (self.family, self.operation) {
+            ("terminal", "resize") => {
+                ensure!(
+                    message.as_object().is_some_and(|fields| fields.len() == 9)
+                        && message["approved"] == true
+                        && message["request_id"] == self.request
+                        && self.request.len() <= 128
+                        && self.request.bytes().all(|b| b.is_ascii_graphic())
+                        && message["chat_id"] == self.chat
+                        && message["terminal_id"] == record["id"]
+                        && record["owner"]["kind"] == "chat"
+                        && record["owner"]["id"] == self.chat
+                        && record["owner"]["scope"]["chat_id"] == self.chat,
+                    "terminal resize requires exact approval"
+                );
+            }
             ("terminal", "write") => {
                 let data = message["data"].as_str().context("write requires data")?;
                 let line = data
@@ -290,23 +321,23 @@ impl<'a> Request<'a> {
                             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
                     "terminal input requires one line of text"
                 );
-                data
             }
             ("terminal", "close") | ("process", "stop") => {
                 ensure!(message["force"] == true, "guarded stop requires force");
-                ""
             }
             (_, "signal") => {
                 ensure!(
                     message["name"] == "interrupt",
                     "guarded signal requires interrupt"
                 );
-                ""
             }
             _ => bail!("unsupported guarded execution action"),
         };
-        let record =
-            service.guarded_control(self.family, record, self.operation, data, cancelled)?;
+        let mut record =
+            service.guarded_control(self.family, record, self.operation, message, cancelled)?;
+        if self.family == "terminal" && self.operation != "resize" {
+            service.project_terminal_dimensions(&mut record);
+        }
         Ok(self.accepted(record))
     }
 
@@ -356,6 +387,9 @@ impl<'a> Request<'a> {
                 _ => record = result,
             }
         }
+        if kind == "terminal" {
+            service.project_terminal_dimensions(&mut record);
+        }
         record["input_writes"] = store.input_receipts(kind, id)?.into();
         if let Some(receipt) = signal {
             record["signal_receipt"] = receipt;
@@ -373,6 +407,7 @@ fn reason(error: &anyhow::Error) -> &'static str {
         | "execution wait cancelled"
         | "execution start was cancelled" => "cancelled",
         "stale execution handle" => "ExecutionConflict",
+        "terminal resize outcome unconfirmed" => "ExecutionOutcomeUnconfirmed",
         "execution admission limit reached" => "execution_busy",
         "command must be a string or argument array" | "cwd is ambiguous" => "ValueError",
         s if s.starts_with("terminal not found:") || s.starts_with("process not found:") => {
@@ -423,6 +458,9 @@ pub fn dispatch(
     }
     if cancelled() {
         return Ok(request.rejected("cancelled", "execution action cancelled"));
+    }
+    if mutation && message.get("approved").is_some() && !guarded_resize(message) {
+        return Ok(request.rejected("ExecutionValidationError", "unexpected execution approval"));
     }
     let response = match (request.family, request.operation) {
         ("execution", "get") => request.snapshot(service, cancelled),

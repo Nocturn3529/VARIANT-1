@@ -1,5 +1,6 @@
 #[path = "bundle.rs"]
 mod bundle;
+mod greeting;
 mod handshake;
 mod trial;
 
@@ -211,6 +212,8 @@ fn trial_matches(state: &serde_json::Value, requested: bool) -> bool {
         work["trial_profile"] != true
     }
 }
+
+pub(crate) type Connection = (WebSocket<TcpStream>, greeting::Greeting);
 
 pub struct Host {
     trial: bool,
@@ -450,7 +453,7 @@ impl Host {
         self.live_record()
     }
 
-    pub fn connect(&self, pinned: Option<&str>) -> Option<WebSocket<TcpStream>> {
+    pub fn connect(&self, pinned: Option<&str>) -> Option<Connection> {
         let record = self.verified()?;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, record.port));
         let timeout = Some(Duration::from_secs(3));
@@ -480,7 +483,10 @@ impl Host {
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(32)))
             .ok()?;
-        Some(socket)
+        Some((
+            socket,
+            greeting::Greeting::new(record, self.runtime, self.trial, pinned),
+        ))
     }
 }
 

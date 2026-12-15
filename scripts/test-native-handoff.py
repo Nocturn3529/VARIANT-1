@@ -53,6 +53,8 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--production-startup", action="store_true",
                         help="also open the production desktop on fresh regular and trial profiles")
+    parser.add_argument("--managed-browser", action="store_true",
+                        help="include this checkout's verified local browser payload in the production package")
     options = parser.parse_args()
     if not __debug__ or not sys.flags.isolated:
         parser.error("run with the checkout Python using -IB and assertions enabled")
@@ -78,8 +80,13 @@ def main():
         home = Path(temporary).resolve()
         suffix = ".app" if sys.platform == "darwin" else ""
         original = home / ("Stage" + suffix)
-        staged = stage(home, options.bundled, options.worker, original)
+        extra = ("--managed-browser-from", ROOT) if options.managed_browser else ()
+        staged = stage(home, options.bundled, options.worker, original, 0, *extra)
         assert staged["status"] == "staged" and staged["desktop_verified"] is True
+        assert ("managed_browser_sha256" in staged) == options.managed_browser
+        if options.managed_browser:
+            browser = staged["managed_browser_sha256"]
+            assert len(browser) == 64 and bytes.fromhex(browser).hex() == browser
         for key, expected in hashes.items():
             assert staged[key] == expected
         record = home / "stage.json"

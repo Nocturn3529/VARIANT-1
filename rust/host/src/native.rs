@@ -673,7 +673,8 @@ impl Native {
         let reader = async {
             let default = self.catalog.default_route();
             let local = self.catalog.local.status();
-            send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"mode":default["mode"],"submission_origin":peer.id,
+            send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"instance_id":host.instance,
+                "mode":default["mode"],"submission_origin":peer.id,
                 "provider":default["provider"],"cloud_model":default["model"],"model_ready":model_ready(&default,&local),
                 "engine_ready":local["ready"]==true,
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
@@ -688,6 +689,7 @@ impl Native {
                 "plugin_review":peer.pinned.is_none() && !self.trial,
                 "searxng_review":peer.pinned.is_none() && !self.trial,
                 "usage_summary":peer.pinned.is_none(),
+                "performance_summary":peer.pinned.is_none(),
                 "kernel_recent":peer.pinned.is_none() && !self.trial,
                 "kernel_cell_review":peer.pinned.is_none() && !self.trial,
                 "speech_sample":peer.pinned.is_none() && !self.trial,
@@ -1020,6 +1022,9 @@ impl Native {
                 "session_id":peer.viewed,"request_id":request}),
             )
             .await;
+        }
+        if kind == "performance:summary" {
+            return self.performance_summary(peer, msg).await;
         }
         if kind == "model:usage:summary" {
             return self.usage_summary(peer, msg).await;

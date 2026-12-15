@@ -53,6 +53,7 @@ pub struct Entry {
     pub code: Option<i64>,
     pub end: u64,
     pub revision: u64,
+    pub(super) size: Option<super::Dimensions>,
 }
 
 fn title(value: &str) -> String {
@@ -156,6 +157,7 @@ impl Entry {
             code: row["exit_code"].as_i64(),
             end: row["output_cursor"].as_u64()?,
             revision: row["revision"].as_u64()?,
+            size: super::Dimensions::parse(row, mode),
         })
     }
 }

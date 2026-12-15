@@ -1,5 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::{net::TcpStream, runtime::Runtime, sync::Semaphore};
@@ -59,12 +60,26 @@ impl ExecutionService {
         self.act(&Key::new(kind, id)?, record, action, args, &cancelled)
     }
 
+    pub(crate) fn project_terminal_dimensions(&self, row: &mut Value) {
+        let Some(id) = row["id"].as_str() else { return };
+        let Ok(key) = Key::new("terminal", id) else {
+            return;
+        };
+        if lock(&self.registry).jobs.get(&key).is_some_and(|job| {
+            row["backend_instance_id"] == job.backend
+                && job.resize_unconfirmed.load(Ordering::Acquire)
+        }) {
+            row["dimensions_unconfirmed"] = true.into();
+            row["capabilities"]["resize"] = false.into();
+        }
+    }
+
     pub(crate) fn guarded_control(
         &self,
         kind: &str,
         pinned: &Value,
         action: &str,
-        data: &str,
+        message: &Value,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
         let id = pinned["id"]
@@ -88,7 +103,41 @@ impl ExecutionService {
                 .admit_control(kind, pinned, name, payload, cancelled)
         };
         let mut record = match (kind, action) {
+            ("terminal", "resize") => {
+                ensure!(
+                    !job.resize_unconfirmed.load(Ordering::Acquire),
+                    "terminal resize outcome unconfirmed"
+                );
+                let (cols, rows) = plan::dimensions(message, None)?;
+                ensure!(
+                    pinned["state"] == "running"
+                        && pinned["capabilities"]["true_pty"] == true
+                        && pinned["capabilities"]["resize"] == true
+                        && matches!(pinned["transport"].as_str(), Some("posix_pty" | "conpty"))
+                        && child.try_wait()?.is_none(),
+                    "terminal resize requires a running PTY"
+                );
+                let dims = &pinned["dimensions"];
+                ensure!(
+                    dims["cols"] != cols || dims["rows"] != rows,
+                    "terminal dimensions unchanged"
+                );
+                let admitted = admit("resize_requested", &json!({"cols":cols,"rows":rows}))?;
+                ensure!(!cancelled(), "execution action cancelled");
+                job.resize_unconfirmed.store(true, Ordering::Release);
+                let apply = || -> Result<Value> {
+                    ensure!(child.resize(cols, rows)?, "resize unsupported");
+                    let mut result =
+                        self.store
+                            .resize_terminal_if(id, cols, rows, Some(&admitted))?;
+                    job.resize_unconfirmed.store(false, Ordering::Release);
+                    result["input_writes"] = self.store.input_receipts(kind, id)?.into();
+                    Ok(result)
+                };
+                return apply().context("terminal resize outcome unconfirmed");
+            }
             ("terminal", "write") => {
+                let data = message["data"].as_str().context("write requires data")?;
                 ensure!(
                     data.len() <= MAX_INPUT,
                     "one input write cannot exceed 1 MiB"

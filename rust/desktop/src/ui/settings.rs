@@ -246,7 +246,10 @@ impl Settings {
     }
 
     pub(super) fn receive(&mut self, value: &Value) -> bool {
-        if value["type"] == "model:usage:summary" {
+        if matches!(
+            value["type"].as_str(),
+            Some("model:usage:summary" | "performance:summary")
+        ) {
             if let Some(panel) = &mut self.usage {
                 panel.receive(value, Instant::now());
             }
@@ -815,7 +818,10 @@ impl Desktop {
                             self.settings.service_keys.as_ref().map(|p| p.serial),
                             self.settings.plugins.as_ref().map(|p| p.serial),
                             self.settings.external.as_ref().map(|p| p.serial),
-                            self.settings.usage.as_ref().map(|p| p.days),
+                            self.settings
+                                .usage
+                                .as_ref()
+                                .map(|p| (p.days, p.show_performance)),
                         ),
                         self.settings.peers.as_ref().map(|panel| panel.serial),
                         self.server.as_ref().map(|panel| panel.reviewing()),

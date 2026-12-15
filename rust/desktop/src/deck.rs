@@ -455,6 +455,7 @@ pub struct Deck {
     pub(crate) web_search_choices: bool,
     pub(crate) searxng_review: bool,
     pub(crate) usage_summary: bool,
+    pub(crate) performance_summary: bool,
     #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) managed_browser: crate::managed_browser::Registration,
     pub(crate) service_key_review: bool,
@@ -566,6 +567,7 @@ impl Deck {
         self.web_search_choices = false;
         self.searxng_review = false;
         self.usage_summary = false;
+        self.performance_summary = false;
         self.service_key_review = false;
         self.prewarm_review = false;
         self.plugin_review = false;

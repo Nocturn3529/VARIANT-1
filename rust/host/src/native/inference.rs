@@ -17,6 +17,7 @@ mod inventory;
 mod launch;
 mod management;
 mod operations;
+mod performance;
 mod prewarm;
 pub(super) use prewarm::PrewarmReview;
 mod probe;

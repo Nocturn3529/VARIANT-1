@@ -248,6 +248,25 @@ function checkHandoff(dir, staged, put, digest, inspect) {
     put('handoff', {...report, runs: invalid});
     assert.throws(() => inspect(dir, {handoff}), /preserve/);
   }
+  return {handoff, record: {...report, desktop_starts: starts}};
+}
+
+function checkBrowserPair(dir, put, inspect, handoff, record, browser) {
+  const required = {handoff, 'production-browser': true, 'production-startup': true};
+  put('handoff', record);
+  assert.equal(inspect(dir, {handoff}).summary.handoff.production_starts, 4);
+  assert.throws(() => inspect(dir, required), /Missing production browser/);
+  for (const value of [null, 'a'.repeat(64), browser]) {
+    const staged = {...record.staged, managed_browser_sha256: value};
+    put('handoff', {...record, staged});
+    if (value !== browser) {
+      assert.throws(() => inspect(dir, {handoff}), /builds differ/);
+      continue;
+    }
+    const paired = inspect(dir, required).summary.handoff;
+    assert.equal(paired.production_starts, 4);
+    assert.equal(paired.managed_browser_sha256, browser);
+  }
 }
 
 test('a saved report is checked against its stage, ordered runs, individual records and images', t => {
@@ -270,9 +289,11 @@ test('a saved report is checked against its stage, ordered runs, individual reco
     'get-started': {}, 'trial-profile': {trialProfile: true}, tools: {workers: 2, turns: 3, captures: 3},
     'history-pages': {historyPages: true}, 'chat-windows': {chatWindows: true}, turns: {controls: true, turns: 8},
     'credential-access': {credentialAccess: true},
+    'managed-browser': {managedBrowser: true, managedOnly: true, chats: 1, turns: 0, captures: 2},
   };
+  const extendedRuns = [];
   for (const bundled of [false, true]) {
-    for (const key of requested(false)) {
+    for (const key of requested(false, true)) {
       for (const abrupt of [false, true]) {
         const exit = abrupt ? 'abrupt' : 'quit';
         const name = [bundled ? 'moved' : 'source', key, exit].join('-');
@@ -281,12 +302,13 @@ test('a saved report is checked against its stage, ordered runs, individual reco
         const result = {...setup, bundled, getStarted, exit, ...(active ? {chats: 2, turns: 2, captures: 5} : {}), ...cases[key]};
         const row = {name, result, images: {}};
         fs.mkdirSync(path.join(dir, name));
-        for (const file of verifyRun(result, key, bundled, abrupt)) {
+        for (const file of verifyRun(result, key, bundled, abrupt, staged.platform)) {
           row.images[file] = digest(png);
           fs.writeFileSync(path.join(dir, name, file), png);
         }
         put(name, row);
-        report.runs.push(row);
+        extendedRuns.push(row);
+        if (key !== 'managed-browser') report.runs.push(row);
       }
     }
   }
@@ -295,7 +317,8 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   const {summary} = inspect(dir, {target: 'linux-x86_64'});
   assert.equal(summary.runs, 28);
   assert.equal(summary.captures, 120);
-  checkHandoff(dir, staged, put, digest, inspect);
+  const {handoff, record} = checkHandoff(dir, staged, put, digest, inspect);
+  assert.throws(() => inspect(dir, {'production-browser': true}), /Supply --handoff/);
   assert.throws(() => inspect(dir, {target: 'windows-x86_64'}), /target mismatch/);
   assert.throws(() => inspect(dir, {sha256: digest('stale')}), /digest/);
   assert.throws(() => inspect(dir, {settings: true}), /Missing settings/);
@@ -313,7 +336,11 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   assert.throws(() => inspect(dir));
   put('checks', {...report, staged: extended, managed_browser: true});
   assert.throws(() => inspect(dir), /Incomplete run list/);
+  put('checks', {...report, staged: extended, managed_browser: true, runs: extendedRuns});
+  checkBrowserPair(dir, put, inspect, handoff, record, extended.managed_browser_sha256);
   put('staged', staged);
+  put('checks', report);
+  assert.throws(() => inspect(dir, {handoff}), /builds differ/);
   put('checks', {...report, runs: [report.runs[1], ...report.runs.slice(1)]});
   assert.throws(() => inspect(dir), /misordered/);
   put('checks', report);

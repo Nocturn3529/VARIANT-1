@@ -64,6 +64,28 @@ impl Native {
         } else {
             self.home.clone()
         };
+        let viewer = || {
+            let sockets = self.listeners.lock().ok()?;
+            let socket = sockets.get(&peer.id)?;
+            super::windows::inline(&sockets, chat, &peer.id)
+                .then(|| Arc::downgrade(&socket.review_scope))
+        };
+        let resizing = execution_ws::guarded_resize(msg);
+        let (reservation, scope) = if resizing {
+            let Some((claim, scope)) = self.claim_window(chat, &peer.id).zip(viewer()) else {
+                return send(
+                    &peer.out,
+                    reply(
+                        "window_not_owner",
+                        "terminal resize requires the current chat owner",
+                    )?,
+                )
+                .await;
+            };
+            (Some(claim), Some(scope))
+        } else {
+            (None, None)
+        };
         let service = self.tools.execution();
         let waiting = msg["type"] == "process:wait";
         let slot = if waiting {
@@ -85,7 +107,11 @@ impl Native {
         let task = tokio::task::spawn_blocking(move || {
             let _slot = slot;
             execution_ws::dispatch(&service, &message, &chat, &cwd, &|| {
-                *stop.borrow() || out.is_closed()
+                *stop.borrow()
+                    || out.is_closed()
+                    || scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.strong_count() == 0)
             })
         });
         if waiting {
@@ -100,7 +126,20 @@ impl Native {
             });
             Ok(())
         } else {
-            send(&peer.out, task.await??).await
+            let mut response = match task.await {
+                Ok(Ok(response)) => response,
+                _ if resizing => reply(
+                    "ExecutionOutcomeUnconfirmed",
+                    "terminal resize outcome unconfirmed",
+                )?,
+                Ok(Err(error)) => return Err(error),
+                Err(error) => return Err(error.into()),
+            };
+            drop(reservation);
+            if response["type"] == "execution:snapshot" {
+                response["guarded_resize"] = viewer().is_some().into();
+            }
+            send(&peer.out, response).await
         }
     }
 }

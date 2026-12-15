@@ -246,6 +246,7 @@ impl Window {
                     web_search_choices: false,
                     searxng_review: false,
                     usage_summary: false,
+                    performance_summary: false,
                     service_key_review: false,
                     prewarm_review: false,
                     plugin_review: false,

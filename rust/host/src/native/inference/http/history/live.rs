@@ -227,7 +227,7 @@ impl Live {
         let mut row = request.row(status);
         row["finished_at"] = wall.into();
         row["latency_ms"] = rounded(elapsed * 1000.).into();
-        if self.finished.len() == 512 {
+        if self.finished.len() == super::FINISHED_LIMIT {
             self.finished.pop_front();
         }
         self.finished.push_back(Finished {

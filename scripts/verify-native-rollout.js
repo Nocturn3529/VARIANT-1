@@ -35,7 +35,9 @@ function handoffRecord(options, stage, builds) {
   assert.match(tree, /^[0-9a-f]{64}$/);
   assert.ok(!builds.includes(desktop) && tree !== stage.tree_sha256, 'Expected a distinct production desktop');
   const expected = {...stage, desktop_sha256: desktop, tree_sha256: tree};
-  delete expected.managed_browser_sha256;
+  const withBrowser = Object.hasOwn(data.staged, 'managed_browser_sha256');
+  if (options['production-browser']) assert.ok(withBrowser, 'Missing production browser payload');
+  if (!withBrowser) delete expected.managed_browser_sha256;
   assert.deepEqual(data.staged, expected, 'Handoff and desktop builds differ');
   assert.deepEqual(data.runs, ['source', 'relocated'].map(layout => ({
     layout, turns: 3, messages: 6, provider_calls: 4, cell_executions: 1, rejected_duplicates: 5,
@@ -43,6 +45,7 @@ function handoffRecord(options, stage, builds) {
     original_unchanged: true,
   })), 'Handoff did not preserve the original profile, transcript or receipts');
   const result = {sha256, production_desktop_sha256: desktop};
+  if (withBrowser) result.managed_browser_sha256 = stage.managed_browser_sha256;
   if (data.desktop_starts !== undefined || options['production-startup']) {
     const expected = ['regular', 'trial'].flatMap(profile => [1, 2].map(launch => ({
       profile, launch, exit: stage.platform === 'windows' || launch === 1 ? 'abrupt' : 'quit',
@@ -94,7 +97,7 @@ function inspect(folder, options = {}) {
   assert.ok(options.handoff !== undefined || options['handoff-sha256'] === undefined,
     'Supply --handoff with --handoff-sha256');
   assert.ok(options.handoff !== undefined ||
-    (!options['production-startup'] && options['production-sha256'] === undefined),
+    (!options['production-startup'] && !options['production-browser'] && options['production-sha256'] === undefined),
   'Supply --handoff with production checks');
   const handoff = options.handoff === undefined ? null : handoffRecord(options, stage, builds);
   const scenarios = requested(report.settings, report.managed_browser, report.project_files);
@@ -135,6 +138,7 @@ if (require.main === module) {
       'managed-browser': {type: 'boolean'}, 'project-files': {type: 'boolean'},
       handoff: {type: 'string'}, 'handoff-sha256': {type: 'string'},
       'production-startup': {type: 'boolean'}, 'production-sha256': {type: 'string'},
+      'production-browser': {type: 'boolean'},
     },
   });
   assert.equal(positionals.length, 1, 'Specify one completed rollout directory');

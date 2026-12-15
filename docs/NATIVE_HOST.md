@@ -37,6 +37,20 @@ The choice applies to one launch. Both npm scripts accept `--profile-dir` or `--
 
 The explicit mode `adapter` has the same effect as leaving the mode unset with the Rust executable selected. A startup error or an unavailable native operation does not retry the request through another host. Packaged Electron launches ignore the development executable selector.
 
+Build the native desktop and host from the same revision. On every connection
+the desktop checks the server’s first message against the launch record.
+The server must report that it is ready and return the same version and
+instance ID. Native sessions must also match the requested trial mode and
+window role. A detached window must name the selected chat. An older server
+that omits the instance ID cannot complete this check. If the desktop cannot
+connect after an update, quit the previous app and check both build versions
+before reopening the profile.
+
+After switching back to Python, open a new review in the current app.
+Python rejects native approval fields on operations it cannot verify,
+including terminal controls, provider sign-in and reviewed dictation.
+Check the previous operation’s result before trying again.
+
 On Windows a checkout may use the [CPython virtual environment launcher](https://github.com/python/cpython/blob/3.13/PC/venvlauncher.c) at `backend/.venv/Scripts/python.exe`. It can start a separate Python process and wait for it. In that case the source adapter verifies the host, launcher and server relationship before accepting the server's PID. It keeps both process handles and stops forwarding when either process exits. If startup cannot verify the relationship, check the checkout's virtual environment before retrying. The packaged native host runs without this adapter.
 
 The native mode requires a separate absolute `VARIANT1_DATA_DIR` when starting the executable directly. The [native desktop](NATIVE_DESKTOP.md) supplies one from its own profile configuration. The application root is the checkout with `backend/.venv`. The host opens the chat, work, kernel ledger, artifact and execution stores below the profile's `data` directory. It reads `config/llm_config.json` from that profile. The starting directory of an unbound chat is the profile directory unless an existing absolute `VARIANT1_PROJECT_ROOT` selects a project. Changing a chat's project retires its old interpreter before committing the new binding.
@@ -428,6 +442,12 @@ duplicates and one cell execution. The relocated test verifies the staged
 application before and after using its host and worker. It also starts the
 production desktop with two conflicting disposable profile paths. The launcher
 must reject them before opening a window or changing either directory.
+
+Add `--managed-browser` to stage the checkout’s local Playwright and Chromium
+files in the production app. The handoff checks the installed files after
+relocation and records their digest. It does not start a browser or install
+dependencies. Run the desktop checks below to exercise browser controls.
+
 On a machine with a graphical session, add `--production-startup` to the
 handoff command to open the relocated production desktop. The test creates
 a new temporary home and two empty profiles. It launches each profile
@@ -545,6 +565,9 @@ results, including the number of calls, cell executions and retained receipts.
 The other supported target names are `windows-x86_64` and `macos-aarch64`.
 Omit `--settings` to accept the base set of 28 cases. Add `--managed-browser`
 to require the four browser cases and a recorded browser payload digest.
+If the handoff also includes the browser, the two payload digests must match.
+Use `--production-browser` with `--handoff` to require this match. Add
+`--production-startup` to require actual production desktop launches too.
 Use `--project-files` to require all four project checks for the recorded
 platform. Windows results must identify the read-only view. Editing builds
 must include the conflict screenshot. Without `--sha256` the command
@@ -742,6 +765,24 @@ The main window can inspect or change `provider-recovery:get` and `provider-reco
 When an HTTP 200 stream carries a provider failure, usage limits retain `status_code: 200` and add `stream_error: true`. A recognized error also sets `stream_status_code`. Numeric retry hints from the stream round up to whole seconds and stop at four hours. A failed or truncated response keeps any reported usage in the request ledger. Check `route.disposition` for the completion reason. A truncated or invalid tool batch executes no calls.
 
 An interactive cloud turn can show explicitly public provider summaries when both the selected route and the outgoing request allow them. On `thinking` frames, replace the previous text for the same run and `summary_id` only when `summary_revision` increases. Drop cancelled or discarded summaries. Completed summaries are display metadata in `provider_summaries`, excluded from tool counts, model history and usage records. Private reasoning and replay data stay out of these frames.
+
+### Local performance
+
+In a main window with `performance_summary`, request `performance:summary`
+with only a fresh `request_id` and the current `session_id` alongside the type.
+Display the matching successful result in that chat. Refresh manually to
+take another sample. The CPU percentage measures the whole system over a
+short interval. Available and total memory are in bytes. An unavailable
+measurement is null.
+
+Local counters cover this host's llama.cpp traffic across chats. Active
+requests are counted separately. The last five minutes include up to 512
+requests that completed, failed or were cancelled since this launch.
+Output tokens count successful requests. Average time to first token and
+decoding speed use only successful requests with a positive measurement.
+Reading the summary starts no model, provider request, GPU helper or
+subscription. It returns no process, chat, request or model identifiers
+inside the result.
 
 ### Model usage
 

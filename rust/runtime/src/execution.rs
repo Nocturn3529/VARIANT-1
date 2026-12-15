@@ -96,6 +96,7 @@ struct Job {
     backend: String,
     store: Arc<ExecutionStore>,
     state: Mutex<State>,
+    resize_unconfirmed: std::sync::atomic::AtomicBool,
     wake: Condvar,
 }
 
@@ -326,6 +327,7 @@ impl ExecutionService {
                 backend: self.backend.clone(),
                 store: self.store.clone(),
                 state: Mutex::new(State::default()),
+                resize_unconfirmed: Default::default(),
                 wake: Condvar::new(),
             });
             registry.jobs.insert(job.key.clone(), job.clone());

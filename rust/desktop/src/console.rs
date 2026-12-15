@@ -1,9 +1,12 @@
 mod output;
 mod records;
+mod resize;
 
 use crate::deck::Deck;
 use output::{FRAMES, Output, PAGE};
 pub use records::{Entry, Key, Kind, Mode};
+pub use resize::Dimensions;
+use resize::Resize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -20,6 +23,7 @@ enum Call {
     Read(Key),
     Open,
     Send(Key),
+    Resize(Key, Dimensions),
     Interrupt(Key),
     Stop(Key),
 }
@@ -27,7 +31,11 @@ enum Call {
 impl Call {
     fn owner(&self) -> Option<&Key> {
         match self {
-            Self::Read(k) | Self::Send(k) | Self::Interrupt(k) | Self::Stop(k) => Some(k),
+            Self::Read(k)
+            | Self::Send(k)
+            | Self::Interrupt(k)
+            | Self::Stop(k)
+            | Self::Resize(k, _) => Some(k),
             _ => None,
         }
     }
@@ -38,6 +46,7 @@ impl Call {
             Self::Read(k) => (k.kind.name(), k.kind.read()),
             Self::Open => ("terminal", "open"),
             Self::Send(_) => ("terminal", "write"),
+            Self::Resize(..) => ("terminal", "resize"),
             Self::Interrupt(k) => (k.kind.name(), "signal"),
             Self::Stop(k) => (
                 k.kind.name(),
@@ -66,6 +75,7 @@ struct Review {
     revision: u64,
     pid: Option<u64>,
     until: Instant,
+    resize: Option<Resize>,
 }
 
 #[derive(Default)]
@@ -80,6 +90,7 @@ pub struct Console {
     request: Option<Request>,
     ready: bool,
     guarded: bool,
+    guarded_resize: bool,
     halted: bool,
     scan: Option<Instant>,
     poll: Option<Instant>,
@@ -206,6 +217,15 @@ impl Console {
                 msg["data"] = line.into();
             }
             Call::Interrupt(_) => msg["name"] = "interrupt".into(),
+            Call::Resize(_, size) => {
+                let current = self.dimensions()?;
+                if !size.valid() || current == *size {
+                    return None;
+                }
+                msg["cols"] = size.cols.into();
+                msg["rows"] = size.rows.into();
+                msg["approved"] = true.into();
+            }
             Call::Stop(_) => msg["force"] = true.into(),
         }
         self.request = Some(Request {
@@ -291,7 +311,11 @@ impl Console {
     }
 
     pub fn review_stop(&mut self, now: Instant) {
-        if !self.controls() || self.writing() {
+        self.begin_review(None, now);
+    }
+
+    fn begin_review(&mut self, resize: Option<Resize>, now: Instant) {
+        if !self.controls() || self.writing() || self.confirming() {
             return;
         }
         if let Some(row) = self.selected().filter(|e| e.running()) {
@@ -300,6 +324,7 @@ impl Console {
                 pid: row.pid,
                 revision: row.revision,
                 until: now + Duration::from_secs(30),
+                resize,
             });
         }
     }
@@ -311,12 +336,16 @@ impl Console {
                     && row.running()
                     && row.pid == review.pid
                     && row.revision == review.revision
+                    && review
+                        .resize
+                        .is_none_or(|r| self.dimensions() == Some(r.before))
             })
     }
 
     pub fn stop(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
         let review = self.review.take()?;
-        if !self.active(deck)
+        if review.resize.is_some()
+            || !self.active(deck)
             || !self.ready()
             || self.writing()
             || !self.matches_review(&review, now)
@@ -357,6 +386,7 @@ impl Console {
                 }
             }
             self.guarded = msg["guarded_controls"] == true;
+            self.guarded_resize = self.guarded && msg["guarded_resize"] == true;
             if !self.guarded {
                 self.line.zeroize();
                 self.review = None;
@@ -375,6 +405,9 @@ impl Console {
                 return None;
             }
             if msg["type"] == format!("{family}:rejected") {
+                if matches!(call, Call::Resize(..)) && !resize::declined(msg) {
+                    return None;
+                }
                 self.note = "The host declined this action. Refresh to check the session.";
                 self.halted = true;
                 self.review = None;
@@ -398,6 +431,13 @@ impl Console {
             } else {
                 let kind = call.owner().map_or(Kind::Terminal, |key| key.kind);
                 let row = Entry::parse(&self.owner, kind, result)?;
+                if let Call::Resize(_, size) = call
+                    && (row.size != Some(*size)
+                        || !row.running()
+                        || msg.get("outcome_unconfirmed").is_some_and(|v| v != false))
+                {
+                    return None;
+                }
                 if call.owner().is_some_and(|k| *k != row.key) {
                     return None;
                 }
@@ -405,7 +445,7 @@ impl Console {
                 if let Some(previous) = self.rows.iter_mut().find(|e| e.key == key) {
                     if matches!(call, Call::Open)
                         || row.revision <= previous.revision
-                        || (matches!(call, Call::Send(_) | Call::Interrupt(_))
+                        || (matches!(call, Call::Send(_) | Call::Interrupt(_) | Call::Resize(..))
                             && row.pid != previous.pid)
                         || row.end < previous.end
                     {

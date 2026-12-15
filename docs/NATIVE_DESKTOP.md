@@ -33,6 +33,8 @@ Open **Settings → Workspace → Usage** in the main window to read this profil
 
 The recent list shows this chat’s requests among the last 32 held in memory across all chats since launch. It is independent of the date range and clears on restart. Opening Usage does not contact a provider.
 
+Choose **Performance…** for a snapshot of system CPU and memory and the last five minutes of local llama.cpp activity. The report includes up to 512 finished requests across chats since launch. Output tokens and timings cover successful requests only. **Refresh** takes another reading. **Back to usage** returns to the profile totals.
+
 ## Inspect saved context for this chat
 
 In the main window, open **Settings → Workspace → External context** to list this chat’s saved views. Choose **Capture view…** and review what will be saved before choosing **Save view**. The view keeps retained chat messages, Python cells and snapshot metadata in this profile. A trial saves to the trial copy. **Capture latest…** saves a separate view and keeps the earlier one intact.
@@ -132,6 +134,8 @@ With the native Rust service, open **Terminal** on the top bar to see the curren
 The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses pipes. Type one line and press Enter or select **Send**. Commands run with your account permissions. Avoid entering secrets because commands and output may be saved. The panel shows plain text, loading the last 64 KiB when you select a session and keeping up to 192 KiB of recent text. Full-screen programs and cursor positioning need a full terminal emulator.
 
 **Interrupt** signals the selected session immediately. **Close…** for a terminal and **Stop…** for a process require confirmation. **Hide** leaves running sessions alone. Switching sessions clears unsent text. If you lose the connection, check **Refresh** and the session’s output before trying again. Reconnecting never resends input. After quitting and relaunching you can review retained output from stopped sessions.
+
+When **Resize…** is available, check the selected terminal’s process ID and current size. Set the new columns and rows, then select **Resize**. Programs may redraw their output. **Back** cancels the change. Moving the panel or resizing the app leaves the terminal size alone. If the change is unconfirmed, use **Refresh** to check the size before trying again.
 
 ## Inspect child agents
 

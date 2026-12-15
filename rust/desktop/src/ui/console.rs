@@ -6,6 +6,8 @@ impl Desktop {
     pub(super) fn tick_console(&mut self, ctx: &Context) {
         let visible = self.console.open
             && self.config.runtime == Runtime::Native
+            && !self.pinned
+            && !self.windows.contains(&self.deck.active)
             && self.dock.visible(Pane::Terminal)
             && !self.list_only
             && !self.settings.open
@@ -32,7 +34,13 @@ impl Desktop {
         let console = &mut self.console;
         let mut command = None;
         let now = Instant::now();
-        let active = console.active(&self.deck);
+        let active =
+            console.active(&self.deck) && !self.pinned && !self.windows.contains(&self.deck.active);
+        if active && console.reviewing_size() {
+            let action = resize(ui, &mut self.manager, console, &self.deck, now);
+            self.post(action);
+            return;
+        }
         let enabled = active && !console.writing() && !console.confirming();
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 22.),
@@ -107,6 +115,7 @@ impl Desktop {
             let terminal = key.kind == Kind::Terminal;
             let running = console.controls() && entry.running();
             let cwd = entry.cwd.clone();
+            let dimensions = console.dimensions();
             let mut summary = match entry.mode {
                 Mode::Pty => "PTY".to_owned(),
                 Mode::Pipes => "Pipes".to_owned(),
@@ -120,6 +129,15 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 ui.label(summary);
                 if running && !console.confirming() {
+                    if let Some(size) = dimensions {
+                        let button = ui
+                            .add_enabled(enabled, Button::new("Resize…").small())
+                            .on_hover_text(format!("{} columns × {} rows", size.cols, size.rows));
+                        self.manager.watch("Review terminal size", &button);
+                        if button.clicked() {
+                            console.review_resize(now);
+                        }
+                    }
                     let interrupt = ui.add_enabled(enabled, Button::new("Interrupt").small());
                     self.manager.watch("Interrupt terminal", &interrupt);
                     if interrupt.clicked() {
@@ -144,6 +162,10 @@ impl Desktop {
             )
             .on_hover_text(&cwd);
             ui.add_space(5.);
+            if console.reviewing_size() {
+                ui.ctx().request_repaint();
+                return;
+            }
             if console.confirming() {
                 ui.strong(if terminal {
                     "Close this terminal and stop its running command?"
@@ -222,6 +244,55 @@ impl Desktop {
             }
         }
         self.post(command);
+    }
+}
+
+fn resize(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    console: &mut Console,
+    deck: &Deck,
+    now: Instant,
+) -> Option<Value> {
+    let row = console.selected()?;
+    let title = format!("PID {}  ·  {}", row.pid?, row.label);
+    let (before, after) = console.resize_draft()?;
+    let mut answer = None;
+    ScrollArea::vertical().show(ui, |ui| {
+        ui.strong("Resize terminal");
+        ui.add(Label::new(&title).truncate()).on_hover_text(title);
+        ui.weak(format!(
+            "Current size  ·  {} columns × {} rows",
+            before.cols, before.rows
+        ));
+        ui.add_space(5.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Columns");
+            let cols = ui.add(DragValue::new(&mut after.cols).range(2..=1000));
+            manager.watch("Terminal columns", &cols);
+            ui.label("Rows");
+            let rows = ui.add(DragValue::new(&mut after.rows).range(1..=500));
+            manager.watch("Terminal rows", &rows);
+        });
+        ui.add_space(4.);
+        ui.label("Programs in this terminal may redraw or wrap text differently.");
+        ui.horizontal_wrapped(|ui| {
+            let back = ui.button("Back");
+            let apply = ui.add_enabled(*after != before, Button::new("Resize"));
+            manager.watch("Cancel terminal resize", &back);
+            manager.watch("Confirm terminal resize", &apply);
+            if back.clicked() {
+                answer = Some(false);
+            } else if apply.clicked() {
+                answer = Some(true);
+            }
+        });
+    });
+    if answer? {
+        console.resize(deck, now)
+    } else {
+        console.cancel();
+        None
     }
 }
 

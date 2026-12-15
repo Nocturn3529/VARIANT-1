@@ -27,6 +27,7 @@ pub enum Event {
         web_search_choices: bool,
         searxng_review: bool,
         usage_summary: bool,
+        performance_summary: bool,
         service_key_review: bool,
         prewarm_review: bool,
         plugin_review: bool,
@@ -400,7 +401,11 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                 )
             });
         }
-        "web_search:choices" | "service-keys:result" | "searxng:status" | "model:usage:summary"
+        "web_search:choices"
+        | "service-keys:result"
+        | "searxng:status"
+        | "model:usage:summary"
+        | "performance:summary"
             if runtime != Runtime::Native =>
         {
             return None;
@@ -539,7 +544,7 @@ impl Link {
                     ));
                     break;
                 }
-                let Some(mut socket) = host.connect(None) else {
+                let Some((mut socket, greeting)) = host.connect(None) else {
                     misses += 1;
                     if misses > 8 {
                         notify(Event::Failed(
@@ -592,9 +597,8 @@ impl Link {
                             let Ok(frame) = serde_json::from_str::<Value>(&text) else {
                                 break;
                             };
-                            let kind = frame["type"].as_str().unwrap_or_default();
                             if !authenticated {
-                                if kind != "hello" || frame["ready"] == false {
+                                if !greeting.accepts(&frame) {
                                     break;
                                 }
                                 authenticated = true;
@@ -666,6 +670,11 @@ impl Link {
                                         &frame,
                                         "usage_summary",
                                     ),
+                                    performance_summary: main_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "performance_summary",
+                                    ),
                                     web_search_choices: offers_search_settings(
                                         config.runtime,
                                         &frame,
@@ -679,6 +688,7 @@ impl Link {
                                 return;
                             }
                         }
+                        Ok(Message::Binary(_)) if !authenticated => break,
                         Ok(Message::Close(_)) => break,
                         Ok(_) => {}
                         Err(ref e) if timed_out(e) => {}
@@ -813,6 +823,26 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn performance_needs_its_own_main_capability() {
+        let mut hello =
+            json!({"type":"hello","view_role":"main","ready":true,"usage_summary":true});
+        let offered = |runtime, frame: &Value| main_offer(runtime, frame, "performance_summary");
+        assert!(!offered(Runtime::Native, &hello));
+        hello["performance_summary"] = true.into();
+        assert!(offered(Runtime::Native, &hello));
+        hello["trial_profile"] = true.into();
+        assert!(offered(Runtime::Native, &hello));
+        let frame = json!({"type":"performance:summary"});
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!offered(runtime, &hello));
+            assert!(desktop_frame(runtime, frame.clone()).is_none());
+        }
+        assert_eq!(desktop_frame(Runtime::Native, frame.clone()), Some(frame));
+        hello["view_role"] = "detached_chat".into();
+        assert!(!offered(Runtime::Native, &hello));
     }
 
     #[test]

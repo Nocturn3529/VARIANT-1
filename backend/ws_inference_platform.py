@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+from ws_protocol import request_id
+
+
+async def _reject_native_recipe_review(websocket, msg) -> bool:
+    if "expected_updated_at" not in msg and "expected_instance" not in msg:
+        return False
+    await websocket.send_json({
+        "type": "error", "error": "native_host_required",
+        "operation": msg["type"], "request_id": request_id(msg),
+    })
+    return True
+
 
 def _platform(srv) -> dict:
     return {
@@ -85,6 +97,8 @@ def register(on):
 
     @on("inference:recipe:save")
     async def _save_recipe(srv, websocket, session, msg):
+        if await _reject_native_recipe_review(websocket, msg):
+            return
         value = msg.get("recipe") if isinstance(msg.get("recipe"), dict) else msg
         row = srv.runtime_recipes.save(value)
         await websocket.send_json({"type": "inference:recipe:saved", "recipe": row})
@@ -92,12 +106,16 @@ def register(on):
 
     @on("inference:recipe:remove")
     async def _remove_recipe(srv, websocket, session, msg):
+        if await _reject_native_recipe_review(websocket, msg):
+            return
         removed = srv.runtime_recipes.remove(str(msg.get("id") or ""))
         await websocket.send_json({"type": "inference:recipe:removed", "removed": removed})
         await websocket.send_json(srv.runtime_recipes.list())
 
     @on("inference:recipe:launch")
     async def _launch_recipe(srv, websocket, session, msg):
+        if await _reject_native_recipe_review(websocket, msg):
+            return
         status = srv.runtime_recipes.start_launch(str(msg.get("id") or ""))
         await websocket.send_json({"type": "inference:runtime:process", **status})
 
@@ -109,11 +127,15 @@ def register(on):
 
     @on("inference:runtime:evict")
     async def _evict(srv, websocket, session, msg):
+        if await _reject_native_recipe_review(websocket, msg):
+            return
         await srv.runtime_recipes.evict()
         await websocket.send_json(srv.runtime_recipes.list())
 
     @on("inference:runtime:restart")
     async def _restart(srv, websocket, session, msg):
+        if await _reject_native_recipe_review(websocket, msg):
+            return
         await websocket.send_json({"type": "inference:runtime:process", **(await srv.runtime_recipes.restart())})
 
     @on("inference:logs")

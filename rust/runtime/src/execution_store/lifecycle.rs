@@ -129,9 +129,23 @@ impl ExecutionStore {
     }
 
     pub fn resize_terminal(&self, id: &str, cols: u16, rows: u16) -> Result<Value> {
+        self.resize_terminal_if(id, cols, rows, None)
+    }
+
+    pub(crate) fn resize_terminal_if(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        admitted: Option<&Value>,
+    ) -> Result<Value> {
         ensure!(cols >= 2 && rows > 0, "terminal dimensions are invalid");
         self.write(|db| {
             let prior = Kind::Terminal.get(db, id)?;
+            if let Some(admitted) = admitted {
+                ensure!(["owner", "backend_instance_id", "pid", "pid_started_at", "revision", "state", "dimensions"]
+                    .iter().all(|&key| prior[key] == admitted[key]), "stale execution handle");
+            }
             let dims = &prior["dimensions"];
             if dims["cols"] == cols && dims["rows"] == rows {
                 return Ok(prior);

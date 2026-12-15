@@ -212,12 +212,15 @@ impl Desktop {
             self.settings.failed(&value);
             return;
         }
-        if value["type"] == "model:usage:summary"
-            && (!self.deck.usage_summary
-                || !self.deck.ready()
-                || value["session_id"] != self.deck.active
-                || self.pinned
-                || self.windows.contains(&self.deck.active))
+        if matches!(
+            value["type"].as_str(),
+            Some("model:usage:summary" | "performance:summary")
+        ) && (!self.deck.usage_summary
+            || (value["type"] == "performance:summary" && !self.deck.performance_summary)
+            || !self.deck.ready()
+            || value["session_id"] != self.deck.active
+            || self.pinned
+            || self.windows.contains(&self.deck.active))
         {
             self.settings.failed(&value);
             return;
@@ -410,6 +413,7 @@ impl Desktop {
                 "mcp-v2:server"
                     | "external-context:request"
                     | "model:usage:summary"
+                    | "performance:summary"
                     | "extension-v2:confirm"
                     | "extension-v2:sources"
                     | "extension-v2:install-reviewed"
@@ -600,6 +604,7 @@ impl Desktop {
                     web_search_choices,
                     searxng_review,
                     usage_summary,
+                    performance_summary,
                     service_key_review,
                     prewarm_review,
                     plugin_review,
@@ -618,6 +623,7 @@ impl Desktop {
                     self.deck.web_search_choices = web_search_choices;
                     self.deck.searxng_review = searxng_review && !trial_profile;
                     self.deck.usage_summary = usage_summary;
+                    self.deck.performance_summary = performance_summary;
                     self.deck.service_key_review = service_key_review;
                     self.deck.prewarm_review = prewarm_review;
                     self.deck.plugin_review = plugin_review;

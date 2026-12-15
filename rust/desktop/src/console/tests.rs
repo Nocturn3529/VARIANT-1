@@ -1,6 +1,9 @@
 use super::*;
 use crate::deck::Deck;
 
+#[path = "resize/tests.rs"]
+mod sizing;
+
 fn deck() -> Deck {
     let mut d = Deck::default();
     d.online(5);
