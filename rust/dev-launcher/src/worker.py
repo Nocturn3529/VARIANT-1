@@ -6,7 +6,7 @@ def check():
     if not sys.flags.isolated or not sys.dont_write_bytecode or sys.implementation.name != "cpython":
         raise RuntimeError
     backend = Path(sys.argv[1]).resolve(strict=True)
-    if Path(sys.prefix).resolve() != (backend / ".venv").resolve(strict=True):
+    if not Path(sys.prefix).samefile(backend / ".venv"):
         raise RuntimeError
     sys.path.insert(0, str(backend))
     from kernel_runtime.native_worker import _offline
