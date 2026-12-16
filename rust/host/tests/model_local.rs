@@ -480,15 +480,6 @@ async fn external_process_requires_exact_loaded_path_and_is_never_terminated() {
 #[ignore = "requires backend Python"]
 fn inventory_projectors_and_download_hashes_match_python() {
     let fixture = Fixture::new();
-    #[cfg(windows)]
-    let fixture = {
-        let root = fixture._temp.path().to_owned();
-        Fixture {
-            bin: root.join("bin"),
-            root,
-            ..fixture
-        }
-    };
     fixture.model("Qwen-3-Vision-Q6.gguf");
     fixture.model("mmproj-Qwen-3-Vision-f16.gguf");
     fixture.model("nested/alpha-00001-of-00002.gguf");
@@ -545,6 +536,23 @@ print(json.dumps(items))
     );
     let expected: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
     let engine = fixture.engine("");
+    #[cfg(windows)]
+    {
+        let normalized = |mut rows: Vec<Value>| {
+            for row in &mut rows {
+                for field in ["path", "mmproj"] {
+                    let value = row[field].as_str().unwrap();
+                    row[field] = Value::String(value.replace('/', "\\"));
+                }
+            }
+            rows
+        };
+        assert_eq!(
+            normalized(engine.installed().unwrap()),
+            normalized(expected.clone())
+        );
+    }
+    #[cfg(not(windows))]
     assert_eq!(engine.installed().unwrap(), expected);
     let previous = expected
         .iter()

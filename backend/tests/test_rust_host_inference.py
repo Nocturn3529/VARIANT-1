@@ -1,6 +1,7 @@
 """Native inference operations, health and prewarm in disposable profiles."""
 
 from datetime import datetime, timezone
+from pathlib import Path
 import json
 import socket
 from types import SimpleNamespace
@@ -135,7 +136,9 @@ def test_saved_inventory_and_measurement_rankings(tmp_path):
             assert page["benchmarks"]["recommendations"] == expected["recommendations"]
             assert page["benchmarks"]["items"][0]["created_at"] == 3
             assert page["benchmarks"]["items"][0]["samples"] == [{"output_tokens": 15}]
-            assert page["local_runtime"]["binary"] == str(executable.resolve())
+            reported = Path(page["local_runtime"]["binary"])
+            assert reported.is_absolute() and reported.samefile(executable)
+            assert str(reported).removeprefix("\\\\?\\") == str(executable.resolve())
             assert page["targets"][0]["installed"] and not page["targets"][0]["active"]
             assert ask(ws, "inference:doctor", runtime_id="LlamaCpp")["targets"] == page["targets"]
             assert ask(ws, "inference:operations")["benchmark_recommendations"] == expected["recommendations"]
