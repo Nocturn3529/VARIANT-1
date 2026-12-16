@@ -1,5 +1,6 @@
 use crate::{art::*, widgets::*};
 mod bridge;
+mod downloads;
 pub(crate) mod manual;
 pub(crate) mod preferences;
 mod store;
@@ -65,6 +66,7 @@ fn target(address: &str) -> Option<String> {
 #[derive(Default)]
 struct Tab {
     meta: bridge::Meta,
+    downloads: downloads::Local,
     loading: Rc<Cell<bool>>,
     document: Rc<Cell<u64>>,
     previous_document: Rc<Cell<u64>>,
@@ -78,6 +80,9 @@ struct Tab {
 
 impl Tab {
     fn show(&mut self, bounds: Option<wry::Rect>) {
+        if bounds.is_none() {
+            self.downloads.invalidate();
+        }
         let Some(view) = self.view.as_ref() else {
             return;
         };
@@ -147,8 +152,10 @@ impl Tab {
                 }
                 refresh.request_repaint()
             })
-            .with_url(url)
             .build_as_child(frame)?;
+        self.downloads
+            .install(&view, self.document.clone(), ctx, main);
+        view.load_url(url)?;
         self.view = Some(view);
         Ok(())
     }
@@ -405,10 +412,8 @@ impl Browser {
         let mut controls = sub(ui, address, ("web-address", owner, group.current));
         let editor = Id::unique(("address", owner, group.current));
         let before = ui.memory(|m| m.has_focus(editor));
-        if let Some(view) = &tab.view
-            && !before
-            && !tab.loading.get()
-            && let Ok(url) = view.url()
+        if !before
+            && let Some(url) = tab.committed_url()
             && permitted(&url)
             && url != tab.loaded
         {
@@ -418,6 +423,9 @@ impl Browser {
         }
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
+            if !covered && tab.downloads.controls(ui, tab.view.as_ref()) {
+                return;
+            }
             if ui.small_button("←").on_hover_text("Back").clicked()
                 && let Some(view) = &tab.view
             {

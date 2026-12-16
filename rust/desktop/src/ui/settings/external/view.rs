@@ -14,7 +14,7 @@ fn age(at: f64) -> String {
     }
 }
 
-fn code(ui: &mut Ui, text: &str) {
+pub(super) fn code(ui: &mut Ui, text: &str) {
     ui.add(
         Label::new(RichText::new(text).monospace().size(12.))
             .selectable(true)
@@ -132,7 +132,12 @@ impl Panel {
         action
     }
 
-    fn browse(&mut self, ui: &mut Ui, m: &mut sidebar::Manager) -> Option<Action> {
+    fn browse(
+        &mut self,
+        ui: &mut Ui,
+        m: &mut sidebar::Manager,
+        can_export: bool,
+    ) -> Option<Action> {
         let status = self.selected.as_ref()?;
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
@@ -141,6 +146,9 @@ impl Panel {
             }
             if button(ui, m, "Capture latest…") {
                 action = Some(Action::Review);
+            }
+            if can_export && button(ui, m, "Export view…") {
+                action = Some(Action::Export);
             }
         });
         code(ui, &status.id);
@@ -256,6 +264,9 @@ impl Panel {
             ui.add(Label::new(RichText::new(deck.title()).weak()).truncate());
         });
         ui.separator();
+        if self.export.is_some() {
+            return self.draw_export(ui, deck, trial, now);
+        }
         if self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
             ui.weak(
@@ -279,7 +290,7 @@ impl Panel {
         } else if let Some(detail) = &self.detail {
             self.expanded(ui, m, detail)
         } else if self.selected.is_some() {
-            self.browse(ui, m)
+            self.browse(ui, m, deck.context_export)
         } else {
             self.list(ui, m)
         };

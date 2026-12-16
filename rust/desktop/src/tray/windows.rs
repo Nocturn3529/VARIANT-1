@@ -26,6 +26,8 @@ const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
 const ICON: u32 = 1;
 const SHOW: usize = 1;
 const QUIT: usize = 2;
+const SETTINGS: usize = 4;
+const LIVE_LOGS: usize = 5;
 const UNAVAILABLE: &str = "Windows could not add the notification icon.";
 
 thread_local! {
@@ -179,6 +181,8 @@ impl State {
                 0
             };
             let chosen = if AppendMenuW(menu, MF_STRING, SHOW, w!("Show VARIANT-1")) != 0
+                && AppendMenuW(menu, MF_STRING, SETTINGS, w!("Settings…")) != 0
+                && AppendMenuW(menu, MF_STRING, LIVE_LOGS, w!("Live Logs…")) != 0
                 && AppendMenuW(menu, MF_STRING, QUIT, w!("Quit VARIANT-1")) != 0
                 && SetForegroundWindow(h) != 0
             {
@@ -220,7 +224,7 @@ impl State {
             _ => None,
         };
         if let Some(action) = action {
-            self.pending.set(Some(action));
+            action.enqueue(&self.pending);
             self.context.request_repaint_of(ViewportId::ROOT);
         }
     }
@@ -234,6 +238,8 @@ fn event(notification: LPARAM) -> Option<u32> {
 fn choice_action(choice: usize) -> Option<Action> {
     match choice {
         SHOW => Some(Action::Show),
+        SETTINGS => Some(Action::Settings),
+        LIVE_LOGS => Some(Action::LiveLogs),
         QUIT => Some(Action::Quit),
         _ => None,
     }
@@ -307,6 +313,8 @@ mod tests {
         assert!(choice_action(0).is_none());
         assert!(choice_action(3).is_none());
         assert!(matches!(choice_action(SHOW), Some(Action::Show)));
+        assert_eq!(choice_action(SETTINGS), Some(Action::Settings));
+        assert_eq!(choice_action(LIVE_LOGS), Some(Action::LiveLogs));
         assert!(matches!(choice_action(QUIT), Some(Action::Quit)));
     }
 }

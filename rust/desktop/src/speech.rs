@@ -1,7 +1,7 @@
 mod player;
 
 use crate::deck::Deck;
-pub(crate) use player::{Sound, decode_sample};
+pub(crate) use player::{Sound, decode_reply, decode_sample};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;

@@ -8,6 +8,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use variant1_runtime::artifacts::files::Directory;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 pub(super) const FORMAT: &str = "variant1.installation-stage.v1";
 const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -46,6 +49,10 @@ pub(super) fn copy(path: &Path, to: &Path, limit: u64) -> Result<u64> {
     };
     #[cfg(not(unix))]
     let executable = false;
+    #[cfg(target_os = "macos")]
+    if macos::try_clone(&file, &metadata, to, executable)? {
+        return Ok(metadata.len());
+    }
     let mut output = create(to, executable)?;
     let count = std::io::copy(&mut file.take(metadata.len()), &mut output)?;
     ensure!(count == metadata.len(), "truncated component");

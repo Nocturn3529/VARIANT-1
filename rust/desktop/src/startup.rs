@@ -1,4 +1,10 @@
 mod launch;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn desktop_launch() -> bool {
+    launch::enabled(cfg!(feature = "bundled"), cfg!(feature = "smoke")) && launch::desktop()
+}
+
 #[cfg(test)]
 mod tests;
 mod window;

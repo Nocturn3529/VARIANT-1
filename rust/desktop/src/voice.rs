@@ -2,6 +2,8 @@ pub mod credentials;
 #[cfg(target_os = "macos")]
 pub mod dictation;
 #[cfg(target_os = "macos")]
+pub(crate) mod reply;
+#[cfg(target_os = "macos")]
 pub(crate) mod sample;
 
 use crate::deck::Deck;

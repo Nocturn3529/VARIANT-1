@@ -82,6 +82,16 @@ pub struct Config {
 }
 
 impl Config {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn standard_bundle(&self) -> bool {
+        cfg!(feature = "bundled")
+            && !cfg!(feature = "smoke")
+            && self.runtime == Runtime::Native
+            && !self.trial
+            && env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none()
+            && trial::native_profile().is_ok_and(|path| self.data == path)
+    }
+
     pub fn load() -> Result<Self, String> {
         let selected = env::var_os("VARIANT1_NATIVE_DATA_DIR");
         let requested = trial::requested(

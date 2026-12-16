@@ -44,6 +44,8 @@ pub struct Summary {
 }
 #[derive(Default, Clone)]
 pub struct Line {
+    #[cfg(target_os = "macos")]
+    pub(crate) speech_node: Option<String>,
     pub(crate) omitted: bool,
     pub chips: Vec<attachments::Chip>,
     pub user: bool,
@@ -80,6 +82,8 @@ impl Line {
             }
         }
         Line {
+            #[cfg(target_os = "macos")]
+            speech_node: crate::voice::reply::saved_node(row),
             omitted: false,
             chips: attachments::history(row),
             user: row["role"] == "user",
@@ -482,6 +486,7 @@ pub struct Deck {
     pub(crate) searxng_review: bool,
     pub(crate) usage_summary: bool,
     pub(crate) performance_summary: bool,
+    pub(crate) context_export: bool,
     #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) managed_browser: crate::managed_browser::Registration,
     pub(crate) service_key_review: bool,
@@ -499,6 +504,8 @@ pub struct Deck {
     pub(crate) deletion: crate::library::deletion::Deletion,
     #[cfg(target_os = "macos")]
     pub(crate) speech_sample: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) speech_reply: bool,
     pub(crate) release_worker: Option<(String, u64, u64)>,
     client: String,
     origin: String,
@@ -569,6 +576,7 @@ impl Deck {
     pub fn online(&mut self, epoch: u64) -> Value {
         if epoch != self.epoch {
             self.deletion.interrupt();
+            self.context_export = false;
             self.session_delete_review = false;
             self.provider_recovery_edit = false;
             self.automation_revision = false;
@@ -643,6 +651,7 @@ impl Deck {
         self.searxng_review = false;
         self.usage_summary = false;
         self.performance_summary = false;
+        self.context_export = false;
         self.service_key_review = false;
         self.prewarm_review = false;
         self.plugin_review = false;
@@ -659,6 +668,7 @@ impl Deck {
         #[cfg(target_os = "macos")]
         {
             self.speech_sample = false;
+            self.speech_reply = false;
         }
         self.release_worker = None;
         self.history.clear();
@@ -1438,6 +1448,8 @@ impl Deck {
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
                         if !turn.display_text().is_empty() || !turn.chips.is_empty() {
                             chat.lines.push(Line {
+                                #[cfg(target_os = "macos")]
+                                speech_node: None,
                                 omitted: false,
                                 chips: std::mem::take(&mut turn.chips),
                                 user: true,
@@ -1454,6 +1466,8 @@ impl Deck {
                                 }
                             }
                             chat.lines.push(Line {
+                                #[cfg(target_os = "macos")]
+                                speech_node: None,
                                 omitted: false,
                                 chips: Vec::new(),
                                 user: false,

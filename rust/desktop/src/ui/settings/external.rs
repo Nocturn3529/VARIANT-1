@@ -1,5 +1,6 @@
 use super::*;
 mod data;
+mod export;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -112,6 +113,7 @@ enum Action {
     Next,
     Expand(usize, &'static str),
     Continue,
+    Export,
 }
 
 pub(super) struct Panel {
@@ -121,6 +123,7 @@ pub(super) struct Panel {
     selected: Option<Status>,
     records: Option<Records>,
     detail: Option<Detail>,
+    export: Option<export::Export>,
     kind: &'static str,
     query: String,
     reviewing: bool,
@@ -138,6 +141,7 @@ impl Panel {
             selected: None,
             records: None,
             detail: None,
+            export: None,
             kind: "",
             query: String::new(),
             reviewing: false,
@@ -155,6 +159,10 @@ impl Panel {
             && deck.ready()
             && deck.active == self.owner
             && deck.current().is_some_and(|c| !c.history_unavailable)
+            && self
+                .export
+                .as_ref()
+                .is_none_or(|e| deck.context_export && self.selected.as_ref() == Some(&e.view))
     }
 
     fn clear_page(&mut self) {
@@ -195,6 +203,10 @@ impl Panel {
     }
 
     pub(super) fn failed(&mut self, msg: &Value) -> bool {
+        if self.export.as_ref().is_some_and(|e| e.matches(msg)) {
+            self.finish_export(export::Outcome::Unknown);
+            return true;
+        }
         let Some(p) = self.pending.as_ref().filter(|p| msg["request_id"] == p.key) else {
             return false;
         };
@@ -206,11 +218,18 @@ impl Panel {
         self.expire(now);
         if !self.current(deck)
             || self.pending.is_some()
+            || self.export.is_some()
             || self.reviewing != matches!(action, Action::Save | Action::Cancel)
         {
             return None;
         }
         let read = match action {
+            Action::Export if deck.context_export && self.detail.is_none() => {
+                self.export = Some(export::Export::new(self.selected.as_ref()?));
+                self.notice = "";
+                self.next_state();
+                return None;
+            }
             Action::List => Read::Views { older: false },
             Action::Older if self.selected.is_none() => Read::Views { older: true },
             Action::Open(i) if self.selected.is_none() => {
@@ -328,6 +347,13 @@ impl Panel {
     }
 
     pub(super) fn receive(&mut self, msg: &Value, now: Instant) {
+        if let Some(export) = &self.export {
+            if export.matches(msg) {
+                let outcome = export.outcome(msg, &self.owner, now);
+                self.finish_export(outcome);
+            }
+            return;
+        }
         self.expire(now);
         if self
             .pending

@@ -113,6 +113,7 @@ impl Tab {
         if !blank && (!permitted(url) || url.len() > store::MAX_URL) {
             return Err(failure("INVALID_URL", "Enter an HTTP or HTTPS address."));
         }
+        self.downloads.start_navigation();
         let start = if let Some(view) = &self.view {
             view.load_url(url)
         } else if blank {
@@ -126,7 +127,9 @@ impl Tab {
         };
         start.map_err(|_| failure("GUEST_NOT_READY", "The web page could not start loading."))?;
         self.address = if blank { String::new() } else { url.into() };
-        self.loaded = self.address.clone();
+        if self.view.is_none() {
+            self.loaded.clear();
+        }
         self.loading.set(self.view.is_some());
         self.document.set(super::next_document());
         Ok(())
@@ -162,6 +165,7 @@ impl Group {
             let tab = &self.tabs[index];
             document::validate(tab, command)?;
             let movement = if matches!(action, "back" | "forward" | "reload") {
+                tab.downloads.start_navigation();
                 history::Movement::start(tab, action)?
             } else {
                 None
@@ -338,6 +342,7 @@ struct Job {
 
 #[derive(Default)]
 pub(super) struct Bridge {
+    foreground: Option<String>,
     registering: Option<String>,
     registered: bool,
     pub(super) mentions: bool,
@@ -389,6 +394,9 @@ impl Browser {
     }
 
     pub fn disconnect(&mut self) {
+        for tab in self.groups.values().flat_map(|g| &g.tabs) {
+            tab.downloads.invalidate();
+        }
         if self.bridge.registered {
             for tab in self.groups.values().flat_map(|group| &group.tabs) {
                 if tab.document.get() != 0 {
@@ -457,6 +465,15 @@ impl Browser {
     }
 
     pub fn prepare(&mut self, ctx: &Context, frame: &eframe::Frame, deck: &Deck) -> bool {
+        self.bridge.foreground =
+            (deck.switching.is_none() && !deck.active.is_empty()).then(|| deck.active.clone());
+        for (owner, group) in &self.groups {
+            if self.bridge.foreground.as_ref() != Some(owner) {
+                for tab in &group.tabs {
+                    tab.downloads.invalidate();
+                }
+            }
+        }
         let mut reveal = false;
         for _ in 0..self.bridge.queue.len() {
             let envelope = self.bridge.queue.pop_front().unwrap();
@@ -511,6 +528,11 @@ impl Browser {
                 .entry(owner.clone())
                 .or_insert_with(|| Group::new(&self.profile, owner));
             let action = field(command, "action");
+            if !matches!(action, "tabs" | "state" | "downloads" | "drain_downloads") {
+                for tab in &group.tabs {
+                    tab.downloads.invalidate();
+                }
+            }
             if matches!(action, "close_page" | "cleanup_run") {
                 let run = field(command, "run_id");
                 let closed = group.remove_matching(|meta| match action {
@@ -551,6 +573,27 @@ impl Browser {
 
     pub fn finish(&mut self, ctx: &Context) -> Vec<Value> {
         let bridge = &mut self.bridge;
+        for (owner, group) in &mut self.groups {
+            let idle = !bridge.jobs.iter().any(|j| {
+                j.envelope.owner == *owner
+                    && !matches!(
+                        field(&j.envelope.body, "action"),
+                        "tabs" | "state" | "downloads" | "drain_downloads"
+                    )
+            });
+            for (index, tab) in group.tabs.iter_mut().enumerate() {
+                let active = self.open
+                    && bridge.foreground.as_ref() == Some(owner)
+                    && idle
+                    && index == group.current;
+                tab.update_download(
+                    owner,
+                    active,
+                    ctx,
+                    self.profile.parent().unwrap_or(&self.profile),
+                );
+            }
+        }
         for mut job in std::mem::take(&mut bridge.jobs) {
             let receipt = if job.envelope.received.elapsed() >= Duration::from_secs(24) {
                 Some(failure(
@@ -594,6 +637,9 @@ impl Job {
             return Some(missing());
         };
         let tab = &mut group.tabs[index];
+        if tab.downloads.converted() && (self.navigated || action == "new_page") {
+            return Some(failure("GUEST_NOT_READY", "The page did not load."));
+        }
         if let Some(movement) = &self.movement {
             match movement.ready(tab, command["document_epoch"].as_u64()?) {
                 Ok(false) => return None,
@@ -609,8 +655,7 @@ impl Job {
         {
             return None;
         }
-        if let Some(view) = &tab.view
-            && let Ok(url) = view.url()
+        if let Some(url) = tab.committed_url()
             && (permitted(&url) || url == "about:blank")
             && tab.address_for_host() != url
         {

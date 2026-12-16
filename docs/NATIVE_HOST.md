@@ -11,7 +11,9 @@ cargo fetch --locked
 cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
 ```
 
-Run `cargo native --check` to verify the checkout offline. It checks the worker entry points, protocol and dependency versions with the backend's isolated CPython interpreter, then builds the Rust host and desktop. It does not start a server, open the desktop, select an account or create the application profile. Optional browser components and platform permissions have separate checks.
+Run `cargo native --check` to verify the checkout offline. It checks the worker entry points, protocol and dependency versions with the backend's isolated CPython interpreter. It also imports the pinned data packages in a temporary directory and checks their loaded versions before building the Rust host and desktop. The check does not start a server, open the desktop, select an account or create the application profile.
+
+If a package fails to load, run the [source data verifier](NATIVE_WORKER.md#verify-a-source-environment) to see how far the imports get. Ordinary startup skips the full data import check. Optional browser components and platform permissions have separate checks.
 
 Use `cargo native` to start the same pair, or `cargo native --release` for optimized builds. The launcher uses the executables reported by Cargo for the requested manifests. A build or worker check failure stops the launch. The desktop starts the native host, and the host starts a persistent CPython worker when a chat needs a cell.
 
@@ -411,6 +413,22 @@ To include a trusted local desktop driver, append `--desktop-driver`. This optio
 
 Keep the `variant1.installation-stage.v1` JSON report with the build records. Compare all digests, including `managed_browser_sha256` and `desktop_driver_sha256` when selected, with trusted inputs and repeat the installation check after moving the application. Distribution signing, updates and OS permissions are separate steps.
 
+### Stage existing native executables
+
+Use a trusted Rust host, a desktop built with `--features bundled` and a frozen worker from the same build. Set `HOST`, `DESKTOP` and `WORKER` to their absolute executable paths. Choose a new absolute application path in `APP` and a new report path outside the app in `RECORD`. Run the host directly. The packaging flags are unavailable through `npm start` and `npm run dev`.
+
+```sh
+(
+  set -euC
+  "$HOST" --stage-installation --desktop "$DESKTOP" --worker "$WORKER" --out "$APP" > "$RECORD"
+  "$HOST" --verify-installation "$APP" --record "$RECORD"
+)
+```
+
+For the managed browser, include `--managed-browser-from "$PWD"` in the staging command from the checkout root. For the optional desktop driver, include `--desktop-driver-from "$PWD/bin/cua-driver"`. These options select existing files. Staging requires no Node command, Python server or running desktop.
+
+Choose all components before staging. Adding a browser or driver later changes the installation tree and invalidates the recorded digest. To change the selection, stage a **new application** with a **new report**. Keep the earlier app and report together for rollback.
+
 ## Inspect a staged installation
 
 Keep the original staging report outside the app in a trusted location. After moving the app, verify it before first launch from the same trusted source revision that built it.
@@ -422,6 +440,115 @@ cargo native --verify-installation "/absolute/path/to/moved/VARIANT-1.app" --rec
 The checkout builds a local verifier. It reads the staged files without starting any program from the app or opening a user profile. On Linux and Windows, pass the installation directory containing `bin`. On macOS, pass the `.app` directory. A successful `variant1.installation-verification.v1` report has `status` set to `ok`.
 
 The verifier compares the original component digests and `tree_sha256`, which covers relative names, entry types, file contents and link targets. Even adding a file changes the result. Permissions and extended attributes are outside the digest. On macOS and Linux, staging and verification separately require the desktop, host and worker executables to allow execution by the current user and to have neither the set-user-ID nor the set-group-ID bit. The desktop checks the host and worker again before starting the host. Keep the app closed during verification. Use a fresh staging report if the old one predates the tree digest. This comparison depends on a trustworthy original record and does not authenticate the publisher.
+
+### Install and return to a private build on macOS
+
+Installing a private Rust app leaves the default Electron and Python launch
+path unchanged. Keep the frozen CPython worker inside each native app.
+Its notebook and extension roles remain part of the native build.
+
+Install and update the Rust app manually. Keep each trusted `.app`, the
+external staging report, the matching host used to verify it and their recorded
+hashes together in separate build folders. The earlier app is the fallback.
+The existing Electron DMG, ZIP and release-page update check belong to the
+Electron desktop and its Python server. The native app uses its own profile and
+has no release feed.
+
+For a private ZIP, package the complete, verified native app. Choose a new ZIP
+path in a private directory outside the app. Set `ZIP` to that absolute path.
+Keep `HOST`, `APP` and `RECORD` from [staging](#stage-existing-native-executables).
+Record the printed SHA-256 with the
+build records. Use a desktop built with `bundled` and without `smoke`.
+
+```sh
+(
+  set -eu
+  test ! -e "$ZIP" && test ! -L "$ZIP" || exit 1
+  "$HOST" --verify-installation "$APP" --record "$RECORD"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
+  /usr/bin/shasum -a 256 "$ZIP"
+)
+```
+
+1. Quit both apps. Compare `/usr/bin/shasum -a 256 "$ZIP"` with the saved hash
+   before unpacking. Choose a new, empty `DEST` folder and run
+   `/usr/bin/ditto -x -k "$ZIP" "$DEST"`. Move the **whole app** into a
+   new private build folder. Keep the previous app intact. Cancel if Finder
+   asks to replace or merge an existing app.
+2. Check the final app with the matching trusted host from **outside** the app.
+   Use the [installation check](#inspect-a-staged-installation) and compare
+   `version`, `tree_sha256` and the component hashes with the saved record.
+   Both macOS version fields omit the prerelease suffix. Different builds
+   can have the same version. Stop on any mismatch or incomplete copy.
+3. Make and [verify a trial copy](#check-a-copy-before-a-trial) of the stopped
+   profile. For an [installed Electron profile](#copy-data-from-an-installed-electron-app),
+   use the Electron-specific copy and comparison commands. To choose this exact
+   build and copy, run `"$APP/Contents/MacOS/variant1-desktop" --trial-profile "$TRIAL"`
+   with the new app's absolute path and the verified trial directory. Repeat the
+   flag on each launch. An ordinary Finder launch can resume background work in
+   the default native profile.
+4. To return, quit both builds, keep backups of both profiles and
+   [compare the stopped profiles](#compare-chat-history-after-a-trial).
+   Verify the earlier app against its own record. To resume your original
+   profile, open that app with its original settings. Any work done on the
+   trial stays in the trial. Do not overwrite newer data with an older backup
+   or repeat an action whose outcome is uncertain. If either app was only
+   partly copied, keep both folders until a complete copy verifies.
+
+### Rehearse a manual macOS update
+
+On Apple Silicon, use the [full backend test environment](SETUP.md#use-the-full-development-environment)
+and two trusted, staged apps with distinct host and installation hashes. Keep
+their reports and standalone host binaries outside the apps. Use canonical
+absolute paths for all inputs and the output folder. On macOS, use
+`/private/tmp` and `/private/var` in place of their shorter aliases.
+Choose a new report path on a private volume. Allow room for one ZIP,
+one full extraction, temporary copies and test profiles. Use the same APFS
+volume for the earlier app and temporary directory so the earlier app can be
+cloned.
+
+```sh
+backend/.venv/bin/python -IB scripts/test-native-macos-install.py \
+  --previous-app "$PRIOR_APP" --previous-record "$PRIOR_RECORD" \
+  --previous-host "$PRIOR_HOST" --previous-host-sha256 "$PRIOR_HOST_SHA" \
+  --previous-tree-sha256 "$PRIOR_TREE_SHA" \
+  --candidate-app "$APP" --candidate-record "$RECORD" \
+  --candidate-host "$HOST" --candidate-host-sha256 "$HOST_SHA" \
+  --candidate-tree-sha256 "$TREE_SHA" --with-handoff --out "$RESULT"
+```
+
+The test creates and extracts a local ZIP with `ditto`. It checks a clean
+install, refuses damaged archives and mixed records, simulates cancellation
+and an interrupted move, then replaces and restores a disposable installation
+at the same path. With `--with-handoff` it also runs both packaged hosts
+and their own CPython workers against a loopback model. It checks a saved chat,
+receipts, attachments, duplicate submissions and one cell effect per build.
+The original synthetic profile and a pre-return backup must stay unchanged.
+The test deliberately exercises opening a newer **disposable** copy in the
+older host. Check real data separately.
+
+Keep the report and its printed SHA-256 for each run. Use a separate
+output path for each pair.
+
+- **Same-version replacement.** Use two builds with different host and
+  installation hashes but the same full version. Expect `same_version`
+  to be `true`. This tests replacing an app by hand and returning to the
+  earlier build. It cannot show that a newer version was selected.
+- **Private prerelease upgrade.** In an isolated copy, give the candidate a
+  distinct, higher test prerelease version. Keep the root package and lockfile
+  versions consistent and align the Python server version if testing that
+  server too. Build a new release host and [freeze its worker](NATIVE_WORKER.md#build-in-a-private-directory)
+  from the same inputs. Stage the whole app and keep its new record. Do not edit a
+  finished package or worker manifest to simulate an upgrade. Use the last
+  verified build as the previous app. Expect `same_version` to be `false`.
+  Check `previous.version` and `candidate.version` against the two intended
+  versions in order. A private test version is only for local rehearsal.
+
+The test uses the supplied packages in order. It never ranks versions, checks
+a feed, mounts a disk image or installs into the system Applications folder.
+The test also leaves publisher identity, Gatekeeper and Finder launch untested.
+Use the [desktop checks](#rehearse-a-release-on-a-desktop) to exercise windows
+and relaunches. Neither rehearsal changes the launch default.
 
 ### Inspect components from a trusted app
 
@@ -484,14 +611,21 @@ VARIANT1_TEST_PLAYWRIGHT_ROOT="$PWD" cargo test --locked -p variant1-runtime \
 node --test scripts/test-stage-native-playwright.js
 ```
 
-To include the pinned runtime in a private native installation, first stage the application. Set `APP_ROOT` to the absolute directory holding the staged `bin` and version-only `package.json` (on macOS, `Contents/Resources`). The following example uses the source environment with CPython 3.13 on macOS. The staging utility checks the wheel record and the browser build and refuses to replace an existing runtime.
+To test a relocated browser, [stage the app and browser together](#stage-existing-native-executables). Use the trusted executable paths above. Set `APP`, `MOVED` and `RECORD` to fresh absolute paths in the same private directory. On macOS both application names must end in `.app`. This example uses the macOS layout. On Linux or Windows set `APP_ROOT` to the moved installation directory.
 
 ```sh
-node scripts/stage-native-playwright.js --app-root "$APP_ROOT" \
-  --driver "$PWD/backend/.venv/lib/python3.13/site-packages/playwright/driver" \
-  --browsers "$PWD/backend/.playwright-browsers"
-VARIANT1_TEST_PLAYWRIGHT_APP="$APP_ROOT" cargo test --locked -p variant1-runtime \
-  --test browser_managed relocated_installed_runtime -- --ignored
+(
+  set -euC
+  APP_ROOT="$MOVED/Contents/Resources"
+  test ! -e "$MOVED" && test ! -L "$MOVED" || exit 1
+  "$HOST" --stage-installation --desktop "$DESKTOP" --worker "$WORKER" \
+    --out "$APP" --managed-browser-from "$PWD" > "$RECORD"
+  mv -n "$APP" "$MOVED"
+  test ! -e "$APP"
+  "$HOST" --verify-installation "$MOVED" --record "$RECORD"
+  VARIANT1_TEST_PLAYWRIGHT_APP="$APP_ROOT" cargo test --locked --offline -p variant1-runtime \
+    --test browser_managed relocated_installed_runtime -- --ignored
+)
 ```
 
 ### Test a relocated installation
@@ -1108,6 +1242,12 @@ The main window reads `speech:settings:get` with a fresh `request_id` and the vi
 
 For a confirmed profile change send `speech:settings:set` with the same `session_id`, a fresh `request_id`, `expected_revision`, `approved: true`, `key` and `value`. Use one of `tts_provider`, `stt_provider`, `voice`, `speed` or `auto_tts`. The speed range is 0.25 to 4. Choose available providers and a listed voice. Wait for the matching `speech:settings:saved` response and read the settings again. Turning off automatic playback is possible even when the selected service is unavailable.
 
+Manual playback of a saved assistant message requires both `speech_reply: true` and `speech_sample: true` on a regular native main connection. Send `speech:reply:review` with the loaded `session_id`, the visible assistant `node_id`, `text_sha256` of the exact UTF-8 message text before trimming, and a fresh lowercase UUID v4 `request_id`. The host checks branch membership, the displayed text and the 12,000-character limit. A matching `speech:reply:reviewed` with `ok: true` and status `review` supplies `voice` and a one-use `revision`. Review the text with outer whitespace removed and the exact voice selection, destination and credential use. The read sends no reply text to a provider.
+
+After explicit approval, send `speech:reply` with the same session, node and digest, a different fresh `request_id`, `approved: true`, `expected_revision` and `choice`. Copy only `provider`, `voice`, `speed`, `destination` and `credential` from the checked `voice.sample` into `choice`. The host reads the saved text again and checks the window, voice and credentials before synthesis. The revision expires after five minutes and cannot authorize a settings change or a fixed voice sample.
+
+Match `speech:reply:result` against the session, node, digest, revision and approval request. Only `ok: true` with status `ready` can carry playable `audio` and `mime_type`. The reply limit is 11 MiB before base64 encoding. When valid audio exceeds this limit, the host returns `ok: false` with status `too_large` and no audio. A size limit reached earlier at the provider or engine can result in `unavailable`. A provider may have already processed and billed that request. To stop while waiting, send `speech:reply:cancel` with the same five identifiers. Discard late results on stop, transfer, chat change or loss of the connection. A missing result or status `unavailable` can follow a provider request. Never resend it automatically or fall back to `tts:preview`.
+
 For a confirmed recording use `voice:transcribe` with `request_id`, `session_id`, `expected_revision`, `approved: true`, `audio` and optional `language`. Send a base64 WAV with a 44-byte header, mono 16-bit PCM at 16 kHz and a maximum decoded size of 8 MiB. To cancel, send `voice:transcribe:cancel` with the same request and session IDs. Accept only a matching `transcript` response. Cancellation cannot recall audio already sent to a service.
 
 The revision expires after five minutes. A new read, a settings or credential change, leaving the chat, transferring it to another window or disconnecting can invalidate it earlier. On refusal or an uncertain result, refresh the status and require a new decision. Never resend a recording automatically.
@@ -1321,8 +1461,14 @@ check that each `source_chat_id` matches the chat.
   Python cell, `part` selects `source`, `result`, `text` or `output`.
   Looking up a saved cell does not launch a kernel or rerun code.
 
-Offer `export` only when the native main window gets `context_export: true`
-in its current `hello`. A trial can also write the file outside the copy.
+Offer `export` only in the native main window when both `context_export`
+and `context_export_owner` are `true` in its current `hello`. The second flag
+indicates that the host checks window ownership when saving. Keep the
+viewer available on older hosts. Load the chat on this connection first.
+If the chat is detached, dock it before exporting. After reconnecting or
+moving the chat between windows, review the export again. A trial can
+write the file outside the copy.
+
 Show the operator the saved view, format and full destination before asking
 for confirmation. The export includes retained text, which can be sensitive.
 It omits referenced binary files.

@@ -162,7 +162,7 @@ fn body(request: &str) -> Result<Value> {
 
 #[test]
 fn state_matches_python_defaults_keys_and_optional_routes_without_starting_engines() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::Builder::new().prefix("private-").tempdir()?;
     let host = Arc::new(Host::default());
     let service = service(tmp.path(), json!({}), &host)?;
     let state = service.state();
@@ -180,9 +180,16 @@ fn state_matches_python_defaults_keys_and_optional_routes_without_starting_engin
     assert!(!state["stt"]["available"].as_bool().unwrap());
     assert_eq!(fs::read_dir(tmp.path())?.count(), 0);
     service.set_config("tts_provider", &json!(" OpenAI "))?;
-    service.set_config("tts_options",&json!({"fields":{"voice":"ना🌎","odd":0.00001,"API_KEY":"private","ToKen":"private","secret":"private"}}))?;
-    assert!(!service.state().to_string().contains("private"));
-    assert!(!service.config().to_string().contains("private"));
+    let mut options = json!({"fields": {"voice": "ना🌎", "odd": 0.00001}});
+    service.set_config("tts_options", &options)?;
+    let public_state = service.state();
+    let public_config = service.config();
+    options["fields"]["API_KEY"] = json!("private-key");
+    options["fields"]["ToKen"] = json!("private-token");
+    options["fields"]["secret"] = json!("private-secret");
+    service.set_config("tts_options", &options)?;
+    assert_eq!(service.state(), public_state);
+    assert_eq!(service.config(), public_config);
     assert_eq!(
         service.state()["tts"]["config_key"],
         "d76b69e7778cf6f2154ef60c723e5560525c55b302a3bac4c92149585ff6fba8"

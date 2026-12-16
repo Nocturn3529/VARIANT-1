@@ -16,6 +16,7 @@ const reserved = [
   '--copy-electron-profile', '--check-development-profile', '--copy-development-profile',
   '--verify-upgrade', '--verify-artifacts', '--verify-model-key', '--verify-copy', '--verify-history',
   '--stage', '--managed-browser', '--desktop-driver',
+  '--stage-installation', '--managed-browser-from', '--desktop-driver-from',
   '--check-installation', '--verify-installation', '--desktop-sha256',
 ];
 
@@ -26,7 +27,8 @@ for (const [script, flag] of [['start', '--start'], ['dev', '--dev']]) {
   assert.deepEqual(plan(flag, '--extra'), {kind: 'electron', build: true, args: ['.', ...flags, '--extra']});
   for (const arg of [
     '--user-data-dir=/tmp/example', '--profile-directory=Default', '--native-window-open', 'trial-profile.txt',
-    '--stage-name=dev', '--worker', '--record', '--desktop-driver-log', 'verify-artifacts.txt',
+    '--stage-name=dev', '--stage-installation-log', '--managed-browser-from-disk',
+    '--desktop-driver-from-log', '--worker', '--record', '--desktop-driver-log', 'verify-artifacts.txt',
   ]) {
     assert.deepEqual(plan(flag, arg), {kind: 'electron', build: true, args: ['.', ...flags, arg]});
   }
@@ -78,7 +80,7 @@ try {
   assert.doesNotMatch(missing.stderr, /building deck|Cannot find module/);
   for (const option of [
     '--Native', '--check-electron-profile', '--copy-profile', '--trail-profile', '--compare-profiles',
-    '--stage', '--verify-artifacts',
+    '--stage', '--verify-artifacts', '--stage-installation', '--managed-browser-from', '--desktop-driver-from',
   ]) {
     const rejected = run('--start', option, profile);
     assert.equal(rejected.status, 1, rejected.stderr);

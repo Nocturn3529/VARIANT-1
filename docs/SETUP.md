@@ -107,9 +107,57 @@ Run `cargo native` to open the app or `cargo native --release` for
 optimized builds. The [source requirements](../backend/requirements-native-source.txt)
 use the existing worker and build constraints. This setup covers notebook
 cells and tool checks. Installing Python extensions with dependencies
-also needs pip. Edge speech, managed browsing, the Electron app and the
-Python server need additional packages. For a development checkout that
-also runs Electron, use the full setup below.
+also needs pip. For a checkout that also runs Electron and the Python server,
+use the [full setup](#use-the-full-development-environment).
+
+### Add managed browsing to the Rust app
+
+This optional setup downloads Playwright and its matching Chromium builds.
+The Playwright wheel supplies the browser driver and its own Node executable.
+You can leave system Node.js and npm uninstalled. Use a shell with
+`PLAYWRIGHT_NODEJS_PATH` unset. Keep the browser files in
+`backend/.playwright-browsers` so the native host can find them.
+
+On macOS or Linux, run these commands from the repository root.
+
+```sh
+backend/.venv/bin/python -I -m pip install -r backend/requirements-native-browser.txt
+PLAYWRIGHT_BROWSERS_PATH="$PWD/backend/.playwright-browsers" \
+  backend/.venv/bin/python -I -m playwright install chromium
+```
+
+On Windows, use PowerShell from the repository root.
+
+```powershell
+$python = ".\backend\.venv\Scripts\python.exe"
+& $python -I -m pip install -r backend\requirements-native-browser.txt
+if ($LASTEXITCODE -ne 0) { throw "Playwright setup failed." }
+$previousBrowsers = $env:PLAYWRIGHT_BROWSERS_PATH
+try {
+    $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PWD "backend\.playwright-browsers"
+    & $python -I -m playwright install chromium
+    if ($LASTEXITCODE -ne 0) { throw "Chromium setup failed." }
+} finally {
+    $env:PLAYWRIGHT_BROWSERS_PATH = $previousBrowsers
+}
+```
+
+Restart the app. Review browser access separately for each chat on
+[macOS](NATIVE_DESKTOP.md#choose-a-browser-on-macos) or
+[Windows and Linux](NATIVE_DESKTOP.md#choose-a-browser-on-windows-or-linux).
+
+### Add Edge speech to the Rust app
+
+Edge speech uses a network service. Using it sends text to that service.
+To add it to a source build, run the following from the repository root.
+On Windows, substitute `backend\.venv\Scripts\python.exe`.
+
+```sh
+backend/.venv/bin/python -I -m pip install -c backend/requirements-worker-build.lock edge-tts
+```
+
+Restart the app and review [Voice settings](NATIVE_DESKTOP.md#voice-settings).
+Spoken replies are off by default.
 
 ### Use the full development environment
 

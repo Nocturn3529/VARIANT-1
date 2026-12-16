@@ -44,6 +44,51 @@ fn size(row: &Value) -> Result<usize> {
     Ok(out.0)
 }
 
+impl store::SessionStore {
+    pub fn saved_assistant_text(&self, sid: &str, node: &str) -> Result<String> {
+        self.read(|snapshot| {
+            let Some(Transcript {
+                cid, head, state, ..
+            }) = snapshot.header(sid)?
+            else {
+                anyhow::bail!("Missing chat");
+            };
+            let ids = history::ordered(snapshot.db, &cid, &head)?;
+            let mut matches = ids.iter().filter(|id| id.as_str() == node);
+            let Some(id) = matches.next() else {
+                anyhow::bail!("Missing reply");
+            };
+            ensure!(
+                !id.is_empty() && matches.next().is_none(),
+                "Ambiguous reply"
+            );
+            let rows = snapshot.visible_messages(&cid, &state, std::slice::from_ref(id))?;
+            saved_text(&rows, node)
+        })
+    }
+}
+
+fn saved_text(rows: &[Value], node: &str) -> Result<String> {
+    let [row] = rows else {
+        anyhow::bail!("Missing reply");
+    };
+    ensure!(
+        row["role"] == "assistant"
+            && row["node_id"] == node
+            && row.get("content_omitted").is_none()
+            && size(row)? <= MAX_BYTES - 2,
+        "Unavailable reply"
+    );
+    let Some(text) = row["text"].as_str() else {
+        anyhow::bail!("Missing text");
+    };
+    ensure!(
+        !text.trim().is_empty() && text.chars().take(12001).count() <= 12000,
+        "Unavailable text"
+    );
+    Ok(text.to_owned())
+}
+
 impl Snapshot<'_> {
     pub(in crate::sessions) fn page(
         &self,

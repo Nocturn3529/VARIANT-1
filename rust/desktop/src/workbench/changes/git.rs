@@ -1,14 +1,16 @@
 use super::{Change, Check, Side, source::Source};
+#[cfg(unix)]
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use std::{
     fs,
-    io::{ErrorKind, Read},
-    os::unix::fs::PermissionsExt,
+    io::ErrorKind,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{io::Read, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
 const PROCESS: &str = "Git couldn’t read this project. Check the repository and refresh.";
@@ -17,6 +19,7 @@ const TOO_LARGE: &str = "The Git output is too large for this panel.";
 const TIMEOUT: &str = "Git took too long to respond. Refresh to try again.";
 const UNAVAILABLE: &str = "A system Git installation is required to view changes.";
 
+#[cfg(unix)]
 fn executable() -> Check<&'static str> {
     #[cfg(target_os = "macos")]
     let paths = [
@@ -33,6 +36,8 @@ fn executable() -> Check<&'static str> {
 
 pub(super) struct Git<'a> {
     tmp: TempDir,
+    #[cfg(windows)]
+    _pins: Vec<fs::File>,
     root: &'a Path,
     objects: &'a Path,
     cancel: &'a AtomicBool,
@@ -40,19 +45,30 @@ pub(super) struct Git<'a> {
 
 impl<'a> Git<'a> {
     pub fn new(root: &'a Path, source: &'a Source, cancel: &'a AtomicBool) -> Check<Self> {
-        let temp = std::env::temp_dir().canonicalize().map_err(|_| STAGING)?;
-        if temp.starts_with(root) {
-            return Err(STAGING);
-        }
-        let tmp = tempfile::Builder::new()
-            .prefix("variant1-review-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(temp)
-            .map_err(|_| STAGING)?;
+        #[cfg(windows)]
+        let (tmp, pins) = super::windows::setup(root, &source.objects).ok_or(STAGING)?;
+        #[cfg(unix)]
+        let tmp = {
+            let temp = std::env::temp_dir().canonicalize().map_err(|_| STAGING)?;
+            if temp.starts_with(root) {
+                return Err(STAGING);
+            }
+            let tmp = tempfile::Builder::new()
+                .prefix("variant1-review-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(temp)
+                .map_err(|_| STAGING)?;
+            if tmp
+                .path()
+                .canonicalize()
+                .map_err(|_| STAGING)?
+                .starts_with(root)
+            {
+                return Err(STAGING);
+            }
+            tmp
+        };
         let dir = tmp.path();
-        if dir.canonicalize().map_err(|_| STAGING)?.starts_with(root) {
-            return Err(STAGING);
-        }
         fs::create_dir(dir.join("refs")).map_err(|_| STAGING)?;
         let head = source
             .stamp
@@ -76,6 +92,8 @@ impl<'a> Git<'a> {
         }
         Ok(Self {
             tmp,
+            #[cfg(windows)]
+            _pins: pins,
             root,
             objects: &source.objects,
             cancel,
@@ -118,19 +136,27 @@ impl<'a> Git<'a> {
             return Err(PROCESS);
         }
         let dir = self.tmp.path();
-        let mut child = Command::new(executable()?)
+        #[cfg(windows)]
+        let mut command = super::windows::command(dir).ok_or(UNAVAILABLE)?;
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = std::process::Command::new(executable()?);
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            command
+        };
+        let mut child = command
             .current_dir(dir)
-            .env_clear()
             .env("HOME", dir)
             .env("XDG_CONFIG_HOME", dir)
             .env("GIT_DIR", dir)
             .env("GIT_WORK_TREE", self.root)
             .env("GIT_OBJECT_DIRECTORY", self.objects)
             .envs([
-                ("PATH", "/usr/bin:/bin"),
                 ("LC_ALL", "C"),
                 ("GIT_CONFIG_NOSYSTEM", "1"),
-                ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ("GIT_ATTR_NOSYSTEM", "1"),
                 ("GIT_OPTIONAL_LOCKS", "0"),
                 ("GIT_NO_LAZY_FETCH", "1"),
@@ -168,8 +194,11 @@ impl<'a> Git<'a> {
             .map_err(|_| UNAVAILABLE)?;
         let result = (|| {
             let mut pipe = child.stdout.take().ok_or(PROCESS)?;
-            let flags = fcntl_getfl(&pipe).map_err(|_| PROCESS)?;
-            fcntl_setfl(&pipe, flags | OFlags::NONBLOCK).map_err(|_| PROCESS)?;
+            #[cfg(unix)]
+            {
+                let flags = fcntl_getfl(&pipe).map_err(|_| PROCESS)?;
+                fcntl_setfl(&pipe, flags | OFlags::NONBLOCK).map_err(|_| PROCESS)?;
+            }
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut out = Vec::new();
             let mut buffer = [0; 16384];
@@ -180,7 +209,11 @@ impl<'a> Git<'a> {
                 if Instant::now() >= deadline {
                     return Err(TIMEOUT);
                 }
-                match pipe.read(&mut buffer) {
+                #[cfg(unix)]
+                let received = pipe.read(&mut buffer);
+                #[cfg(windows)]
+                let received = super::windows::receive(&mut pipe, &mut buffer);
+                match received {
                     Ok(0) => {
                         if let Some(status) = child.try_wait().map_err(|_| PROCESS)? {
                             return if status.success() {

@@ -54,13 +54,14 @@ async function macDevelopmentExecutable(electron) {
 }
 
 const root = path.resolve(__dirname, '..');
-const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use npm start -- --native --compare-profiles to compare stopped profiles. Use cargo native --help for offline profile checks and copies.';
+const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use npm start -- --native --compare-profiles to compare stopped profiles. Use cargo native --help for offline profile checks, copies and packaging.';
 const nativeOptions = new Set([
   'native', 'compare-profiles', 'trial-profile', 'trail-profile', 'profile-dir',
   'check-profile', 'copy-profile', 'check-electron-profile', 'copy-electron-profile',
   'check-development-profile', 'copy-development-profile', 'verify-upgrade', 'verify-model-key',
   'verify-copy', 'verify-history', 'verify-artifacts', 'check-installation', 'verify-installation', 'desktop-sha256',
   'stage', 'managed-browser', 'desktop-driver',
+  'stage-installation', 'managed-browser-from', 'desktop-driver-from',
 ]);
 
 function nativeOption(name) {

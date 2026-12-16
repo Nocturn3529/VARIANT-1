@@ -24,7 +24,7 @@ pub(super) fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
     }
 }
 
-pub(super) fn check(root: &Path) -> Result<()> {
+pub(super) fn check(root: &Path, verify_data: bool) -> Result<()> {
     const SETUP: &str = "The source CPython worker is unavailable. Check the local backend environment and pinned dependencies in docs/SETUP.md.";
     let backend = root.join("backend");
     let python = backend.join(if cfg!(windows) {
@@ -62,11 +62,12 @@ pub(super) fn check(root: &Path) -> Result<()> {
     ] {
         cmd.env(key, temp.path());
     }
-    let mut child = cmd
-        .args(["-I", "-B", "-c", include_str!("worker.py")])
-        .arg(&backend)
-        .spawn()
-        .context(SETUP)?;
+    cmd.args(["-I", "-B", "-c", include_str!("worker.py")])
+        .arg(&backend);
+    if verify_data {
+        cmd.arg("--check").env("MPLBACKEND", "Agg");
+    }
+    let mut child = cmd.spawn().context(SETUP)?;
     ensure!(wait(&mut child, Duration::from_secs(60))?.success(), SETUP);
     report.rewind()?;
     let mut output = Vec::new();

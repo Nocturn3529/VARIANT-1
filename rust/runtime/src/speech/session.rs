@@ -260,6 +260,20 @@ impl SpeechSession {
         config: &Value,
         authority: Arc<dyn super::SpeechHost>,
     ) -> Result<Audio> {
+        self.synthesize_reviewed_reply(config, authority, Self::SAMPLE_TEXT)
+            .await
+    }
+
+    pub async fn synthesize_reviewed_reply(
+        &self,
+        config: &Value,
+        authority: Arc<dyn super::SpeechHost>,
+        text: &str,
+    ) -> Result<Audio> {
+        ensure!(
+            !text.is_empty() && text.trim() == text && text.chars().take(12001).count() <= 12000,
+            "Invalid reviewed reply."
+        );
         self.speech.running()?;
         let speech = self.speech.clone().with_host(authority);
         let mut closed = self.closed.subscribe();
@@ -272,7 +286,7 @@ impl SpeechSession {
             biased;
             _ = closed.changed() => Err(anyhow!("Speech session closed.")),
             _ = stopped.changed() => Err(anyhow!("Speech service stopped.")),
-            result = speech.synthesize_snapshot(config, Self::SAMPLE_TEXT, None, "") => result,
+            result = speech.synthesize_snapshot(config, text, None, "") => result,
         }
     }
 

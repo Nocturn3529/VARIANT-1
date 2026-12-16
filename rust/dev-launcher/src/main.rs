@@ -21,7 +21,7 @@ cargo native --copy-development-profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
 cargo native --verify-installation /absolute/application --record /absolute/staging-report.json
 Build both native components offline and start the source desktop.
---check verifies the source worker and both builds without opening a window or profile.
+--check imports the pinned data packages, verifies the source worker and checks both builds without opening a window or profile.
 --compare-profiles opens the offline comparison window without starting a service.
 --trial-profile opens an existing profile with scheduled and queued work paused for this launch.
 --check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
@@ -327,13 +327,13 @@ fn main() -> Result<ExitCode> {
         }
     }
     if !args.compare {
-        worker::check(&root)?;
+        worker::check(&root, args.check)?;
     }
     let host = build::component(&root, "host", "variant1-host", args.release)?;
     let ui = build::component(&root, "desktop", "variant1-desktop", args.release)?;
     if args.check {
         println!(
-            "Native source check passed. Rust desktop and host built, CPython worker imports and dependency versions verified."
+            "Native source check passed. Rust desktop and host built, CPython worker and pinned data package imports verified."
         );
         return Ok(ExitCode::SUCCESS);
     }

@@ -460,7 +460,9 @@ fn source_starts_native_and_passes_the_approved_directory() -> Result<()> {
 #[test]
 fn incomplete_checkout_fails_before_launch() -> Result<()> {
     let missing = tempfile::tempdir()?;
-    assert!(worker::check(missing.path()).is_err());
+    for verify_data in [false, true] {
+        assert!(worker::check(missing.path(), verify_data).is_err());
+    }
     assert_eq!(fs::read_dir(missing.path())?.count(), 0);
     Ok(())
 }

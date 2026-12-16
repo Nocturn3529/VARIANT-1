@@ -230,6 +230,25 @@ pub fn load(root: &Path, relative: &Path, expected: Location, leaf: Node) -> io:
     read(&dir, name, Some(leaf), BYTE_LIMIT)
 }
 
+pub fn selected_attachment(
+    root: &Path,
+    parent: Node,
+    name: &str,
+    id: Node,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    let dir = Folder::open(root, Path::new(""), 0)?;
+    if dir.location.parent != parent || parts(name)?.as_slice() != [name] {
+        return Err(changed());
+    }
+    let path = dir.path.join(name);
+    let (file, current) = open(&path, false, FILE_GENERIC_READ)?;
+    if current != id {
+        return Err(changed());
+    }
+    read_checked(&dir, &path, &file, current, limit, false)
+}
+
 pub fn attachment(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let (letter, mut steps) = attachment_path(text(path)?)?;
     let name = steps.pop().ok_or_else(invalid)?;

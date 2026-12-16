@@ -11,6 +11,7 @@ use std::{
 };
 
 mod disk;
+mod files;
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +60,8 @@ pub(crate) enum Decision {
 pub(crate) struct Browser {
     input: String,
     page: Option<Page>,
+    capacity: usize,
+    selection: Vec<usize>,
     job: Option<Job>,
     error: &'static str,
     focus: bool,
@@ -69,6 +72,8 @@ impl Browser {
         Self {
             input: input.into(),
             page: None,
+            capacity: 0,
+            selection: Vec::new(),
             job: None,
             error: "",
             focus: true,
@@ -77,6 +82,7 @@ impl Browser {
 
     fn clear(&mut self) {
         self.page = None;
+        self.selection.clear();
         self.job = None;
         self.error = "";
     }
@@ -101,9 +107,10 @@ impl Browser {
         self.clear();
         let (tx, result) = mpsc::channel();
         let context = ctx.clone();
+        let files = self.capacity > 0;
         let work = std::thread::Builder::new().spawn(move || {
             let reply = match request {
-                Request::List(expected) => disk::inspect(&path, expected).map(Reply::Listed),
+                Request::List(expected) => disk::scan(&path, expected, files).map(Reply::Listed),
                 Request::Choose(expected) => {
                     disk::verify(&path, expected).map(|()| Reply::Verified)
                 }
@@ -145,13 +152,21 @@ impl Browser {
         false
     }
 
-    fn listing(&self, ui: &mut Ui) -> Option<(String, Request)> {
+    fn listing(&mut self, ui: &mut Ui) -> Option<(String, Request)> {
         let page = self.page.as_ref()?;
         if page.omitted {
-            ui.weak("Some entries are unavailable. You can enter the full path.");
+            ui.weak(if self.capacity == 0 {
+                "Some entries are unavailable. You can enter the full path."
+            } else {
+                "Some entries are unavailable. You can also drop a file into your draft."
+            });
         }
-        if page.folders.is_empty() {
-            ui.weak("No subfolders to show.");
+        if page.folders.is_empty() && page.files.is_empty() {
+            ui.weak(if self.capacity == 0 {
+                "No subfolders to show."
+            } else {
+                "No files or folders to show."
+            });
             return None;
         }
         let height = ui.spacing().interact_size.y.max(24.);
@@ -160,33 +175,68 @@ impl Browser {
         ScrollArea::vertical()
             .id_salt(("folders", &self.input))
             .max_height((ui.ctx().content_rect().height() - 277.).clamp(60., 300.))
-            .show_rows(ui, height, page.folders.len(), |ui, rows| {
-                for index in rows {
-                    let (name, node) = &page.folders[index];
-                    let selected = ui
-                        .add_sized(
-                            [width, height],
-                            Button::new(name.as_str()).truncate().frame(false),
-                        )
-                        .on_hover_text(name);
-                    if selected.clicked()
-                        && let Some(path) = Path::new(&self.input).join(name).to_str()
-                    {
-                        next = Some((path.to_owned(), Request::List(Some(*node))));
+            .show_rows(
+                ui,
+                height,
+                page.folders.len() + page.files.len(),
+                |ui, rows| {
+                    for index in rows {
+                        if index >= page.folders.len() {
+                            let id = index - page.folders.len();
+                            let name = &page.files[id].0;
+                            let active = self.selection.contains(&id);
+                            let row = Button::new(name.as_str())
+                                .selected(active)
+                                .truncate()
+                                .min_size(egui::vec2(width, height));
+                            if ui
+                                .add_enabled(active || self.selection.len() < self.capacity, row)
+                                .on_hover_text(name)
+                                .clicked()
+                            {
+                                if active {
+                                    self.selection.retain(|i| *i != id);
+                                } else {
+                                    self.selection.push(id);
+                                }
+                            }
+                            continue;
+                        }
+                        let (name, node) = &page.folders[index];
+                        let selected = ui
+                            .add_sized(
+                                [width, height],
+                                Button::new(if self.capacity > 0 {
+                                    format!("Folder  ·  {name}")
+                                } else {
+                                    name.clone()
+                                })
+                                .truncate()
+                                .frame(false),
+                            )
+                            .on_hover_text(name);
+                        if selected.clicked()
+                            && let Some(path) = Path::new(&self.input).join(name).to_str()
+                        {
+                            next = Some((path.to_owned(), Request::List(Some(*node))));
+                        }
                     }
-                }
-            });
+                },
+            );
         next
     }
 
     pub fn show(&mut self, ctx: &Context, title: &str, profile: bool) -> Decision {
-        let chosen = self.poll();
+        let mut chosen = self.poll();
         let busy = self.job.is_some() || chosen;
         let mut request = None;
         let mut cancel = false;
         let modal = Modal::new(egui::Id::unique("directory-picker")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 80.).clamp(260., 490.));
             ui.heading(title);
+            if self.capacity>0 {
+                ui.weak(format!("Choose up to {} files here. Opening another folder clears the selection. Attach reads the files into this draft.", self.capacity));
+            }
             #[cfg(target_os = "linux")]
             ui.weak("Opening a mounted folder may contact its storage provider.");
             ui.add_enabled_ui(!busy, |ui| {
@@ -233,7 +283,11 @@ impl Browser {
                     {
                         request = Some((path.to_owned(), Request::List(None)));
                     }
-                    if ui
+                    if self.capacity>0 {
+                        if ui.add_enabled(!self.selection.is_empty(), Button::new(format!("Attach ({})", self.selection.len()))).clicked() {
+                            chosen=true;
+                        }
+                    } else if ui
                         .add_enabled(
                             self.page.is_some() && (!profile || parent.is_some()),
                             Button::new("Use folder"),

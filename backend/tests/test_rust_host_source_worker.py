@@ -91,6 +91,30 @@ def source(tmp_path, *, minimal=False, interpreter=True):
     return root
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The minimal worker fixture uses Unix links")
+def test_explicit_source_check_imports_the_pinned_data_packages(tmp_path):
+    backend = source(tmp_path, minimal=True) / "backend"
+    python = backend / ".venv/bin/python"
+    probe = (hosts.ROOT / "rust/dev-launcher/src/worker.py").read_text(encoding="utf-8")
+
+    def check(*args):
+        return subprocess.run(
+            [python, "-I", "-B", "-c", probe, backend, *args],
+            cwd=tmp_path, capture_output=True, timeout=60,
+            env={"HOME": str(tmp_path), "PATH": str(python.parent), "TMPDIR": str(tmp_path),
+                 "MPLCONFIGDIR": str(tmp_path), "MPLBACKEND": "Agg"},
+        )
+
+    healthy = check("--check")
+    assert healthy.returncode == 0 and healthy.stdout.strip() == b"variant1.repl-protocol.v1"
+    for invalid in ['raise ImportError("private import failure")', '__version__ = "wrong"', 'pass']:
+        (backend / "safetensors.py").write_text(invalid, encoding="utf-8")
+        assert check().returncode == 0
+        rejected = check("--check")
+        assert rejected.returncode == 1 and not rejected.stdout
+        assert b"private import failure" not in rejected.stderr
+
+
 @pytest.mark.parametrize("mode", ["native", "native-trial"])
 def test_source_host_opens_without_python_server(tmp_path, monkeypatch, mode):
     root = source(tmp_path, minimal=mode == "native")

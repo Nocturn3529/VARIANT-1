@@ -1,7 +1,11 @@
 mod git;
+#[cfg(any(test, windows))]
+mod names;
 mod source;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
+#[cfg(windows)]
+mod windows;
 
 use super::{Owner, disk};
 use git::Git;
@@ -31,6 +35,10 @@ fn plain(text: &str) -> bool {
 }
 
 fn valid_path(path: &str) -> bool {
+    #[cfg(windows)]
+    if !names::relative(path) {
+        return false;
+    }
     path.len() <= 4096
         && plain(path)
         && path
@@ -236,6 +244,10 @@ fn run(root: &Path, requested: Option<(Stamp, Change)>, cancel: &AtomicBool) -> 
         return Err(CHANGED);
     }
     let git = Git::new(root, &source, cancel)?;
+    #[cfg(windows)]
+    if Source::read(root)?.stamp != source.stamp {
+        return Err(CHANGED);
+    }
     let rows = parse(&git.status()?)?;
     let result = if let Some((_, file)) = requested {
         if !rows.contains(&file) {

@@ -45,7 +45,20 @@ Launching the desktop again with the same profile and host mode asks the existin
 
 ## Closing the app
 
-On macOS and Windows you can add a shortcut for this launch in **Settings → Workspace → General** in a regular native profile. Look for **V1** in the Mac menu bar or the VARIANT-1 icon in the Windows notification area. **Show VARIANT-1** restores the main window. **Quit VARIANT-1** runs the same checks as closing it. Turn the shortcut off at any time in General. It starts off each time you launch the app.
+On macOS and Windows, turn on the shortcut for this launch under **Settings → Workspace → General** in a regular native profile. Use **V1** in the Mac menu bar or the VARIANT-1 icon in the Windows notification area. **Show VARIANT-1** restores the main window. **Settings** and **Live Logs** open their pages when no edit or decision needs attention. **Quit VARIANT-1** uses the same checks as closing the window.
+
+**Live Logs** in the regular main window keeps the last 128 connection and reply events in memory. Times start at the first connection. **Copy summary** copies the times and event labels. **Clear list** clears this window’s list. Chat contents and server log text stay out of the summary.
+
+### Choose how the Mac app starts
+
+The app normally starts with a window. In a regular Mac app bundle using its standard profile, go to **Settings → Workspace → General → Startup** and choose **Read startup settings**. Review each change before confirming it.
+
+- **Open at login…** requests registration for this app on macOS 13 or later. Check **System Settings → General → Login Items** if approval is required, then choose **Refresh startup settings**. **Remove from login items…** leaves the current session running.
+- **Start hidden…** starts future launches of this copy in the menu bar. The host still runs and enabled schedules can run. Use **V1 → Show VARIANT-1** to bring back the window. **Start with window…** restores the visible startup choice. Changing window visibility leaves the login setting alone.
+
+### Check the version
+
+**About VARIANT-1** shows the version verified at connection. Use **Copy release page address** or, on macOS, **Open releases in browser** to review available builds. Check which desktop a release contains. Opening the page does not download or install an update.
 
 Closing the main window or using the quit shortcut checks for unsent drafts, open edits and pending work across chat windows. Supported native hosts also report activity across the profile. Older hosts and compatibility modes rely on local checks. An idle app closes without a prompt.
 
@@ -68,6 +81,18 @@ Choose **Performance…** for a snapshot of system CPU and memory and the last f
 In the main window, open **Settings → Workspace → External context** to list this chat’s saved views. Choose **Capture view…** and review what will be saved before choosing **Save view**. The view keeps retained chat messages, Python cells and snapshot metadata in this profile. A trial saves to the trial copy. **Capture latest…** saves a separate view and keeps the earlier one intact.
 
 Open a view to see its counts. Choose **Read entries** to browse in capture order, or filter by kind and choose **Search view**. Search covers retained text and snapshot metadata. For a cell, inspect source, result, text or output separately. **Next text** continues long entries. These controls send no prompt and run no commands. If a save is unconfirmed, reload the list to check whether it succeeded.
+
+### Export a saved view
+
+When the native host supports export, open a saved view in the main window and choose **Export view…**. Select Markdown or JSON Lines and enter the full path to a new file, including its extension. Use an existing folder outside the active profile. On Windows, use a local drive. Choose **Review export** to check the chat, saved view, format and exact destination. **Back** lets you change the choice. Only **Create file** requests a write. Existing files stay unchanged.
+
+The file covers the entire saved view, including entries outside the current filter. Retained messages, Python cells and snapshot details can contain private information. Referenced binary files are omitted. A trial also writes outside its copy, so removing the trial leaves the exported file in place.
+
+The host reports the saved path, byte count, SHA-256 and any unavailable text parts. On macOS, paths under `/tmp`, `/var` and `/etc` may appear under `/private` in the report. If confirmation is lost, inspect the chosen destination before starting a fresh export. The app never retries an export automatically.
+
+## Read and copy replies
+
+Assistant replies can include headings, lists, tables and code blocks. **Show source** switches to the original text and **Show formatted** switches back. Use **Copy code** for a code block or **Copy response** for the original reply. **Copy so far** copies the text received up to the moment you click.
 
 ## Read a long chat
 
@@ -93,9 +118,11 @@ For a cloud reply with a public provider summary, expand **Reasoning summary** i
 
 ## Attach files to a message
 
-Drop UTF-8 text files, PNGs or JPEGs into an idle chat. On macOS, you can also use **+** to choose files or paste a PNG from the clipboard. Review the filenames and remove any file by clicking its chip. Send with a prompt or send the files alone. The draft stays with its chat until you send it or quit. The app reads each file when you add it. Remove and add it again to pick up edits.
+Drop UTF-8 text files, PNGs or JPEGs into an idle chat. You can also use **+ → Choose files…**. On Windows and Linux, enter a full local folder path, choose **Open**, select the files and choose **Attach** with the selection count. Use **Up** to go to the parent folder. Review the filenames and remove any file by clicking its chip. Send with a prompt or send the files alone. The draft stays with its chat until you send it or quit. The app reads each file when you add it. Remove and add it again to pick up edits.
 
-On Windows, drop a regular file from a local drive. Files on network shares, links and files inside linked folders are unavailable. If needed, make a local copy in a regular folder before attaching it.
+To add a clipboard image, focus the message box and paste an image with Command-V on macOS or Ctrl-V on Windows and Linux. When the desktop receives image data, it creates a PNG in the draft. On macOS, **+ → Paste PNG image** also reads a PNG directly. Check the attachment before sending.
+
+On Windows, choose a regular file from a local drive. Files on network shares, links and files inside linked folders are unavailable. If needed, make a local copy in a regular folder before attaching it.
 
 The selected model receives the file contents. Check that you can share them with that provider. This flow keeps the file path local and sends the contents inline, without placing a copy in the project. Chat history shows the filenames. Normal provider and logging policies still apply.
 
@@ -169,9 +196,11 @@ Select a folder to open it or **Up** to see its parent. The picker checks up to 
 
 ## Review local Git changes
 
-On macOS and Linux, choose **Review changes** in the top bar. The chat must have a project at the root of a local Git repository or linked worktree. Select a saved file under **Unstaged** or **Staged** to see its diff. A file with edits on both sides appears once in each group. **All changes** returns to the list. **Refresh** reads the project again. Moving to another chat clears the previous review, even if both use the same project. Select **View** to inspect the new chat’s project.
+Choose **Review changes** in the top bar. The chat must have a project at the root of a local Git repository or linked worktree. Select a saved file under **Unstaged** or **Staged** to see its diff. A file with edits on both sides appears once in each group. **All changes** returns to the list. **Refresh** reads the project again. Moving to another chat clears the previous review, even if both use the same project. Select **View** to inspect the new chat’s project.
 
 Review is read-only. It runs the system Git executable on demand using a private temporary copy of the index. It skips submodules, hooks, custom filters, external diff tools and personal Git settings. This can change how files with filters or global ignore rules appear. Renames appear as separate additions and deletions. Review does not include unsaved drafts.
+
+On Windows, use a local drive and the standard Git for Windows installation under `Program Files\Git\mingw64\bin`. Per-user and portable installations may be unavailable. For a linked worktree, check the recorded paths in both directions. If your checkout uses line-ending conversion, compare the result in Git for Windows before acting on unexpected differences.
 
 The panel supports up to 2,000 entries and UTF-8 previews up to 512 KiB. Binary files, conflicts, nested repositories, oversized output or a changed index can require review in Git.
 
@@ -245,6 +274,8 @@ With the managed browser installed, `--managed-browser` opens the review and cho
 ## Choose a browser on macOS
 
 In **Settings → Browser**, check which browser this chat uses and whether it inherits the default. **Refresh** checks the chat’s tab inventory without opening a tab. **List saved recordings** shows names and sizes of completed recordings owned by this chat.
+
+If you start an HTTP or HTTPS download from the main page of a visible built-in tab, check the source and choose **Save…**. In the macOS dialog, choose a new filename in a local folder outside the app and its profile. Cancel to decline. The limit is 256 MiB. An existing file is never replaced. Stay on the same page while the download finishes. The file stays local and is not shared with the chat. Sites that require a separate popup window remain unsupported.
 
 If a saved external browser is unavailable, **Use built-in for this chat** changes only this chat. To change the inherited choice for all chats that follow the default, select **Set built-in as default**, review the change and choose **Change default**. This leaves explicit chat choices in place.
 
@@ -471,7 +502,13 @@ Review the transcript and choose **Add to draft** to append it to the current ch
 
 ### Listen to replies on macOS
 
-The desktop plays a reply only after the message you submitted in this window finishes successfully in the current chat. Use **Skip speech** while waiting or **Stop speech** during playback. Starting a new turn, switching or deleting the chat, disabling speech or losing the connection discards the pending audio and stops playback. Returning to the chat won’t replay it.
+In the main window of a regular native profile, choose **Play reply…** under a saved assistant message. If the reply just finished, reopen the chat to load the saved copy. You can choose a message from an earlier history page too. The control requires a complete saved reply of up to 12,000 characters and an idle chat.
+
+Check the text, voice, speed and destination. The review shows the original text, including Markdown, with outer whitespace removed. **Approve and play** requests audio once. It leaves **Read replies aloud** unchanged. A speech service can receive and retain the text and charge for processing. Even a service running on this computer can forward requests. A keyed service must use a dedicated speech credential.
+
+Choose **Cancel** before approval to send no text to the speech service. **Stop** prevents further playback on this Mac. It cannot recall text already sent. If audio is too large to play, try a shorter reply. If playback is unconfirmed or the chat changes, open a new review before trying again.
+
+With **Read replies aloud** enabled, automatic playback starts only after a message you submitted in this window finishes successfully in the current chat. Use **Skip speech** while waiting or **Stop speech** during playback. Starting a new turn, switching or deleting the chat, disabling speech or losing the connection discards the pending audio and stops playback. Returning to the chat won’t replay it.
 
 ## Review a desktop action
 
@@ -671,6 +708,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - Use **Cmd+N** for a new chat, **Cmd+K** to search, **Cmd+B** to toggle the list and **Cmd+,** for settings.
 - **Settings → Desktop control** reads the driver’s installation status. On macOS the permission indicators show the last check for this installation. **Unknown** means the app has no result yet. Only **Request permissions… → Continue** asks macOS about Accessibility and Screen Recording. Refresh and reconnect read status only. Set `VARIANT1_CUA_DRIVER=disabled` to keep the driver off for the entire launch, including in a staged build.
 - **Automations** lists schedules across chats in this profile. A new schedule starts paused unless you enable it. It keeps the current chat's model. Choose daily, weekdays, a day of the week, an interval of at least 60 seconds or a cron expression. Times are local. Existing webhook triggers are read-only.
+- Use **All**, **Enabled**, **Scheduled** or **Events** to filter the list. The local time preview helps check daily, weekday and weekly schedules when the next time is unambiguous. Previewing a time leaves the schedule unchanged. The seven-day success rate covers only the history rows loaded in the list.
 - Before editing, running, pausing, resuming or deleting an existing task, the native app checks that the saved task still matches the one you reviewed. If another window changed it, cancel the review, select **Refresh** and read the updated instructions and schedule. A task the host cannot verify stays read-only.
 - If Python changed a paused task’s tool category, choose **Review category** in **Automations**. Compare the last accepted assignment with the current Python setting and the proposed result. A task with a Rust assignment keeps its Rust category and revokes prior tool grants. Otherwise it uses the saved Python category. **Confirm category** leaves the task paused and preserves the Python settings. The review expires after 30 seconds. If the task changes or the connection drops, review it again.
 - Confirm **Run now** to run once, even while paused. The host can use tools with your account permissions. An accepted run can still fail. Open **Run history** and choose **Refresh** for the latest results. Pausing or deleting a schedule also requests cancellation of pending work.
@@ -694,24 +732,26 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 
 ## Stage a private native build
 
-For a release build from the checkout, follow the [Cargo staging instructions](NATIVE_HOST.md#stage-a-private-native-application-with-cargo). Use the script below when selecting an existing desktop executable or including the optional desktop driver.
+For a release build from the checkout, follow the [Cargo staging instructions](NATIVE_HOST.md#stage-a-private-native-application-with-cargo). Use [the Rust host directly](NATIVE_HOST.md#stage-existing-native-executables) to package existing binaries. Use a desktop built with `bundled`. Keep the frozen worker, its `variant1-worker.json` and its adjacent `_internal` directory together. The host checks the worker, copies the public defaults and notices, and verifies the new package before publishing it. An occupied output path stops staging. Signing, installation and updates are separate steps.
 
-The `bundled` feature loads the installed Rust host and frozen CPython worker. A normal development build keeps the host selection above. The local staging script creates a new directory and refuses to replace an existing one. It includes the public configuration defaults, the version, notices and the worker’s adjacent `_internal` directory and `variant1-worker.json`. Keep these three worker components together. Staging checks the worker digest, platform and app version. At startup the host verifies the worker build and the contents of `_internal` before running it. Keep the output private. Signing, installers and updates still use the existing release process.
+The desktop driver is optional. From the checkout root, add `--desktop-driver-from "$PWD/bin/cua-driver"` to the host staging command to include the pinned driver. The host verifies the macOS signature and publisher before and after copying. Staging never launches or downloads the driver. Smoke mode keeps desktop control disabled.
 
-The default staging command leaves the desktop driver out. To include a driver already installed by the project setup, add `--driver "$PWD/bin/cua-driver"` to `stage-native-desktop.js`. This copies only the pinned version stamp and platform binary or app. It checks the macOS signature and publisher before and after copying. Staging performs no driver downloads or launches. The smoke harness keeps desktop control disabled even when the package includes the driver.
-
-For the macOS smoke test, set `WORKER` to the absolute path of a matching frozen `variant1-worker`. Use a host built with packaged support. From the checkout root, with Cargo's default target directories, run
+For a private macOS smoke test, set `WORKER` to the absolute path of a matching frozen `variant1-worker`. Run these commands from the checkout root with Cargo's default target directories. Only the last command needs Node to drive the test window.
 
 ```sh
-cargo build --release --locked -p variant1-host --bin variant1-host
-cargo build --release --locked --manifest-path rust/desktop/Cargo.toml --features bundled,smoke
-trial="$(mktemp -d)"
-app="$trial/VARIANT-1 Native.app"
-node scripts/stage-native-desktop.js \
-  --desktop "$PWD/rust/desktop/target/release/variant1-desktop" \
-  --host "$PWD/target/release/variant1-host" --worker "$WORKER" --out "$app"
-VARIANT1_NATIVE_BINARY="$app/Contents/MacOS/variant1-desktop" \
-  node scripts/test-rust-desktop.js --bundled --desktop-status --capabilities --browser --relaunch
+(
+  set -euC
+  cargo build --release --locked --offline -p variant1-host --bin variant1-host
+  cargo build --release --locked --offline --manifest-path rust/desktop/Cargo.toml --features bundled,smoke
+  trial="$(mktemp -d)"
+  app="$trial/VARIANT-1 Native.app"
+  host="$PWD/target/release/variant1-host"
+  "$host" --stage-installation --desktop "$PWD/rust/desktop/target/release/variant1-desktop" \
+    --worker "$WORKER" --out "$app" > "$trial/stage.json"
+  "$host" --verify-installation "$app" --record "$trial/stage.json"
+  VARIANT1_NATIVE_BINARY="$app/Contents/MacOS/variant1-desktop" \
+    node scripts/test-rust-desktop.js --bundled --desktop-status --capabilities --browser --relaunch
+)
 ```
 
 This check starts outside the installation with deliberately invalid development overrides. It compares the live host and worker executables against the staged files, checks that the worker is frozen and verifies that the host selectors and secret store key stay out of Python cells. Build with `--features bundled` alone to omit the test driver.
@@ -726,7 +766,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and additional detached panels, agent control of desktop apps, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS, Windows and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and additional detached panels, agent control of desktop apps, sign-in popups, browser downloads outside the supported Mac flow, speech provider installation and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

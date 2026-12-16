@@ -118,4 +118,21 @@ with a backup in the same folder. A file with permissions that differ
 from the new temporary file can be opened but cannot be saved here.
 If a save is unconfirmed, copy the draft elsewhere and compare the target
 with the named temporary file and backup before making further changes.
-Git review still requires macOS or Linux.
+
+Check [Review changes](NATIVE_DESKTOP.md#review-local-git-changes) with Git for
+Windows in the standard `Program Files\Git\mingw64\bin` location. Use a disposable
+repository on a local drive. Stage an edit, edit the file again and check that
+each view shows the right change. Repeat in a linked worktree. Compare an
+unchanged CRLF file against Git for Windows and record any differences in line
+ending handling. The desktop reads a private copy of the index and skips personal
+Git settings. Check that refreshing the review leaves the original index and
+working files unchanged.
+
+### Check attachments on Windows and Linux
+
+Start a draft with **+ → Choose files…**. Enter a local folder path, select
+two files and verify the attachment names. Open the chooser again and replace
+a file after listing it. Confirm that choosing the old entry cannot add the
+replacement. Paste a small image into the focused message box, then switch chats. Confirm
+that the attachments stay with the first draft. Remove the files without
+sending the message.

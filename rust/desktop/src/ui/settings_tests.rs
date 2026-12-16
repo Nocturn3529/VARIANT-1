@@ -954,3 +954,27 @@ fn messaging_review_shows_the_exact_pair_and_hides_private_settings() {
         }
     }
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn menu_shortcuts_open_once_and_leave_an_existing_review_intact() {
+    let mut panel = Settings::default();
+    panel.menu_open(false);
+    assert!(panel.open && !panel.live_logs);
+    panel.menu_open(true);
+    panel.menu_open(true);
+    assert!(panel.open && panel.live_logs);
+    panel.menu_open(false);
+    assert!(panel.open && !panel.live_logs);
+
+    panel.control = Some(Control {
+        confirm: true,
+        ..Control::default()
+    });
+    for logs in [true, false] {
+        panel.menu_open(logs);
+        assert!(panel.open && !panel.live_logs);
+        assert_eq!(panel.page(), Page::Control);
+        assert!(panel.control.as_ref().unwrap().confirm);
+    }
+}

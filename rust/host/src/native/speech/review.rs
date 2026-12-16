@@ -27,6 +27,7 @@ struct Ticket {
     settings: Digest32,
     projection: Digest32,
     sample: Option<Value>,
+    reply: Option<(String, String)>,
 }
 
 pub(super) struct Review {
@@ -95,6 +96,17 @@ impl Review {
         scope: Weak<()>,
         allow_sample: bool,
     ) -> Result<(String, Value)> {
+        self.issue_for(chat, request, scope, allow_sample, None)
+    }
+
+    fn issue_for(
+        &self,
+        chat: &str,
+        request: &str,
+        scope: Weak<()>,
+        allow_sample: bool,
+        reply: Option<(String, String)>,
+    ) -> Result<(String, Value)> {
         self.clear();
         self.speech.inspect_config(|config| {
             let (settings, mut voice) = self.inspect(config)?;
@@ -116,6 +128,7 @@ impl Review {
                 settings,
                 projection,
                 sample: voice.get("sample").cloned(),
+                reply,
             };
             *self.current.lock().map_err(|_| anyhow::anyhow!(STALE))? = Some(ticket);
             Ok((id, voice))
@@ -138,7 +151,9 @@ impl Review {
             })
             .context(STALE)?;
         ensure!(
-            ticket.expires > Instant::now() && ticket.scope.strong_count() != 0,
+            ticket.expires > Instant::now()
+                && ticket.scope.strong_count() != 0
+                && ticket.reply.is_some() == (msg["type"] == "speech:reply"),
             STALE
         );
         Ok(ticket)

@@ -14,12 +14,20 @@ use windows::Item;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Show,
+    Settings,
+    LiveLogs,
     Quit,
 }
 
 impl Action {
+    fn enqueue(self, pending: &std::cell::Cell<Option<Self>>) {
+        if pending.get() != Some(Self::Quit) {
+            pending.set(Some(self));
+        }
+    }
+
     pub(crate) fn request_quit(self, ctx: &Context, reviewing: bool) -> bool {
-        if self == Self::Show || reviewing {
+        if self != Self::Quit || reviewing {
             crate::host::activation::show_root(ctx);
         }
         self == Self::Quit
@@ -42,6 +50,20 @@ fn eligible(runtime: Runtime, pinned: bool, trial: bool, connected: bool, instal
 }
 
 impl Menu {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn for_start(&mut self, ctx: &Context) -> bool {
+        match Item::install(ctx) {
+            Ok(item) => {
+                self.item = Some(item);
+                true
+            }
+            Err(reason) => {
+                self.notice = Some(reason);
+                false
+            }
+        }
+    }
+
     pub fn poll(&mut self) -> Option<Action> {
         self.item.as_mut()?.poll()
     }
@@ -82,7 +104,7 @@ fn draw<T>(
     if let Some(reason) = *notice {
         ui.label(reason);
     }
-    ui.weak("Show restores the main window. Quit uses the usual check for unsaved work.");
+    ui.weak("Show restores the main window. Settings and Live Logs keep any open editor in place. Quit checks for unsaved work.");
     ui.add_space(4.);
     response
 }
@@ -91,6 +113,18 @@ fn draw<T>(
 mod tests {
     use super::*;
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    #[test]
+    fn navigating_never_replaces_a_queued_quit() {
+        let pending = std::cell::Cell::new(None);
+        for action in [Action::Settings, Action::LiveLogs, Action::Show] {
+            action.enqueue(&pending);
+            assert_eq!(pending.take(), Some(action));
+            Action::Quit.enqueue(&pending);
+            action.enqueue(&pending);
+            assert_eq!(pending.take(), Some(Action::Quit));
+        }
+    }
 
     #[test]
     fn menu_quit_only_requests_review_and_can_reveal_an_existing_prompt() {
@@ -103,6 +137,10 @@ mod tests {
         root.occluded = Some(true);
         for (action, reviewing, quit, show) in [
             (Action::Show, false, false, true),
+            (Action::Settings, false, false, true),
+            (Action::LiveLogs, false, false, true),
+            (Action::Settings, true, false, true),
+            (Action::LiveLogs, true, false, true),
             (Action::Show, true, false, true),
             (Action::Quit, false, true, false),
             (Action::Quit, true, true, true),

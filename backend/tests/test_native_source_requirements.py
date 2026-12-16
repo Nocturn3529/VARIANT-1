@@ -66,6 +66,28 @@ def test_source_dependencies_are_pinned_for_each_platform(platform, lock):
     assert source.keys() <= full.keys()
     for name, version in source.items():
         assert str(full[name].specifier) == f"=={version}"
+    browser = GENERATOR["declared_requirements"](BACKEND / "requirements-native-browser.txt")
+    for name, req in _active(browser, platform).items():
+        assert str(req.specifier) == str(full[name].specifier)
+    assert {"playwright", "edge-tts"}.isdisjoint(source)
+
+
+def test_browser_requirements_match_the_playwright_dependency_tree():
+    declared = GENERATOR["declared_requirements"](BACKEND / "requirements-native-browser.txt")
+    browser = _active(declared, sys.platform)
+    resolved = GENERATOR["resolve_installed"]([Requirement("playwright")])
+    assert browser.keys() == resolved.keys()
+    for name, (version, _) in resolved.items():
+        assert str(browser[name].specifier) == f"=={version}"
+        assert not browser[name].extras and not browser[name].marker
+
+
+def test_edge_dependencies_are_pinned_by_the_worker_constraints():
+    declared = GENERATOR["declared_requirements"](BACKEND / "requirements-worker-build.lock")
+    worker = _active(declared, sys.platform)
+    resolved = GENERATOR["resolve_installed"]([Requirement("edge-tts")])
+    for name, (version, _) in resolved.items():
+        assert str(worker[name].specifier) == f"=={version}"
 
 
 def test_source_dependencies_match_the_data_profile_closure():

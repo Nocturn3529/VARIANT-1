@@ -150,14 +150,23 @@ Start with sample files or recoverable copies while learning how a workflow beha
 
 ### Try the Rust app
 
-After [setting up Cargo and the worker](docs/SETUP.md#rust-desktop-and-host),
-run `npm start -- --native --check` to verify the builds without opening a window.
-Use `npm start -- --native` or `cargo native` to open the Rust app. Quit it and run
-`npm start` to return to Electron. Each app keeps its own data.
+The [Rust-only setup](docs/SETUP.md#set-up-only-the-rust-app) uses CPython
+for the worker and needs no Node.js, Electron or Python server. If you
+already run Electron from source, keep your [full development environment](docs/SETUP.md#use-the-full-development-environment).
 
-To try an existing chat, [make and verify a separate copy](docs/NATIVE_HOST.md#copy-data-from-an-installed-electron-app)
-before opening it in trial mode. The copy is writable. Trial mode pauses background
-jobs, but a message can still run tools or contact a model.
+Run `cargo native --check` to load the pinned data packages and build the host
+and desktop without opening a profile. Then run `cargo native` to open the app.
+In a full checkout, `npm start -- --native` opens the same app.
+
+To try existing chats, quit both apps and make a verified copy of the
+[installed Electron profile](docs/NATIVE_HOST.md#copy-data-from-an-installed-electron-app)
+or [development profile](docs/NATIVE_HOST.md#copy-an-electron-development-profile).
+Open the copy with `cargo native --trial-profile "/absolute/path/to/copy"`.
+A trial pauses background jobs. Messages can still run tools or contact a model.
+
+Quit the Rust app and [compare both stopped profiles](docs/NATIVE_DESKTOP.md#compare-an-original-profile-and-a-trial)
+before returning to Electron. Reopen the installed app or run `npm start`
+in a full checkout. Changes saved in the trial stay in that copy.
 
 ## Execution and data
 

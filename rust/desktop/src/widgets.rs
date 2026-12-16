@@ -6,7 +6,7 @@ pub enum Icon {
     Sidebar,
     Detach,
     Folder,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     Changes,
     Terminal,
     Plus,
@@ -52,7 +52,7 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
             line(0., -3.5, 0., 0.);
             line(0., 0., 3., 1.5);
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         Icon::Changes => {
             frame(11., 14.);
             line(-2.2, -2.6, 2.2, -2.6);

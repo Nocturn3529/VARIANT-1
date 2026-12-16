@@ -3,6 +3,10 @@ use serde_json::Value;
 
 const LIMIT: usize = 32 << 20;
 
+pub(crate) fn decode_reply(msg: &Value) -> Option<Vec<u8>> {
+    bounded(msg, 11 << 20)
+}
+
 pub(super) fn decode(msg: &Value) -> Option<Vec<u8>> {
     bounded(msg, LIMIT)
 }

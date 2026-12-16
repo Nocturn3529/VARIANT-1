@@ -3,7 +3,6 @@ use crate::workbench::{Action, Owner, Workspace};
 use std::path::Path;
 
 impl Desktop {
-    #[cfg(not(windows))]
     pub(super) fn changes_owner(&self) -> Option<Owner> {
         if !self.files.changes.open || !self.deck.ready() {
             return None;
@@ -17,14 +16,11 @@ impl Desktop {
     }
 
     pub(super) fn poll_files(&mut self, ctx: &Context) {
-        #[cfg(not(windows))]
         self.files
             .changes
             .poll(self.changes_owner().as_ref(), self.deck.epoch);
         self.files.poll();
-        let busy = self.files.busy();
-        #[cfg(not(windows))]
-        let busy = busy || self.files.changes.busy();
+        let busy = self.files.busy() || self.files.changes.busy();
         if busy {
             ctx.request_repaint_after(Duration::from_millis(24));
         }
@@ -78,7 +74,6 @@ impl Desktop {
             });
             ui.disable();
         }
-        #[cfg(not(windows))]
         if review {
             ui.push_id(&owner, |ui| {
                 super::changes::show(

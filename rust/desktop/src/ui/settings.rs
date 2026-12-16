@@ -1,3 +1,4 @@
+mod about;
 mod diagnostics;
 mod external;
 mod messaging;
@@ -19,6 +20,10 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct Settings {
     pub open: bool,
+    about: about::About,
+    #[cfg(target_os = "macos")]
+    login: crate::login::Preferences,
+    live_logs: bool,
     control: Option<Control>,
     diagnostics: Option<Box<diagnostics::Panel>>,
     external: Option<Box<external::Panel>>,
@@ -194,9 +199,10 @@ impl Settings {
     }
 
     pub(super) fn editing(&self) -> bool {
-        self.messaging
-            .as_ref()
-            .is_some_and(|p| p.setup.as_ref().is_some_and(|s| s.form.is_some()) || !p.live.idle())
+        self.external.as_ref().is_some_and(|p| p.editing_export())
+            || self.messaging.as_ref().is_some_and(|p| {
+                p.setup.as_ref().is_some_and(|s| s.form.is_some()) || !p.live.idle()
+            })
             || self.routing.as_ref().is_some_and(|p| p.editing())
             || self.service_keys.as_ref().is_some_and(|p| p.editing())
             || self.recipes.as_ref().is_some_and(|p| p.draft.is_some())
@@ -209,9 +215,11 @@ impl Settings {
     }
 
     pub(super) fn saving(&self) -> bool {
-        self.messaging
-            .as_ref()
-            .is_some_and(|p| p.saving() || p.live.deciding())
+        self.external.as_ref().is_some_and(|p| p.sending_export())
+            || self
+                .messaging
+                .as_ref()
+                .is_some_and(|p| p.saving() || p.live.deciding())
             || self.routing.as_ref().is_some_and(|p| p.saving())
             || self.service_keys.as_ref().is_some_and(|p| p.saving())
             || self.recipes.as_ref().is_some_and(|p| p.saving())
@@ -241,6 +249,15 @@ impl Settings {
         };
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn menu_open(&mut self, logs: bool) {
+        if self.page() != Page::General || self.editing() || self.saving() {
+            return;
+        }
+        self.open = true;
+        self.live_logs = logs;
+    }
+
     pub(super) fn toggle(&mut self) {
         *self = Self {
             open: !self.open,
@@ -249,6 +266,10 @@ impl Settings {
     }
 
     pub(super) fn disconnect(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.login = Default::default();
+        }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             self.managed = None;
@@ -520,6 +541,13 @@ fn controls(
 }
 
 impl Desktop {
+    pub(super) fn check_external_owner(&mut self) {
+        if self.settings.external.is_some() {
+            let owner = !self.pinned && !self.windows.contains(&self.deck.active);
+            self.settings.check_external(&mut self.deck, owner);
+        }
+    }
+
     pub(super) fn queued_recipe_owner(&self) -> bool {
         self.settings.open
             && self.config.runtime == Runtime::Native
@@ -624,6 +652,7 @@ impl Desktop {
             return None;
         }
         self.menu = false;
+        self.settings.discard_external(&mut self.deck);
         self.settings = Settings {
             open: true,
             ..Default::default()
@@ -779,6 +808,42 @@ impl Desktop {
         None
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn menu_preferences(&mut self, action: crate::tray::Action) {
+        use crate::tray::Action;
+        let logs = match action {
+            Action::Settings => false,
+            Action::LiveLogs => true,
+            Action::Show | Action::Quit => return,
+        };
+        #[cfg(target_os = "macos")]
+        if self.trace_reviewing() || self.browser.preferences.busy() {
+            return;
+        }
+        if !self.activity_visible()
+            || self.quit_active()
+            || self.menu
+            || self.tasks.open
+            || self.attachments.busy()
+            || self.voice_modal_active()
+            || self.computer.pending.is_some()
+            || self.reviews.pending.is_some()
+            || self.deck.library.edit.is_some()
+            || self.deck.deletion.active()
+            || self.deck.setting.is_some()
+            || self.deck.questions.pending(&self.deck.active)
+            || self.continuity.release_preview().is_some()
+            || self.console.confirming()
+            || matches!(
+                self.deck.recovery.status(),
+                Some(crate::deck::recovery::Status::Review(_))
+            )
+        {
+            return;
+        }
+        self.settings.menu_open(logs);
+    }
+
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
@@ -801,11 +866,7 @@ impl Desktop {
         }) {
             self.settings.usage = None;
         }
-        if self.settings.external.as_ref().is_some_and(|p| {
-            self.pinned || self.windows.contains(&self.deck.active) || !p.current(&self.deck)
-        }) {
-            self.settings.external = None;
-        }
+        self.check_external_owner();
         if self.settings.plugins.as_ref().is_some_and(|p| {
             self.pinned
                 || self.trial_profile
@@ -857,6 +918,8 @@ impl Desktop {
         let mut preview = None;
         let mut command = None;
         let mut checks = None;
+        let allow_logs = self.activity_visible() && self.settings.page() == Page::General;
+        self.settings.live_logs &= allow_logs;
         let modal = Modal::new(Id::unique("preferences"))
             .frame(
                 Frame::new()
@@ -869,16 +932,36 @@ impl Desktop {
                 ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 780.));
                 ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 536.));
                 ui.horizontal(|ui| {
-                    ui.heading("Settings");
+                    ui.heading(if self.settings.live_logs {
+                        "Live Logs"
+                    } else {
+                        "Settings"
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let button = ui.add(Button::new("Close").frame(false));
                         self.manager.watch("Close settings", &button);
                         close = button.clicked();
+                        if allow_logs {
+                            let label = if self.settings.live_logs {
+                                "Back"
+                            } else {
+                                "Live Logs"
+                            };
+                            let button = ui.button(label);
+                            self.manager.watch(label, &button);
+                            if button.clicked() {
+                                self.settings.live_logs = !self.settings.live_logs;
+                            }
+                        }
                     });
                 });
                 ui.add_space(6.);
                 ui.separator();
                 ui.add_space(7.);
+                if self.settings.live_logs {
+                    self.activity.panel(ui);
+                    return;
+                }
                 let current = self.settings.page();
                 let (bounds, selected) = navigation::sections(
                     ui,
@@ -1024,6 +1107,10 @@ impl Desktop {
                                 self.trial_profile,
                                 self.deck.epoch != 0,
                             );
+                            #[cfg(target_os = "macos")]
+                            if !self.pinned && !self.trial_profile && self.deck.epoch != 0 {
+                                self.settings.login.show(ui, &self.config);
+                            }
                             ui.weak("Native profile");
                             ui.add(
                                 Label::new(self.config.data.display().to_string())
@@ -1034,10 +1121,17 @@ impl Desktop {
                             ui.weak("Each chat keeps its own tabs. Website sign-ins end at Quit.");
                             ui.separator();
                             ui.label("Enter to send    ·    Shift + Enter for a new line");
+                            if !self.pinned {
+                                ui.separator();
+                                self.settings
+                                    .about
+                                    .show(ui, self.application_version.as_deref());
+                            }
                         }
                     });
             });
         if close || modal.should_close() {
+            self.settings.discard_external(&mut self.deck);
             self.settings.toggle();
         } else if let Some(page) = next {
             let query = self.settings_page(page);

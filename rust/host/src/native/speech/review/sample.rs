@@ -1,3 +1,5 @@
+mod reply;
+
 use super::super::{clock, Access};
 use super::{field, send, Host, Review, Session, SpeechHost, SpeechTarget, Ticket, STALE};
 use anyhow::{ensure, Context, Result};
@@ -10,6 +12,7 @@ use tokio::{sync::oneshot, time::timeout};
 use variant1_runtime::speech::{Audio, SpeechSession};
 
 const LIMIT: usize = 4 << 20;
+const REPLY_LIMIT: usize = 11 << 20;
 
 pub(super) fn offer(voice: &Value, config: &Value, access: Option<&Access>) -> Option<Value> {
     let tts = &voice["tts"];
@@ -55,6 +58,14 @@ impl Playback {
         self.request == msg["request_id"]
             && self.ticket.id == msg["expected_revision"]
             && self.ticket.session == msg["session_id"]
+            && match &self.ticket.reply {
+                Some((node, hash)) => {
+                    msg["type"] == "speech:reply:cancel"
+                        && msg["node_id"] == *node
+                        && msg["text_sha256"] == *hash
+                }
+                None => msg["type"] == "speech:sample:cancel",
+            }
     }
 }
 
@@ -104,6 +115,9 @@ impl Review {
 }
 
 fn receipt(msg: &Value, status: &str) -> Value {
+    if msg["type"] == "speech:reply" || msg["type"] == "speech:reply:cancel" {
+        return reply::receipt(msg, status);
+    }
     json!({"type":"speech:sampled","request_id":field(msg,"request_id"),
         "session_id":field(msg,"session_id"),"expected_revision":field(msg,"expected_revision"),
         "ok":status!="unavailable","status":status})
@@ -118,7 +132,16 @@ fn audio_receipt(msg: &Value, audio: Audio) -> Result<Value> {
         }
         _ => false,
     };
-    ensure!(valid && bytes.len() <= LIMIT, STALE);
+    ensure!(valid, STALE);
+    if msg["type"] == "speech:reply" {
+        if bytes.len() > REPLY_LIMIT {
+            let mut refused = receipt(msg, "unavailable");
+            refused["status"] = "too_large".into();
+            return Ok(refused);
+        }
+    } else {
+        ensure!(bytes.len() <= LIMIT, STALE);
+    }
     let mut message = receipt(msg, "ready");
     message["mime_type"] = audio.mime_type.into();
     message["audio"] = STANDARD.encode(bytes).into();
@@ -137,7 +160,12 @@ impl Session {
             })
     }
 
-    async fn generate_sample(self: &Arc<Self>, ticket: &Arc<Ticket>, msg: &Value) -> Result<Value> {
+    async fn generate_sample(
+        self: &Arc<Self>,
+        ticket: &Arc<Ticket>,
+        msg: &Value,
+        text: Option<&str>,
+    ) -> Result<Value> {
         let owner = self.clone();
         let proof = ticket.clone();
         let config = tokio::task::spawn_blocking(move || {
@@ -153,18 +181,33 @@ impl Session {
             ticket: ticket.clone(),
             owner: Arc::downgrade(self),
         };
-        let audio = self
-            .session
-            .synthesize_sample(&config, Arc::new(authority))
-            .await?;
+        let audio = match (&ticket.reply, text) {
+            (Some(_), Some(text)) => {
+                self.session
+                    .synthesize_reviewed_reply(&config, Arc::new(authority), text.trim())
+                    .await?
+            }
+            (None, None) => {
+                self.session
+                    .synthesize_sample(&config, Arc::new(authority))
+                    .await?
+            }
+            _ => anyhow::bail!(STALE),
+        };
         audio_receipt(msg, audio)
     }
 
-    async fn play(self: Arc<Self>, ticket: Arc<Ticket>, msg: Value, stop: oneshot::Receiver<()>) {
+    async fn play(
+        self: Arc<Self>,
+        ticket: Arc<Ticket>,
+        msg: Value,
+        stop: oneshot::Receiver<()>,
+        text: Option<zeroize::Zeroizing<String>>,
+    ) {
         let response = tokio::select! {
             biased;
             _=stop => return,
-            result=timeout(Duration::from_secs(60),self.generate_sample(&ticket,&msg))=>
+            result=timeout(Duration::from_secs(60),self.generate_sample(&ticket,&msg,text.as_ref().map(|s|s.as_str())))=>
                 result.ok().and_then(Result::ok).unwrap_or_else(||receipt(&msg,"unavailable")),
         };
         self.deliver_sample(ticket, response).await;
@@ -231,7 +274,7 @@ impl Session {
                     .playing
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(playing);
-                tokio::spawn(self.clone().play(ticket, msg.clone(), stop));
+                tokio::spawn(self.clone().play(ticket, msg.clone(), stop, None));
                 return Ok(());
             }
             Ok(None) => "declined",

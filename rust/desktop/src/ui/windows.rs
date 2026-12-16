@@ -103,7 +103,7 @@ fn idle(view: &Desktop) -> bool {
     view.deck.ready()
         && !view.continuity.writing()
         && !view.attachments.busy()
-        && !view.dictating()
+        && !view.voice_modal_active()
         && !view.menu
         && !view.settings.open
         && !view.tasks.open
@@ -258,6 +258,7 @@ impl Window {
                 Wire::Online {
                     epoch,
                     origin: id,
+                    application_version: None,
                     chat_windows: false,
                     managed_capture: false,
                     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -268,6 +269,7 @@ impl Window {
                     searxng_review: false,
                     usage_summary: false,
                     performance_summary: false,
+                    context_export: false,
                     service_key_review: false,
                     prewarm_review: false,
                     plugin_review: false,
@@ -282,6 +284,8 @@ impl Window {
                     exit_activity: false,
                     #[cfg(target_os = "macos")]
                         speech_sample: false,
+                    #[cfg(target_os = "macos")]
+                        speech_reply: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;
@@ -511,6 +515,7 @@ impl Desktop {
             self.deck.notice = "Couldn’t request a chat window. Try again.".into();
             return;
         };
+        self.settings.discard_external(&mut self.deck);
         let mut view = Box::new(Self::surface(
             self.config.clone(),
             link,

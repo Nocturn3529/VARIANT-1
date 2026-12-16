@@ -26,7 +26,7 @@ pub struct Chip {
     pub image: bool,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
         && name.chars().count() <= 200

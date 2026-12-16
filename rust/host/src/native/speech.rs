@@ -622,6 +622,18 @@ impl SpeechRuntime {
     }
 }
 
+fn marked_reply(msg: &Value) -> bool {
+    [
+        "expected_revision",
+        "approved",
+        "node_id",
+        "text_sha256",
+        "choice",
+    ]
+    .iter()
+    .any(|key| msg.get(key).is_some())
+}
+
 impl SpeechPeer {
     pub(super) async fn control(
         &self,
@@ -635,6 +647,15 @@ impl SpeechPeer {
 
     pub(super) async fn dispatch(&self, viewed: &str, pinned: bool, msg: &Value) -> Result<bool> {
         let kind = field(msg, "type");
+        if matches!(kind, "tts:preview" | "tts:preview:cancel") && marked_reply(msg) {
+            send(
+                &self.0.out,
+                json!({"type":"speech:rejected","request_id":field(msg,"request_id"),
+             "error":"Review the reply before playback."}),
+            )
+            .await?;
+            return Ok(true);
+        }
         if pinned
             && matches!(
                 kind,

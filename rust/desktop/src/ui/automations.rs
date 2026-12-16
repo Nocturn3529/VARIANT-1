@@ -2,6 +2,8 @@ use super::*;
 use crate::automations::{Action, Automations, DAYS, Editor, FREQUENCIES, Review, Task};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod summary;
+
 #[cfg(test)]
 #[path = "automation_tests.rs"]
 mod tests;
@@ -49,8 +51,13 @@ fn age(finished: f64) -> String {
 }
 
 fn history(ui: &mut Ui, tasks: &Automations) {
-    if tasks.runs.is_empty() && !tasks.busy() {
-        ui.weak("Completed runs will appear here.");
+    if !tasks.busy() && tasks.error.is_empty() {
+        if tasks.runs.is_empty() {
+            ui.weak("Completed runs will appear here.");
+        } else if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            ui.label(small(summary::recent(&tasks.runs, now.as_secs_f64())));
+            ui.separator();
+        }
     }
     for run in &tasks.runs {
         let title = tasks
@@ -128,6 +135,10 @@ impl sidebar::Manager {
                 }
             }
         });
+        if let Some(when) = crate::automations::calendar::preview(f) {
+            ui.label(small(format!("Next local time · {when}")))
+                .on_hover_text("Schedule preview only. Paused automations do not run.");
+        }
         ui.checkbox(&mut f.skip, "Skip missed runs");
         if !f.skip {
             ui.label(small(
@@ -209,7 +220,10 @@ impl sidebar::Manager {
         let mut review = None;
         let mut edit = None;
         let mut confirm = None;
-        for task in &tasks.tasks {
+        let filter = summary::filters(ui, &tasks.tasks, deck.epoch, trial);
+        let mut shown = 0;
+        for task in tasks.tasks.iter().filter(|task| filter.includes(task)) {
+            shown += 1;
             ui.push_id(&task.id, |ui| {
                 let (status, color) = if trial {
                     (
@@ -311,6 +325,9 @@ impl sidebar::Manager {
                 ui.separator();
                 ui.add_space(4.);
             });
+        }
+        if shown == 0 {
+            ui.weak("No matching automations. Choose All to see every saved task.");
         }
         if let Some(item) = edit {
             tasks.edit(Some(item), deck);

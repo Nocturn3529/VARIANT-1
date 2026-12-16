@@ -155,19 +155,20 @@ impl Native {
         Ok(roster)
     }
 
-    async fn context_operation(&self, peer: &Peer, msg: &Value, op: &str) -> Result<Value> {
+    async fn context_operation(
+        self: &Arc<Self>,
+        peer: &Peer,
+        msg: &Value,
+        op: &str,
+    ) -> Result<Value> {
         let chat = &peer.viewed;
         ensure!(
             msg.get("chat_id").is_none_or(|id| id == chat)
                 && msg.get("session_id").is_none_or(|id| id == chat)
-                && !field(msg, "request_id").is_empty()
-                && self.interactive_chat(chat).await,
+                && !field(msg, "request_id").is_empty(),
             "invalid context owner"
         );
-        if op == "children" {
-            return self.child_roster(chat).await;
-        }
-        if op == "export" {
+        let export = if op == "export" {
             ensure!(
                 peer.pinned.is_none()
                     && msg["chat_id"] == chat.as_str()
@@ -178,6 +179,20 @@ impl Native {
                     && msg.get("overwrite").is_none_or(|v| v == false),
                 "export requires a new file chosen in the main window"
             );
+            let listeners = self.listeners.lock().unwrap();
+            let socket = listeners.get(&peer.id).context("export owner ended")?;
+            ensure!(
+                super::windows::inline(&listeners, chat, &peer.id),
+                "export requires a loaded, docked chat"
+            );
+            let scope = Arc::downgrade(&socket.review_scope);
+            Some((self.clone(), peer.id.clone(), peer.out.clone(), scope))
+        } else {
+            None
+        };
+        ensure!(self.interactive_chat(chat).await, "invalid context owner");
+        if op == "children" {
+            return self.child_roster(chat).await;
         }
         ensure!(
             matches!(
@@ -200,8 +215,26 @@ impl Native {
         let mut request = msg.clone();
         request["chat_id"] = sid.clone().into();
         tokio::task::spawn_blocking(move || {
+            let _claim = if let Some((host, owner, socket, scope)) = &export {
+                let claim = host
+                    .claim_window(&sid, owner)
+                    .context("export owner changed")?;
+                ensure!(
+                    host.review_scope(&sid, owner)
+                        .is_some_and(|current| scope.ptr_eq(&current))
+                        && !socket.is_closed()
+                        && !cancel.is_cancelled()
+                        && !*host.stopping.borrow()
+                        && !host.deletions.blocked(&sid),
+                    "export owner changed"
+                );
+                Some(claim)
+            } else {
+                None
+            };
             #[cfg(windows)]
-            let _pins = (request["operation"] == "export")
+            let _pins = export
+                .is_some()
                 .then(|| pin_export_directory(&request))
                 .transpose()?;
             service.operate(&sid, &request, &cancel)
@@ -209,7 +242,7 @@ impl Native {
         .await?
     }
 
-    pub(super) async fn context_request(&self, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn context_request(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
         let operation = field(msg, "operation");
         let mut reply = json!({"type":"external-context:result","request_id":msg["request_id"],
             "operation":operation,"chat_id":peer.viewed,"ok":false});

@@ -172,11 +172,11 @@ impl Desktop {
     }
 
     pub(super) fn changes_open(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             self.files.changes.open
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             false
         }
@@ -211,7 +211,7 @@ impl Desktop {
                 }
             }
             Pane::Changes => {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 {
                     self.files.changes.open = show;
                     if show && let Some(owner) = self.changes_owner() {
@@ -441,7 +441,7 @@ impl Desktop {
                     self.files_panel(&mut child, rect, false);
                 }
                 Pane::Changes => {
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                     self.files_panel(&mut child, rect, true);
                 }
                 Pane::Details => self.details(&mut child, rect),

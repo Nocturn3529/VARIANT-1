@@ -30,6 +30,16 @@ define_class!(
             self.queue(Action::Show);
         }
 
+        #[unsafe(method(variantSettings:))]
+        fn settings(&self, _sender: Option<&AnyObject>) {
+            self.queue(Action::Settings);
+        }
+
+        #[unsafe(method(variantLiveLogs:))]
+        fn live_logs(&self, _sender: Option<&AnyObject>) {
+            self.queue(Action::LiveLogs);
+        }
+
         #[unsafe(method(variantQuit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
             self.queue(Action::Quit);
@@ -48,7 +58,7 @@ impl Target {
 
     fn queue(&self, action: Action) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            self.ivars().pending.set(Some(action));
+            action.enqueue(&self.ivars().pending);
             self.ivars().context.request_repaint_of(ViewportId::ROOT);
         }));
     }
@@ -72,6 +82,8 @@ impl Item {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("VARIANT-1"));
         for (title, selector) in [
             (ns_string!("Show VARIANT-1"), sel!(variantShow:)),
+            (ns_string!("Settings…"), sel!(variantSettings:)),
+            (ns_string!("Live Logs…"), sel!(variantLiveLogs:)),
             (ns_string!("Quit VARIANT-1"), sel!(variantQuit:)),
         ] {
             let option = unsafe {

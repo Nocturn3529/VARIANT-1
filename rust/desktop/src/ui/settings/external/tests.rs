@@ -11,7 +11,7 @@ fn ready() -> Deck {
     deck
 }
 
-fn reply(request: &Value, data: Value) -> Value {
+pub(super) fn reply(request: &Value, data: Value) -> Value {
     json!({"type":"external-context:result","request_id":request["request_id"],"operation":request["operation"],
         "chat_id":"home","ok":true,"result":data})
 }
@@ -40,7 +40,7 @@ fn opened() -> (Deck, Panel, Instant) {
     (d, p, now)
 }
 
-fn selected() -> (Deck, Panel, Instant) {
+pub(super) fn selected() -> (Deck, Panel, Instant) {
     let (d, mut p, now) = opened();
     let id = p.act(&d, Action::Open(0), now).unwrap();
     assert_eq!(id["operation"], "status");

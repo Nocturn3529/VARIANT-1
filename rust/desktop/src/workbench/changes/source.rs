@@ -63,10 +63,11 @@ fn layout(root: &Path) -> Check<(PathBuf, PathBuf)> {
         return Err(UNSUPPORTED);
     }
     let link = field(root, ".git")?;
-    let admin = root
-        .join(link.strip_prefix("gitdir: ").ok_or(UNSUPPORTED)?)
-        .canonicalize()
-        .map_err(|_| UNSUPPORTED)?;
+    let name = link.strip_prefix("gitdir: ").ok_or(UNSUPPORTED)?;
+    #[cfg(windows)]
+    let admin = super::windows::absolute(name, UNSUPPORTED)?;
+    #[cfg(unix)]
+    let admin = root.join(name).canonicalize().map_err(|_| UNSUPPORTED)?;
     let parent = admin
         .parent()
         .filter(|p| p.ends_with("worktrees"))
@@ -75,14 +76,12 @@ fn layout(root: &Path) -> Check<(PathBuf, PathBuf)> {
         .parent()
         .filter(|p| p.ends_with(".git"))
         .ok_or(UNSUPPORTED)?;
-    if field(&admin, "commondir")? != "../.."
-        || admin
-            .join(field(&admin, "gitdir")?)
-            .canonicalize()
-            .ok()
-            .as_ref()
-            != Some(&git)
-    {
+    let link = field(&admin, "gitdir")?;
+    #[cfg(windows)]
+    let back = super::windows::absolute(&link, UNSUPPORTED)?;
+    #[cfg(unix)]
+    let back = admin.join(link).canonicalize().map_err(|_| UNSUPPORTED)?;
+    if field(&admin, "commondir")? != "../.." || back != git {
         return Err(UNSUPPORTED);
     }
     Ok((admin.clone(), common.to_owned()))
@@ -132,9 +131,11 @@ impl Source {
         let dir = disk::identity(&admin).map_err(|_| UNSUPPORTED)?;
         let objects = common.join("objects");
         let store = disk::identity(&objects).map_err(|_| UNSUPPORTED)?;
-        if objects.join("info/alternates").try_exists().unwrap_or(true)
-            || admin.join("index.lock").try_exists().unwrap_or(true)
-        {
+        #[cfg(windows)]
+        let alternate = read(&objects, "info/alternates", 0)?.is_some();
+        #[cfg(unix)]
+        let alternate = objects.join("info/alternates").try_exists().unwrap_or(true);
+        if alternate || admin.join("index.lock").try_exists().unwrap_or(true) {
             return Err(
                 "The repository is busy or uses an alternate object store. Check it and refresh.",
             );

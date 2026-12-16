@@ -115,6 +115,7 @@ impl Link {
                                 if !notify(Event::Online {
                                     epoch,
                                     origin: id.to_owned(),
+                                    application_version: None,
                                     chat_windows: false,
                                     managed_capture: false,
                                     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -125,6 +126,7 @@ impl Link {
                                     searxng_review: false,
                                     usage_summary: false,
                                     performance_summary: false,
+                                    context_export: false,
                                     service_key_review: false,
                                     prewarm_review: false,
                                     plugin_review: false,
@@ -139,6 +141,8 @@ impl Link {
                                     exit_activity: false,
                                     #[cfg(target_os = "macos")]
                                     speech_sample: false,
+                                    #[cfg(target_os = "macos")]
+                                    speech_reply: false,
                                     trial_profile: trial_profile(Runtime::Native, &frame),
                                 }) {
                                     break;

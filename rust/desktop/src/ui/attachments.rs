@@ -1,4 +1,5 @@
 use super::*;
+mod paste;
 use crate::deck::attachments::{Chip, File, MAX_FILES};
 use std::{
     path::PathBuf,
@@ -15,6 +16,8 @@ struct Batch {
 #[derive(Default)]
 pub(super) struct Picker {
     loading: Option<Batch>,
+    #[cfg(any(windows, target_os = "linux", test))]
+    local: Option<(u64, String, Box<directory::Browser>)>,
     pub(super) directory: Option<Box<crate::deck::mentions::Directory>>,
     #[cfg(target_os = "macos")]
     pub(super) tab_mentions: Option<mentions::tabs::Picker>,
@@ -44,6 +47,10 @@ impl Picker {
     pub(super) fn reviewing(&self) -> bool {
         #[cfg(target_os = "macos")]
         if self.tab.is_some() || self.tab_mentions.is_some() {
+            return true;
+        }
+        #[cfg(any(windows, target_os = "linux", test))]
+        if self.local.is_some() {
             return true;
         }
         self.managed.is_some() || self.directory.is_some()
@@ -284,6 +291,16 @@ impl Desktop {
                     self.managed_tab_button(ui);
                     ui.separator();
                 }
+                #[cfg(any(windows,target_os="linux",test))]
+                if !cfg!(target_os="macos") {
+                    let capacity=self.deck.current().map_or(0,|chat|MAX_FILES.saturating_sub(chat.files.items().len()));
+                    if ui.add_enabled(capacity>0, eframe::egui::Button::new("Choose files…")).clicked() {
+                        ui.close();
+                        let start=self.deck.sessions.iter().find(|item|item.id==self.deck.active && !item.root.is_empty()).map(|item|item.root.clone())
+                            .or_else(||std::env::var(if cfg!(windows) {"USERPROFILE"}else{"HOME"}).ok()).unwrap_or_default();
+                        self.attachments.local=Some((self.deck.epoch,self.deck.active.clone(),Box::new(directory::Browser::files(&start,capacity))));
+                    }
+                }
                 self.mention_button(ui);
                 ui.weak("Drop text, PNG or JPEG files into this chat. You can attach up to eight files, including four images.");
             });
@@ -291,6 +308,35 @@ impl Desktop {
                 .on_hover_text("Attach files");
         }
         38.
+    }
+
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(super) fn attachment_modal(&mut self, ctx: &Context, blocked: bool) {
+        let Some((epoch, chat, mut chooser)) = self.attachments.local.take() else {
+            return;
+        };
+        if blocked
+            || self.deck.epoch != epoch
+            || self.deck.active != chat
+            || !self.attachments_allowed()
+        {
+            return;
+        }
+        match chooser.show(ctx, "Choose files", false) {
+            directory::Decision::Pending => self.attachments.local = Some((epoch, chat, chooser)),
+            directory::Decision::Cancel => {}
+            directory::Decision::Selected(_) => {
+                if let Some(files) = chooser.selection()
+                    && let Some(tx) = self.attachments.begin(&self.deck)
+                {
+                    let repaint = ctx.clone();
+                    let _ = std::thread::Builder::new().spawn(move || {
+                        let _ = tx.send(files.read());
+                        repaint.request_repaint();
+                    });
+                }
+            }
+        }
     }
 
     pub(super) fn draft_files(&mut self, ui: &mut Ui, rect: Rect) {

@@ -1,10 +1,11 @@
 mod accounts;
+mod activity;
 mod attachments;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
 mod budget;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod changes;
 mod children;
 mod computer;
@@ -27,9 +28,12 @@ mod local_models;
 mod mcp;
 mod mentions;
 mod picker;
+#[cfg(target_os = "macos")]
+mod playback;
 mod provider_recovery;
 mod recipes;
 mod recovery;
+mod replies;
 mod review;
 mod settings;
 mod sidebar;
@@ -80,8 +84,11 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
 
 pub struct Desktop {
     exit: exit::Exit,
+    activity: activity::Activity,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     status_menu: crate::tray::Menu,
+    #[cfg(target_os = "macos")]
+    startup_window: crate::login::Start,
     focus_request: Option<crate::host::activation::Focus>,
     pub(crate) windows: windows::Windows,
     pinned: bool,
@@ -90,6 +97,7 @@ pub struct Desktop {
     dock: Dock,
     pub deck: Deck,
     link: Option<Link>,
+    application_version: Option<String>,
     config: Config,
     pub failure: Option<String>,
     logo: TextureHandle,
@@ -116,6 +124,8 @@ pub struct Desktop {
     pub(super) tools: crate::tool_catalog::Tools,
     #[cfg(target_os = "macos")]
     pub(super) speech: crate::speech::Speech,
+    #[cfg(target_os = "macos")]
+    manual_reply: Option<Box<crate::voice::reply::Panel>>,
     #[cfg(target_os = "macos")]
     pub(super) dictation: Option<crate::voice::dictation::Dictation>,
     review_view: review::View,
@@ -159,6 +169,10 @@ impl Desktop {
         let mut desktop = Self::surface(config, link, logo(ctx), false);
         desktop.focus_request = Some(activation);
         desktop.exit.signal = signal;
+        #[cfg(target_os = "macos")]
+        if crate::login::begin_hidden(&desktop.config, || desktop.status_menu.for_start(ctx)) {
+            desktop.startup_window = crate::login::Start::Pending;
+        }
         desktop
     }
 
@@ -166,14 +180,18 @@ impl Desktop {
         Self {
             focus_request: None,
             exit: Default::default(),
+            activity: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             status_menu: Default::default(),
+            #[cfg(target_os = "macos")]
+            startup_window: Default::default(),
             windows: Default::default(),
             pinned,
             trial_profile: false,
             deck: Deck::default(),
             dock: Dock::default(),
             link: Some(link),
+            application_version: None,
             #[cfg(target_os = "macos")]
             browser: crate::browser::Browser::new(&config.data),
             models: if pinned {
@@ -204,6 +222,8 @@ impl Desktop {
             tools: Default::default(),
             #[cfg(target_os = "macos")]
             speech: Default::default(),
+            #[cfg(target_os = "macos")]
+            manual_reply: None,
             #[cfg(target_os = "macos")]
             dictation: None,
             review_view: Default::default(),
@@ -239,6 +259,20 @@ impl Desktop {
         }
         if self.trial_profile && mcp::trial_blocked(&value) {
             self.settings.failed(&value);
+            return;
+        }
+        if value["type"] == "external-context:request" && value["operation"] == "export" {
+            let receipt = serde_json::json!({"request_id":value["request_id"]});
+            if self.config.runtime != Runtime::Native
+                || self.pinned
+                || self.windows.contains(&self.deck.active)
+                || !self
+                    .settings
+                    .take_export(&self.deck, &value, std::time::Instant::now())
+                || !Link::send(self.link.as_ref(), self.deck.epoch, value)
+            {
+                self.settings.failed(&receipt);
+            }
             return;
         }
         if value["type"] == "inference:recipe:cancel-queued" {
@@ -606,6 +640,13 @@ impl Desktop {
             self.deck.failed_send(&value)
         }
     }
+    fn voice_modal_active(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.manual_reply.is_some() {
+            return true;
+        }
+        self.dictating()
+    }
     fn dictating(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -676,6 +717,7 @@ impl Desktop {
                 Wire::Online {
                     epoch,
                     origin,
+                    application_version,
                     chat_windows,
                     managed_capture: _managed,
                     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -686,6 +728,7 @@ impl Desktop {
                     searxng_review,
                     usage_summary,
                     performance_summary,
+                    context_export,
                     service_key_review,
                     prewarm_review,
                     plugin_review,
@@ -700,9 +743,15 @@ impl Desktop {
                     exit_activity,
                     #[cfg(target_os = "macos")]
                     speech_sample,
+                    #[cfg(target_os = "macos")]
+                    speech_reply,
                     trial_profile,
                 } => {
+                    self.settings.discard_external(&mut self.deck);
+                    self.application_version = application_version;
                     self.trial_profile = trial_profile;
+                    self.activity
+                        .online(self.config.runtime, self.pinned, trial_profile);
                     self.exit.available = Some(
                         exit_activity && !self.pinned && self.config.runtime == Runtime::Native,
                     );
@@ -716,6 +765,12 @@ impl Desktop {
                     self.deck.searxng_review = searxng_review && !trial_profile;
                     self.deck.usage_summary = usage_summary;
                     self.deck.performance_summary = performance_summary;
+                    self.deck.context_export =
+                        context_export && self.deck.recovery.native && !self.pinned;
+                    #[cfg(feature = "smoke")]
+                    if std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1") {
+                        self.deck.context_export = false;
+                    }
                     self.deck.service_key_review = service_key_review;
                     self.deck.prewarm_review = prewarm_review;
                     self.deck.plugin_review = plugin_review;
@@ -742,6 +797,7 @@ impl Desktop {
                     #[cfg(target_os = "macos")]
                     {
                         self.deck.speech_sample = speech_sample && !self.pinned && !trial_profile;
+                        self.deck.speech_reply = speech_reply && self.deck.speech_sample;
                     }
                     self.drop_recent();
                     self.post(Some(cmd));
@@ -788,12 +844,17 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    self.check_external_owner();
                     if value["type"] == exit::RESULT {
                         self.exit.receive(&value);
                         continue;
                     }
                     if value["type"] == "chat:delete:result" {
                         self.receive_delete(&value);
+                        continue;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if self.reply_event(&mut value) {
                         continue;
                     }
                     #[cfg(target_os = "macos")]
@@ -832,6 +893,7 @@ impl Desktop {
                         continue;
                     }
                     if value["type"] == "chat:window:state" {
+                        self.settings.context_window(&mut self.deck, &value);
                         self.windows.receive(&value);
                         continue;
                     }
@@ -1146,6 +1208,9 @@ impl Desktop {
                         self.browser.receive(&value);
                         continue;
                     }
+                    if self.activity_visible() {
+                        self.activity.observe(&self.deck, &value);
+                    }
                     let refresh = self.inspector
                         && matches!(value["type"].as_str(), Some("run:settled" | "chat:session"));
                     for cmd in self.deck.ingest(value) {
@@ -1164,6 +1229,10 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    #[cfg(target_os = "macos")]
+                    self.startup_window.failed(ctx);
+                    self.activity.offline(false);
+                    self.settings.discard_external(&mut self.deck);
                     self.drop_recent();
                     self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
@@ -1181,6 +1250,11 @@ impl Desktop {
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    #[cfg(target_os = "macos")]
+                    self.startup_window.failed(ctx);
+                    self.activity.offline(true);
+                    self.application_version = None;
+                    self.settings.discard_external(&mut self.deck);
                     self.drop_recent();
                     self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
@@ -1219,6 +1293,7 @@ impl Desktop {
             }
             self.speech.tick(&self.deck, std::time::Instant::now());
             self.tick_dictation(ctx);
+            self.tick_reply(ctx);
             if let Some(panel) = self.settings.voice.as_mut()
                 && (!self.settings.open
                     || !self.deck.speech_sample
@@ -1317,7 +1392,7 @@ impl Desktop {
         if self.trace_reviewing() {
             return;
         }
-        if self.dictating() || self.attachments.reviewing() {
+        if self.voice_modal_active() || self.attachments.reviewing() {
             return;
         }
         if self.computer.pending.is_some()
@@ -1329,6 +1404,7 @@ impl Desktop {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.settings.discard_external(&mut self.deck);
             self.settings.toggle();
             self.menu = false;
             return;
@@ -1437,6 +1513,7 @@ impl Desktop {
         let preferences = tool(ui, "Settings", right(0.), Icon::Gear, self.settings.open);
         self.manager.watch("Settings", &preferences);
         if preferences.clicked() {
+            self.settings.discard_external(&mut self.deck);
             self.settings.toggle();
             self.menu = false;
         }
@@ -1446,10 +1523,8 @@ impl Desktop {
         if self.config.runtime == Runtime::Native {
             let detach_position = if cfg!(target_os = "macos") {
                 6.
-            } else if cfg!(target_os = "linux") {
+            } else if cfg!(any(target_os = "linux", windows)) {
                 5.
-            } else if cfg!(target_os = "windows") {
-                4.
             } else {
                 3.
             };
@@ -1483,7 +1558,7 @@ impl Desktop {
                 self.toggle_pane(Pane::Files);
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             let changes = tool(
                 ui,
@@ -1950,6 +2025,10 @@ impl Desktop {
             pos2(rect.right(), top.max(rect.top())),
         );
         let content = self.history_bar(ui, content);
+        #[cfg(target_os = "macos")]
+        let can_play = self.manual_reply.is_none() && self.can_play_reply();
+        #[cfg(target_os = "macos")]
+        let mut requested_reply = None;
         let older = self.deck.earlier_lines();
         let browser_waiting = self.browser_waiting();
         if let Some(window) = self.deck.match_window() {
@@ -1975,7 +2054,9 @@ impl Desktop {
                         ui.add_space((left - 7.).max(0.));
                         ui.vertical(|ui| {
                             ui.set_width(width);
-                            for line in older.map_or(chat.lines.as_slice(), |(rows, _)| rows) {
+                            let page = older.map(|(_, start)| start);
+                            let lines = older.map_or(chat.lines.as_slice(), |(rows, _)| rows);
+                            for (index, line) in lines.iter().enumerate() {
                                 if line.omitted {
                                     ui.weak(if line.user {
                                         "You · Message too large for this view."
@@ -1987,7 +2068,23 @@ impl Desktop {
                                 }
                                 activity(ui, &line.steps, &mut self.manager);
                                 attachments::chips(ui, &line.chips, width, line.text.is_empty());
-                                bubble(ui, line.user, &line.text, width);
+                                if line.user {
+                                    prompt(ui, &line.text, width);
+                                } else {
+                                    replies::show(ui, (&active, page, index), &line.text, false);
+                                    #[cfg(target_os = "macos")]
+                                    if can_play
+                                        && line.speech_node.is_some()
+                                        && ui
+                                            .small_button("Play reply…")
+                                            .on_hover_text(
+                                                "Review the saved text and voice before playing",
+                                            )
+                                            .clicked()
+                                    {
+                                        requested_reply = Some(index);
+                                    }
+                                }
                             }
                             if let Some(turn) = &chat.pending {
                                 attachments::chips(
@@ -1996,9 +2093,14 @@ impl Desktop {
                                     width,
                                     turn.display_text().is_empty(),
                                 );
-                                bubble(ui, true, turn.display_text(), width);
+                                prompt(ui, turn.display_text(), width);
                                 activity(ui, &turn.steps, &mut self.manager);
-                                bubble(ui, false, &turn.reply, width);
+                                replies::show(
+                                    ui,
+                                    (&active, &turn.ticket, &turn.run),
+                                    &turn.reply,
+                                    true,
+                                );
                                 ui.horizontal(|ui| {
                                     if browser_waiting && !turn.stopping {
                                         ui.weak("Waiting for your browser choice…");
@@ -2031,10 +2133,15 @@ impl Desktop {
             );
             self.setup_hint(ui, content);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(index) = requested_reply {
+            self.begin_reply(index);
+        }
         self.composer = box_rect;
         let focus = Id::unique(("draft", &active));
         let p = ui.painter().clone();
         let engaged = ui.memory(|m| m.has_focus(focus));
+        self.paste_images(ui, engaged);
         p.rect(
             box_rect,
             17.,
@@ -2052,7 +2159,7 @@ impl Desktop {
         let ready = self.deck.ready();
         let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
         let send_enabled = ready
-            && !self.dictating()
+            && !self.voice_modal_active()
             && !self.attachments.busy()
             && self.deck.recovery.status().is_none()
             && !self.deck.questions.pending(&active)
@@ -2365,25 +2472,17 @@ fn activity(ui: &mut Ui, steps: &[Step], manager: &mut sidebar::Manager) {
     }
 }
 
-fn bubble(ui: &mut Ui, user: bool, text: &str, w: f32) {
+fn prompt(ui: &mut Ui, text: &str, w: f32) {
     if text.is_empty() {
         return;
     }
-    let layout = if user {
-        Layout::right_to_left(Align::TOP)
-    } else {
-        Layout::top_down(Align::Min)
-    };
-    ui.with_layout(layout, |ui| {
-        let mut frame = Frame::NONE;
-        if user {
-            frame = frame
-                .fill(Color32::from_gray(34))
-                .corner_radius(10)
-                .inner_margin(Margin::symmetric(13, 10));
-        }
+    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+        let frame = Frame::NONE
+            .fill(Color32::from_gray(34))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(13, 10));
         frame.show(ui, |ui| {
-            ui.set_max_width(if user { w * 0.8 - 24. } else { w });
+            ui.set_max_width(w * 0.8 - 24.);
             ui.add(
                 Label::new(RichText::new(text).size(15.).color(PAPER))
                     .wrap()
@@ -2411,6 +2510,8 @@ impl eframe::App for Desktop {
         }
     }
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        self.startup_window.first_frame(ctx);
         if let Some(focus) = self.focus_request.as_mut()
             && let Err(message) = focus.poll(ctx)
         {
@@ -2446,7 +2547,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         let reviewing = reviewing || self.trace_reviewing();
         let quitting = self.quit_active();
-        if reviewing || quitting || self.dictating() || self.attachments.reviewing() {
+        if reviewing || quitting || self.voice_modal_active() || self.attachments.reviewing() {
             self.menu = false;
             ui.disable();
         }
@@ -2494,7 +2595,7 @@ impl eframe::App for Desktop {
                     reviewing
                         || self.dock.dragging()
                         || self.hide_for_image()
-                        || self.dictating()
+                        || self.voice_modal_active()
                         || quitting
                         || self.settings.open
                         || self.tasks.open
@@ -2523,8 +2624,12 @@ impl eframe::App for Desktop {
             #[cfg(target_os = "macos")]
             self.dictation_modal(&ctx);
             #[cfg(target_os = "macos")]
+            self.reply_modal(&ctx);
+            #[cfg(target_os = "macos")]
             self.tab_image_modal(&ctx, reviewing);
             self.managed_modal(&ctx, reviewing);
+            #[cfg(any(windows, target_os = "linux", test))]
+            self.attachment_modal(&ctx, reviewing);
             self.mention_modal(&ctx, reviewing);
             self.sync_accounts(&ctx, !reviewing);
             self.review_patch(&ctx);

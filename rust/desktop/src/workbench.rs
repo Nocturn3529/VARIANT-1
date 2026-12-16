@@ -1,4 +1,3 @@
-#[cfg(not(windows))]
 pub(crate) mod changes;
 #[cfg(not(windows))]
 mod disk;
@@ -7,6 +6,8 @@ mod disk;
 mod disk;
 #[cfg(all(test, not(windows)))]
 mod tests;
+#[cfg(all(unix, any(test, target_os = "linux")))]
+pub(crate) use disk::read_bound;
 mod text;
 #[cfg(all(test, windows))]
 mod windows_tests;
@@ -260,7 +261,6 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Files {
-    #[cfg(not(windows))]
     pub changes: changes::Changes,
     pub open: bool,
     workspaces: HashMap<Owner, Workspace>,

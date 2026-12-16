@@ -93,6 +93,7 @@ impl Views {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Status {
     pub id: String,
     pub counts: [u64; 3],

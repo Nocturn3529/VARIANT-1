@@ -700,7 +700,7 @@ impl Native {
         let reader = async {
             let default = self.catalog.default_route();
             let local = self.catalog.local.status();
-            send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"instance_id":host.instance,
+            let mut hello = json!({"type":"hello","ready":true,"version":host.version,"instance_id":host.instance,
                 "mode":default["mode"],"submission_origin":peer.id,
                 "provider":default["provider"],"cloud_model":default["model"],"model_ready":model_ready(&default,&local),
                 "engine_ready":local["ready"]==true,
@@ -711,6 +711,7 @@ impl Native {
                 "managed_browser_revoke":peer.pinned.is_none(),
                 "managed_browser_preview":peer.pinned.is_none(),
                 "context_export":peer.pinned.is_none(),
+                "context_export_owner":peer.pinned.is_none(),
                 "web_search_choices":peer.pinned.is_none(),
                 "service_key_review":peer.pinned.is_none(),
                 "prewarm_review":peer.pinned.is_none() && !self.trial,
@@ -728,7 +729,9 @@ impl Native {
                 "session_delete_review":peer.pinned.is_none() && !self.trial,
                 "speech_sample":peer.pinned.is_none() && !self.trial,
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
-                "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
+                "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"});
+            hello["speech_reply"] = hello["speech_sample"].clone();
+            send(&peer.out, hello).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
                     Message::Text(text) => text,
@@ -1138,6 +1141,12 @@ impl Native {
                 return self.input_control(peer, msg).await;
             }
             return self.input_control(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "speech:reply:review" | "speech:reply" | "speech:reply:cancel"
+        ) {
+            return self.reviewed_reply(peer, msg).await;
         }
         if matches!(
             kind,

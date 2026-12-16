@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 import psutil
@@ -17,6 +18,41 @@ from tests.test_rust_host import BINARY, ROOT, finish, inventory, native_session
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
 WORKER = os.environ.get("VARIANT1_RUST_TEST_WORKER")
 SUFFIX = ".exe" if os.name == "nt" else ""
+
+
+def _copy_new(source, target):
+    if os.path.lexists(target):
+        raise FileExistsError(target)
+    if sys.platform == "darwin":
+        subprocess.run(["/bin/cp", "-cRpH", Path(source).absolute(), target], check=True)
+    elif Path(source).is_dir():
+        shutil.copytree(source, target, symlinks=True)
+    else:
+        shutil.copy2(source, target)
+
+
+def test_package_copy_preserves_links_and_isolates_changes(tmp_path):
+    original = tmp_path / "runtime"
+    original.mkdir()
+    binary = original / "worker"
+    binary.write_bytes(b"original")
+    binary.chmod(0o700)
+    if os.name == "posix":
+        (original / "alias").symlink_to(binary.name)
+
+    copied = tmp_path / "Package Δ"
+    _copy_new(original, copied)
+    entry = copied / binary.name
+    assert not entry.samefile(binary)
+    assert entry.read_bytes() == b"original"
+    if os.name == "posix":
+        assert os.access(entry, os.X_OK)
+        assert (copied / "alias").readlink() == Path(binary.name)
+    entry.write_bytes(b"changed")
+    assert binary.read_bytes() == b"original"
+    with pytest.raises(FileExistsError):
+        _copy_new(binary, entry)
+    assert entry.read_bytes() == b"changed"
 
 
 @pytest.fixture
@@ -32,7 +68,7 @@ def _prepare_bundle(stage, monkeypatch):
     (root / "config").mkdir()
     version = json.loads((ROOT / "package.json").read_bytes())["version"]
     (root / "package.json").write_text(json.dumps({"version": version}))
-    shutil.copy2(BINARY, host)
+    _copy_new(BINARY, host)
     monkeypatch.setattr(development, "ROOT", root)
     monkeypatch.setattr(development, "BINARY", str(host))
     source = development.environment
@@ -51,9 +87,9 @@ def copy_package(worker):
         pytest.skip("requires a frozen CPython worker with its bundle manifest")
     source = Path(WORKER)
     assert source.is_absolute()
-    shutil.copy2(source, worker)
+    _copy_new(source, worker)
     shutil.copy2(source.with_name("variant1-worker.json"), worker.parent)
-    shutil.copytree(source.parent / "_internal", worker.parent / "_internal", symlinks=True)
+    _copy_new(source.parent / "_internal", worker.parent / "_internal")
 
 
 @pytest.fixture

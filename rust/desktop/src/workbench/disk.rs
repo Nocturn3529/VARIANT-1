@@ -216,10 +216,25 @@ pub(super) fn identity(root: &Path) -> Result<Node> {
 }
 
 pub(super) fn read_regular(root: &Path, path: &Path, limit: u64) -> Result<Vec<u8>> {
+    read_bound(root, path, limit, |_, _| true)
+}
+
+pub(crate) fn read_bound(
+    root: &Path,
+    path: &Path,
+    limit: u64,
+    matches: impl FnOnce((u64, u64), (u64, u64)) -> bool,
+) -> Result<Vec<u8>> {
     let (parent, name) = leaf(path)?;
     let (dir, location) = folder(root, parent)?;
     let mut file = access(&dir, name, OFlags::RDONLY)?;
     let before = file.metadata()?;
+    if !matches(
+        (location.parent.0, location.parent.1),
+        (before.dev(), before.ino()),
+    ) {
+        return Err(Error::other(CONFLICT));
+    }
     if before.len() > limit || before.nlink() != 1 || !before.is_file() {
         return Err(Error::other(INVALID));
     }

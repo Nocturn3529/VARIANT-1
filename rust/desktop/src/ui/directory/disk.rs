@@ -9,6 +9,7 @@ pub(super) use variant1_workbench_files::windows::Node;
 pub(super) struct Page {
     pub node: Node,
     pub folders: Vec<(String, Node)>,
+    pub files: Vec<(String, Node)>,
     pub omitted: bool,
 }
 
@@ -20,7 +21,34 @@ fn changed() -> io::Error {
     io::Error::other("Folder changed")
 }
 
+#[cfg(test)]
 pub(super) fn inspect(path: &str, expected: Option<Node>) -> io::Result<Page> {
+    scan(path, expected, false)
+}
+
+#[cfg(windows)]
+pub(super) use variant1_workbench_files::windows::selected_attachment as read_selected;
+
+#[cfg(unix)]
+pub(super) fn read_selected(
+    root: &Path,
+    parent: Node,
+    name: &str,
+    id: Node,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    crate::workbench::read_bound(
+        root,
+        Path::new(name),
+        limit,
+        |(dev, ino), (child_dev, child_ino)| {
+            parent == unix::Node(i128::from(dev), i128::from(ino))
+                && id == unix::Node(i128::from(child_dev), i128::from(child_ino))
+        },
+    )
+}
+
+pub(super) fn scan(path: &str, expected: Option<Node>, files: bool) -> io::Result<Page> {
     if !valid(path) {
         return Err(changed());
     }
@@ -31,11 +59,18 @@ pub(super) fn inspect(path: &str, expected: Option<Node>) -> io::Result<Page> {
         let mut page = Page {
             node: list.location.parent,
             folders: Vec::new(),
+            files: Vec::new(),
             omitted: list.omitted,
         };
-        for item in list.entries.into_iter().filter(|item| item.folder) {
+        for item in list.entries.into_iter().filter(|item| item.folder || files) {
             if root.join(&item.name).to_str().is_some_and(valid) {
-                page.folders.push((item.name, item.node));
+                if item.folder {
+                    page.folders.push((item.name, item.node));
+                } else if crate::deck::attachments::valid_name(&item.name) {
+                    page.files.push((item.name, item.node));
+                } else {
+                    page.omitted = true;
+                }
             } else {
                 page.omitted = true;
             }
@@ -43,7 +78,7 @@ pub(super) fn inspect(path: &str, expected: Option<Node>) -> io::Result<Page> {
         Ok(page)
     }
     #[cfg(unix)]
-    unix::inspect(root, expected)
+    unix::inspect(root, expected, files)
 }
 
 pub(super) fn verify(path: &str, expected: Node) -> io::Result<()> {
@@ -68,7 +103,7 @@ mod unix {
     use std::{fs::File, io, os::unix::fs::MetadataExt, path::Path};
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(in crate::ui::directory) struct Node(i128, i128);
+    pub(in crate::ui::directory) struct Node(pub(super) i128, pub(super) i128);
 
     pub(super) fn open_folder(root: &Path) -> io::Result<(File, Node)> {
         let flags = OFlags::RDONLY
@@ -84,7 +119,7 @@ mod unix {
         Ok((dir, Node(i128::from(meta.dev()), i128::from(meta.ino()))))
     }
 
-    pub(super) fn inspect(root: &Path, expected: Option<Node>) -> io::Result<Page> {
+    pub(super) fn inspect(root: &Path, expected: Option<Node>, files: bool) -> io::Result<Page> {
         let (dir, node) = open_folder(root)?;
         if expected.is_some_and(|n| n != node) {
             return Err(changed());
@@ -92,6 +127,7 @@ mod unix {
         let mut page = Page {
             node,
             folders: Vec::new(),
+            files: Vec::new(),
             omitted: false,
         };
         let flags = AtFlags::SYMLINK_NOFOLLOW;
@@ -109,7 +145,7 @@ mod unix {
                 page.omitted = true;
                 break;
             }
-            if item.file_type() == FileType::RegularFile {
+            if !files && item.file_type() == FileType::RegularFile {
                 continue;
             }
             let Ok(text) = name.to_str() else {
@@ -131,12 +167,20 @@ mod unix {
                 ));
             } else if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
                 page.omitted = true;
+            } else if files && stat.st_nlink == 1 && crate::deck::attachments::valid_name(text) {
+                page.files.push((
+                    text.into(),
+                    Node(i128::from(stat.st_dev), i128::from(stat.st_ino)),
+                ));
+            } else if files {
+                page.omitted = true;
             }
         }
         if open_folder(root)?.1 != node {
             return Err(changed());
         }
         page.folders.sort_by_cached_key(|row| row.0.to_lowercase());
+        page.files.sort_by_cached_key(|row| row.0.to_lowercase());
         Ok(page)
     }
 }

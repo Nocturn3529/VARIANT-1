@@ -15,12 +15,20 @@ def check():
     for role in (mutation_worker, repl_worker, worker_main):
         if not callable(role.main) or not Path(role.__file__).resolve().is_relative_to(backend):
             raise RuntimeError
-    for name in (runtime_profile.CORE_RUNTIME_PROFILE, runtime_profile.DATA_RUNTIME_PROFILE):
-        runtime_profile.validate_profile_document(runtime_profile.runtime_profile(name).to_dict())
+    core = runtime_profile.runtime_profile(runtime_profile.CORE_RUNTIME_PROFILE)
+    data = runtime_profile.runtime_profile(runtime_profile.DATA_RUNTIME_PROFILE)
+    for profile in (core, data):
+        runtime_profile.validate_profile_document(profile.to_dict())
     import psutil
-    if (psutil.__version__ != runtime_profile.runtime_profile(runtime_profile.CORE_RUNTIME_PROFILE).packages["psutil"]
+    if (psutil.__version__ != core.packages["psutil"]
             or not Path(psutil.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())):
         raise RuntimeError
+    if sys.argv[2:] == ["--check"]:
+        from importlib import import_module
+
+        for package, version in sorted(data.packages.items()):
+            if getattr(import_module(package), "__version__", None) != version:
+                raise RuntimeError
     print(repl_worker.REPL_PROTOCOL_SCHEMA)
 
 

@@ -18,6 +18,7 @@ pub enum Event {
     Online {
         epoch: u64,
         origin: String,
+        application_version: Option<String>,
         chat_windows: bool,
         managed_capture: bool,
         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -28,6 +29,7 @@ pub enum Event {
         searxng_review: bool,
         usage_summary: bool,
         performance_summary: bool,
+        context_export: bool,
         service_key_review: bool,
         prewarm_review: bool,
         plugin_review: bool,
@@ -42,6 +44,8 @@ pub enum Event {
         exit_activity: bool,
         #[cfg(target_os = "macos")]
         speech_sample: bool,
+        #[cfg(target_os = "macos")]
+        speech_reply: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -74,9 +78,18 @@ impl Drop for Outbound {
                     | "speech:credential:save"
                     | "speech:sample"
                     | "speech:sample:cancel"
+                    | "speech:reply:review"
+                    | "speech:reply"
+                    | "speech:reply:cancel"
             )
         ) {
-            for field in ["audio", "expected_revision", "key"] {
+            for field in [
+                "audio",
+                "expected_revision",
+                "key",
+                "text_sha256",
+                "node_id",
+            ] {
                 if let Some(Value::String(data)) = self.0.get_mut(field) {
                     data.zeroize();
                 }
@@ -90,7 +103,7 @@ impl Drop for Outbound {
             }
         }
         if self.0["type"] == "external-context:request" {
-            for key in ["query", "after"] {
+            for key in ["query", "after", "path", "approved_path"] {
                 if let Some(Value::String(value)) = self.0.get_mut(key) {
                     value.zeroize();
                 }
@@ -152,6 +165,16 @@ pub struct Link {
     worker: Option<JoinHandle<()>>,
 }
 
+fn application_version(hello: &Value) -> Option<String> {
+    let version = hello["version"].as_str()?;
+    (version.len() <= 128
+        && version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && version
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)))
+    .then(|| version.to_owned())
+}
+
 fn trial_profile(runtime: Runtime, hello: &Value) -> bool {
     runtime == Runtime::Native
         && hello["type"] == "hello"
@@ -178,8 +201,17 @@ fn main_offer(runtime: Runtime, hello: &Value, capability: &str) -> bool {
         && hello[capability] == true
 }
 
+fn offers_context_export(runtime: Runtime, hello: &Value) -> bool {
+    main_offer(runtime, hello, "context_export") && hello["context_export_owner"] == true
+}
+
 fn offers_search_settings(runtime: Runtime, hello: &Value) -> bool {
     main_offer(runtime, hello, "web_search_choices")
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn offers_reply(runtime: Runtime, hello: &Value) -> bool {
+    regular_offer(runtime, hello, "speech_reply") && hello["speech_sample"] == true
 }
 
 fn offers_prewarm(runtime: Runtime, hello: &Value) -> bool {
@@ -233,7 +265,9 @@ fn setup_fields(item: &Value, review: bool) -> bool {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
-        "speech:sampled" if !cfg!(target_os = "macos") || runtime != Runtime::Native => {
+        "speech:sampled" | "speech:reply:reviewed" | "speech:reply:result"
+            if !cfg!(target_os = "macos") || runtime != Runtime::Native =>
+        {
             return None;
         }
         "external-context:result"
@@ -631,6 +665,7 @@ impl Link {
                                 if !notify(Event::Online {
                                     epoch,
                                     origin: origin.to_owned(),
+                                    application_version: application_version(&frame),
                                     chat_windows,
                                     managed_capture: managed_capture_supported(
                                         config.runtime,
@@ -650,6 +685,8 @@ impl Link {
                                     ),
                                     trial_profile: trial_profile(config.runtime, &frame),
                                     prewarm_review: offers_prewarm(config.runtime, &frame),
+                                    #[cfg(target_os = "macos")]
+                                    speech_reply: offers_reply(config.runtime, &frame),
                                     #[cfg(target_os = "macos")]
                                     speech_sample: regular_offer(
                                         config.runtime,
@@ -726,6 +763,7 @@ impl Link {
                                         &frame,
                                         "performance_summary",
                                     ),
+                                    context_export: offers_context_export(config.runtime, &frame),
                                     web_search_choices: offers_search_settings(
                                         config.runtime,
                                         &frame,
@@ -789,6 +827,29 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn application_version_is_the_full_package_string_or_unavailable() {
+        for text in ["0.1.1", "0.1.1-preview.4", "0.1.1-preview.5.cp277.1+mac"] {
+            assert_eq!(
+                application_version(&json!({"version":text})).as_deref(),
+                Some(text)
+            );
+        }
+        for value in [
+            Value::Null,
+            json!(1),
+            json!(""),
+            json!("1\nnext"),
+            json!("1 /tmp"),
+            json!("1\u{202e}x"),
+            json!("https://example.invalid"),
+            json!("1".repeat(129)),
+        ] {
+            assert!(application_version(&json!({"version":value})).is_none());
+        }
+    }
+
     #[test]
     fn provider_recovery_only_forwards_the_failed_chat_request_identity() {
         let raw = json!({"type":"model:request_manifest","schema":"variant1.model-request-manifest.v1",
@@ -877,6 +938,38 @@ mod tests {
     }
 
     #[test]
+    fn export_requires_a_marked_native_main_including_trial() {
+        let mut hello = json!({"type":"hello","ready":true,"view_role":"main"});
+        let offered = offers_context_export;
+        for trial in [false, true] {
+            hello["trial_profile"] = trial.into();
+            hello["context_export"] = json!(true);
+            hello["context_export_owner"] = json!(true);
+            assert!(offered(Runtime::Native, &hello));
+            for name in ["context_export", "context_export_owner"] {
+                let mut earlier = hello.clone();
+                earlier.as_object_mut().unwrap().remove(name);
+                assert!(!offered(Runtime::Native, &earlier));
+                for flag in [Value::Null, json!(false), json!(1), json!("true")] {
+                    earlier[name] = flag;
+                    assert!(!offered(Runtime::Native, &earlier));
+                }
+            }
+            for rt in [Runtime::Python, Runtime::Adapter] {
+                assert!(!offered(rt, &hello));
+            }
+            for (k, v) in [
+                ("view_role", json!("detached_chat")),
+                ("ready", json!(false)),
+            ] {
+                let mut other = hello.clone();
+                other[k] = v;
+                assert!(!offered(Runtime::Native, &other));
+            }
+        }
+    }
+
+    #[test]
     fn performance_needs_its_own_main_capability() {
         let mut hello =
             json!({"type":"hello","view_role":"main","ready":true,"usage_summary":true});
@@ -921,6 +1014,34 @@ mod tests {
         for runtime in [Runtime::Python, Runtime::Adapter] {
             assert!(!main_offer(runtime, &hello, "usage_summary"));
             assert!(desktop_frame(runtime, msg.clone()).is_none());
+        }
+    }
+
+    #[test]
+    fn reply_reviews_require_both_regular_host_offers_and_a_native_mac_player() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+            "service_runtime":"native","trial_profile":false,"speech_sample":true,"speech_reply":true});
+        for runtime in [Runtime::Native, Runtime::Python, Runtime::Adapter] {
+            assert_eq!(offers_reply(runtime, &hello), runtime == Runtime::Native);
+            for frame in ["speech:reply:reviewed", "speech:reply:result"] {
+                assert_eq!(
+                    desktop_frame(runtime, json!({"type":frame})).is_some(),
+                    runtime == Runtime::Native && cfg!(target_os = "macos")
+                );
+            }
+        }
+        for (k, v) in [
+            ("speech_sample", json!(false)),
+            ("speech_reply", Value::Null),
+            ("speech_reply", json!("true")),
+            ("trial_profile", json!(true)),
+            ("view_role", json!("detached_chat")),
+            ("host_runtime", json!("python")),
+            ("service_runtime", json!("adapter")),
+        ] {
+            let mut bad = hello.clone();
+            bad[k] = v;
+            assert!(!offers_reply(Runtime::Native, &bad));
         }
     }
 

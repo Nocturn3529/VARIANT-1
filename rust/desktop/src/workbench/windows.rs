@@ -4,6 +4,21 @@ use variant1_workbench_files::windows;
 
 pub(super) use windows::{Listing, Node, list};
 
+pub(super) fn identity(root: &Path) -> io::Result<Node> {
+    windows::pin_project(root).map(|(node, _)| node)
+}
+
+pub(super) fn read_regular(root: &Path, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|item| matches!(item, std::path::Component::Normal(_)))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    windows::attachment(&root.join(path), limit)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Location {
     parent: windows::Location,

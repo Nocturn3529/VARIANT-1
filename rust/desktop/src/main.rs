@@ -15,6 +15,8 @@ mod host;
 mod library;
 mod local_models;
 mod local_server;
+#[cfg(target_os = "macos")]
+mod login;
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod managed_browser;
 mod messaging;

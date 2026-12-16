@@ -218,6 +218,32 @@ impl Deck {
                 .current()
                 .is_some_and(|c| c.loaded && !c.history_unavailable && c.pending.is_none())
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn speech_lines(&self) -> Option<(&[Line], Option<u64>)> {
+        if !self.speech_reply
+            || !self.speech_sample
+            || !self.ready()
+            || self.history.inspection.is_some()
+            || self.active.is_empty()
+        {
+            return None;
+        }
+        let chat = self.current()?;
+        if chat.pending.is_some() || chat.history_unavailable {
+            return None;
+        }
+        if let Some(state) = &self.history.pages {
+            if !self.history_owner() || state.flight.is_some() {
+                return None;
+            }
+            let page = state.page.as_ref()?;
+            if let Some(lines) = &page.lines {
+                return Some((lines, Some(page.start)));
+            }
+        }
+        Some((&chat.lines, None))
+    }
+
     pub(crate) fn history_total(&self) -> Option<u64> {
         if !self.history_owner() {
             return None;
