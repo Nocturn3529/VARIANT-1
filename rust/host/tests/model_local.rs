@@ -480,6 +480,15 @@ async fn external_process_requires_exact_loaded_path_and_is_never_terminated() {
 #[ignore = "requires backend Python"]
 fn inventory_projectors_and_download_hashes_match_python() {
     let fixture = Fixture::new();
+    #[cfg(windows)]
+    let fixture = {
+        let root = fixture._temp.path().to_owned();
+        Fixture {
+            bin: root.join("bin"),
+            root,
+            ..fixture
+        }
+    };
     fixture.model("Qwen-3-Vision-Q6.gguf");
     fixture.model("mmproj-Qwen-3-Vision-f16.gguf");
     fixture.model("nested/alpha-00001-of-00002.gguf");

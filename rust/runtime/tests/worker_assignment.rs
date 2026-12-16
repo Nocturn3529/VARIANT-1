@@ -96,10 +96,29 @@ fn snapshot(root: &Path) -> Result<std::collections::BTreeMap<String, String>> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if entry.file_type()?.is_file() && !name.ends_with("-shm") {
-            files.insert(
-                name,
-                format!("{:x}", Sha256::digest(fs::read(entry.path())?)),
-            );
+            let fingerprint = match fs::read(entry.path()) {
+                Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
+                #[cfg(windows)]
+                Err(error)
+                    if error.raw_os_error() == Some(33)
+                        && matches!(
+                            name.as_str(),
+                            "kernel-cells.sqlite3.owner.lock"
+                                | "kernels.owner.lock"
+                                | "kernel-tool-receipts.sqlite3.owner.lock"
+                        ) =>
+                {
+                    let info = entry.metadata()?;
+                    format!(
+                        "held:{}:{:?}:{:?}",
+                        info.len(),
+                        info.created()?,
+                        info.modified()?
+                    )
+                }
+                Err(error) => return Err(error.into()),
+            };
+            files.insert(name, fingerprint);
         }
     }
     Ok(files)

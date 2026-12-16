@@ -281,7 +281,10 @@ pathlib.Path("output.json").write_text(json.dumps(output))
         .env("USERPROFILE", root.path())
         .env("TEMP", root.path())
         .env("TMPDIR", root.path())
-        .envs(std::env::vars_os().filter(|(k, _)| k == "SystemRoot" || k == "WINDIR"))
+        .envs(std::env::vars_os().filter(|(k, _)| {
+            k.eq_ignore_ascii_case(std::ffi::OsStr::new("SystemRoot"))
+                || k.eq_ignore_ascii_case(std::ffi::OsStr::new("WINDIR"))
+        }))
         .output()?;
     ensure!(
         result.status.success(),

@@ -21,7 +21,9 @@ from chat_turn_plan import build_attachment_plan
 from chat_sessions import build_chat_sessions
 from transcript_economy import COMPACT_SUMMARY_MARKER
 
-root = Path.cwd()
+import os
+root = Path(os.environ['VARIANT1_DATA_DIR'])
+assert root.samefile(Path.cwd())
 sessions = build_chat_sessions()
 sid = sessions.create_session('Attachment parity')
 stage = root/'attachments/chat'
