@@ -181,10 +181,12 @@ fn mixed_recordings_are_scoped_to_the_matching_profile_and_session() -> Result<(
     let runtime = f.passive()?;
     let rows = runtime.recordings(OWNER)?;
     ensure!(rows.len() == 2);
-    ensure!(rows.iter().any(|v| v["path"] == json!(old)
-        && v["complete"] == true
-        && v["session_id"] == first.session
-        && v["bytes"] == 6));
+    ensure!(rows
+        .iter()
+        .any(|v| v["path"].as_str().map(Path::new) == Some(old.as_path())
+            && v["complete"] == true
+            && v["session_id"] == first.session
+            && v["bytes"] == 6));
     ensure!(rows.iter().any(|v| v["name"] == "current.webm"
         && v["complete"] == false
         && v["session_id"] == native_id
@@ -323,7 +325,8 @@ async fn open(runtime: &BrowserRuntime, chat: &str, url: &str, expected: &str) -
         .await?;
     ensure!(
         response["ok"] == true && response["target"]["shown"] == false,
-        "Headless launch failed"
+        "Headless launch failed ({})",
+        response["code"]
     );
     ensure!(
         response["target"]["title"] == expected,
@@ -399,6 +402,12 @@ async fn existing_python_profile_reopens_in_place_and_preserves_recordings() -> 
         .join("data/browser/profiles/native")
         .join(digest(OWNER))
         .join("profiles");
+    #[cfg(windows)]
+    let sources = if sources.try_exists()? {
+        sources
+    } else {
+        seed.join("data/browser/profiles/windows")
+    };
     let mut dirs = fs::read_dir(sources)?;
     let data = dirs
         .next()
@@ -422,9 +431,8 @@ async fn existing_python_profile_reopens_in_place_and_preserves_recordings() -> 
                 .join("profiles")
                 .exists()
     );
-    ensure!(rows
-        .iter()
-        .any(|r| r["session_id"] == first.session && r["path"] == json!(prior)));
+    ensure!(rows.iter().any(|r| r["session_id"] == first.session
+        && r["path"].as_str().map(Path::new) == Some(prior.as_path())));
     ensure!(rows.iter().any(|r| r["session_id"]
         .as_str()
         .is_some_and(|id| id.starts_with("session_"))));

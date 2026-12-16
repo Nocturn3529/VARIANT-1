@@ -69,6 +69,52 @@ fn identity(chat: &str, selection: &Value) -> Result<String> {
     Ok(key(&serde_json::to_vec(&fields)?))
 }
 
+#[cfg(windows)]
+fn fits_chromium_profile(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let manifest = path.join(r"Default\Local Storage\leveldb\MANIFEST-000001");
+    manifest.as_os_str().encode_wide().count() < 260
+}
+
+fn native_scope(root: &Path, owner: &Directory, id: &str, managed: bool) -> Result<Directory> {
+    #[cfg(windows)]
+    if managed {
+        let nested = owner.path.join("profiles").join(id);
+        let compact = root.join("windows").join(id);
+        let deep = !fits_chromium_profile(&nested.join("chromium"));
+        let exists = compact.try_exists()?;
+        if deep || exists {
+            if !nested.try_exists()? {
+                return Directory::open(&compact, true);
+            }
+            ensure!(!exists, "Ambiguous managed browser storage.");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (root, managed);
+    owner.child("profiles", true)?.child(id, true)
+}
+
+#[cfg(windows)]
+fn chromium_path(path: PathBuf) -> Result<PathBuf> {
+    let text = path.to_str().context("Invalid local browser directory.")?;
+    let local = if let Some(raw) = text.strip_prefix(r"\\?\") {
+        let drive = PathBuf::from(raw);
+        ensure!(
+            matches!(drive.components().next(), Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_)))
+                && drive.canonicalize()?.as_os_str() == path.as_os_str(),
+            "Cannot verify the local browser directory."
+        );
+        drive
+    } else {
+        path
+    };
+    ensure!(fits_chromium_profile(&local),
+        "The Windows browser profile path is too long for reliable storage. Use a shorter profile root.");
+    Ok(local)
+}
+
 pub(super) struct Profile {
     pub data: PathBuf,
     pub pins: Value,
@@ -118,13 +164,19 @@ impl Profile {
                     mode != "personal",
                     "Choose an existing isolated personal profile."
                 );
-                let scope = chat_dir.child("profiles", true)?.child(key, true)?;
+                let scope = native_scope(root, &chat_dir, &key, mode == "managed")?;
                 if mode == "cloud" {
                     scope.path
                 } else {
                     scope.child("chromium", true)?.path
                 }
             }
+        };
+        #[cfg(windows)]
+        let data = if matches!(mode, "managed" | "personal") {
+            chromium_path(data)?
+        } else {
+            data
         };
         let recording = if selection["record_sessions"] == true {
             let recordings = chat_dir.child("recordings", true)?;

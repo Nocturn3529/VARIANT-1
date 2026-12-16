@@ -184,8 +184,14 @@ impl<'a> Session<'a> {
     fn directory(&self, profiles: &Path) -> Result<Directory> {
         ensure!(profiles.is_absolute(), INVALID);
         let parent = Directory::open(profiles, false)?;
+        #[cfg(windows)]
+        let normalized = self.stored.replace('/', "\\");
+        #[cfg(windows)]
+        let stored = OsStr::new(&normalized);
+        #[cfg(not(windows))]
+        let stored = OsStr::new(self.stored);
         ensure!(
-            parent.path.join(self.profile).as_os_str() == OsStr::new(self.stored),
+            parent.path.join(self.profile).as_os_str() == stored,
             INVALID
         );
         parent.child(self.profile, false)
