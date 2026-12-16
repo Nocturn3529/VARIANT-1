@@ -249,7 +249,9 @@ function exercise(options, report, desktop, bundled) {
     if (abrupt) args.push('--abrupt');
     const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
     if (scenario === 'local-models') {
-      for (const key of ['RUSTC', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN']) {
+      const compiler = ['RUSTC', 'CARGO_HOME', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN'];
+      if (process.platform === 'win32') compiler.push('LIB');
+      for (const key of compiler) {
         if (process.env[key]) env[key] = process.env[key];
       }
     }

@@ -58,9 +58,34 @@ impl Smoke {
         }
         match (self.step, self.answer_step) {
             (6, 0) if !chat.draft.is_empty() => {
+                if cfg!(windows) {
+                    let rgba = [32, 112, 208, 255, 239, 136, 60, 255].repeat(4);
+                    let image = eframe::egui::ColorImage::from_rgba_unmultiplied([4, 2], &rgba);
+                    self.input.push(Event::PasteImage(Arc::new(image)));
+                } else {
+                    self.answer_step = 3;
+                    return true;
+                }
+            }
+            (6, 1) if visible.len() == 1 => {
+                assert!(visible[0].chip.image);
+                assert_eq!(visible[0].chip.name, "Pasted image.png");
+                self.snapshot(ctx, "paste-draft");
+            }
+            (6, 2) if self.output.join("paste-draft.png").is_file() => {
+                let Some(&pos) = app.manager.targets.get("Remove Pasted image.png") else {
+                    return true;
+                };
+                if self.target.replace(pos) != Some(pos) {
+                    return true;
+                }
+                self.target = None;
+                self.click(pos);
+            }
+            (6, 3) if visible.is_empty() && !chat.draft.is_empty() => {
                 self.drop_into(app, &["Notes 東京.txt", "Pixel.png", "Remove me.txt"])
             }
-            (6, 1) if visible.len() == 3 => {
+            (6, 4) if visible.len() == 3 => {
                 let Some(&pos) = app.manager.targets.get("Remove Remove me.txt") else {
                     return true;
                 };
@@ -70,8 +95,11 @@ impl Smoke {
                 self.target = None;
                 self.click(pos);
             }
-            (6, 2) if visible.len() == 2 => self.snapshot(ctx, "attachments"),
-            (6, 3) if self.output.join("attachments.png").is_file() => return false,
+            (6, 5) if visible.len() == 2 => self.snapshot(ctx, "attachments"),
+            (6, 6) if self.output.join("attachments.png").is_file() => {
+                self.answer_step = 3;
+                return false;
+            }
             (13, 3) if app.deck.active == self.first => {
                 assert_eq!(chat.lines[0].chips.len(), 2);
                 assert!(visible.is_empty());

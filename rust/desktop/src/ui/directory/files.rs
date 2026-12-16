@@ -2,7 +2,7 @@ use super::disk::{self, Node};
 use crate::deck::attachments::{File, MAX_BYTES, MAX_FILES};
 use std::path::Path;
 
-const REFUSED: &str = "Check the selected files and open the folder again. Choose regular text files, PNGs or JPEGs up to 6 MB.";
+pub(in crate::ui) const REFUSED: &str = "Check the selected files and open the folder again. Choose regular text files, PNGs or JPEGs up to 6 MB.";
 
 pub(in crate::ui) struct Selected {
     path: String,

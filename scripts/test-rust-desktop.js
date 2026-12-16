@@ -63,6 +63,7 @@ const {values} = parseArgs({
     'reply-recovery': {type: 'boolean'},
     'reply-confirmation': {type: 'boolean'},
     changes: {type: 'boolean'},
+    'linked-worktree': {type: 'boolean'},
     docking: {type: 'boolean'},
     'chat-windows': {type: 'boolean'},
     'details-window': {type: 'boolean'},
@@ -1496,6 +1497,9 @@ if sys.argv[2] == '1':
 }
 
 async function main() {
+  const linkedWorktree = !!values['linked-worktree'];
+  assert.ok(!linkedWorktree || (process.platform === 'win32' && values.changes),
+    'Use --linked-worktree with --changes on Windows');
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
     path.isAbsolute(binary) && (await exists(binary)),
@@ -1539,11 +1543,11 @@ async function main() {
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
-    else if (values.files) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
-    else if (values.changes || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
+    else if (values.files || values.changes) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
+    else if (values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
     else if (!setup && !existingServer && !values['chat-windows'] && !values['details-window'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
-      ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
+      ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures', 'linked-worktree'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
   }
   if (tabImage) values.browser = true;
@@ -1691,7 +1695,12 @@ async function main() {
       if (tabImage) env.VARIANT1_NATIVE_TAB_IMAGE = '1';
     }
     await fs.mkdir(out, {recursive: true});
-    const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out) : null;
+    if (values.changes && process.platform === 'win32') {
+      await fs.mkdir(path.join(home, 'AppData', 'Local'), {recursive: true});
+    }
+    const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out, linkedWorktree) : null;
+    const stagedCapture = !!values.changes && process.platform === 'win32';
+    const pasteCapture = !!values.attachments && process.platform === 'win32';
     if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
     if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
     if (values.dictation) env.VARIANT1_NATIVE_DICTATION = '1';
@@ -2152,6 +2161,7 @@ async function main() {
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
           ...(values.attachments ? ['attachments.png', 'attachment-only.png'] : []),
+          ...(pasteCapture ? ['paste-draft.png'] : []),
           ...(tabImage ? ['tab-image.png', 'tab-draft.png'] : []),
           ...(values['google-account'] ? ['google-review.png', 'google-disconnect.png'] : []),
           ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-device.png'] : []),
@@ -2161,6 +2171,7 @@ async function main() {
           ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
           ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
+          ...(stagedCapture ? ['staged.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...fileImages,
           ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
@@ -2326,6 +2337,7 @@ async function main() {
         replyRecovery: !!values['reply-recovery'],
         replyConfirmation,
         changes: !!values.changes,
+        ...(checkChanges?.reference ? {gitReference: checkChanges.reference} : {}),
         docking: !!values.docking,
         chatWindows: !!values['chat-windows'],
         detailsWindow: !!values['details-window'],
@@ -2338,7 +2350,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
-          Number(!!values['local-models']) + Number(checkpointRestore) +
+          Number(!!values['local-models']) + Number(checkpointRestore) + Number(stagedCapture) + Number(pasteCapture) +
           3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
