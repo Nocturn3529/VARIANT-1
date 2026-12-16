@@ -96,6 +96,11 @@ pub(super) struct Target {
 }
 
 impl Target {
+    #[cfg(windows)]
+    pub(super) fn release_review_handle(&mut self) {
+        self.guard = None;
+    }
+
     pub fn check_review_parent(&self) -> Result<()> {
         if let Some(guard) = &self.guard {
             guard.check(&self.path)?;

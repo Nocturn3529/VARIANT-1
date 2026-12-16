@@ -36,6 +36,58 @@ pub(super) fn identity(
     Ok(info)
 }
 
+#[cfg(windows)]
+pub(super) fn stat_identity(file: &File) -> Result<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+    let mut id = FILE_ID_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    } != 0
+    {
+        let inode = u128::from_le_bytes(id.FileId.Identifier);
+        return Ok((id.VolumeSerialNumber, u64::try_from(inode)?));
+    }
+    legacy_identity(file)
+}
+
+#[cfg(windows)]
+fn legacy_identity(file: &File) -> Result<(u64, u64)> {
+    let info = identity(file)?;
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+pub(super) fn publication_matches(
+    path: &Path,
+    published: Signature,
+    current: Signature,
+) -> Result<bool> {
+    if current == published {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    if current.0 && u32::try_from(published.3).is_ok() {
+        let source = open(path)?;
+        if signature(&source)? == current {
+            let mut legacy = current;
+            (legacy.3, legacy.4) = legacy_identity(&source)?;
+            return Ok(legacy == published);
+        }
+    }
+    #[cfg(unix)]
+    let _ = path;
+    Ok(false)
+}
+
 pub(super) fn inspect(path: &Path) -> Result<(Signature, String)> {
     let mut file = match open(path) {
         Ok(file) => file,

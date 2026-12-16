@@ -115,7 +115,7 @@ fn signature(file: &File) -> Result<Signature> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        let info = disk::identity(file)?;
+        let (volume, index) = disk::stat_identity(file)?;
         let ticks = metadata.last_write_time() as i64 - 116_444_736_000_000_000;
         let mode = if metadata.permissions().readonly() {
             0o100444
@@ -126,8 +126,8 @@ fn signature(file: &File) -> Result<Signature> {
             true,
             metadata.len(),
             ticks.saturating_mul(100),
-            info.dwVolumeSerialNumber.into(),
-            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            volume,
+            index,
             mode,
         ))
     }

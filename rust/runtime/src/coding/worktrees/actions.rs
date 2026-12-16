@@ -153,7 +153,7 @@ impl CodingRuntime {
             } else {
                 cmd.extend(["-b", &branch])
             }
-            cmd.extend(["--", path(&target)?, &oid]);
+            cmd.extend(["--", git::git_path(&target)?, &oid]);
             git.checked(&root, &cmd, true)?;
             let actual = self.verified_tree(&reserved)?;
             ensure!(
@@ -327,9 +327,11 @@ impl CodingRuntime {
                     && !self.0.execution.store().has_live_worktree_owner(id)?,
                 "worktree ownership or head changed"
             );
-            self.0
-                .git
-                .checked(&root, &["worktree", "remove", "--", path(&target)?], true)?;
+            self.0.git.checked(
+                &root,
+                &["worktree", "remove", "--", git::git_path(&target)?],
+                true,
+            )?;
             ensure!(!exists(&target)?, "worktree still exists after Git removal");
             self.write(|db| {
                 let updated = transition(db, &retiring, "retired", &json!({}), "")?;

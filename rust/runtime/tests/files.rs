@@ -25,6 +25,7 @@ impl Project {
             "project $HOME "
         });
         fs::create_dir(&cwd)?;
+        #[cfg(not(windows))]
         let cwd = cwd.canonicalize()?;
         let journal = temp.path().join("journal");
         let artifacts = Arc::new(ArtifactStore::open(temp.path().join("cas"))?);
@@ -332,7 +333,7 @@ fn ignore_rules_match_the_shared_frontend_and_backend_cases() -> Result<()> {
         let needle = if directory {
             "[dir] folder".into()
         } else {
-            path.display().to_string()
+            path.components().collect::<PathBuf>().display().to_string()
         };
         assert_eq!(
             !answer["result"]

@@ -20,6 +20,17 @@ pub(super) struct Git {
     timeout: Duration,
 }
 
+pub(super) fn git_path(value: &Path) -> Result<&str> {
+    let name = path(value)?;
+    #[cfg(windows)]
+    if matches!(value.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)))
+    {
+        return name.strip_prefix(r"\\?\").context("Invalid Git drive path");
+    }
+    Ok(name)
+}
+
 fn output(raw: &[u8]) -> Result<&str> {
     let value = std::str::from_utf8(raw).context("Git output is not valid UTF-8")?;
     Ok(if cfg!(windows) {
@@ -116,7 +127,7 @@ impl Git {
         ] {
             argv.extend(["-c".to_string(), option.to_string()])
         }
-        argv.extend(["-C".to_string(), path(root)?.to_owned()]);
+        argv.extend(["-C".to_string(), git_path(root)?.to_owned()]);
         argv.extend(args.iter().map(|s| s.to_string()));
         let mut env: BTreeMap<_, _> = inherited_environment()
             .filter(|(k, _)| !k.to_ascii_uppercase().starts_with("GIT_"))

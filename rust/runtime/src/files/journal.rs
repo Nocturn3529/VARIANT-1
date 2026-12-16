@@ -229,7 +229,9 @@ impl Wal {
                 continue;
             }
             let (current, digest) = inspect(&item.path)?;
-            if current != published || digest != item.published_sha256 {
+            if digest != item.published_sha256
+                || !super::disk::publication_matches(&item.path, published, current)?
+            {
                 continue;
             }
             if !item.original_exists {
@@ -435,10 +437,10 @@ impl Journal {
     fn publish_all(
         &self,
         wal: &mut Wal,
-        targets: &[Target],
+        targets: &mut [Target],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
-        for (op, target) in wal.operations.iter_mut().zip(targets) {
+        for (op, target) in wal.operations.iter_mut().zip(targets.iter()) {
             check_cancelled(cancelled)?;
             target.check_review_parent()?;
             if let Some(content) = target.content.as_deref() {
@@ -463,12 +465,12 @@ impl Journal {
                 );
             }
         }
-        for target in targets {
+        for target in targets.iter() {
             target.check("staging")?;
         }
         wal.state = "committing".into();
         self.write(wal)?;
-        for (index, (op, target)) in wal.operations.iter().zip(targets).enumerate() {
+        for (index, (op, target)) in wal.operations.iter().zip(targets.iter_mut()).enumerate() {
             check_cancelled(cancelled)?;
             target.check("committing")?;
             if !op.candidate.as_os_str().is_empty() {
@@ -477,9 +479,15 @@ impl Journal {
                     Some(signature) == op.published_signature && digest == op.published_sha256,
                     "patch candidate changed"
                 );
-                publish(&op.candidate, &op.path, op.original_exists)?;
+                #[cfg(windows)]
+                target.release_review_handle();
+                publish(&op.candidate, &op.path, op.original_exists)
+                    .context("Could not publish the patch candidate")?;
             } else if !op.deleted.as_os_str().is_empty() {
-                publish(&op.path, &op.deleted, false)?;
+                #[cfg(windows)]
+                target.release_review_handle();
+                publish(&op.path, &op.deleted, false)
+                    .context("Could not stage the file for deletion")?;
             }
             wal.applied_count = index + 1;
             self.write(wal)?;
@@ -493,7 +501,7 @@ impl Journal {
         &self,
         cwd: &Path,
         operation: &Value,
-        targets: Vec<Target>,
+        mut targets: Vec<Target>,
         reply: Value,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
@@ -501,7 +509,7 @@ impl Journal {
         let path = self.root.path.join(format!("{}.json", wal.transaction_id));
         self.write(&wal)?;
         self.receipt(&wal)?;
-        if let Err(cause) = self.publish_all(&mut wal, &targets, cancelled) {
+        if let Err(cause) = self.publish_all(&mut wal, &mut targets, cancelled) {
             self.recover_one(&path).map_err(|_| {
                 error(
                     "unknown_effect",
