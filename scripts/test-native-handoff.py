@@ -84,7 +84,9 @@ def main():
     parser.add_argument("--second-launch", action="store_true",
                         help="also verify a second invocation during each production desktop launch")
     parser.add_argument("--managed-browser", action="store_true",
-                        help="include this checkout's verified local browser payload in the production package")
+                        help="include the verified local browser payload in the production package")
+    parser.add_argument("--managed-browser-from", type=Path,
+                        help="stage --managed-browser from a clean source root instead of this checkout")
     parser.add_argument("--previous-host", type=executable,
                         help="also test a previous native host in this checkout, before and after the trial")
     parser.add_argument("--previous-host-sha256", help="expected digest of the previous native host")
@@ -92,6 +94,13 @@ def main():
     parser.add_argument("--previous-record", type=Path, help="separate staging record for the earlier app")
     parser.add_argument("--previous-tree-sha256", help="expected installation digest for the earlier app")
     options = parser.parse_args()
+    browser_source = options.managed_browser_from
+    if browser_source is not None:
+        if not options.managed_browser:
+            parser.error("--managed-browser-from requires --managed-browser")
+        if not browser_source.is_absolute() or not browser_source.is_dir() or browser_source.is_symlink():
+            parser.error("supply an absolute browser source directory")
+        browser_source = browser_source.resolve(strict=True)
     if (options.previous_host is None) != (options.previous_host_sha256 is None):
         parser.error("supply --previous-host and --previous-host-sha256 together")
     if options.first_launch and not options.production_startup:
@@ -141,7 +150,7 @@ def main():
 
             check_previous()
         original = home / ("Stage" + suffix)
-        extra = ("--managed-browser-from", ROOT) if options.managed_browser else ()
+        extra = ("--managed-browser-from", browser_source or ROOT) if options.managed_browser else ()
         staged = stage(home, options.bundled, options.worker, original, 0, *extra)
         assert staged["status"] == "staged" and staged["desktop_verified"] is True
         assert ("managed_browser_sha256" in staged) == options.managed_browser

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const {run, screenshots, verifyRun} = require('./test-native-rollout');
+const {managedBrowserArgs, run, screenshots, verifyRun} = require('./test-native-rollout');
 
 const setup = {
   host: 'rust', service: 'native', adapters: 0, bundled: true, relaunched: true, exit: 'quit',
@@ -148,6 +148,19 @@ test('missing, extra or mislabelled captures stop the run', t => {
   fs.writeFileSync(path.join(tmp, 'unknown'), bytes);
   assert.throws(() => screenshots(tmp, 1));
   assert.throws(() => screenshots(tmp, 2));
+});
+
+test('managed browser staging defaults to the checkout and forwards an explicit clean root', () => {
+  const source = path.resolve(os.tmpdir(), 'Clean browser Ω');
+  const enabled = {'managed-browser': true};
+  assert.deepEqual(managedBrowserArgs({}), []);
+  assert.deepEqual(managedBrowserArgs(enabled), ['--managed-browser-from', path.resolve(__dirname, '..')]);
+  assert.deepEqual(managedBrowserArgs({...enabled, 'managed-browser-from': source}),
+    ['--managed-browser-from', source]);
+  assert.throws(() => run({'managed-browser-from': source}), /with --managed-browser/);
+  for (const relative of ['', 'browser']) {
+    assert.throws(() => run({...enabled, 'managed-browser-from': relative}), /absolute path/);
+  }
 });
 
 test('rejects swapped binaries and existing output before invoking any binary', t => {

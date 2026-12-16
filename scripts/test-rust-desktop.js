@@ -1537,14 +1537,17 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
+  const windowsChanges = process.platform === 'win32' && values.changes;
   const fileImages = values.files ? ['files.png', 'conflict.png'] : [];
+  if (windowsChanges) fileImages.push('staged.png');
+  if (process.platform === 'win32' && values.attachments) fileImages.push('paste-draft.png');
   const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
   const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
-    else if (values.files || values.changes) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
-    else if (values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
+    else if (values.files || windowsChanges) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
+    else if (values.changes || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
     else if (!setup && !existingServer && !values['chat-windows'] && !values['details-window'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures', 'linked-worktree'].includes(key)), 'Run --' + scenario + ' separately');
@@ -1695,12 +1698,10 @@ async function main() {
       if (tabImage) env.VARIANT1_NATIVE_TAB_IMAGE = '1';
     }
     await fs.mkdir(out, {recursive: true});
-    if (values.changes && process.platform === 'win32') {
+    if (windowsChanges) {
       await fs.mkdir(path.join(home, 'AppData', 'Local'), {recursive: true});
     }
     const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out, linkedWorktree) : null;
-    const stagedCapture = !!values.changes && process.platform === 'win32';
-    const pasteCapture = !!values.attachments && process.platform === 'win32';
     if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
     if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
     if (values.dictation) env.VARIANT1_NATIVE_DICTATION = '1';
@@ -2161,7 +2162,6 @@ async function main() {
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
           ...(values.attachments ? ['attachments.png', 'attachment-only.png'] : []),
-          ...(pasteCapture ? ['paste-draft.png'] : []),
           ...(tabImage ? ['tab-image.png', 'tab-draft.png'] : []),
           ...(values['google-account'] ? ['google-review.png', 'google-disconnect.png'] : []),
           ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-device.png'] : []),
@@ -2171,7 +2171,6 @@ async function main() {
           ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
           ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
-          ...(stagedCapture ? ['staged.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...fileImages,
           ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
@@ -2350,7 +2349,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
-          Number(!!values['local-models']) + Number(checkpointRestore) + Number(stagedCapture) + Number(pasteCapture) +
+          Number(!!values['local-models']) + Number(checkpointRestore) +
           3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',

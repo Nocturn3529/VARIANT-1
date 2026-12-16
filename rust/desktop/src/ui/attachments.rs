@@ -437,6 +437,37 @@ impl Desktop {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn delayed_picker_results_cannot_land_after_a_switch_or_reconnect() {
+        let mut deck = attachment_deck();
+        let switch = |deck: &mut Deck, id: &str| {
+            let req = deck.navigate(Some(id)).unwrap();
+            deck.ingest(json!({"type":"chat:session","navigation":{"request_id":req["request_id"],"effective_id":id},"inline_attachments":true,"session":{"id":id,"messages":[],"runtime":{"active_run_id":""}}}));
+            assert_eq!(deck.active, id);
+            assert!(deck.can_attach());
+        };
+        switch(&mut deck, "b");
+        switch(&mut deck, "a");
+        let mut picker = Picker::default();
+        for step in 0..3 {
+            let tx = picker.begin(&deck).unwrap();
+            assert!(picker.begin(&deck).is_none());
+            let file = File::from_bytes("new.txt", b"fixture".to_vec()).unwrap();
+            assert!(tx.send(Ok(vec![file])).is_ok());
+            match step {
+                0 => deck.epoch += 1,
+                1 => switch(&mut deck, "b"),
+                _ => {}
+            }
+            picker.poll(&mut deck);
+            assert!(!picker.busy());
+            assert_eq!(deck.chats["a"].files.items().len(), usize::from(step == 2));
+            assert!(deck.chats["b"].files.is_empty());
+            if step == 1 {
+                switch(&mut deck, "a");
+            }
+        }
+    }
 
     fn attachment_deck() -> Deck {
         let mut deck = Deck::default();
@@ -468,37 +499,5 @@ mod tests {
         finish(&mut deck, Ok(vec![file("two.txt")]));
         assert_eq!(deck.chats["a"].notice, "Another operation failed");
         assert_eq!(deck.chats["a"].files.items().len(), 2);
-    }
-
-    #[test]
-    fn delayed_picker_results_cannot_land_after_a_switch_or_reconnect() {
-        let mut deck = attachment_deck();
-        let switch = |deck: &mut Deck, id: &str| {
-            let req = deck.navigate(Some(id)).unwrap();
-            deck.ingest(json!({"type":"chat:session","navigation":{"request_id":req["request_id"],"effective_id":id},"inline_attachments":true,"session":{"id":id,"messages":[],"runtime":{"active_run_id":""}}}));
-            assert_eq!(deck.active, id);
-            assert!(deck.can_attach());
-        };
-        switch(&mut deck, "b");
-        switch(&mut deck, "a");
-        let mut picker = Picker::default();
-        for step in 0..3 {
-            let tx = picker.begin(&deck).unwrap();
-            assert!(picker.begin(&deck).is_none());
-            let file = File::from_bytes("new.txt", b"fixture".to_vec()).unwrap();
-            assert!(tx.send(Ok(vec![file])).is_ok());
-            match step {
-                0 => deck.epoch += 1,
-                1 => switch(&mut deck, "b"),
-                _ => {}
-            }
-            picker.poll(&mut deck);
-            assert!(!picker.busy());
-            assert_eq!(deck.chats["a"].files.items().len(), usize::from(step == 2));
-            assert!(deck.chats["b"].files.is_empty());
-            if step == 1 {
-                switch(&mut deck, "a");
-            }
-        }
     }
 }
