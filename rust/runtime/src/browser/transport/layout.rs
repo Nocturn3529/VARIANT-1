@@ -325,7 +325,8 @@ impl Runtime {
             INVALID
         );
         let mut builder = tempfile::Builder::new();
-        builder.prefix("driver-");
+        // Playwright creates its own artifacts directory below TEMP on Windows.
+        builder.prefix(if cfg!(windows) { "d" } else { "driver-" });
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -338,6 +338,34 @@ async fn pinned_playwright_initializes_without_a_browser() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium"]
+async fn managed_driver_has_room_for_playwright_artifacts_at_profile_limit() -> Result<()> {
+    use crate::{bridge::Cancellation, browser::BrowserRuntime};
+    use std::os::windows::ffi::OsStrExt;
+
+    let root =
+        PathBuf::from(env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT").context("Missing app root")?);
+    let tmp = tempfile::tempdir()?;
+    let prefix = tmp.path().as_os_str().encode_wide().count() + 1;
+    // At 109 UTF-16 units Chromium's cache index directory occupies 247.
+    ensure!(prefix < 109, "Use a shorter test temporary directory");
+    let profile = tmp.path().join("a".repeat(109 - prefix));
+    let browser = BrowserRuntime::open(&root, &profile, false)?.loopback_only();
+    let result = browser
+        .execute(
+            json!({"owner_chat_id":"a","run_id":"run","tab_id":"url:work","action":"new_page","url":"about:blank"}),
+            json!({"mode":"managed","headed":false,"record_sessions":false}),
+            Cancellation::default(),
+        )
+        .await;
+    browser.shutdown().await?;
+    let reply = result?;
+    ensure!(reply["ok"] == true, "Browser launch failed: {reply}");
+    Ok(())
+}
+
 fn binary(path: &Path) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(path, b"fixture")?;

@@ -73,14 +73,16 @@ fn identity(chat: &str, selection: &Value) -> Result<String> {
 fn fits_chromium_profile(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let manifest = path.join(r"Default\Local Storage\leveldb\MANIFEST-000001");
+    let cache = path.join(r"Default\Shared Dictionary\cache\index-dir");
     manifest.as_os_str().encode_wide().count() < 260
+        && cache.as_os_str().encode_wide().count() < 248
 }
 
-fn native_scope(root: &Path, owner: &Directory, id: &str, managed: bool) -> Result<Directory> {
+fn native_data(root: &Path, owner: &Directory, id: &str, mode: &str) -> Result<Directory> {
     #[cfg(windows)]
-    if managed {
+    if mode == "managed" {
         let nested = owner.path.join("profiles").join(id);
-        let compact = root.join("windows").join(id);
+        let compact = root.join("chromium").join(id);
         let deep = !fits_chromium_profile(&nested.join("chromium"));
         let exists = compact.try_exists()?;
         if deep || exists {
@@ -91,8 +93,13 @@ fn native_scope(root: &Path, owner: &Directory, id: &str, managed: bool) -> Resu
         }
     }
     #[cfg(not(windows))]
-    let _ = (root, managed);
-    owner.child("profiles", true)?.child(id, true)
+    let _ = root;
+    let scope = owner.child("profiles", true)?.child(id, true)?;
+    if mode == "cloud" {
+        Ok(scope)
+    } else {
+        scope.child("chromium", true)
+    }
 }
 
 #[cfg(windows)]
@@ -164,12 +171,7 @@ impl Profile {
                     mode != "personal",
                     "Choose an existing isolated personal profile."
                 );
-                let scope = native_scope(root, &chat_dir, &key, mode == "managed")?;
-                if mode == "cloud" {
-                    scope.path
-                } else {
-                    scope.child("chromium", true)?.path
-                }
+                native_data(root, &chat_dir, &key, mode)?.path
             }
         };
         #[cfg(windows)]

@@ -402,18 +402,14 @@ async fn existing_python_profile_reopens_in_place_and_preserves_recordings() -> 
         .join("data/browser/profiles/native")
         .join(digest(OWNER))
         .join("profiles");
-    #[cfg(windows)]
-    let sources = if sources.try_exists()? {
-        sources
+    let compact = cfg!(windows) && !sources.try_exists()?;
+    let mut dirs = fs::read_dir(if compact {
+        seed.join("data/browser/profiles/chromium")
     } else {
-        seed.join("data/browser/profiles/windows")
-    };
-    let mut dirs = fs::read_dir(sources)?;
-    let data = dirs
-        .next()
-        .context("Missing seed directory")??
-        .path()
-        .join("chromium");
+        sources
+    })?;
+    let data = dirs.next().context("Missing seed directory")??.path();
+    let data = if compact { data } else { data.join("chromium") };
     ensure!(dirs.next().is_none() && data.join("Default").is_dir());
     fs::remove_dir(&first.dir)?;
     fs::rename(data, &first.dir)?;
