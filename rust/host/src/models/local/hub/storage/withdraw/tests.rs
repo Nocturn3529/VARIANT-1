@@ -65,7 +65,15 @@ fn restore_uncommitted_removal_before_reading_the_saved_model() -> Result<()> {
         "adapter":"llama_cpp.chat_completions","status":"developer"}]}});
     let engine = LocalEngine::new(&settings, &test.root, &test.root)?;
     assert_eq!(engine.installed()?.len(), 1);
-    assert_eq!(engine.current(), model.to_str().unwrap());
+    let expected = model.to_str().unwrap();
+    assert_eq!(
+        engine.current(),
+        expected.strip_prefix(r"\\?\").unwrap_or(expected)
+    );
+    assert_eq!(
+        std::path::Path::new(&engine.current()).canonicalize()?,
+        model.canonicalize()?
+    );
     assert!(!test.pending.exists() && !test.area.path.join(RECEIPT).exists());
     assert_eq!(fs::read(other.join("user"))?, b"untouched");
     Ok(())

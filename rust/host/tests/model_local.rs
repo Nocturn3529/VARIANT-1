@@ -34,7 +34,8 @@ impl Fixture {
         let path = self.root.join("models/user").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"simulated fixture").unwrap();
-        path.to_str().unwrap().to_owned()
+        let text = path.to_str().unwrap();
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_owned()
     }
 
     fn settings(&self, model: &str) -> Value {
