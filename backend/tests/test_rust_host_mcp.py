@@ -18,7 +18,7 @@ SERVER = r"""
 import json, os, pathlib, sys
 root = pathlib.Path(__file__).parent
 (root / "pid").write_text(str(os.getpid()))
-for line in sys.stdin:
+for line in sys.stdin.buffer:
     request = json.loads(line)
     if "id" not in request:
         continue
@@ -122,11 +122,11 @@ def test_direct_credentials_only_follow_one_approved_generation(tmp_path):
 
     source = tmp_path / "stdio.py"
     source.write_text(SERVER.replace(
-        'for line in sys.stdin:',
+        'for line in sys.stdin.buffer:',
         '''import hashlib
 with (root / "observed").open("a", encoding="ascii") as out:
     out.write(hashlib.sha256(os.environ["FIXTURE_TOKEN"].encode()).hexdigest() + chr(10))
-for line in sys.stdin:'''), encoding="utf-8")
+for line in sys.stdin.buffer:'''), encoding="utf-8")
     observed = tmp_path / "observed"
     spec = {"command": [sys.executable, "-I", "-B", "-u", str(source)], "transport": "stdio",
             "credential_refs": {"env": {"FIXTURE_TOKEN": "private-ref"}}}

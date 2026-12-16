@@ -247,6 +247,7 @@ def test_native_automatic_checkpoint_recovery_never_reruns_original_cell(tmp_pat
         command(ws, sid, "continuity.set", restore_on_boot=True, expected_revision=0)
         assert execute(ws, provider, sid, "init", SEED) == "ready"
         first, = inventory(ws)
+        host.shutdown()
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         assert native_session(ws) == sid
         state = command(ws, sid, "continuity.get")

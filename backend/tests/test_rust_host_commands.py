@@ -58,7 +58,11 @@ def test_commands_without_an_engine_replay_only_the_committed_receipt(tmp_path):
             ws.send(json.dumps({"type": "chat:session:get", "id": sid}))
             view = frame(ws, "chat:session")
             assert PRIVATE not in json.dumps(view)
-            assert result in json.dumps(view).replace("\\n", "\n")
+            replies = [
+                row["text"] for row in view["session"]["messages"]
+                if row["role"] == "assistant" and row.get("run_id") == done["run_id"]
+            ]
+            assert replies == [result]
         host.shutdown()
 
 

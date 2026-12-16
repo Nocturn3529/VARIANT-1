@@ -15,6 +15,7 @@ def test_patch_change_stops_before_admission_and_explains_how_to_start_empty(tmp
         command(ws, chat, "continuity.set", restore_on_boot=True, expected_revision=0)
         assert execute(ws, provider, chat, "save", seed) == "42"
         assert marker.read_text() == "x"
+        host.shutdown()
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         assert native_session(ws) == chat
         saved = command(ws, chat, "continuity.get")["latest_checkpoint"]

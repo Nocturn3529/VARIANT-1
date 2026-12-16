@@ -388,6 +388,30 @@ def finish(ws, sid, ticket):
     return reply["text"]
 
 
+def test_source_adapter_handles_unicode_profile_with_redirected_legacy_stdio(tmp_path, monkeypatch):
+    profile = tmp_path / "profile Ω"
+    profile.mkdir()
+    base_env = environment
+
+    def legacy_env(path, owner):
+        return {**base_env(path, owner), "PYTHONUTF8": "0", "PYTHONIOENCODING": "ascii"}
+
+    monkeypatch.setattr(sys.modules[__name__], "environment", legacy_env)
+    with loopback_provider(profile) as local, running(profile, mode="adapter") as host:
+        with host.ws() as ws:
+            frame(ws, "hello")
+            ws.send('{"type":"chat:sessions"}')
+            sid = frame(ws, "chat:sessions")["active_id"]
+            submit(ws, sid, "unicode", "test Ω")
+            run = frame(ws, "start", ticket_id="unicode")["run_id"]
+            done = frame(ws, "done", run_id=run, durable=True)
+            assert done.get("status") == "ok" and done["text"] == "Answer from test-A"
+            frame(ws, "run:settled", run_id=run)
+            assert len(local.calls) == 1
+        host.shutdown()
+        assert "UnicodeEncodeError" not in host.log.read_text(encoding="utf-8", errors="replace")
+
+
 def test_native_host_no_adapter_and_durable_isolation(tmp_path, provider):
     with running(tmp_path, mode="native") as host:
         assert not psutil.Process(host.proc.pid).children()
@@ -1187,7 +1211,7 @@ def test_native_installed_connector_effect_is_idempotent_and_exits(tmp_path, pro
     }))
     (src / "server.py").write_text(r"""
 import json, os, sys
-for line in sys.stdin:
+for line in sys.stdin.buffer:
     req = json.loads(line)
     method = req["method"]
     if "id" not in req:
@@ -1221,7 +1245,7 @@ print(reply["content"][0]["text"])
             result = worker_reply(provider)
             assert result["status"] == "ok", result["text"]
             assert result["text"].strip() == "test-Δ"
-            pid, value = marker.read_text().split()
+            pid, value = marker.read_text(encoding="utf-8").split()
             process = psutil.Process(int(pid))
             assert value == "test-Δ"
             assert host.proc.pid in [p.pid for p in process.parents()]
@@ -1232,7 +1256,7 @@ print(repeat["content"][0]["text"])
             submit(ws, sid, "repeat", "same receipt")
             finish(ws, sid, "repeat")
             assert worker_reply(provider)["text"].strip() == "test-Δ"
-            assert len(marker.read_text().splitlines()) == 1
+            assert len(marker.read_text(encoding="utf-8").splitlines()) == 1
         host.shutdown()
         assert not process.is_running()
 
