@@ -101,12 +101,56 @@
         "Unix opened-fd key checks": 1,
         "optional source-only speech engine": 1
       },
+      "checkout_at_start": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+      "selectors": [],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "started_utc": "2026-12-16T09:01:06.9503593Z",
+      "pytest_seconds": 2916.21,
+      "short_basetemp": false,
       "failures": [
         "tests/test_coding_git_phase2.py::test_unique_commit_count_disambiguates_revisions_in_long_worktree_root",
         "tests/test_command_environment_handoff.py::test_legacy_execution_does_not_persist_host_overrides[terminal]",
         "tests/test_file_review.py::test_detailed_review_observation_returns_reusable_next_baseline",
         "tests/test_kernel_runtime.py::test_late_output_cannot_cross_into_next_cell"
       ]
+    },
+    "02-native-worker-legacy-test": {
+      "collected": 1,
+      "reported": 1,
+      "exitCode": 1,
+      "counts": {
+        "FAILED": 1
+      },
+      "elapsed_s": 11.274473,
+      "log_sha256": "9b22add395efa5254c431f0147aa0fef009ffa80eb3f13ef77e9a89b231b20d7",
+      "junit_sha256": "5ccdfbe0038415d40dde8599f578f0d0ba6b1c7163042044a084674d636599f3",
+      "skip_reasons": {},
+      "checkout_at_start": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+      "selectors": [
+        "VARIANT1_TEST_KERNEL_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "failures": [
+        "tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency"
+      ]
+    },
+    "03-pr32-worker-identity": {
+      "collected": 4,
+      "reported": 4,
+      "exitCode": 0,
+      "counts": {
+        "PASSED": 4
+      },
+      "elapsed_s": 9.9385482,
+      "log_sha256": "d4b2844ac4d4e5b14417d67040719388f257fca9f57627f2721fd0c1218e91ba",
+      "junit_sha256": "7a2c4cccef9a16f48d0e6f86a6d6768ddc56b5febfd56c25e4093ff2a2c22a5f",
+      "skip_reasons": {},
+      "checkout_at_start": "847b12556b6d6ebdcf9cc02b89c9f3ec49762ba7",
+      "selectors": [
+        "VARIANT1_TEST_KERNEL_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "failures": []
     },
     "09-native-preflight": {
       "collected": 7,
@@ -120,9 +164,228 @@
       "log_sha256": "4e0cbde0c7afac15ec69605ea5ebf0e09db9ecf4d11c6cc3abfe33fae208079c",
       "junit_sha256": "fdd58c41a6d2f66e695400c2a9cd2a441b2bfe0f9afff1e30c758cb556572f01",
       "skip_reasons": {},
+      "checkout_at_start": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+      "selectors": [
+        "VARIANT1_RUST_EXECUTION_HOSTS",
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_HOST_SERVICES",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR",
+        "VARIANT1_RUST_MODEL_STREAM",
+        "VARIANT1_RUST_TEST_BROWSER",
+        "VARIANT1_RUST_TEST_WORKER"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
       "failures": [
         "tests/test_rust_host.py::test_host_auth_identity_and_serial_dispatch"
       ]
+    },
+    "109-pr32-default": {
+      "collected": 7585,
+      "reported": 7585,
+      "exitCode": 0,
+      "counts": {
+        "PASSED": 5520,
+        "SKIPPED": 2065
+      },
+      "elapsed_s": 1873.5375326,
+      "log_sha256": "9a26441163000069b7314193f5d34263c92ca857c93df4db6096acb041e7dc05",
+      "junit_sha256": "7a505ba99b7f5d6e18af379776daf362c7d9b8139fb28facab834269be5d3652",
+      "skip_reasons": {
+        "requires the Rust host executable": 914,
+        "requires the native Rust host": 263,
+        "requires the native Rust host executable": 251,
+        "requires a native Rust host": 91,
+        "requires the selected Rust host and a local pinned headless Chromium installation": 54,
+        "requires the native host": 49,
+        "requires the Rust host": 45,
+        "requires a Rust host executable": 33,
+        "requires native host and Unix process fixture": 29,
+        "set VARIANT1_RUST_MODEL_STREAM to the absolute host library path": 27,
+        "requires a Rust host": 22,
+        "requires a native host and Unix fixture": 22,
+        "requires the Rust host and Unix fixture": 18,
+        "POSIX link fixtures": 18,
+        "requires source host and Fernet": 17,
+        "native Unix host required": 16,
+        "requires native host": 14,
+        "requires a Unix native host": 12,
+        "fixture uses a disposable Fernet store": 12,
+        "opt into a built host library for native tests": 10,
+        "Requires the Rust host services library": 9,
+        "Set VARIANT1_RUST_EXECUTION_HOSTS to a built executable library": 8,
+        "Set VARIANT1_RUST_KERNEL_SUPERVISOR to a release binary": 8,
+        "requires native Rust host": 7,
+        "requires native host and Fernet": 7,
+        "native POSIX ownership fixture": 6,
+        "requires pinned headless Chromium": 5,
+        "POSIX profile link fixtures": 5,
+        "macOS process identity": 4,
+        "POSIX process groups": 4,
+        "POSIX process group retirement": 4,
+        "Unix file ownership": 4,
+        "requires a frozen CPython worker": 4,
+        "requires a packaged worker": 3,
+        "requires a native host executable": 3,
+        "Set VARIANT1_RUST_HOST_SERVICES to the native host services library": 3,
+        "Win32 paths do not support this spelling": 2,
+        "opt-in native browser fixture": 2,
+        "POSIX permission bits": 2,
+        "line endings in names require a POSIX filesystem": 2,
+        "Windows symlink creation needs privilege": 2,
+        "OS holds the scratch directory against replacement": 2,
+        "requires the native host and an explicit local Playwright fixture": 2,
+        "requires the frozen worker distribution": 2,
+        "symbolic links need additional Windows privileges": 2,
+        "Windows uses the current user's DPAPI store": 2,
+        "source OAuth client and private key fixture require Unix": 2,
+        "POSIX session and parent PID contract": 2,
+        "Unix parent-path checks": 2,
+        "macOS file metadata": 1,
+        "requires POSIX named pipes": 1,
+        "literal backslashes require a POSIX filesystem": 1,
+        "Detached POSIX process groups": 1,
+        "POSIX controlling terminal": 1,
+        "macOS login shell": 1,
+        "macOS temp root alias": 1,
+        "POSIX user launcher": 1,
+        "Unprivileged symlink creation varies on Windows": 1,
+        "set VARIANT1_TEST_CHROME_EXE for installed Chrome acceptance": 1,
+        "requires a separately frozen CPython worker": 1,
+        "Creating Windows symlinks can require elevation": 1,
+        "The actual spec only transforms macOS workers": 1,
+        "macOS supplemental font": 1,
+        "POSIX signal": 1,
+        "Windows stores use DPAPI rather than Fernet": 1,
+        "needs the browser catalog": 1,
+        "XDG profile layout": 1,
+        "directory symlinks": 1,
+        "Unix key material": 1,
+        "POSIX filenames": 1,
+        "symlinks require privileges on Windows": 1,
+        "Linux staging API": 1,
+        "requires the local signed macOS driver and frozen worker": 1,
+        "requires the frozen worker and pinned browser payload": 1,
+        "requires the frozen CPython worker and _internal": 1,
+        "requires a frozen worker on Unix": 1,
+        "POSIX permissions and locks": 1,
+        "Mac filenames share canonical Unicode spellings": 1,
+        "macOS system temporary directory alias": 1,
+        "Windows may prevent renaming open files": 1,
+        "The minimal worker fixture uses Unix links": 1,
+        "uses the Python Fernet envelope": 1,
+        "Windows assigns a suspended process": 1,
+        "Unix keyfile mode checks": 1,
+        "Unix symlink checks": 1,
+        "Unix opened-fd key checks": 1,
+        "optional source-only speech engine": 1
+      },
+      "checkout_at_start": "8810bae0bcf99af5a8da010cc25a284fecd786e3",
+      "selectors": [],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "started_utc": "2026-12-16T11:25:03.3263047Z",
+      "pytest_seconds": 1862.51,
+      "short_basetemp": true,
+      "failures": []
+    },
+    "117-final-expanded": {
+      "collected": 7585,
+      "reported": 7585,
+      "exitCode": 0,
+      "counts": {
+        "PASSED": 7310,
+        "SKIPPED": 275
+      },
+      "elapsed_s": 4210.1535206,
+      "log_sha256": "7e41787e72ba90900ca72cbab873b27415779ae2fcf04e1ba6ace8b4264fc1b2",
+      "junit_sha256": "c9ff2a31373632f066fdfdf77425072442e6368169aa6aacc056a4be30c038ce",
+      "skip_reasons": {
+        "fixture uses a disposable Fernet store": 41,
+        "requires native host and Unix process fixture": 29,
+        "requires a native host and Unix fixture": 22,
+        "requires the Rust host and Unix fixture": 18,
+        "POSIX link fixtures": 18,
+        "requires source host and Fernet": 17,
+        "native Unix host required": 16,
+        "requires a Unix native host": 12,
+        "requires native host and Fernet": 7,
+        "native POSIX ownership fixture": 6,
+        "POSIX profile link fixtures": 5,
+        "macOS process identity": 4,
+        "POSIX process groups": 4,
+        "POSIX process group retirement": 4,
+        "Unix file ownership": 4,
+        "creating Windows symlinks can require elevation": 4,
+        "OS holds the scratch directory against replacement": 3,
+        "Win32 paths do not support this spelling": 2,
+        "POSIX permission bits": 2,
+        "line endings in names require a POSIX filesystem": 2,
+        "Windows symlink creation needs privilege": 2,
+        "Symlinks may require an administrator": 2,
+        "symbolic links need additional Windows privileges": 2,
+        "creating Windows symlinks may require elevation": 2,
+        "Windows uses the current user's DPAPI store": 2,
+        "source OAuth client and private key fixture require Unix": 2,
+        "POSIX session and parent PID contract": 2,
+        "Unix parent-path checks": 2,
+        "macOS file metadata": 1,
+        "requires POSIX named pipes": 1,
+        "literal backslashes require a POSIX filesystem": 1,
+        "Detached POSIX process groups": 1,
+        "POSIX controlling terminal": 1,
+        "macOS login shell": 1,
+        "macOS temp root alias": 1,
+        "POSIX user launcher": 1,
+        "Unprivileged symlink creation varies on Windows": 1,
+        "requires a separately frozen CPython worker": 1,
+        "Creating Windows symlinks can require elevation": 1,
+        "The actual spec only transforms macOS workers": 1,
+        "macOS supplemental font": 1,
+        "POSIX signal": 1,
+        "Windows stores use DPAPI rather than Fernet": 1,
+        "XDG profile layout": 1,
+        "directory symlinks": 1,
+        "Unix key material": 1,
+        "POSIX link fixture": 1,
+        "POSIX filenames": 1,
+        "symlinks require privileges on Windows": 1,
+        "Linux staging API": 1,
+        "requires the local signed macOS driver and frozen worker": 1,
+        "the fixture uses a disposable Unix key": 1,
+        "requires a frozen worker on Unix": 1,
+        "POSIX permissions and locks": 1,
+        "POSIX symlink fixture": 1,
+        "POSIX FIFO fixture": 1,
+        "Mac filenames share canonical Unicode spellings": 1,
+        "macOS system temporary directory alias": 1,
+        "Windows may prevent renaming open files": 1,
+        "The minimal worker fixture uses Unix links": 1,
+        "symbolic link creation may require additional permissions": 1,
+        "uses the Python Fernet envelope": 1,
+        "Windows assigns a suspended process": 1,
+        "Unix keyfile mode checks": 1,
+        "Unix symlink checks": 1,
+        "Unix opened-fd key checks": 1,
+        "optional source-only speech engine": 1
+      },
+      "checkout_at_start": "0d2b749d65f3e1da98753dc971b0d2e3159456f3",
+      "selectors": [
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "VARIANT1_BROWSER_NATIVE_TEST",
+        "VARIANT1_BROWSER_TEST_CHROME",
+        "VARIANT1_RUST_EXECUTION_HOSTS",
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_HOST_SERVICES",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR",
+        "VARIANT1_RUST_MODEL_STREAM",
+        "VARIANT1_RUST_TEST_BROWSER",
+        "VARIANT1_RUST_TEST_WORKER",
+        "VARIANT1_TEST_CHROME_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "started_utc": "2026-12-16T11:53:29.6296519Z",
+      "pytest_seconds": 4199.7,
+      "short_basetemp": true,
+      "failures": []
     },
     "28-pinned-expanded": {
       "collected": 7572,
@@ -205,6 +468,24 @@
         "Unix opened-fd key checks": 1,
         "optional source-only speech engine": 1
       },
+      "checkout_at_start": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+      "selectors": [
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "VARIANT1_BROWSER_NATIVE_TEST",
+        "VARIANT1_BROWSER_TEST_CHROME",
+        "VARIANT1_RUST_EXECUTION_HOSTS",
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_HOST_SERVICES",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR",
+        "VARIANT1_RUST_MODEL_STREAM",
+        "VARIANT1_RUST_TEST_BROWSER",
+        "VARIANT1_RUST_TEST_WORKER",
+        "VARIANT1_TEST_CHROME_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "started_utc": "2026-12-16T09:42:39.9522085Z",
+      "pytest_seconds": 6089.36,
+      "short_basetemp": false,
       "failures": [
         "tests/test_coding_git_phase2.py::test_unique_commit_count_disambiguates_revisions_in_long_worktree_root",
         "tests/test_command_environment_handoff.py::test_legacy_execution_does_not_persist_host_overrides[terminal]",
@@ -477,6 +758,9 @@
         "line endings in names require a POSIX filesystem": 2,
         "literal backslashes require a POSIX filesystem": 1
       },
+      "checkout_at_start": "847b12556b6d6ebdcf9cc02b89c9f3ec49762ba7",
+      "selectors": [],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
       "failures": []
     },
     "50-pr32-host-pty": {
@@ -493,7 +777,198 @@
       "skip_reasons": {
         "POSIX controlling terminal": 1
       },
+      "checkout_at_start": "847b12556b6d6ebdcf9cc02b89c9f3ec49762ba7",
+      "selectors": [
+        "VARIANT1_RUST_EXECUTION_HOSTS",
+        "VARIANT1_RUST_HOST_SERVICES",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR",
+        "VARIANT1_RUST_MODEL_STREAM"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
       "failures": []
+    },
+    "52-pr32-worker-identity": {
+      "collected": 4,
+      "reported": 4,
+      "exitCode": 0,
+      "counts": {
+        "PASSED": 4
+      },
+      "elapsed_s": 4.2375745,
+      "log_sha256": "4fbf240ceadab1a2a352ab4defbfee4abed5d7bf61cb330479d4fcf9b310c1fc",
+      "junit_sha256": "1aad44e94a174eae0688f47f1763cc09e3a0b58e7b56b99baf2e6ac00a024830",
+      "skip_reasons": {},
+      "checkout_at_start": "847b12556b6d6ebdcf9cc02b89c9f3ec49762ba7",
+      "selectors": [
+        "VARIANT1_TEST_KERNEL_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "failures": []
+    },
+    "54-pr32-expanded": {
+      "collected": 7578,
+      "reported": 7578,
+      "exitCode": 1,
+      "counts": {
+        "PASSED": 7240,
+        "SKIPPED": 275,
+        "FAILED": 63
+      },
+      "elapsed_s": 5849.9181134,
+      "log_sha256": "4e90fab2040be9e0b2a28ef5201fe938ae8b4a8161bb03b26aad6aa19231a2b7",
+      "junit_sha256": "6a00e378f363ca967dee66d5cc72b94ee9ba0c5cf28484d9c816fd32bf8d43cf",
+      "skip_reasons": {
+        "fixture uses a disposable Fernet store": 41,
+        "requires native host and Unix process fixture": 29,
+        "requires a native host and Unix fixture": 22,
+        "requires the Rust host and Unix fixture": 18,
+        "POSIX link fixtures": 18,
+        "requires source host and Fernet": 17,
+        "native Unix host required": 16,
+        "requires a Unix native host": 12,
+        "requires native host and Fernet": 7,
+        "native POSIX ownership fixture": 6,
+        "POSIX profile link fixtures": 5,
+        "macOS process identity": 4,
+        "POSIX process groups": 4,
+        "POSIX process group retirement": 4,
+        "Unix file ownership": 4,
+        "creating Windows symlinks can require elevation": 4,
+        "OS holds the scratch directory against replacement": 3,
+        "Win32 paths do not support this spelling": 2,
+        "POSIX permission bits": 2,
+        "line endings in names require a POSIX filesystem": 2,
+        "Windows symlink creation needs privilege": 2,
+        "Symlinks may require an administrator": 2,
+        "symbolic links need additional Windows privileges": 2,
+        "creating Windows symlinks may require elevation": 2,
+        "Windows uses the current user's DPAPI store": 2,
+        "source OAuth client and private key fixture require Unix": 2,
+        "POSIX session and parent PID contract": 2,
+        "Unix parent-path checks": 2,
+        "macOS file metadata": 1,
+        "requires POSIX named pipes": 1,
+        "literal backslashes require a POSIX filesystem": 1,
+        "Detached POSIX process groups": 1,
+        "POSIX controlling terminal": 1,
+        "macOS login shell": 1,
+        "macOS temp root alias": 1,
+        "POSIX user launcher": 1,
+        "Unprivileged symlink creation varies on Windows": 1,
+        "requires a separately frozen CPython worker": 1,
+        "Creating Windows symlinks can require elevation": 1,
+        "The actual spec only transforms macOS workers": 1,
+        "macOS supplemental font": 1,
+        "POSIX signal": 1,
+        "Windows stores use DPAPI rather than Fernet": 1,
+        "XDG profile layout": 1,
+        "directory symlinks": 1,
+        "Unix key material": 1,
+        "POSIX link fixture": 1,
+        "POSIX filenames": 1,
+        "symlinks require privileges on Windows": 1,
+        "Linux staging API": 1,
+        "requires the local signed macOS driver and frozen worker": 1,
+        "the fixture uses a disposable Unix key": 1,
+        "requires a frozen worker on Unix": 1,
+        "POSIX permissions and locks": 1,
+        "POSIX symlink fixture": 1,
+        "POSIX FIFO fixture": 1,
+        "Mac filenames share canonical Unicode spellings": 1,
+        "macOS system temporary directory alias": 1,
+        "Windows may prevent renaming open files": 1,
+        "The minimal worker fixture uses Unix links": 1,
+        "symbolic link creation may require additional permissions": 1,
+        "uses the Python Fernet envelope": 1,
+        "Windows assigns a suspended process": 1,
+        "Unix keyfile mode checks": 1,
+        "Unix symlink checks": 1,
+        "Unix opened-fd key checks": 1,
+        "optional source-only speech engine": 1
+      },
+      "checkout_at_start": "277f6519a1572e06fcce38c31d1ff0d690212bfa",
+      "selectors": [
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "VARIANT1_BROWSER_NATIVE_TEST",
+        "VARIANT1_BROWSER_TEST_CHROME",
+        "VARIANT1_RUST_EXECUTION_HOSTS",
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_HOST_SERVICES",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR",
+        "VARIANT1_RUST_MODEL_STREAM",
+        "VARIANT1_RUST_TEST_BROWSER",
+        "VARIANT1_RUST_TEST_WORKER",
+        "VARIANT1_TEST_CHROME_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
+      "started_utc": "2026-12-16T10:15:29.0611085Z",
+      "pytest_seconds": 5838.15,
+      "short_basetemp": true,
+      "failures": [
+        "tests/test_kernel_session_edges.py::test_idle_output_is_bounded_and_control_stays_responsive",
+        "tests/test_repl_cell_semantics.py::test_host_interrupt_preserves_partial_effects_and_reports_origin[stop]",
+        "tests/test_rust_host.py::test_same_port_file_never_starts_another_runtime_or_deletes_replacement",
+        "tests/test_rust_host.py::test_native_installed_connector_effect_is_idempotent_and_exits",
+        "tests/test_rust_host_benchmark.py::test_local_benchmark_uses_a_managed_model_lease",
+        "tests/test_rust_host_borrowed_server.py::test_default_chat_never_delivers_a_prompt_to_a_replacement_listener[False]",
+        "tests/test_rust_host_borrowed_server.py::test_default_chat_never_delivers_a_prompt_to_a_replacement_listener[True]",
+        "tests/test_rust_host_browser_settings.py::test_native_lists_only_recordings_of_the_requested_owner",
+        "tests/test_rust_host_capabilities.py::test_local_snapshot_changes_only_when_runtime_changes",
+        "tests/test_rust_host_catalog_first_use.py::test_review_belongs_to_the_running_python_host_and_one_chat",
+        "tests/test_rust_host_checkpoint_version.py::test_patch_change_stops_before_admission_and_explains_how_to_start_empty",
+        "tests/test_rust_host_coding.py::test_python_linked_checkout_preserves_dirty_unpushed_work_and_owner_on_native_restart",
+        "tests/test_rust_host_cold_start.py::test_empty_profile_first_local_cell[source]",
+        "tests/test_rust_host_cold_start.py::test_empty_profile_first_local_cell[packaged]",
+        "tests/test_rust_host_commands.py::test_commands_without_an_engine_replay_only_the_committed_receipt",
+        "tests/test_rust_host_conclusion.py::test_connector_conclusion_finishes_without_reissuing_effect_or_provider_call",
+        "tests/test_rust_host_continuity.py::test_native_automatic_checkpoint_recovery_never_reruns_original_cell",
+        "tests/test_rust_host_electron_profile.py::test_relocated_host_copies_a_stopped_python_profile_and_opens_only_the_copy",
+        "tests/test_rust_host_foundry_interop.py::test_python_unbound_key_requires_explicit_native_replacement",
+        "tests/test_rust_host_http_recipes.py::test_stale_inventory_and_process_cannot_replace_a_new_selection",
+        "tests/test_rust_host_http_recipes.py::test_waiting_evict_cannot_cross_a_concurrent_model_switch",
+        "tests/test_rust_host_inference.py::test_saved_inventory_and_measurement_rankings",
+        "tests/test_rust_host_inference.py::test_prewarm_managed_cloud_lifecycle_without_a_chat_request",
+        "tests/test_rust_host_inference.py::test_saved_prewarm_eject_stays_stopped_and_model_pin_survives",
+        "tests/test_rust_host_local.py::test_local_model_admission_and_persistence",
+        "tests/test_rust_host_local.py::test_owned_download_history_recovery_and_guarded_deletion",
+        "tests/test_rust_host_local_attachment.py::test_a_saved_listener_never_becomes_a_gguf_choice_on_upgrade_or_rollback",
+        "tests/test_rust_host_local_defaults.py::test_second_window_switch_invalidates_a_reviewed_local_default",
+        "tests/test_rust_host_local_defaults.py::test_default_guard_rejects_wrong_types_routes_and_detached_writes",
+        "tests/test_rust_host_local_routing.py::test_model_lost_after_in_app_selection_does_not_restore_the_cloud_fallback",
+        "tests/test_rust_host_patch.py::test_one_time_review_is_bound_to_the_main_connection_and_exact_preview",
+        "tests/test_rust_host_prewarm_review.py::test_review_and_decisions_only_change_next_launch",
+        "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[binary]",
+        "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[model]",
+        "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[projector]",
+        "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[settings]",
+        "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[runtime]",
+        "tests/test_rust_host_prewarm_review.py::test_proof_is_single_use_exact_and_retired_on_navigation",
+        "tests/test_rust_host_prewarm_review.py::test_concurrent_edits_cannot_restore_a_stale_approval",
+        "tests/test_rust_host_prewarm_review.py::test_no_review_in_detached_or_trial_windows",
+        "tests/test_rust_host_prewarm_review.py::test_engine_ejection_and_selection_retire_existing_reviews",
+        "tests/test_rust_host_profile_artifacts.py::test_legacy_grants_rehearse_without_upgrading_the_only_copy",
+        "tests/test_rust_host_profile_execution.py::test_storage_in_use_blocks_checks_without_host_lock",
+        "tests/test_rust_host_profile_mcp_requests.py::test_prior_calls_and_generation_survive_upgrade_and_trial",
+        "tests/test_rust_host_profile_owner.py::test_lingering_adapter_writer_alone_still_blocks_new_launches",
+        "tests/test_rust_host_profile_work.py::test_preflight_counts_only_goals_that_native_startup_will_pause[False]",
+        "tests/test_rust_host_profile_work.py::test_preflight_counts_only_goals_that_native_startup_will_pause[True]",
+        "tests/test_rust_host_recipe_launch.py::test_local_recipe_job_replay_restart_and_evict",
+        "tests/test_rust_host_recipe_launch.py::test_direct_model_switch_revokes_the_previous_recipe",
+        "tests/test_rust_host_recipe_launch.py::test_rejected_switch_restores_prior_recipe_controls[wait]",
+        "tests/test_rust_host_recipe_launch.py::test_rejected_switch_restores_prior_recipe_controls[abort]",
+        "tests/test_rust_host_recipe_launch.py::test_failed_launch_restores_a_running_local_model_without_replaying",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[clean]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[PYTHONHOME]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[paths]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[mac-launcher]",
+        "tests/test_rust_host_speech_credentials.py::test_other_window_changes_transfer_and_key_rotation_invalidate_the_review",
+        "tests/test_rust_host_switch_local.py::test_impossible_switch_keeps_live_model_and_does_not_summarize",
+        "tests/test_rust_host_switch_local.py::test_local_activation_waits_for_verified_history_and_exact_files[ready]",
+        "tests/test_rust_host_switch_local.py::test_live_limit_or_cancel_restores_previous_model_before_publishing[tiny]",
+        "tests/test_rust_host_switch_local.py::test_live_limit_or_cancel_restores_previous_model_before_publishing[wait]",
+        "tests/test_rust_host_vision_routing.py::test_native_rejected_image_stays_on_the_local_connection[False]",
+        "tests/test_rust_host_vision_routing.py::test_native_rejected_image_stays_on_the_local_connection[True]"
+      ]
     },
     "94-windows-46": {
       "collected": 46,
@@ -506,6 +981,21 @@
       "log_sha256": "29daa51e610b0462205546f1498ed710d91fe2af5413acbd8fd5f83c5b7193ce",
       "junit_sha256": "31713171d5d40cb455b169127120c763c8b0969c6074dcb1f412d70237c61c3a",
       "skip_reasons": {},
+      "checkout_at_start": "0bc85cd6e2127ce9e514997bbf698c6684174ad3",
+      "selectors": [
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "VARIANT1_BROWSER_NATIVE_TEST",
+        "VARIANT1_BROWSER_TEST_CHROME",
+        "VARIANT1_RUST_EXECUTION_HOSTS",
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_HOST_SERVICES",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR",
+        "VARIANT1_RUST_MODEL_STREAM",
+        "VARIANT1_RUST_TEST_BROWSER",
+        "VARIANT1_RUST_TEST_WORKER",
+        "VARIANT1_TEST_CHROME_EXE"
+      ],
+      "runner_sha256": "4fb0ab38bdff8623aed3c7c96da0df63c6358b97fbf06cff3795d816692db80c",
       "failures": []
     }
   },
@@ -516,7 +1006,10 @@
       "source": "backend/tests/test_astb_coverage_regressions.py:87",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -525,7 +1018,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:872",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -534,7 +1030,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:872",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -543,7 +1042,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:898",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -552,7 +1054,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:898",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -561,7 +1066,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:898",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -570,7 +1078,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:898",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -579,7 +1090,10 @@
       "source": "backend/tests/test_builtin_file_spine.py:957",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -588,7 +1102,10 @@
       "source": "backend/tests/test_cua_desktop_adapter.py:93",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -597,7 +1114,10 @@
       "source": "backend/tests/test_engine_process.py:341",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -606,8 +1126,11 @@
       "source": "backend/tests/test_execution_hosts.py:106",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
       "50-pr32-host-pty": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -616,8 +1139,11 @@
       "source": "backend/tests/test_execution_hosts.py:106",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
       "50-pr32-host-pty": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -626,8 +1152,11 @@
       "source": "backend/tests/test_execution_hosts.py:365",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "FAILED",
       "50-pr32-host-pty": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -636,8 +1165,11 @@
       "source": "backend/tests/test_execution_hosts.py:413",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
       "50-pr32-host-pty": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -646,8 +1178,11 @@
       "source": "backend/tests/test_execution_hosts.py:1041",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "FAILED",
       "50-pr32-host-pty": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -656,7 +1191,10 @@
       "source": "backend/tests/test_execution_speech_reliability_hunt.py:74",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -665,7 +1203,10 @@
       "source": "backend/tests/test_grok_review_fixes.py:210",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -674,7 +1215,10 @@
       "source": "backend/tests/test_kernel_runtime.py:970",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -683,7 +1227,10 @@
       "source": "backend/tests/test_kernel_runtime.py:970",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -692,7 +1239,10 @@
       "source": "backend/tests/test_kernel_runtime.py:1519",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -701,7 +1251,10 @@
       "source": "backend/tests/test_kernel_runtime.py:2523",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -710,7 +1263,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -719,7 +1275,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -728,7 +1287,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -737,7 +1299,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -746,7 +1311,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -755,7 +1323,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -764,7 +1335,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -773,7 +1347,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -782,7 +1359,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -791,7 +1371,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -800,7 +1383,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -809,7 +1395,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -818,7 +1407,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -827,7 +1419,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -836,7 +1431,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -845,7 +1443,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -854,7 +1455,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -863,7 +1467,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -872,7 +1479,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -881,7 +1491,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:19",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -890,7 +1503,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:60",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -899,7 +1515,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:163",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -908,7 +1527,10 @@
       "source": "backend/tests/test_mutation_worker_cleanup.py:213",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -918,7 +1540,10 @@
       "required": "VARIANT1_RUST_HOST",
       "01-python-baseline": "SKIPPED",
       "09-native-preflight": "PASSED",
+      "109-pr32-default": "SKIPPED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     },
     {
@@ -927,8 +1552,49 @@
       "source": "backend/tests/test_tools_safety.py:106",
       "required": "win32",
       "01-python-baseline": "PASSED",
+      "109-pr32-default": "PASSED",
+      "117-final-expanded": "PASSED",
       "28-pinned-expanded": "PASSED",
+      "54-pr32-expanded": "PASSED",
       "94-windows-46": "PASSED"
     }
-  ]
+  ],
+  "optional_source_phonemizer": {
+    "passed": 1,
+    "case": "tests/test_speech_and_vision_routing.py::test_local_kokoro_phonemizer_runtime_assets_are_usable",
+    "requirements": "371dcd576d9f416ef72f8dc754fb62de5993fceedd7b52f6950fd6d34737314a",
+    "junit_sha256": "9fb149e9a01090b7cb2c66021e6a4cc58af1dea918e382824641cff45ed6af46",
+    "packages": [
+      "attrs-26.1.0",
+      "babel-2.19.0",
+      "cloudpickle-3.1.3",
+      "csvw-4.2.0",
+      "dlinfo-2.0.0",
+      "espeakng_loader-0.2.4",
+      "flatbuffers-26.12.11",
+      "isodate-0.7.2",
+      "joblib-1.6.0",
+      "jsonschema-4.26.0",
+      "jsonschema_specifications-2025.9.1",
+      "kokoro_onnx-0.5.0",
+      "language_tags-1.3.2",
+      "numpy-2.5.1",
+      "onnxruntime-1.32.0",
+      "packaging-26.4",
+      "phonemizer_fork-3.3.2",
+      "protobuf-7.37.0",
+      "pyparsing-3.3.4",
+      "python_dateutil-4.0.0",
+      "rdflib-7.6.0",
+      "referencing-0.37.0",
+      "regex-2026.12.10",
+      "rfc3986-1.5.0",
+      "rpds_py-2026.9.1",
+      "segments-2.4.0",
+      "termcolor-3.4.0",
+      "typing_extensions-4.16.0",
+      "tzdata-2026.6",
+      "uritemplate-4.2.0"
+    ]
+  }
 }

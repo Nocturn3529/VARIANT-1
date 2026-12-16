@@ -4,11 +4,11 @@ The Windows team tested [8ae702c2](https://github.com/Nocturn3529/VARIANT-1/comm
 
 ## Decision for the migration owners
 
-Keep the native default switch on hold for the migration owners. The Windows application, manual folder updates and recovery have been exercised. A writable managed browser installation failed an integrity recheck in one run. A native Windows installer, release feed, automatic updater and automatic recovery from an interrupted update are still missing. The Electron installer and updater target the existing Electron product. Neither was used to simulate native coverage.
+Keep the current Windows launch default until the migration owners review these findings. The Windows application, manual folder updates and recovery have been exercised. A writable managed browser installation failed an integrity recheck in one run. A native Windows installer, release feed, automatic updater and automatic recovery from an interrupted update are still missing. The Electron installer and updater target the existing Electron product. Neither was used to simulate native coverage.
 
 The tests used disposable profiles, synthetic data, local HTTP responders and loopback providers. The desktop and host launched explicitly. Existing installations, the user's clipboard, credentials and real chats were excluded. No release, default switch, retirement of the Python services or merge was performed.
 
-[Checks and skipped reasons](windows-native/backend.json) · [Rust test results](windows-native/rust.json) · [Executable SHA-256 values](windows-native/executables.json) · [Graphical runs](windows-native/gui.json) · [Installation and rollback records](windows-native/handoff.json)
+[Backend totals and skipped reasons](windows-native/backend.json) · [Per-test outcomes](windows-native/follow-ups.json) · [Source launch and Stop checks](windows-native/additional-checks.json) · [Rust test results](windows-native/rust.json) · [Executable SHA-256 values](windows-native/executables.json) · [Graphical runs](windows-native/gui.json) · [Installation and rollback records](windows-native/handoff.json)
 
 ## Environment and repeatability
 
@@ -34,14 +34,20 @@ Totals are per invocation or selector set. The desktop configurations overlap. T
 
 The ordinary Python run collected 7,572 tests. Four fixture failures covered long-path Git setup, ConPTY control sequences in a variable probe, a Git review observation deadline, and a late-output timing assumption. All four passed after repair. Most ordinary skips depend on explicitly selecting the Windows host and libraries. The 46 Windows-only cases were reconstructed from 21 definitions and parametrization, including 20 worker cleanup attempts. All 45 eligible cases passed in the ordinary run. The remaining copy-destination case passed with the native host. The expanded baseline selected the Rust execution library. It passed 44 of those 46 and failed the two real ConPTY checks (raw Ctrl+C and real console handles). Both were repaired. No original per-test macOS skip list was available to compare against. A dedicated run of all 46 passed together on the repaired Windows host.
 
-The expanded baseline collected the same 7,572 tests with the native executable, supervisor, FFI libraries, frozen worker and browser present. It took 6,089.36 seconds. The remaining 275 skips include Unix-only process tests, disposable Fernet tests on a Windows DPAPI system, POSIX link and ownership checks, macOS-only checks and unavailable optional components. [The backend ledger](windows-native/backend.json) lists each skip reason and exact test IDs for failures. Counts from the two runs must not be added.
+The expanded baseline collected the same 7,572 tests with the native executable, supervisor, FFI libraries, frozen worker and browser present. It took 6,089.36 seconds. The remaining 275 skips include Unix-only process tests, disposable Fernet tests on a Windows DPAPI system, link and ownership checks, Windows symlink privilege limits, macOS-only checks and optional components. [The backend ledger](windows-native/backend.json) lists each skip reason and exact test IDs for failures. Counts from the two runs must not be added.
 
 ### Results after the Windows changes
 
-The complete post-fix backend runs are still being collected. All 254 failing baseline IDs have a passing observation in either the expanded candidate or a targeted rerun. The targeted observations do not certify that one uninterrupted expanded run passed.
+Run 54 used the intermediate `winrel2` binaries and fixtures collected earlier in development. It reported 7,240 passes, 63 failures and 275 skips. Its 63 failures included 60 from the expanded baseline plus an idle-output wait, a forced Stop and a first-use catalog check. The Windows changes continued during this run. The [per-test outcomes](windows-native/follow-ups.json) preserve the failures and the results from each subsequent selector set separately.
+
+Run 109 used standard Python selectors at `8810bae0`. Run 117 used the `winrel4` host, supervisor, DLLs, browser and rebuilt worker at `0d2b749d`. Both collected 7,585 tests, 13 more than the pin. Every test ID from the pinned expanded run was present. All 7,043 original passes remained green, all 254 original failures passed and the same 275 tests skipped. All 13 additions passed. The four standard baseline failures and all 63 intermediate failures also passed in run 117. In total, 259 distinct test IDs failed at least once in the three earlier suites. Each passed in run 117 without a retry during that run. Its pytest time was 4,199.70 seconds and the full wrapper took 4,210.15 seconds. Both green runs emitted the Starlette test client’s existing `httpx` deprecation warning.
+
+Two checks were run separately from those selector sets. The optional source phonemizer passed with `kokoro-onnx==0.5.0` in an isolated directory. The dedicated `VARIANT1_TEST_KERNEL_EXE` check originally asserted the legacy executable name after a working cell. The updated check compared the running frozen interpreter and PATH to the explicitly selected worker. It passed with three existing packaged-location tests. The original skip counts remain in the table.
 
 | Check | Passed | Failed | Coverage |
 |---|---:|---:|---|
+| Python, standard selectors | 5,520 | 0 | 2,065 skipped, one dependency warning |
+| Python, expanded native selectors | 7,310 | 0 | 275 skipped across 67 reasons, one dependency warning |
 | Windows-only Python cases | 46 | 0 | All 46 selected together |
 | Rust workspace | 1,389 | 0 | 79 ignored, strict Clippy passed |
 | Opt-in Rust tests | 68 | 0 | All executable opt-ins, 11 subprocess entry points excluded |
@@ -62,11 +68,19 @@ The six handoffs pair the source tree and relocated folder with each of Python, 
 
 The final workspace run was serial. The test log also contains nine successful subprocess fixture invocations. Their parent results are counted once. The four desktop configurations total 2,810 passing executions, with overlap between configurations. Root workspace formatting passed. A supplemental desktop formatting check still reports six pre-existing files under `rust/desktop/src/host/compare*` with this toolchain. They were kept outside the Windows changes.
 
+### Two follow-ups to the full backend runs
+
+The developer launcher runs a CPython check before it starts the desktop. Direct launches of the built executable do not exercise this step. `cargo native --check` failed on the pin, on `0d2b749d` and in a separate Windows source archive with only the 19 native-source dependencies installed. Rust passed the canonical backend path with the Windows extended-length prefix while CPython reported the same environment using an ordinary drive path. The old check compared their spellings and reported an unavailable worker. The repair compares directory identity. Both path forms passed and an otherwise loadable sibling worker directory with a different environment was rejected. A negative control that omitted the identity check accepted that sibling. The fixed probe passed `cargo native --check` from a source archive under a Unicode directory with just the 19 native-source packages. The first GUI harness expired during a Cargo rebuild before a window opened. A later launch succeeded but the rebuild had changed the host hash. A further run verified both binaries before startup, during use and after closure. With the actual `cargo native --profile-dir` command, the second launch returned to the same owner, a forced exit released the host, and the next launch shut down normally. All 28 tracked process identities from that run exited. These two developer launches are separate from the release matrix.
+
+In run 54 an idle-output test timed out waiting for its marker and a Stop escalated to a hard restart after the test's one-second grace period. Those observations do not establish what delayed the worker. A separate controlled worker ignored interrupts and wrote a marker before forced retirement. This reproduced a reporting defect. Cleanup discarded the Stop origin before the receipt was formatted. Both direct Stop and Steer followed by Stop reported a generic host cancellation. The fix keeps the origin until the execution's own cleanup. With and without the Rust supervisor, the corrected checks passed all 33 selected cases per mode. They verified one marker, the correct origin, a new generation and an unchanged anonymous cancellation. The interrupt grace period stayed the same.
+
+The two follow-ups are separate commits [aa8a23cd](https://github.com/Nocturn3529/VARIANT-1/commit/aa8a23cd884bd962cf59036e3606a7718e80e62b) and [1ff28d70](https://github.com/Nocturn3529/VARIANT-1/commit/1ff28d7063987f6e176f83dd3e0be6c6079afbc8). The full 7,585-test runs predate these commits. On the combined source, the same 33 tests passed again in each mode. The source-worker and dependency suites passed 29 tests, with one Unix symlink fixture skipped. All 16 Rust launcher tests and strict launcher Clippy passed. The actual PR checkout passed `cargo native --check` and the rebuilt release-mode developer launcher passed `--check` against the same source. The [additional evidence](windows-native/additional-checks.json) separates these checks from the full runs.
+
 ### Failures retained during qualification
 
 - The first complete GUI attempts with the intermediate hosts succeeded. After a Windows connection-record read error stopped the next attempt, the final GUI rerun and independent verifier passed. The earlier evidence remains in the local lab.
 - A reviewed edit initially succeeded in the filesystem but its Rust assertion expected the alternate Windows prefix. The Windows tests now compare the verified location and file bytes. Prepared changes retain the exact diff, approval digest, owner checks and no-replay assertions.
-- The worker cleanup test exposed an additional sharing violation. Retirement retries removal of its own checked scratch directory within the existing bounded cleanup window. It never repeats the cell. A separate abrupt browser test hit a temporary sharing violation **after** verifying process exit. An independent reproduction observed 36 process identities per run and no surviving process in all three runs, including the one cleanup failure. The fixture now allows two seconds for the Windows sharing violation to clear after the same process checks.
+- A mutation worker cleanup test exposed an additional sharing violation. Retirement retries removal of its own checked scratch directory within the existing bounded cleanup window. It never repeats the cell. A separate abrupt browser test hit a temporary sharing violation **after** verifying process exit. An independent reproduction observed 36 process identities per run and no surviving process in all three runs, including the one cleanup failure. The fixture now allows two seconds for the Windows sharing violation to clear after the same process checks.
 - A local-model transition hit a five-second fixture deadline in a concurrent workspace run. The identical executable passed the isolated case. Several intermediate model checks also expected verbatim-prefixed paths. The fixed native inventory returns ordinary, round-trip-verified Windows drive paths. The Python/Rust comparisons retain exact model IDs, selections, source metadata, projector associations and all non-path fields.
 - The Windows Python adapter now uses UTF-8 even when started without the desktop. Adapter shutdown also handles a WebSocket already closing without issuing a second close frame. Real WebSocket tests and the affected profile handoffs passed.
 - The ordinary Windows sample and speech tests use synthetic credentials. Current-user DPAPI does not rotate when a Unix-style key file is overwritten. The Windows test rotates a synthetic credential through a second authorized window and verifies that the stale approval is rejected. A fresh synthetic native profile initializes its storage before Python writes an unbound test credential.
@@ -89,7 +103,7 @@ The final workspace run was serial. The test log also contains nine successful s
 
 The pinned rollout first stopped at checkpoint review after 14 passes. Independent runs completed the missing scenarios. The 12 failing cases consisted of four checkpoint review failures, four Save failures and four local-model path assertions. They covered source and relocated layouts with normal and abrupt exit variants. An abrupt case that failed before its exit step supplies no forced-termination evidence. The first attempt with the final host, gate 03, completed 55 scenarios, then Windows denied a fixture read of the new connection file. The idle outer test launcher had to be stopped after its children exited. The revised harness tolerates transient read errors only until its original readiness deadline. Gate 04 started from the beginning. All 959 observed process identities and five verifier processes from that run exited. The later desktop audit found no survivors among 5,281 process identities observed across the complete desktop effort, including the earlier interrupted run.
 
-The example images below are original app-only captures from gate 04. The filenames and SHA-256 values are listed with that run in the graphical evidence.
+The example images below are original app-only captures from gate 04. The filenames and SHA-256 values are listed with that run in the graphical evidence. The four conflict captures from the source and relocated builds, before normal and forced exits, were byte-identical.
 
 | Screen | What to inspect |
 |---|---|
@@ -103,7 +117,7 @@ The native file picker rejected a two-file batch after an external replacement. 
 
 - At Windows application data root lengths of 103, 107, 108 and 109 UTF-16 units, the final managed-browser boundary probe completed two visits per profile. Length 125 was rejected before a visit or creation of a Chromium Default profile. The 109-unit case put the Chromium folder at 205 and the cache index directory at 247. An isolated copy of the browser payload had 1,973 files before and after use, with identical hashes and no new log.
 - A browser payload already used at an earlier failing depth could contain a newly written `debug.log`. A clean copy restored the original packaged tree digest. To repeat staging with a separate input, add `--managed-browser-from <absolute-clean-source-root>` to both the rollout and handoff commands alongside `--managed-browser`. Keep the runtime copy used for actual pages separate from the clean input.
-- Per-test isolation matters for the Windows backend numbers. The expanded original ran with the normal pytest directory depth. The expanded candidate used the runner's supported `--basetemp` under a shorter disposable root. The depth probes above use the same host with controlled directory lengths. Pass-rate changes across those two expanded runs alone cannot isolate the impact of a code change.
+- Per-test isolation matters for the Windows backend numbers. The expanded original ran with the normal pytest directory depth. Both expanded candidate runs used the runner's supported `--basetemp` under shorter disposable roots of equal length. The depth probes above use the same host with controlled directory lengths. Pass-rate changes across those two expanded runs alone cannot isolate the impact of a code change.
 
 ### Manual replacement and recovery
 
@@ -131,6 +145,7 @@ The [full manifest](windows-native/executables.json) records the four desktop va
 | Component | SHA-256 |
 |---|---|
 | Original production host | `41f0d77052460735bde253ceddcfc4d8bfb4f5bbfad87deea7f008b3e129a691` |
+| Rebuilt developer launcher (separate follow-up) | `24a1edf302ef63d72fe35e678d69f14af95ed94f488ed61574b4dbe5f0ca8493` |
 | Repaired production host | `7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609` |
 | Repaired bundled desktop | `b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376` |
 | Repaired frozen worker | `346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9` |
@@ -141,7 +156,7 @@ The [full manifest](windows-native/executables.json) records the four desktop va
 | Final graphical report | `ded166c9c05086825b5651d98d1319cd7f9f77e744935dbbaed846d0318d4809` |
 | Matching production handoff | `defd57db1a753679e16245465432fc1270d3eb203d02e9947aa22833c93c1051` |
 
-The release binaries above were built on the Windows branch with the changes through `0bc85cd6`. A source-adapter shutdown fix and fixture corrections followed on the same branch. The original and earlier tree digests are pre-use measurements. The installed Electron preview.4 binary remained at SHA-256 `d783727982a9fad9a69f04ed4a8940623ab425398b53e95b96af9523f0ecc60b`.
+The final release host is from the Windows branch through `0bc85cd6`. The four unchanged desktop binaries were retained from `winrel2` for the matched `winrel4` bundle. A source-adapter shutdown fix and fixture corrections followed. The source-launcher probe and the Python lease are outside the frozen worker’s input manifest. The `variant1-native-dev.exe` in the original `winrel4` build inventory predates the source-launcher fix. It is a developer tool and is absent from the staged application. [Additional checks](windows-native/additional-checks.json) identify the separately rebuilt launcher. The original and earlier tree digests are pre-use measurements. The installed Electron preview.4 binary remained at SHA-256 `d783727982a9fad9a69f04ed4a8940623ab425398b53e95b96af9523f0ecc60b`.
 
 ### Reproduction notes
 
@@ -149,6 +164,7 @@ The final Rust pass used one test thread to reduce competing native launches. St
 
 ```powershell
 $env:RUST_TEST_THREADS = '1'
+cargo native --check
 cargo build --release --locked --offline --workspace
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 cargo test --locked --offline --workspace --no-fail-fast
@@ -163,7 +179,24 @@ foreach ($features in @('default','smoke','bundled','bundled,smoke')) {
 node scripts/test-python.js
 ```
 
-For the additional Rust cases, point `VARIANT1_TEST_PLAYWRIGHT_ROOT` at the checkout, `VARIANT1_TEST_PLAYWRIGHT_APP` at the verified moved browser bundle, `VARIANT1_TEST_PYTHON` at the pinned environment's interpreter and `VARIANT1_RUST_TEST_WORKER` at the corresponding frozen worker. Select the ordinary native backend services with the environment described in the host guide. Use a separate, short disposable pytest temporary root for deep Windows test names and record the path length.
+For the additional Rust cases, point `VARIANT1_TEST_PLAYWRIGHT_ROOT` at the checkout, `VARIANT1_TEST_PLAYWRIGHT_APP` at the verified moved browser bundle, `VARIANT1_TEST_PYTHON` at the pinned environment's interpreter and `VARIANT1_RUST_TEST_WORKER` at the corresponding frozen worker. Select the ordinary native backend services with the environment described in the host guide. Use a separate, short disposable pytest temporary root for deep Windows test names and record the path length. Run 117 used the following PowerShell selectors. Set `$bin`, `$worker`, `$browsers` and `$freshTestRoot` to the absolute build directory, frozen worker executable, Playwright browser cache and an unused temporary directory. Use a separate shell from the standard Python run.
+
+```powershell
+$env:VARIANT1_RUST_HOST = Join-Path $bin 'variant1-host.exe'
+$env:VARIANT1_RUST_KERNEL_SUPERVISOR = Join-Path $bin 'variant1-kernel-supervisor.exe'
+$env:VARIANT1_RUST_HOST_SERVICES = Join-Path $bin 'variant1_host_services.dll'
+$env:VARIANT1_RUST_EXECUTION_HOSTS = Join-Path $bin 'variant1_execution_hosts.dll'
+$env:VARIANT1_RUST_MODEL_STREAM = Join-Path $bin 'variant1_host.dll'
+$env:VARIANT1_RUST_TEST_WORKER = $worker
+$env:VARIANT1_RUST_TEST_BROWSER = '1'
+$env:VARIANT1_BROWSER_NATIVE_TEST = '1'
+$env:PLAYWRIGHT_BROWSERS_PATH = $browsers
+$env:VARIANT1_BROWSER_TEST_CHROME = Join-Path $browsers 'chromium-1228/chrome-win64/chrome.exe'
+$env:VARIANT1_TEST_CHROME_EXE = $env:VARIANT1_BROWSER_TEST_CHROME
+node scripts/test-python.js tests "--basetemp=$freshTestRoot" -p no:cacheprovider -vv -rs --tb=short --durations=30 -o faulthandler_timeout=300 --color=no
+```
+
+Use a fresh shell for the Rust opt-ins and set the four Rust test paths described above.
 
 ```powershell
 cargo test --locked --offline --workspace --no-fail-fast -- --ignored --skip child_fixture --skip verify_environment --skip fixture_recipe --skip pipe_fixture --skip coding_fixture_check_process --skip command_fixture --skip storage_fixture --skip ws_fixture
