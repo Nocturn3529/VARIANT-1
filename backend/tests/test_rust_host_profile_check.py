@@ -17,13 +17,16 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host execu
 
 
 def snapshot(profile):
-    return {
-        str(p.relative_to(profile)): (
-            p.lstat().st_mtime_ns,
-            hashlib.sha256(p.read_bytes()).hexdigest() if not p.is_symlink() and p.is_file() else None,
-        )
-        for p in profile.rglob("*")
-    }
+    rows = {}
+    for path in profile.rglob("*"):
+        info = path.lstat()
+        digest = None
+        if not path.is_symlink() and path.is_file():
+            # Windows can lock byte zero even on an empty ownership file.
+            data = b"" if info.st_size == 0 else path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+        rows[str(path.relative_to(profile))] = (info.st_mtime_ns, digest)
+    return rows
 
 
 def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrade=False, history=None, artifacts=False):

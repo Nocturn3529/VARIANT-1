@@ -213,8 +213,8 @@ from pathlib import Path
 assert sys.stdin.buffer.readline()
 assert sys.argv[1:] == ["--host-adapter"]
 directory = Path(__file__).resolve().parent
-assert Path(sys.prefix).resolve() == (directory / ".venv").resolve()
-assert Path(sys.path[0]).resolve() == directory
+assert Path(sys.prefix).samefile(directory / ".venv")
+assert Path(sys.path[0]).samefile(directory)
 assert not {"PYTHONHOME", "PYTHONPATH", "PYTHONSAFEPATH",
             "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"}.intersection(os.environ)
 (directory / "checked").write_bytes(b"ok")

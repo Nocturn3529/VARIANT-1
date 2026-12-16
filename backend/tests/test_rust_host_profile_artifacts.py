@@ -57,6 +57,7 @@ def test_legacy_grants_rehearse_without_upgrading_the_only_copy(saved, provider)
     transfer(profile, trial)
     with running(trial, mode="native-trial") as host, host.ws() as ws:
         assert native_session(ws)
+        host.shutdown()
     assert not provider.calls
     assert check(profile, upgrade=True) == original
     assert check(trial, upgrade=True)["stores"]["artifacts"] == {

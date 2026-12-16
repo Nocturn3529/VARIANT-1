@@ -181,7 +181,7 @@ sys.stdin.readline()
     with subprocess.Popen([sys.executable, "-IB", "-c", source, str(ROOT / "backend"), str(tmp_path)],
                           cwd=tmp_path, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
-            assert child.stdout.readline() == b"locked\n"
+            assert child.stdout.readline() == b"locked" + os.linesep.encode("ascii")
             for mode in ("native", "adapter", "python"):
                 refused(tmp_path, mode)
         finally:

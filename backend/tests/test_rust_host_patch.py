@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -60,9 +61,11 @@ def test_one_time_review_is_bound_to_the_main_connection_and_exact_preview(tmp_p
         chat = native_session(ws)
         register(ws)
         preview, response = review(ws, chat)
-        files = {r["path"]: r for r in preview["files"]}
-        assert files[str(target.resolve())]["base"]["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
-        assert "+after" in files[str(target.resolve())]["diff"]
+        files = {Path(r["path"].removeprefix("\\\\?\\")): r for r in preview["files"]}
+        assert set(files) == {target.resolve(), tmp_path.resolve() / "marker.txt"}
+        before = target.read_bytes()
+        assert files[target.resolve()]["base"]["sha256"] == hashlib.sha256(before).hexdigest()
+        assert "+after" in files[target.resolve()]["diff"]
         with host.ws() as other, host.ws(f"&view_role=detached_chat&view_chat_id={chat}") as detached:
             assert native_session(other) == chat
             register(other)
@@ -73,8 +76,8 @@ def test_one_time_review_is_bound_to_the_main_connection_and_exact_preview(tmp_p
         assert target.read_text().startswith("before") and not (tmp_path / "marker.txt").exists()
         answer(ws, response, True)
         frame(ws, "run:settled", run_id=response["run_id"])
-        assert target.read_text() == "after\nprivate line\n", worker_reply(provider)
-        assert (tmp_path / "marker.txt").read_text() == "Δ\n"
+        assert target.read_bytes() == before.replace(b"before", b"after", 1), worker_reply(provider)
+        assert (tmp_path / "marker.txt").read_bytes() == "Δ\n".encode("utf-8")
         assert "approved fixture" in worker_reply(provider)["text"]
         answer(ws, response, False)
         assert len(provider.calls) == 2

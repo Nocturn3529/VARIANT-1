@@ -54,8 +54,8 @@ def test_preflight_counts_only_goals_that_native_startup_will_pause(tmp_path, re
     for report in (check(profile), check(profile, upgrade=True), transfer(profile, copy)):
         assert "startup_goal_pauses" in report["warnings"]
         assert report["stores"]["work"]["active_goals"] == 1
-    with running(copy, mode="native-trial"):
-        pass
+    with running(copy, mode="native-trial") as host:
+        host.shutdown()
     after = check(copy)
     assert "startup_goal_pauses" not in after["warnings"]
     assert "active_goals" not in after["stores"]["work"]
