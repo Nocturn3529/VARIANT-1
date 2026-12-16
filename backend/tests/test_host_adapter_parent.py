@@ -1,10 +1,86 @@
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import psutil
 import pytest
 
 import host_adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_closing", [False, True])
+async def test_adapter_shutdown_during_websocket_close(already_closing):
+    import uvicorn
+    from uvicorn.server import ServerState
+    from websockets.asyncio.client import connect
+    from websockets.protocol import State
+
+    loop = asyncio.get_running_loop()
+    state = ServerState()
+    finished = loop.create_future()
+
+    async def app(scope, receive, send):
+        try:
+            assert (await receive())["type"] == "websocket.connect"
+            await send({"type": "websocket.accept"})
+            text = (await receive())["text"]
+            await send({"type": "websocket.send", "text": text})
+            if already_closing:
+                await send({"type": "websocket.close", "code": 1000})
+            connection, = state.connections
+            assert connection.conn.state is (State.CLOSING if already_closing else State.OPEN)
+            connection.shutdown()
+        except Exception as exc:
+            finished.set_exception(exc)
+        else:
+            finished.set_result(None)
+
+    config = uvicorn.Config(app, log_config=None, ws=host_adapter.websocket_protocol())
+    config.load()
+    listener = await loop.create_server(
+        lambda: config.ws_protocol_class(config, state, {}), "127.0.0.1", 0,
+    )
+    async with listener, asyncio.timeout(8):
+        port = listener.sockets[0].getsockname()[1]
+        async with connect(f"ws://127.0.0.1:{port}/", proxy=None) as client:
+            await client.send("fixture Ω")
+            assert await client.recv() == "fixture Ω"
+            await finished
+            await client.wait_closed()
+            assert client.close_code == (1000 if already_closing else 1012)
+
+
+@pytest.mark.parametrize("failure", [PermissionError, FileNotFoundError])
+def test_windows_host_waits_for_readable_publication(monkeypatch, failure):
+    from tests import test_rust_host as api
+
+    monkeypatch.setattr(api, "os", SimpleNamespace(name="nt"))
+    clock = Mock(monotonic=Mock(side_effect=[0, 0, 1, 46]))
+    monkeypatch.setattr(api, "time", clock)
+    host = api.Host.__new__(api.Host)
+    host.proc = Mock(poll=Mock(return_value=None))
+    host.record = Mock(read_bytes=Mock(side_effect=[failure(), b'{"port":1234,"token":"fixture"}']))
+    host.call = Mock(return_value=Mock(status_code=200, json=Mock(return_value={"ready": True})))
+    assert host.ready() == {"ready": True}
+    assert host.base == "127.0.0.1:1234"
+    host.call.assert_called_once_with("GET", "/health")
+    clock.sleep.assert_called_once()
+
+
+@pytest.mark.parametrize("platform,reads", [("nt", 2), ("posix", 1)])
+def test_ready_preserves_read_failure_and_deadline(monkeypatch, platform, reads):
+    from tests import test_rust_host as api
+
+    monkeypatch.setattr(api, "os", SimpleNamespace(name=platform))
+    monkeypatch.setattr(api, "time", Mock(monotonic=Mock(side_effect=[0, 0, 1, 46])))
+    host = api.Host.__new__(api.Host)
+    host.proc = Mock(poll=Mock(return_value=None))
+    host.record = Mock(read_bytes=Mock(side_effect=PermissionError("record unavailable")))
+    with pytest.raises(PermissionError, match="record unavailable"):
+        host.ready()
+    assert host.record.read_bytes.call_count == reads
 
 
 @pytest.fixture

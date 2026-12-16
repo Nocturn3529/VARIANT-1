@@ -69,9 +69,19 @@ class Host:
 
     def ready(self):
         deadline = time.monotonic() + 45
+        read_error = None
         while time.monotonic() < deadline and self.proc.poll() is None:
-            if self.record.is_file():
-                self.info = json.loads(self.record.read_bytes())
+            try:
+                raw = self.record.read_bytes() if self.record.is_file() else None
+            except (PermissionError, FileNotFoundError) as exc:
+                if os.name != "nt":
+                    raise
+                # The Windows host can still hold the newly published record.
+                read_error = exc
+                raw = None
+            if raw is not None:
+                read_error = None
+                self.info = json.loads(raw)
                 self.base = f"127.0.0.1:{self.info['port']}"
                 self.auth = {"Authorization": "Bearer " + self.info["token"]}
                 try:
@@ -81,6 +91,8 @@ class Host:
                 except httpx.TransportError:
                     pass
             time.sleep(.05)
+        if read_error is not None:
+            raise read_error
         pytest.fail(self.log.read_text(errors="replace")[-1800:])
 
     def call(self, method, path, **kw):
@@ -244,6 +256,10 @@ def test_same_port_file_never_starts_another_runtime_or_deletes_replacement(tmp_
         assert host.record.read_bytes() == before
         replaced = tmp_path / "replacement"
         replaced.write_text('{"pid":2}')
+        if os.name == "nt":
+            # MoveFileEx cannot replace the record while the host holds it open.
+            previous = host.record.rename(tmp_path / "previous")
+            assert previous.read_bytes() == before
         replaced.replace(host.record)
         host.shutdown()
         assert host.record.read_text() == '{"pid":2}'

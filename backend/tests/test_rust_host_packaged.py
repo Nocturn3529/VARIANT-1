@@ -104,9 +104,10 @@ def refused(tmp_path, bundle):
     record = tmp_path / "backend.json"
 
     def refused(reason, *, exe=host, port=record, **changes):
+        # A late rejection hashes the entire relocated runtime on a cold disk.
         result = subprocess.run(
             [str(exe), "--app-root", str(app), "--port-file", str(port)],
-            cwd=tmp_path, env={**env, **changes}, capture_output=True, timeout=12,
+            cwd=tmp_path, env={**env, **changes}, capture_output=True, timeout=45,
         )
         assert result.returncode and reason in result.stderr, result
         assert not port.exists() and not (tmp_path / "data").exists()
