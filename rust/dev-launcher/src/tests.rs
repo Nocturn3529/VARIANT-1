@@ -26,13 +26,19 @@ fn staging_requires_a_complete_worker_directory_and_a_new_destination() -> Resul
         )
     );
     assert!(!destination.exists());
+    let traversal = |leaf: &str| {
+        let mut path = root.join("_internal").into_os_string();
+        let separator = std::path::MAIN_SEPARATOR_STR;
+        path.push(format!("{separator}..{separator}{leaf}"));
+        path
+    };
     for (index, bad) in [
         (0, OsString::from("relative.app")),
-        (0, root.join("_internal/../other.app").into()),
+        (0, traversal("other.app")),
         (0, root.join("missing/other.app").into()),
         (1, "--profile-dir".into()),
         (2, "variant1-worker".into()),
-        (2, root.join("_internal/../variant1-worker").into()),
+        (2, traversal("variant1-worker")),
     ] {
         let mut changed = args.clone();
         changed[index] = bad;

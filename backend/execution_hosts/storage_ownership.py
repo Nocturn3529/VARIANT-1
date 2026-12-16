@@ -114,7 +114,13 @@ def _key(path: Path) -> str:
 def _validate(path: Path, managed: Path | None = None) -> None:
     if _regular(path) is None:
         return
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    uri_path = path
+    if os.name == "nt" and str(path).startswith("\\\\?\\"):
+        local = Path(str(path)[4:])
+        if not local.is_absolute() or not local.samefile(path):
+            raise ValueError("Cannot verify the local storage path")
+        uri_path = local
+    with closing(sqlite3.connect(uri_path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         tables = {name for name, in db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"

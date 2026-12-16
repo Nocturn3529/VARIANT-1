@@ -18,6 +18,7 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host execu
 def command(profile, mode, record):
     env = environment(profile, os.getpid())
     if mode == "python":
+        env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         args = [sys.executable, str(ROOT / "backend/server.py")]
     else:
         args = [BINARY, "--app-root", str(ROOT)]

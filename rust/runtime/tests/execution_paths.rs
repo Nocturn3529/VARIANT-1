@@ -230,8 +230,12 @@ fn storage_fixture() -> Result<()> {
         assert_eq!(config.database, defaults.database);
         assert_eq!(config.managed_root, defaults.managed_root);
     } else {
-        assert_eq!(config.database, root.join("selected/coding.sqlite3"));
-        assert_eq!(config.managed_root, root.join("trees Δ"));
+        let pinned = root.canonicalize()?;
+        assert_eq!(
+            config.database,
+            pinned.join("selected").join("coding.sqlite3")
+        );
+        assert_eq!(config.managed_root, pinned.join("trees Δ"));
         assert!(ToolRegistry::default()
             .execution_paths(&root.join("other"), false)
             .is_err());
@@ -307,7 +311,7 @@ fn unsafe_source_selectors_fail_without_silent_fallback() -> Result<()> {
     let root = tmp.path().canonicalize()?;
     for (key, value) in [
         (EXECUTION, PathBuf::from("relative.db")),
-        (CODING, root.join("sub/../traversal")),
+        (CODING, tmp.path().join("sub/../traversal")),
         (MANAGED, root.join("selected")),
         (CODING, root.join("selected/runs.sqlite3")),
         (CODING, root.join("selected/runs.sqlite3-wal")),

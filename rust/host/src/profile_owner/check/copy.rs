@@ -1,4 +1,4 @@
-use super::{same_file, Directory};
+use super::{same_file, Check, Directory};
 use crate::profile_owner::{safe, Scope};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -14,6 +14,9 @@ use zeroize::Zeroizing;
 mod create;
 pub(in crate::profile_owner) use create::command;
 
+#[cfg(windows)]
+type FileIdentity = (u32, u32, u32, SystemTime);
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Stamp {
     directory: bool,
@@ -22,7 +25,7 @@ pub(super) struct Stamp {
     #[cfg(unix)]
     identity: (u64, u64, i64, i64, u32),
     #[cfg(windows)]
-    identity: (u32, u32, u32, SystemTime),
+    identity: FileIdentity,
 }
 
 impl Stamp {
@@ -148,14 +151,46 @@ fn scan(root: &Path, scope: Scope) -> Result<Inventory> {
     Ok(entries)
 }
 
-fn open(root: &Path, name: &Path, stamp: &Stamp) -> Result<File> {
-    let dir = Directory::open(&root.join(name.parent().context("file parent")?), false)?;
-    let file = dir.read(name.file_name().context("file name")?)?;
-    ensure!(
-        same_file(&file, &root.join(name))? && Stamp::from_file(&file)? == *stamp,
-        "file changed"
-    );
-    Ok(file)
+struct Reader<'a> {
+    root: &'a Path,
+    #[cfg(windows)]
+    locked: BTreeMap<FileIdentity, &'a File>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(root: &'a Path, _check: &'a Check) -> Result<Self> {
+        #[cfg(windows)]
+        let mut locked = BTreeMap::new();
+        #[cfg(windows)]
+        for handle in &_check.locks {
+            locked.insert(Stamp::from_file(handle)?.identity, &**handle);
+        }
+        Ok(Self {
+            root,
+            #[cfg(windows)]
+            locked,
+        })
+    }
+
+    fn open(&self, name: &Path, stamp: &Stamp) -> Result<File> {
+        let dir = Directory::open(
+            &self.root.join(name.parent().context("file parent")?),
+            false,
+        )?;
+        let file = dir.read(name.file_name().context("file name")?)?;
+        ensure!(
+            same_file(&file, &self.root.join(name))? && Stamp::from_file(&file)? == *stamp,
+            "file changed"
+        );
+        #[cfg(windows)]
+        if let Some(handle) = self.locked.get(&stamp.identity) {
+            use std::io::Seek;
+            let mut reader = handle.try_clone()?;
+            reader.rewind()?;
+            return Ok(reader);
+        }
+        Ok(file)
+    }
 }
 
 pub(super) fn separate(original: &Path, backup: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -168,11 +203,18 @@ pub(super) fn separate(original: &Path, backup: &Path) -> Result<(PathBuf, PathB
     Ok((source, target))
 }
 
-pub(super) fn verify(original: &Path, backup: &Path, scope: Scope) -> Result<Value> {
+pub(super) fn verify(
+    original: &Path,
+    backup: &Path,
+    owner: &Check,
+    other: &Check,
+) -> Result<Value> {
     let (source, target) = separate(original, backup)?;
-    let first = scan(&source, scope)?;
+    let first = scan(&source, owner.scope)?;
     let second = scan(&target, Scope::Profile)?;
     ensure!(first.keys().eq(second.keys()), "different inventory");
+    let source_reader = Reader::new(&source, owner)?;
+    let target_reader = Reader::new(&target, other)?;
     let mut a = Zeroizing::new(vec![0u8; 128 * 1024]);
     let mut b = Zeroizing::new(vec![0u8; a.len()]);
     let mut bytes = 0u64;
@@ -184,8 +226,8 @@ pub(super) fn verify(original: &Path, backup: &Path, scope: Scope) -> Result<Val
             continue;
         }
         ensure!(left.size == right.size, "different length");
-        let mut original = open(&source, name, left)?;
-        let mut copy = open(&target, name, right)?;
+        let mut original = source_reader.open(name, left)?;
+        let mut copy = target_reader.open(name, right)?;
         let mut remaining = left.size;
         while remaining > 0 {
             let n = remaining.min(a.len() as u64) as usize;
@@ -202,7 +244,7 @@ pub(super) fn verify(original: &Path, backup: &Path, scope: Scope) -> Result<Val
         files += 1;
     }
     ensure!(
-        scan(&source, scope)? == first && scan(&target, Scope::Profile)? == second,
+        scan(&source, owner.scope)? == first && scan(&target, Scope::Profile)? == second,
         "profile changed"
     );
     Ok(json!({"files":files, "directories":first.len() - files, "bytes":bytes}))

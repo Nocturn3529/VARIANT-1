@@ -95,6 +95,23 @@ def test_transfer_is_private_independent_and_never_overwrites(pair):
     assert not list(source.parent.glob(".variant1-profile-*"))
 
 
+@pytest.mark.parametrize("relative", [
+    "data/.host-lifecycle.lock", "config/tools.json.lock", "data/astb/kernel-cells.sqlite3.owner.lock",
+])
+def test_transfer_reads_nonempty_owner_files_while_holding_their_locks(pair, relative):
+    source, _ = pair
+    target = source.parent / "new independent copy"
+    marker = source / relative
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    payload = b"previous owner\0" * 10000
+    marker.write_bytes(payload)
+    transfer(source, target)
+    assert (target / relative).read_bytes() == marker.read_bytes() == payload
+    (target / relative).write_bytes(b"x" * len(payload))
+    check(source, copy=target, blocked=True)
+    assert marker.read_bytes() == payload
+
+
 @pytest.mark.parametrize("case", ["link", "hardlink", "destination_link", "owner", "corrupt"])
 def test_copy_refuses_unsafe_entries_and_does_not_publish_partial_results(pair, case):
     source, existing = pair
