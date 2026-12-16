@@ -74,8 +74,9 @@ def _readiness() -> int:
             "speech": bundled("kernel_runtime.speech_worker").main,
         }
         install = bundled("pip._internal.commands.install").InstallCommand
+        install_wheel = bundled("pip._internal.operations.install.wheel").install_wheel
         edge = bundled("edge_tts").Communicate
-        if not all(map(callable, (*entrypoints.values(), install, install.run, edge, edge.stream))):
+        if not all(map(callable, (*entrypoints.values(), install, install.run, install_wheel, edge, edge.stream))):
             raise RuntimeError
         report = {
             "python": ".".join(map(str, sys.version_info[:3])),

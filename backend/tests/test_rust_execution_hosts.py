@@ -137,7 +137,8 @@ def test_single_owner_native_handles_do_not_target_successors(rust, tmp_path, tr
         assert first.active_process_count() >= 1
         with pytest.raises(RuntimeError, match="live owned"):
             first.close(terminate_tree=False)
-        assert first.write(b"line\n") == 5
+        line = b"line\r" if transport == "pty" and os.name == "nt" else b"line\n"
+        assert first.write(line) == len(line)
         assert first.wait(5) == 0
         assert first.join_output(3)
         assert all(item["complete"] for item in first.output_status().values())

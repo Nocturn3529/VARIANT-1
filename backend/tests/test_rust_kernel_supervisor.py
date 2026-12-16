@@ -6,7 +6,9 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psutil
@@ -157,12 +159,32 @@ async def test_lost_write_receipt_preserves_only_observed_terminal(
     runtimes.ensure_runtime("receipt", is_new=True)
     try:
         original = await cell(manager, "receipt", "retained = 42")
-        writer = manager._leases["receipt"].transport.writer
+        transport = manager._leases["receipt"].transport
+        writer = transport.writer
+        pipe, deliver = writer._stream, transport._deliver
+        witnessed = threading.Event()
+
+        def observe(event):
+            deliver(event)
+            if event.get("type") == ("done" if terminal else "stdout"):
+                witnessed.set()
+
+        def flush():
+            pipe.flush()
+            # Start the missing-receipt clock only after the selected worker event.
+            if writer._awaiting is not None:
+                assert witnessed.wait(10)
+
+        monkeypatch.setattr(transport, "_deliver", observe)
+        monkeypatch.setattr(writer, "_stream", SimpleNamespace(write=pipe.write, flush=flush))
         monkeypatch.setattr(writer, "confirm_execution", lambda request_id: None)
         monkeypatch.setattr(repl_writer, "_SUPERVISOR_WRITE_TIMEOUT_S", 0.5)
         code = "with open('written', 'a') as f: f.write('once')\n"
-        code += "print(retained)" if terminal else "import time\ntime.sleep(30)"
-        result = await asyncio.wait_for(cell(manager, "receipt", code), 5)
+        code += "print(retained, flush=True)\n"
+        if not terminal:
+            code += "import time\ntime.sleep(30)"
+        result = await asyncio.wait_for(cell(manager, "receipt", code), 15)
+        assert witnessed.is_set()
         assert result.hard_restarted
         if terminal:
             assert result.ok and result.reply_status == "ok" and result.output.text().strip() == "42"

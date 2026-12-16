@@ -124,6 +124,30 @@ fn rescans_isolate_bad_sources_and_remember_disablement() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn long_profile_preserves_staged_extension_files_and_publication_marker() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let profile = tmp.path().join("profile-".repeat(19));
+    let source = tmp.path().join("demo");
+    package(&source, "1.0.0")?;
+    let service = Extensions::open(&profile, "0.1.0", vec![])?;
+    let installed = service.install(&source, true, &|| false)?;
+    let path = Path::new(installed["source_path"].as_str().unwrap());
+    assert!(path.join(MANIFEST).as_os_str().len() > 260);
+    assert!(path
+        .parent()
+        .unwrap()
+        .join(".variant1-publication")
+        .is_file());
+    assert_eq!(
+        fs::read(path.join(MANIFEST))?,
+        fs::read(source.join(MANIFEST))?
+    );
+    assert_eq!(service.install(&source, true, &|| false)?, installed);
+    Ok(())
+}
+
 #[test]
 fn validation_and_collision_roll_back_unpublished_entries() -> Result<()> {
     let tmp = tempfile::tempdir()?;

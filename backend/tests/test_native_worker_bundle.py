@@ -192,6 +192,7 @@ def test_probe_is_strictly_gated_and_otherwise_unreachable(monkeypatch, tmp_path
     ("ok", None), ("unfrozen", "identity"), ("python", "identity"), ("prefix", "identity"),
     ("profile", "profiles"), ("external", "dependencies"), ("metadata", "dependencies"),
     ("data", "data"), ("missing", "roles"), ("edge", "roles"),
+    ("wheel_loader", "roles"), ("wheel_entry", "roles"),
 ])
 def test_frozen_readiness_probes_actual_imports_without_invoking_roles(bundle, monkeypatch, capsys, case, phase):
     root = bundle.root
@@ -221,6 +222,10 @@ def test_frozen_readiness_probes_actual_imports_without_invoking_roles(bundle, m
             module.main = None
         elif name == "pip._internal.commands.install":
             module.InstallCommand = type("Command", (), {"run": never})
+        elif name == "pip._internal.operations.install.wheel":
+            if case == "wheel_loader":
+                raise RuntimeError("Unable to locate finder for 'pip._vendor.distlib'")
+            module.install_wheel = None if case == "wheel_entry" else never
         elif name == "edge_tts":
             module.Communicate = type("Edge", (), {"stream": None if case == "edge" else never})
         if name == "psutil" and case == "external":
@@ -249,6 +254,7 @@ def test_frozen_readiness_probes_actual_imports_without_invoking_roles(bundle, m
         assert status == 0
         assert profiles == ["core.v1", "data.v1"]
         assert {"worker_entry", "pip._internal.cli.main", "kernel_runtime.repl_worker", "edge_tts",
+                "pip._internal.operations.install.wheel",
                 "kernel_runtime.speech_worker", "kernel_runtime.mutation_worker"}.issubset(imports)
         assert json.loads(captured.out)["packages"]["pip"] == bundle.pins["pip"]
         assert hooks == [native_worker._offline]

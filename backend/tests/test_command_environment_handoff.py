@@ -22,7 +22,9 @@ import os
 names = {name.upper() for name in os.environ}
 assert 'VARIANT1_SECRETSTORE_KEY' not in names
 assert not any(name.startswith('VARIANT1_RUST_') for name in names)
-print(os.environ['TOOL_FIXTURE'], os.environ['VARIANT1_RUSTIC'])
+assert os.environ['TOOL_FIXTURE'] == 'ordinary'
+assert os.environ['VARIANT1_RUSTIC'] == 'untouched'
+print('environment-ok')
 """
 
 
@@ -46,7 +48,7 @@ def test_direct_python_child_only_sees_ordinary_variables(monkeypatch, tmp_path)
         [sys.executable, "-I", "-B", "-S", "-c", CHILD],
         cwd=str(tmp_path), env=environment, timeout=10,
     )
-    assert result.returncode == 0 and result.stdout.strip() == b"ordinary untouched"
+    assert result.returncode == 0 and result.stdout.strip() == b"environment-ok"
     assert environment == {**ORDINARY, **PRIVATE}
 
 
@@ -92,7 +94,12 @@ def test_legacy_execution_does_not_persist_host_overrides(monkeypatch, tmp_path,
                 done = runtime.terminals.wait(start.terminal_id, timeout=10)
                 page = runtime.terminals.read(start.terminal_id)
             assert not done.live and done.exit_code == 0
-            assert _page_text(page).strip() == "ordinary untouched"
+            text = _page_text(page).strip()
+            if kind == "terminal" and os.name == "nt":
+                # ConPTY emits terminal controls around the child output.
+                assert "environment-ok" in text
+            else:
+                assert text == "environment-ok"
     finally:
         runtime.shutdown()
     assert settings == {**ORDINARY, **PRIVATE}

@@ -141,7 +141,12 @@ def frame(sock, kind, **match):
 
 def adapter_child(process):
     args = process.cmdline()
-    return len(args) >= 2 and args[-1] == "--host-adapter" and Path(args[-2]).resolve() == ROOT / "backend/server.py"
+    if len(args) < 2 or args[-1] != "--host-adapter":
+        return False
+    try:
+        return Path(args[-2]).samefile(ROOT / "backend/server.py")
+    except OSError:
+        return False
 
 
 def check_venv_chain(owner, launcher, server):

@@ -108,6 +108,12 @@ def test_source_checks_follow_only_the_owned_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(api, "ROOT", tmp_path)
     assert api.adapter_process(host) is child
+    if script.drive.endswith(":"):
+        args[-2] = "\\\\?\\" + str(script)
+        assert api.adapter_process(host) is child
+    args[-2] = str(worker)
+    assert not api.adapter_child(launcher)
+    args[-2] = str(script)
     launcher.children = lambda: [child, child]
     with pytest.raises(ValueError):
         api.adapter_process(host)

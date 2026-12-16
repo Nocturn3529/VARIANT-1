@@ -6,6 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{addr_of, null, null_mut};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use windows_sys::core::{s, w};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
@@ -431,6 +432,7 @@ impl Child {
         )?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         let mut flags =
             CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
         static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -457,7 +459,6 @@ impl Child {
                 inherited.as_ptr().cast(),
                 size_of_val(inherited),
             )?;
-            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.StartupInfo.hStdInput = handles[0];
             startup.StartupInfo.hStdOutput = handles[1];
             startup.StartupInfo.hStdError = handles[2];
@@ -672,8 +673,18 @@ impl Child {
         }
     }
 
-    pub(crate) fn terminate(&self, _force: bool) -> io::Result<()> {
-        check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
+    pub(crate) fn terminate(&self, force: bool) -> io::Result<()> {
+        check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })?;
+        if force {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while self.try_wait()?.is_none() || self.active_process_count()? != 0 {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
     }
 }
 
