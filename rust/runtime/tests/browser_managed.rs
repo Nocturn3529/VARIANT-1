@@ -524,10 +524,14 @@ async fn managed_downloads_stream_only_from_the_active_document() -> Result<()> 
     let rt = runtime(Path::new(&app), dir.path())?;
     let store = variant1_runtime::artifacts::ArtifactStore::open(dir.path().join("output"))?;
     let url = page(BODY).await?;
+    let mut selection = choice();
+    if cfg!(windows) {
+        selection["click_timeout_s"] = selection["command_timeout_s"].clone();
+    }
     let invoke = |body| {
         rt.execute_tool(
             command("chat", body),
-            choice(),
+            selection.clone(),
             json!({"chat_id":"chat"}),
             Cancellation::default(),
         )

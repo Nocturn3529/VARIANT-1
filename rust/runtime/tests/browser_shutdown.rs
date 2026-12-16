@@ -268,6 +268,25 @@ async fn run(root: &Path, mode: &str) -> Result<()> {
         status.code() == Some(expected) && path.is_file(),
         "Owner did not complete"
     );
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match fs::remove_dir_all(temp.path()) {
+                Ok(()) => break,
+                Err(e)
+                    if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                        && Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let _ = temp.keep();
+    }
+    #[cfg(not(windows))]
     temp.close()?;
     Ok(())
 }
