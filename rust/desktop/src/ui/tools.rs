@@ -15,11 +15,9 @@ impl Change {
 
 impl Desktop {
     pub(super) fn tick_tools(&mut self, ctx: &Context) {
-        let visible = self.details_visible()
-            && self.inspector_tab == turns::Tab::Tools
+        let visible = self.showing_control(turns::Control::Tools)
             && self.config.runtime == Runtime::Native
             && self.deck.supports_turn_controls()
-            && !self.list_only
             && !self.settings.open
             && !self.tasks.open
             && !self.menu
@@ -37,7 +35,6 @@ impl Desktop {
         let ready = self.tools.active(&self.deck) && idle(&self.deck);
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Tool catalog");
             let hit = ui.add_enabled(
                 self.tools.active(&self.deck) && self.deck.ready() && !self.tools.waiting(),
                 Button::new("Refresh").small(),

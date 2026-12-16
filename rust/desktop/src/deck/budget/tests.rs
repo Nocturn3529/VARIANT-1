@@ -25,7 +25,7 @@ fn loaded() -> Deck {
 }
 
 fn refresh(deck: &mut Deck) -> Value {
-    let requests = deck.refresh_details();
+    let requests = deck.refresh_usage();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["type"], "chat:context");
     let key = &requests[1]["request_id"];
@@ -230,7 +230,7 @@ fn explicit_refresh_matches_chat_epoch_and_request_and_does_not_poll() {
 #[test]
 fn failed_or_incomplete_refresh_cannot_reuse_the_previous_clear_state() {
     let mut deck = loaded();
-    let calls = deck.refresh_details();
+    let calls = deck.refresh_usage();
     deck.failed_send(&calls[1]);
     assert_eq!(deck.chats["a"].budget, Budget::Unavailable);
     let mut partial = refresh(&mut deck);

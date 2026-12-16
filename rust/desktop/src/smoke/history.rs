@@ -108,7 +108,10 @@ impl Smoke {
             43 if app.deck.earlier_lines().is_none() && app.deck.history_total() == Some(1201) => {
                 assert_eq!(chat.lines[999].text, "Line 1200");
                 assert_eq!(chat.draft, draft);
-                "Detach chat"
+                if !self.sidebar_action(app, &owner, "Detach chat") {
+                    return;
+                }
+                ""
             }
             44 => {
                 let Some(view) = app.windows.active(&owner) else {

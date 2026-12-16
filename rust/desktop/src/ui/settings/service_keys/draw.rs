@@ -9,7 +9,7 @@ fn group(service: &str) -> &'static str {
 }
 
 fn control(ui: &mut Ui, m: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
-    let response = ui.add_enabled(enabled, Button::new(label).corner_radius(2.));
+    let response = ui.add_enabled(enabled, Button::new(label));
     m.watch(label, &response);
     response.clicked()
 }
@@ -46,11 +46,7 @@ fn choices(ui: &mut Ui, m: &mut sidebar::Manager, review: &Review) -> Option<Act
                     ui.weak("· Selected");
                 }
                 let mut button = |ui: &mut Ui, label: &str, clear: bool| {
-                    let hit = ui.add(
-                        Button::new(label)
-                            .min_size(vec2(76., 22.))
-                            .corner_radius(2.),
-                    );
+                    let hit = ui.add(Button::new(label).min_size(vec2(76., 22.)));
                     m.watch(&format!("{} {} {label}", row.service, row.provider), &hit);
                     if hit.clicked() {
                         action = Some(Action::Edit(index, clear))

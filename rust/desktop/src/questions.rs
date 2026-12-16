@@ -376,7 +376,7 @@ impl Questions {
             vec2(area.width(), height),
         );
         ui.painter()
-            .rect(bounds, 10., PANEL, (1., EDGE), StrokeKind::Inside);
+            .rect(bounds, 0., PANEL, (1., EDGE), StrokeKind::Inside);
         let mut cmd = None;
         let top = bounds.top() - 6.;
         let Some(form) = inbox.forms.first_mut() else {

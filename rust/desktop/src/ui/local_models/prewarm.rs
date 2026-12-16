@@ -73,7 +73,7 @@ pub(super) fn draw(
                 } else {
                     "Turn on prewarming"
                 };
-                let save = ui.add(Button::new(label).corner_radius(2.));
+                let save = ui.add(Button::new(label));
                 manager.watch("Confirm startup preference", &save);
                 if save.clicked() {
                     decision = Some(true)

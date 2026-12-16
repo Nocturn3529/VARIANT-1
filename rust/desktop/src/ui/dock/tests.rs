@@ -1,12 +1,6 @@
 use super::*;
 
-const TOOLS: [Pane; 5] = [
-    Pane::Files,
-    Pane::Changes,
-    Pane::Browser,
-    Pane::Terminal,
-    Pane::Details,
-];
+const TOOLS: [Pane; 4] = [Pane::Files, Pane::Changes, Pane::Browser, Pane::Terminal];
 
 fn check(plan: &Plan, area: Rect, open: &[Pane]) {
     let mut seen = Vec::new();
@@ -15,7 +9,13 @@ fn check(plan: &Plan, area: Rect, open: &[Pane]) {
     for &(p, r) in &plan.slots {
         assert!(r.is_positive() && area.contains_rect(r));
         assert!(r.top() >= top);
-        assert!(r.width() + 0.01 >= if p == Pane::Chat { 330. } else { 270. });
+        let minimum = match p {
+            Pane::Chat => 330.,
+            Pane::Files => 180.,
+            Pane::Changes => 220.,
+            _ => 270.,
+        };
+        assert!(r.width() + 0.01 >= minimum);
         assert!(open.contains(&p) && !seen.contains(&p));
         for &(other, b) in &plan.slots {
             assert!(p == other || !r.intersect(b).is_positive());
@@ -61,7 +61,7 @@ fn repeated_open_and_close_never_duplicate_a_pane_or_lose_another() {
 #[test]
 fn every_valid_outline_matches_committed_geometry() {
     let mut checked = [0; 5];
-    for mask in 0..32 {
+    for mask in 0..(1 << TOOLS.len()) {
         let mut active = vec![Pane::Chat];
         for (bit, pane) in TOOLS.iter().enumerate() {
             if mask & (1 << bit) != 0 {
@@ -237,4 +237,46 @@ fn release_cannot_move_an_old_owners_pane_after_interruption() {
         assert_eq!(dock.tiles == tiles, case != "valid", "{case}");
         assert!(!dock.dragging() && dock.preview.is_none());
     }
+}
+
+#[test]
+fn narrow_three_tool_layout_and_resized_splits_stay_in_bounds() {
+    let mut tiles = Tiles::default();
+    let panes = [Pane::Chat, Pane::Files, Pane::Browser, Pane::Changes];
+    tiles.sync(&panes, &mut Pane::default());
+    let area = Rect::from_min_max(pos2(180., 36.), pos2(1240., 795.));
+    let mut plan = tiles.plan(area, Pane::Browser, false);
+    assert!(plan.tabs.is_empty());
+    let widths: Vec<_> = plan.slots.iter().map(|(_, r)| r.width()).collect();
+    assert_eq!(widths, vec![366., 180., 282., 232.]);
+    let handles = plan.dividers(&Default::default());
+    for pointer in [pos2(0., 0.), pos2(9000., 9000.)] {
+        let saved = handles
+            .iter()
+            .map(|s| (s.pair, s.fraction(pointer)))
+            .collect();
+        for w in [1000., 1030., 1060., 1870.] {
+            let bounds = Rect::from_min_size(area.min, vec2(w, area.height()));
+            let mut resized = tiles.plan(bounds, Pane::Browser, false);
+            resized.dividers(&saved);
+            check(&resized, bounds, &panes);
+        }
+    }
+}
+
+#[test]
+fn chosen_tabs_keep_chat_and_the_focused_tool() {
+    let panes = [Pane::Chat, Pane::Browser, Pane::Changes, Pane::Files];
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(1280., 760.));
+    let mut dock = Dock::default();
+    let tiles = dock.shown(&panes, false);
+    dock.view.tabs = true;
+    dock.focus = Pane::Changes;
+    let plan = dock.plan(&tiles, area, false);
+    assert_eq!(plan.tabs, panes[1..]);
+    assert_eq!(
+        plan.slots.iter().map(|v| v.0).collect::<Vec<_>>(),
+        [Pane::Chat, Pane::Changes]
+    );
+    check(&plan, area, &panes);
 }

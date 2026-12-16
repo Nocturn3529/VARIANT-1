@@ -65,6 +65,10 @@ impl Local {
         self.signals.converted.set(false);
     }
 
+    pub(super) fn controls_active(&self) -> bool {
+        self.signals.gate.display().is_some()
+    }
+
     pub fn controls(&self, ui: &mut Ui, view: Option<&WebView>) -> bool {
         let gate = &self.signals.gate;
         let Some(display) = gate.display() else {

@@ -14,11 +14,13 @@ impl Smoke {
         }
 
         let label = match self.step {
-            200 | 220 => {
+            200 => {
                 self.fixture_root();
                 "Context"
             }
-            201 | 221 => "Tools tab",
+            201 => "Context tools",
+            220 => "Chats and windows",
+            221 => "Tool catalog",
             202 | 204 if !tools.confirming() && !tools.waiting() && snapshot.is_some() => {
                 let s = snapshot.unwrap();
                 assert_eq!(s.catalog.category.as_deref(), Some("build"));
@@ -57,9 +59,9 @@ impl Smoke {
                 self.step = 207;
                 return;
             }
-            207 | 208 => "Context",
-            209 if !tools.active(&app.deck) => {
-                self.click(app.composer.left_top() + vec2(65., 23.));
+            207 => "Close Tool catalog",
+            208 if !tools.active(&app.deck) && app.manager.targets.contains_key("Chat draft") => {
+                self.click(app.manager.targets["Chat draft"]);
                 self.step = 23;
                 return;
             }

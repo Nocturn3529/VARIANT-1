@@ -1,19 +1,19 @@
 use super::*;
 
 impl Desktop {
-    pub(super) fn speech_stop(&mut self, ui: &Ui, footer: Rect) {
+    pub(super) fn speech_stop(&mut self, ui: &Ui, footer: Rect, left: f32) {
         if !self.speech.can_stop() {
             return;
         }
         let rect = Rect::from_min_size(
-            footer.left_top() + vec2(176., 1.),
+            footer.left_top() + vec2(left, 1.),
             vec2(100., footer.height() - 2.),
         );
         let hit = ui
             .interact(rect, Id::unique("speech-stop"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
-            .rect_filled(rect, 4., if hit.hovered() { EDGE } else { PANEL });
+            .rect_filled(rect, 0., if hit.hovered() { EDGE } else { PANEL });
         let label = if self.speech.playing() {
             "Stop speech"
         } else {

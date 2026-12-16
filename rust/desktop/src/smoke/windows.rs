@@ -29,10 +29,9 @@ impl Smoke {
         if self.step == 6 {
             match self.answer_step {
                 0 if chat.draft == prompt => {
-                    let Some(&target) = app.manager.targets.get("Detach chat") else {
+                    if !self.sidebar_action(app, &app.deck.active, "Detach chat") {
                         return true;
-                    };
-                    self.click(target);
+                    }
                 }
                 1 if app.windows.count() == 1 => {
                     app.detach(ctx);
@@ -151,11 +150,22 @@ impl Smoke {
                     app.windows.request_close(ctx, second);
                 }
                 5 if app.windows.count() == 0 && app.deck.active == *second => {
-                    app.change(Some(first))
+                    assert_eq!(app.deck.chats[first].draft, "NEVER-SEND edited");
+                    if !self.sidebar_action(app, &first.clone(), "Detach chat") {
+                        return true;
+                    }
                 }
-                6 if app.deck.active == *first => {
-                    assert_eq!(chat.draft, "NEVER-SEND edited");
-                    app.detach(ctx);
+                6 if app.deck.active == *first && app.windows.active(first).is_some() => {
+                    assert_eq!(
+                        app.windows
+                            .active(first)
+                            .unwrap()
+                            .deck
+                            .current()
+                            .unwrap()
+                            .draft,
+                        "NEVER-SEND edited"
+                    );
                 }
                 7 if app.windows.active(first).is_some() => app.windows.disconnect(first),
                 8 if app.windows.count() == 0 && app.deck.active == *first => {

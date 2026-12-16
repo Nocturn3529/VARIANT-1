@@ -131,7 +131,7 @@ impl Desktop {
                     } else {
                         "Review restart…"
                     };
-                    let button = ui.add(Button::new(title).small().corner_radius(3.));
+                    let button = ui.add(Button::new(title).small());
                     self.manager.watch(title, &button);
                     if button.clicked() {
                         let cmd = self

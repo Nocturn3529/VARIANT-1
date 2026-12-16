@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const VERIFY: &str =
-    "Couldn’t confirm the saved Mutation setting. Refresh it in conversation details.";
+    "Couldn’t confirm the saved Mutation setting. Use Refresh chat in Chats and windows.";
 const CHANGED: &str = "Mutation changed elsewhere. Check the saved setting before trying again.";
 
 struct Authority {
@@ -126,7 +126,7 @@ impl Mutation {
             return "Finish or stop the active turn to change tool authoring.";
         }
         if self.stale || self.authority.is_none() {
-            return "Refresh Mutation status in conversation details.";
+            return "Use Refresh chat in Chats and windows to check Mutation.";
         }
         let authority = self.authority.as_ref().unwrap();
         if authority.busy || self.waiting() {

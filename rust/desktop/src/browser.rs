@@ -1,9 +1,15 @@
 use crate::{art::*, widgets::*};
 mod bridge;
+mod chrome;
+#[cfg(test)]
+mod chrome_tests;
 mod downloads;
+mod find;
 pub(crate) mod manual;
 pub(crate) mod preferences;
 mod store;
+mod tabs;
+mod viewport;
 use self::store::Saved;
 use eframe::egui::*;
 use objc2::{MainThreadMarker, rc::Retained};
@@ -67,6 +73,8 @@ fn target(address: &str) -> Option<String> {
 struct Tab {
     meta: bridge::Meta,
     downloads: downloads::Local,
+    find: Option<find::Find>,
+    viewport: viewport::Viewport,
     loading: Rc<Cell<bool>>,
     document: Rc<Cell<u64>>,
     previous_document: Rc<Cell<u64>>,
@@ -79,8 +87,21 @@ struct Tab {
 }
 
 impl Tab {
+    fn record_commit(&mut self, url: String, editing: bool) -> bool {
+        if url == self.loaded || !permitted(&url) {
+            return false;
+        }
+        if !editing {
+            self.address.clone_from(&url);
+        }
+        self.loaded = url;
+        true
+    }
+
     fn show(&mut self, bounds: Option<wry::Rect>) {
         if bounds.is_none() {
+            self.find = None;
+            self.viewport.dismiss();
             self.downloads.invalidate();
         }
         let Some(view) = self.view.as_ref() else {
@@ -167,6 +188,7 @@ struct Group {
     storage: Storage,
     error: String,
     focus: bool,
+    reveal: bool,
     dirty: bool,
     save_failed: bool,
     bound: String,
@@ -201,6 +223,7 @@ impl Group {
             storage: Storage::new(),
             error: String::new(),
             focus: true,
+            reveal: true,
             dirty: false,
             save_failed: false,
             bound: String::new(),
@@ -217,18 +240,6 @@ impl Group {
         self.dirty = true;
         self.error.clear();
     }
-    fn close(&mut self) {
-        if self.bound == self.tabs[self.current].meta.id {
-            self.bound.clear();
-        }
-        self.tabs.remove(self.current);
-        if self.tabs.is_empty() {
-            self.add();
-        }
-        self.current = self.current.min(self.tabs.len() - 1);
-        self.dirty = true;
-        self.error.clear();
-    }
 }
 
 #[derive(Default)]
@@ -238,6 +249,8 @@ pub struct Browser {
     groups: HashMap<String, Group>,
     profile: PathBuf,
     pub open: bool,
+    pub(crate) capture_available: bool,
+    capture_request: Option<(String, manual::Page)>,
     #[cfg(feature = "smoke")]
     pending: Option<(String, String)>,
     #[cfg(feature = "smoke")]
@@ -252,7 +265,32 @@ impl Browser {
         }
     }
 
+    pub(crate) fn take_capture_request(&mut self) -> bool {
+        self.capture_request.take().is_some_and(|(owner, page)| {
+            !self.has_work(&owner) && self.visible_page(&owner).as_ref() == Some(&page)
+        })
+    }
+
+    pub(crate) fn dismiss_controls(&mut self, owner: &str, ctx: &Context) -> bool {
+        let Some(group) = self.groups.get_mut(owner) else {
+            return false;
+        };
+        let Some(tab) = group.tabs.get_mut(group.current) else {
+            return false;
+        };
+        if tab.viewport.dismiss() {
+            ctx.request_repaint();
+        } else if tab.find.is_some() {
+            tab.toggle_find(ctx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub fn hide(&mut self) {
+        self.capture_available = false;
+        self.capture_request = None;
         for group in self.groups.values_mut() {
             for tab in &mut group.tabs {
                 tab.meta.presented = false;
@@ -339,13 +377,32 @@ impl Browser {
         owner: &str,
         covered: bool,
     ) {
-        if owner.is_empty() || area.width() < 260. || area.height() < 95. || !self.open {
+        let area = area.intersect(ui.clip_rect());
+        self.capture_request = None;
+        #[cfg(feature = "smoke")]
+        {
+            self.go_button = None;
+        }
+        if area.is_positive() {
+            ui.painter().rect_filled(area, 0., INK);
+        }
+        if covered
+            || !ui.is_enabled()
+            || owner.is_empty()
+            || area.width() < 260.
+            || area.height() < 95.
+            || !self.open
+        {
             self.hide();
             return;
         }
+        let mut panel = sub(ui, area, ("browser-pane", owner));
+        let ui = &mut panel;
+        let idle = !self.has_work(owner);
+        let capture = std::mem::take(&mut self.capture_available);
+        let page = if idle { self.visible_page(owner) } else { None };
         let p = ui.painter().with_clip_rect(area);
-        let header = Rect::from_min_size(area.min, vec2(area.width(), 31.));
-        let add = Rect::from_center_size(header.right_center() - vec2(16., 0.), Vec2::splat(25.));
+        let header = Rect::from_min_size(area.min, vec2(area.width(), chrome::TABS));
         let group = self
             .groups
             .entry(owner.into())
@@ -353,16 +410,8 @@ impl Browser {
         if group.tabs.is_empty() {
             group.add();
         }
-        if group.save_failed {
-            let status =
-                Rect::from_center_size(header.right_center() - vec2(35., 0.), Vec2::splat(11.));
-            ui.interact(status, Id::unique("save-status"), Sense::hover())
-                .on_hover_text("Could not save tabs for this chat.");
-            p.circle_filled(status.center(), 3., Color32::LIGHT_RED);
-        }
-        if tool(ui, "New browser tab", add, Icon::Plus, false).clicked() {
-            group.add();
-        }
+        let previous = group.tabs[group.current].meta.id.clone();
+        group.strip(ui, header, owner);
         let mut navigate = false;
         #[cfg(feature = "smoke")]
         if let Some((id, url)) = self.pending.take() {
@@ -374,94 +423,28 @@ impl Browser {
             group.focus = false;
             navigate = true;
         }
-        let tabs = Rect::from_min_size(header.min + vec2(4., 0.), vec2(area.width() - 44., 31.));
-        let mut bar = sub(ui, tabs, ("browser-tabs", owner));
-        ScrollArea::horizontal()
-            .id_salt(("tabs", owner))
-            .show(&mut bar, |ui| {
-                ui.horizontal(|ui| {
-                    let mut close = false;
-                    for (idx, tab) in group.tabs.iter().enumerate() {
-                        let selected = idx == group.current;
-                        let title = tab.title.borrow();
-                        let text = if title.is_empty() { "Browser" } else { &title };
-                        let hit = ui
-                            .add_sized([116., 24.], Button::selectable(selected, text).truncate());
-                        if selected && group.dirty {
-                            hit.scroll_to_me(None);
-                        }
-                        if hit.on_hover_text(&tab.loaded).clicked() && !selected {
-                            group.current = idx;
-                            group.error.clear();
-                            group.dirty = true;
-                        }
-                        if selected && ui.small_button("×").on_hover_text("Close tab").clicked() {
-                            close = true
-                        }
-                    }
-                    if close {
-                        group.close()
-                    }
-                })
-            });
         let tab = &mut group.tabs[group.current];
-        let address = Rect::from_min_size(
-            tabs.left_bottom() + vec2(4., 2.),
-            vec2(area.width() - 16., 28.),
-        );
-        let mut controls = sub(ui, address, ("web-address", owner, group.current));
-        let editor = Id::unique(("address", owner, group.current));
-        let before = ui.memory(|m| m.has_focus(editor));
-        if !before
-            && let Some(url) = tab.committed_url()
-            && permitted(&url)
-            && url != tab.loaded
-        {
-            tab.address = url.clone();
-            tab.loaded = url;
-            group.dirty = true;
+        if let Some(url) = tab.committed_url() {
+            let editor = tab.address_id(ui);
+            group.dirty |= tab.record_commit(url, ui.memory(|m| m.has_focus(editor)));
         }
-        controls.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
-            if !covered && tab.downloads.controls(ui, tab.view.as_ref()) {
-                return;
-            }
-            if ui.small_button("←").on_hover_text("Back").clicked()
-                && let Some(view) = &tab.view
-            {
-                let _ = view.go_back();
-            }
-            if ui.small_button("→").on_hover_text("Forward").clicked()
-                && let Some(view) = &tab.view
-            {
-                let _ = view.go_forward();
-            }
-            if ui.small_button("↻").on_hover_text("Reload").clicked()
-                && let Some(view) = &tab.view
-            {
-                let _ = view.reload();
-            }
-            let field = ui.add(
-                TextEdit::singleline(&mut tab.address)
-                    .font(FontId::proportional(12.))
-                    .id(editor)
-                    .desired_width((ui.available_width() - 39.).max(40.))
-                    .hint_text("Enter a web address"),
-            );
-            if group.focus {
-                field.request_focus();
-                group.focus = false;
-            }
-            let go = ui.small_button("Go");
-            #[cfg(feature = "smoke")]
-            {
-                self.go_button = Some(go.rect.center());
-            }
-            navigate |=
-                (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || go.clicked();
-        });
-        let guest = Rect::from_min_max(pos2(area.left() + 1., address.bottom() + 5.), area.max);
-        let bounds = guest_bounds(guest, ui.ctx().zoom_factor());
+        let ready = page.is_some()
+            && tab.meta.id == previous
+            && !navigate
+            && !tab.downloads.controls_active()
+            && !tab.downloads.converted();
+        let address = Rect::from_min_size(header.left_bottom(), vec2(area.width(), chrome::NAV));
+        let request = tab.bar(ui, address, &mut group.focus, capture, ready);
+        #[cfg(feature = "smoke")]
+        {
+            self.go_button = request.go;
+        }
+        navigate |= request.navigate;
+        if request.capture
+            && let Some(page) = page
+        {
+            self.capture_request = Some((owner.into(), page));
+        }
         if navigate {
             group.error.clear();
             if let Some(url) = target(&tab.address) {
@@ -476,26 +459,50 @@ impl Browser {
                 group.error = "Enter an HTTP or HTTPS address.".into()
             }
         }
+        let mut guest = Rect::from_min_max(address.left_bottom() + vec2(1., 0.), area.max);
+        let search = tab.search(ui, guest, ready && !navigate && guest.height() >= 64.);
+        guest.min.y += search;
+        let bounds = tab.viewport.show(
+            ui,
+            guest,
+            &tab.meta.id,
+            idle && !tab.loading.get() && !tab.downloads.controls_active(),
+            tab.view.as_ref(),
+        );
         if tab.view.is_none() || !group.error.is_empty() {
-            let empty = if group.error.is_empty() && !tab.loaded.is_empty() {
-                "Press Go to reopen this page."
-            } else if group.error.is_empty() {
-                "Enter an address above to open a page."
-            } else {
+            let empty = if !group.error.is_empty() {
                 group.error.as_str()
+            } else if !tab.loaded.is_empty() {
+                "Press Go to reopen this page."
+            } else {
+                "Enter an address to open a page."
             };
+            if guest.height() > 90. {
+                symbol(&p, guest.center() - vec2(0., 8.), Icon::Globe, MUTED);
+            }
             p.text(
-                guest.center(),
+                guest.center() + vec2(0., 16.),
                 Align2::CENTER_CENTER,
                 empty,
                 FontId::proportional(12.),
                 MUTED,
             );
         }
+        if tab.loading.get() {
+            let time = ui.input(|i| i.time) as f32;
+            let offset = (time * 3.).sin() * area.width() * 0.32;
+            let center = address.center_bottom() + vec2(offset, -1.);
+            p.rect_filled(
+                Rect::from_center_size(center, vec2(area.width() * 0.35, 2.)),
+                0.,
+                PAPER,
+            );
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(40));
+        }
         for (chat, group) in &mut self.groups {
             for (index, tab) in group.tabs.iter_mut().enumerate() {
-                let visible =
-                    !covered && chat == owner && index == group.current && group.error.is_empty();
+                let visible = chat == owner && index == group.current && group.error.is_empty();
                 tab.meta.presented = visible;
                 tab.show(visible.then_some(bounds));
                 if visible

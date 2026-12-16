@@ -1,4 +1,4 @@
-mod about;
+pub(super) mod about;
 mod diagnostics;
 mod external;
 mod messaging;
@@ -816,11 +816,17 @@ impl Desktop {
             Action::LiveLogs => true,
             Action::Show | Action::Quit => return,
         };
+        self.open_general(logs);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn open_general(&mut self, logs: bool) {
         #[cfg(target_os = "macos")]
         if self.trace_reviewing() || self.browser.preferences.busy() {
             return;
         }
         if !self.activity_visible()
+            || self.footer_ui.blocking()
             || self.quit_active()
             || self.menu
             || self.tasks.open
@@ -921,13 +927,7 @@ impl Desktop {
         let allow_logs = self.activity_visible() && self.settings.page() == Page::General;
         self.settings.live_logs &= allow_logs;
         let modal = Modal::new(Id::unique("preferences"))
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .corner_radius(12.)
-                    .inner_margin(20)
-                    .stroke((1., EDGE)),
-            )
+            .frame(Frame::new().fill(PANEL).inner_margin(20).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 780.));
                 ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 536.));

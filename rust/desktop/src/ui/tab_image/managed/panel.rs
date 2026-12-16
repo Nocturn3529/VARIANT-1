@@ -15,7 +15,7 @@ fn tabs_table(ui: &mut Ui, tabs: &[Tab], manager: &mut sidebar::Manager) -> Opti
                 ui.horizontal(|ui| {
                     ui.weak(format!("{:02}", index + 1));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let button = ui.add(Button::new("Preview…").corner_radius(3.));
+                        let button = ui.add(Button::new("Preview…"));
                         if index == 0 {
                             manager.watch("Preview managed tab", &button);
                         }
@@ -42,13 +42,7 @@ impl Session {
         #[cfg(target_os = "macos")]
         app.browser.hide();
         let modal = Modal::new(Id::unique("managed browser tabs"))
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .corner_radius(3.)
-                    .inner_margin(16)
-                    .stroke((1., EDGE)),
-            )
+            .frame(Frame::new().fill(PANEL).inner_margin(16).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 72.).clamp(248., 620.));
                 if let Step::Preview(tab, _, stage @ Stage::Ready { .. }) = &self.step {
@@ -89,7 +83,7 @@ impl Session {
                 }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(Button::new("Cancel").corner_radius(3.)).clicked() {
+                    if ui.add(Button::new("Cancel")).clicked() {
                         choice = Some(Choice::Cancel);
                     }
                     let seconds = self

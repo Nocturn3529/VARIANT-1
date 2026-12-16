@@ -23,7 +23,7 @@ pub(super) fn code(ui: &mut Ui, text: &str) {
 }
 
 fn button(ui: &mut Ui, m: &mut sidebar::Manager, label: &str) -> bool {
-    let response = ui.add(Button::new(label).corner_radius(3.));
+    let response = ui.add(Button::new(label));
     m.watch(label, &response);
     response.clicked()
 }
@@ -182,10 +182,7 @@ impl Panel {
             if button(ui, m, "Read entries") {
                 action = Some(Action::Page(false));
             }
-            let search = ui.add_enabled(
-                data::valid_query(&self.query),
-                Button::new("Search view").corner_radius(3.),
-            );
+            let search = ui.add_enabled(data::valid_query(&self.query), Button::new("Search view"));
             m.watch("Search view", &search);
             if search.clicked() {
                 action = Some(Action::Page(true));

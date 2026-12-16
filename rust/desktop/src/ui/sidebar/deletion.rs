@@ -86,13 +86,7 @@ impl Desktop {
         let mut confirm = false;
         let mut refresh = false;
         let modal = Modal::new(Id::unique("delete-reviewed-chat"))
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .corner_radius(12.)
-                    .inner_margin(18)
-                    .stroke((1., EDGE)),
-            )
+            .frame(Frame::new().fill(PANEL).inner_margin(18).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 72.).clamp(246., 420.));
                 ui.horizontal(|ui| {

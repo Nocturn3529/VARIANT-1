@@ -316,7 +316,7 @@ impl Controls {
         if self.read.as_ref().is_some_and(|r| now >= r.expires) {
             self.read = None;
             self.synced = false;
-            self.error = "Turn status unavailable. Refresh in conversation details.";
+            self.error = "Turn status unavailable. Use Refresh chat in Chats and windows.";
         }
         if self.check_at.is_some_and(|t| t <= now) {
             return self.refresh(owner, turn, now);
@@ -345,7 +345,7 @@ impl Controls {
         {
             self.read = None;
             self.synced = false;
-            self.error = "Couldn’t check this turn. Refresh in conversation details.";
+            self.error = "Couldn’t check this turn. Use Refresh chat in Chats and windows.";
             return true;
         }
         false
@@ -557,7 +557,7 @@ impl Chat {
                 state.watch();
             }
             if !state.synced && !state.held() {
-                state.error = "Turn status is unavailable. Refresh in conversation details."
+                state.error = "Turn status is unavailable. Use Refresh chat in Chats and windows."
             }
             return None;
         }

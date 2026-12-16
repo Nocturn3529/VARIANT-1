@@ -392,7 +392,11 @@ impl Library {
         let query = self.query.trim().to_lowercase();
         let mut projects: HashMap<&str, usize> = HashMap::new();
         let mut groups = vec![Group::new("Pinned")];
-        let mut loose = Group::new("Conversations");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut loose = ["Today", "Previous 7 days", "Older", "Conversations"].map(Group::new);
         let mut archived = Group::new("Archived");
         for session in sessions {
             if !query.is_empty()
@@ -407,7 +411,13 @@ impl Library {
             } else if session.pinned {
                 groups[0].items.push(session);
             } else if session.project.is_empty() {
-                loose.items.push(session);
+                let bucket = match session.updated_seconds.map(|time| now.saturating_sub(time)) {
+                    Some(..86400) => 0,
+                    Some(..604800) => 1,
+                    Some(_) => 2,
+                    None => 3,
+                };
+                loose[bucket].items.push(session);
             } else {
                 let key = if session.root.is_empty() {
                     &session.project
@@ -421,7 +431,8 @@ impl Library {
                 groups[*idx].items.push(session);
             }
         }
-        groups.extend([loose, archived]);
+        groups.extend(loose);
+        groups.push(archived);
         groups.retain(|g| !g.items.is_empty());
         groups
     }

@@ -61,7 +61,7 @@ fn main() -> eframe::Result<()> {
         eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/branding/icon-mac.png"))
             .expect("bundled application icon");
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1250., 790.])
+        .with_inner_size([1200., 760.])
         .with_min_inner_size([480., 400.])
         .with_icon(icon)
         .with_title("VARIANT-1")

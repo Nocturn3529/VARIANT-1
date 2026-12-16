@@ -26,12 +26,12 @@ pub(super) fn section(ui: &mut Ui, budget: &Budget) {
     ui.strong("Session budget");
     let message = match budget {
         Budget::Initial | Budget::Unavailable => {
-            "Budget status unavailable. Select Refresh details to check again."
+            "Budget status unavailable. Select Refresh usage to check again."
         }
         Budget::Checking(..) => "Checking the saved budget…",
         Budget::Invalid => "This chat’s saved budget is invalid. Changing the goal won’t fix it.",
         Budget::Stale => {
-            "Budget information is out of date. Select Refresh details when the chat is idle."
+            "Budget information is out of date. Select Refresh usage when the chat is idle."
         }
         Budget::Recorded(status, rows) => {
             for row in rows {

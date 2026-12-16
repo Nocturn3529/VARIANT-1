@@ -10,6 +10,29 @@ use eframe::egui::*;
 use inline::{layout, prose};
 use std::time::Duration;
 
+pub(super) fn highlight_code(line: &str, language: &str) -> text::LayoutJob {
+    code::highlight(line, language)
+}
+
+pub(super) fn preview(ui: &mut Ui, text: &str) {
+    if let Some(items) = blocks::parse(text) {
+        for (i, item) in items.into_iter().enumerate() {
+            ui.push_id(i, |ui| match item {
+                Block::Code { language, body, .. } => {
+                    ui.add(
+                        Label::new(highlight_code(body, language))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
+                other => block(ui, other, false),
+            });
+        }
+    } else {
+        plain(ui, text, false);
+    }
+}
+
 fn copy(ui: &mut Ui, label: &'static str, text: &str) {
     let id = ui.make_persistent_id(label);
     let now = ui.input(|i| i.time);
@@ -18,9 +41,9 @@ fn copy(ui: &mut Ui, label: &'static str, text: &str) {
     let caption = if copied {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64((until - now).min(2.)));
-        RichText::new("Copied").size(12.).color(GREEN)
+        RichText::new("Copied").size(11.5).color(GREEN)
     } else {
-        RichText::new(label).size(12.).color(MUTED)
+        RichText::new(label).size(11.5).color(MUTED)
     };
     let response = ui.add(Button::new(caption).frame_when_inactive(false).wrap());
     if response.clicked() {
@@ -52,7 +75,7 @@ fn table(ui: &mut Ui, columns: &[Align], rows: &[Vec<&str>]) {
                     };
                     Frame::NONE
                         .fill(fill)
-                        .inner_margin(Margin::symmetric(10, 6))
+                        .inner_margin(Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             let row_ui = UiBuilder::new()
                                 .layout(Layout::left_to_right(Align::Min))
@@ -76,7 +99,7 @@ fn table(ui: &mut Ui, columns: &[Align], rows: &[Vec<&str>]) {
                                         let value = cell.replace("\\|", "|");
                                         let job = layout(
                                             &value,
-                                            prose(if i == 0 { 14. } else { 13. }, i == 0),
+                                            prose(if i == 0 { 13. } else { 12. }, i == 0),
                                         );
                                         ui.add(
                                             Label::new(job).halign(align).wrap().selectable(true),
@@ -92,7 +115,7 @@ fn table(ui: &mut Ui, columns: &[Align], rows: &[Vec<&str>]) {
 
 fn block(ui: &mut Ui, block: Block<'_>, live: bool) {
     let paragraph = |text| {
-        Label::new(layout(text, prose(15., false)))
+        Label::new(layout(text, prose(13.5, false)))
             .wrap()
             .selectable(true)
     };
@@ -101,7 +124,7 @@ fn block(ui: &mut Ui, block: Block<'_>, live: bool) {
             ui.add(paragraph(text));
         }
         Block::Heading(level, text) => {
-            let size = [23., 20., 18., 17., 16., 15.][level - 1];
+            let size = [20., 18., 16., 15., 14., 13.5][level - 1];
             let label = ui.add(
                 Label::new(layout(text, prose(size, true)))
                     .wrap()
@@ -136,7 +159,7 @@ fn block(ui: &mut Ui, block: Block<'_>, live: bool) {
                 .accessibility_role(Role::ListItem);
             ui.scope_builder(row, |ui| {
                 ui.add_space(offset);
-                ui.add(Label::new(RichText::new(marker).size(15.).color(MUTED)).selectable(true));
+                ui.add(Label::new(RichText::new(marker).size(13.5).color(MUTED)).selectable(true));
                 ui.add(paragraph(text));
             });
         }
@@ -187,7 +210,7 @@ fn plain(ui: &mut Ui, text: &str, live: bool) {
     }
     let shown = &text[page_boundary(text, page)..page_boundary(text, page + 1)];
     ui.add(
-        Label::new(RichText::new(shown).size(15.).color(PAPER))
+        Label::new(RichText::new(shown).size(13.5).color(PAPER))
             .wrap()
             .selectable(true),
     );
@@ -224,7 +247,7 @@ pub(super) fn show(ui: &mut Ui, key: impl AsIdSalt, text: &str, live: bool) {
                 let title = if raw { "Show formatted" } else { "Show source" };
                 if ui
                     .add(
-                        Button::new(RichText::new(title).color(MUTED).size(12.))
+                        Button::new(RichText::new(title).color(MUTED).size(11.5))
                             .frame_when_inactive(false)
                             .wrap(),
                     )
@@ -235,5 +258,5 @@ pub(super) fn show(ui: &mut Ui, key: impl AsIdSalt, text: &str, live: bool) {
             }
         });
     });
-    ui.add_space(18.);
+    ui.add_space(11.);
 }

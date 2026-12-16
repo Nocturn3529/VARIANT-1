@@ -1,4 +1,5 @@
 use super::*;
+use eframe::egui::ViewportCommand;
 
 impl Smoke {
     fn hold_header(&mut self, pos: Pos2, pressed: bool) {
@@ -69,17 +70,23 @@ impl Smoke {
             8 if loaded => {
                 verify_browser();
                 assert_eq!(self.expected_drop, Some(slot("Browser")));
-                "Conversation details"
-            }
-            9 if app.pane_slot("Details").is_some() => {
-                verify_browser();
-                for name in ["Chat", "Files", "Changes", "Browser", "Terminal", "Details"] {
+                for name in ["Chat", "Files", "Changes", "Browser", "Terminal"] {
                     assert!(slot(name).is_positive());
                 }
                 assert!(slot("Chat").contains_rect(app.composer));
-                "Hide details"
+                "Hide right panel"
             }
-            10 if app.pane_slot("Details").is_none() => "Hide terminal",
+            9 if app.pane_slot("Browser").is_none()
+                && app.manager.targets.contains_key("Show right panel") =>
+            {
+                assert!(!loaded && app.console.open && app.files.open && app.files.changes.open);
+                "Show right panel"
+            }
+            10 if loaded => {
+                verify_browser();
+                assert_eq!(self.expected_drop, Some(slot("Browser")));
+                "Hide terminal"
+            }
             11 if !app.console.open => "Hide changes",
             12 if !app.files.changes.open && loaded => {
                 verify_browser();

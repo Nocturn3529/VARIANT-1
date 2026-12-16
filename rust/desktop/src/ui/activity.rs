@@ -1,4 +1,6 @@
 use super::*;
+mod monitor;
+pub(super) use monitor::Monitor;
 use std::{collections::VecDeque, time::Instant};
 
 const CAPACITY: usize = 128;

@@ -59,12 +59,7 @@ fn setup_row(
     ui.separator();
     ui.add_space(6.);
     let mut row = |ui: &mut Ui| {
-        let hit = ui.add_enabled(
-            enabled,
-            Button::new(label)
-                .corner_radius(3.)
-                .min_size(vec2(168., 26.)),
-        );
+        let hit = ui.add_enabled(enabled, Button::new(label).min_size(vec2(168., 26.)));
         manager.watch(label, &hit);
         ui.add(Label::new(detail).wrap());
         hit.clicked()
@@ -201,7 +196,6 @@ impl Desktop {
         let hit = ui.put(
             rect,
             Button::new(RichText::new("Set up a model").color(PAPER))
-                .corner_radius(15.)
                 .fill(Color32::from_gray(30))
                 .stroke((1., Color32::from_gray(60))),
         );

@@ -38,6 +38,17 @@ impl Summary {
         Self {
             id: row["id"].as_str().unwrap_or_default().into(),
             title: row["title"].as_str().unwrap_or_default().into(),
+            updated_seconds: row["updated_at"]
+                .as_f64()
+                .or_else(|| row["updated_at"].as_str()?.parse().ok())
+                .filter(|t| t.is_finite() && *t > 0.)
+                .map(|t| {
+                    if t > 1e12 {
+                        (t / 1000.) as u64
+                    } else {
+                        t as u64
+                    }
+                }),
             pinned: row["pinned"] == true,
             archived: row["archived"] == true,
             project: project["name"].as_str().unwrap_or_default().into(),

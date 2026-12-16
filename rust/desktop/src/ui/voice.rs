@@ -212,8 +212,7 @@ pub(super) fn draw(
         let mut switch = false;
         ui.horizontal_wrapped(|ui| {
             for (active, title) in [(false, "Voice settings"), (true, "Speech keys")] {
-                let response =
-                    ui.add(Button::selectable(active == panel.show_keys, title).corner_radius(2.));
+                let response = ui.add(Button::selectable(active == panel.show_keys, title));
                 manager.watch(
                     if active {
                         "Speech keys"
@@ -257,11 +256,7 @@ pub(super) fn draw(
     } else {
         #[cfg(target_os = "macos")]
         if panel.sample_available(deck) {
-            let review = ui.add(
-                Button::new("Review voice sample…")
-                    .small()
-                    .corner_radius(3.),
-            );
+            let review = ui.add(Button::new("Review voice sample…").small());
             manager.watch("Review voice sample", &review);
             if review.clicked() {
                 panel.review_sample(deck, now);

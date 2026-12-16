@@ -230,3 +230,98 @@ fn chats_share_disk_not_drafts_or_async_completions_and_conflicts_do_not_replay(
     assert_eq!(files.dirty_count(), 0);
     assert_eq!(fs::read_to_string(path).unwrap(), "a");
 }
+
+#[test]
+fn expanded_rows_preserve_indexes_and_bind_selections_to_the_listed_file() {
+    let (_tmp, root) = project();
+    let folder = root.join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(root.join("other.txt"), "other").unwrap();
+    let path = folder.join("same.txt");
+    fs::write(&path, "one").unwrap();
+    let owner = Owner {
+        chat: "a".into(),
+        root: root.clone(),
+    };
+    let mut files = Files::default();
+    files.start(&owner, Action::Refresh);
+    wait(&mut files);
+    let view = files.workspace(&owner);
+    assert!(view.selection(&owner, None, 0).is_none());
+    assert_eq!(
+        view.selection(&owner, None, 1).unwrap().read().unwrap(),
+        b"other"
+    );
+    files.start(&owner, Action::Tree(None, 0));
+    wait(&mut files);
+    let view = files.workspace(&owner);
+    assert_eq!(view.tree.rows.len(), 3);
+    assert_eq!(view.tree.rows[0].children, Some(0));
+    assert_eq!(view.tree.rows[1].parent, Some(0));
+    assert_eq!(view.tree.rows[2].index, 1);
+    let selected = view.selection(&owner, Some(0), 0).unwrap();
+    assert_eq!(selected.name(), "same.txt");
+    assert_eq!(selected.read().unwrap(), b"one");
+    files.start(&owner, Action::Tree(Some(0), 0));
+    wait(&mut files);
+    files.workspace(&owner).tabs[0].draft = "two".into();
+    files.start(&owner, Action::Save);
+    wait(&mut files);
+    assert!(selected.read().is_err());
+    let updated = files
+        .workspace(&owner)
+        .selection(&owner, Some(0), 0)
+        .unwrap();
+    assert_eq!(updated.read().unwrap(), b"two");
+    fs::rename(&path, folder.join("old")).unwrap();
+    fs::write(path, "other").unwrap();
+    assert!(updated.read().is_err());
+    files.start(&owner, Action::Tree(None, 0));
+    assert_eq!(files.workspace(&owner).tree.rows.len(), 2);
+    assert!(
+        files
+            .workspace(&owner)
+            .selection(&owner, Some(0), 0)
+            .is_none()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rename_keeps_open_tabs_in_other_chats_and_rechecks_selection() {
+    let (_tmp, root) = project();
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::write(root.join("docs/Readme.md"), "fixture").unwrap();
+    let one = Owner {
+        chat: "one".into(),
+        root: root.clone(),
+    };
+    let two = Owner {
+        chat: "two".into(),
+        root: root.clone(),
+    };
+    let mut files = Files::default();
+    for owner in [&one, &two] {
+        files.start(owner, Action::Refresh);
+        wait(&mut files);
+        files.start(owner, Action::Tree(None, 0));
+        wait(&mut files);
+    }
+    files.start(&two, Action::Tree(Some(0), 0));
+    wait(&mut files);
+    let folder = files.workspace(&one).entry(&one, None, 0).unwrap();
+    let listed = files.workspace(&one).entry(&one, Some(0), 0).unwrap();
+    let rename = |s: &Selection| Action::Rename(Box::new(s.clone()), "renamed".into());
+    for selected in [&folder, &listed] {
+        files.start(&one, rename(selected));
+        assert!(files.workspace(&one).error.is_some());
+        assert!(!files.busy());
+    }
+    files.start(&two, Action::Close);
+    files.start(&one, rename(&listed));
+    wait(&mut files);
+    assert!(files.workspace(&one).error.is_none());
+    assert_eq!(fs::read(root.join("docs/renamed")).unwrap(), b"fixture");
+    assert!(listed.verified_path().is_err());
+    assert!(files.workspace(&one).tree.branches.is_empty());
+}

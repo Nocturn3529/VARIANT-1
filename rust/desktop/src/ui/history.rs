@@ -50,7 +50,7 @@ fn controls(
             let mut button = |ui: &mut Ui, label: &str, kind| {
                 let response = ui.add_enabled(
                     enabled || kind == Action::CloseMatch,
-                    Button::new(RichText::new(label).size(12.)).corner_radius(2),
+                    Button::new(RichText::new(label).size(12.)),
                 );
                 manager.watch(label, &response);
                 if response.clicked() {

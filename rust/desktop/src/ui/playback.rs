@@ -32,13 +32,7 @@ enum Action {
 fn dialog(ctx: &Context, panel: &Reply) -> Option<Action> {
     let mut action = None;
     let modal = Modal::new(Id::unique("saved-reply-voice"))
-        .frame(
-            Frame::new()
-                .fill(PANEL)
-                .corner_radius(14.)
-                .inner_margin(20)
-                .stroke((1., EDGE)),
-        )
+        .frame(Frame::new().fill(PANEL).inner_margin(20).stroke((1., EDGE)))
         .show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.).clamp(210., 470.));
             ui.heading("Play reply");

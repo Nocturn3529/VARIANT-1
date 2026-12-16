@@ -36,8 +36,7 @@ pub(super) fn list(
                     .enumerate()
                     .filter(|(_, o)| o.adapter == name)
                 {
-                    let response =
-                        ui.add(Button::new(format!("{}…", offer.label())).corner_radius(2.));
+                    let response = ui.add(Button::new(format!("{}…", offer.label())));
                     m.watch(&format!("{name} {}", offer.label()), &response);
                     if response.clicked() {
                         action = Some(Action::Setup(index));
@@ -230,7 +229,7 @@ pub(super) fn edit(
                 Operation::ClearToken => "Clear token",
             }
         };
-        let approve = ui.add_enabled(form.ready(offer), Button::new(label).corner_radius(2.));
+        let approve = ui.add_enabled(form.ready(offer), Button::new(label));
         m.watch(label, &approve);
         if approve.clicked() {
             action = Some(if form.reviewed {

@@ -42,7 +42,7 @@ fn bar(
         pos2(composer.right(), bottom),
     );
     ui.painter()
-        .rect(rect, 6., PANEL, (1., EDGE), StrokeKind::Inside);
+        .rect(rect, 0., PANEL, (1., EDGE), StrokeKind::Inside);
     let text_area = Rect::from_min_max(
         rect.min + vec2(10., 0.),
         if stacked {

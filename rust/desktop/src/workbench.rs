@@ -9,6 +9,8 @@ mod tests;
 #[cfg(all(unix, any(test, target_os = "linux")))]
 pub(crate) use disk::read_bound;
 mod text;
+mod tree;
+pub(crate) use tree::Selection;
 #[cfg(all(test, windows))]
 mod windows_tests;
 
@@ -67,6 +69,7 @@ impl Tab {
 #[derive(Default)]
 pub(crate) struct Workspace {
     pub listing: Option<Listing>,
+    pub tree: tree::Tree,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
     pub confirming: bool,
@@ -77,6 +80,10 @@ pub(crate) enum Action {
     Refresh,
     Up,
     Open(usize),
+    Tree(Option<usize>, usize),
+    #[cfg(target_os = "macos")]
+    Rename(Box<Selection>, String),
+    Collapse,
     Select(Option<usize>),
     Reload,
     Save,
@@ -89,12 +96,18 @@ enum Task {
     List(PathBuf, Option<Node>),
     #[cfg(windows)]
     Enter(PathBuf, Node, Node),
+    Expand(PathBuf, Node, #[cfg(windows)] Node),
     Open(PathBuf, Location),
     Save(PathBuf, Box<Snapshot>, String),
+    #[cfg(target_os = "macos")]
+    Rename(Box<Selection>, String, PathBuf, Node),
 }
 
 enum Done {
     List(Listing),
+    Expanded(Listing),
+    #[cfg(target_os = "macos")]
+    Renamed(Option<Listing>),
     File(PathBuf, Snapshot),
     Saved(PathBuf, Snapshot),
 }
@@ -102,10 +115,23 @@ enum Done {
 impl Task {
     fn run(self, root: &Path) -> io::Result<Done> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Rename(selected, name, base, node) => {
+                selected.rename(root, &name)?;
+                Ok(Done::Renamed(disk::list(root, &base, Some(node)).ok()))
+            }
             Self::List(path, pin) => disk::list(root, &path, pin).map(Done::List),
             #[cfg(windows)]
             Self::Enter(path, project, folder) => {
                 disk::enter(root, &path, project, folder).map(Done::List)
+            }
+            #[cfg(windows)]
+            Self::Expand(path, project, folder) => {
+                disk::enter(root, &path, project, folder).map(Done::Expanded)
+            }
+            #[cfg(not(windows))]
+            Self::Expand(path, project) => {
+                disk::list(root, &path, Some(project)).map(Done::Expanded)
             }
             Self::Open(path, location) => {
                 let snapshot = disk::load(root, &path, location)?;
@@ -151,10 +177,42 @@ impl Workspace {
                     Some(listing.location.root),
                 ));
             }
-            Action::Open(index) => {
+            #[cfg(target_os = "macos")]
+            Action::Rename(selected, name) => {
                 let listing = self.listing.as_ref()?;
+                return Some(Task::Rename(
+                    selected,
+                    name,
+                    listing.path.clone(),
+                    listing.location.root,
+                ));
+            }
+            Action::Collapse => self.tree.reset(self.listing.as_ref()?),
+            Action::Open(index) | Action::Tree(_, index) => {
+                let root = self.listing.as_ref()?;
+                let listing = match action {
+                    Action::Tree(Some(branch), _) => self.tree.child(branch)?,
+                    _ => root,
+                };
                 let entry = listing.entries.get(index)?;
                 let path = listing.path.join(&entry.name);
+                if entry.folder && matches!(action, Action::Tree(..)) {
+                    #[cfg(windows)]
+                    let folder_node = entry.node;
+                    if self.tree.collapse(root, &path) {
+                        return None;
+                    }
+                    if !self.tree.can_expand(&path, root) {
+                        self.error = Some(
+                            "Collapse a folder or open it separately to browse more files.".into(),
+                        );
+                        return None;
+                    }
+                    #[cfg(windows)]
+                    return Some(Task::Expand(path, root.location.root, folder_node));
+                    #[cfg(not(windows))]
+                    return Some(Task::Expand(path, root.location.root));
+                }
                 if entry.folder {
                     #[cfg(windows)]
                     return Some(Task::Enter(path, listing.location.root, entry.node));
@@ -216,15 +274,37 @@ impl Workspace {
 
     fn complete(&mut self, result: io::Result<Done>) {
         match result {
+            Ok(Done::Expanded(listing)) => {
+                if let Some(root) = self.listing.as_ref()
+                    && !self.tree.add(root, listing)
+                {
+                    self.error = Some(
+                        "This tree is too large. Collapse other folders and try again.".into(),
+                    );
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Ok(Done::Renamed(listing)) => {
+                self.tree = tree::Tree::default();
+                if let Some(listing) = listing {
+                    self.complete(Ok(Done::List(listing)));
+                } else {
+                    self.listing = None;
+                    self.error = Some("Renamed on disk. Refresh Files to see the new name.".into());
+                }
+            }
             Ok(Done::List(listing)) => {
+                self.tree.reset(&listing);
                 self.listing = Some(listing);
                 self.active = None;
             }
             Ok(Done::Saved(path, saved)) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) {
-                    #[cfg(windows)]
                     if let Some(listing) = &mut self.listing {
                         saved.update_listing(listing, &path, &tab.saved);
+                        for branch in &mut self.tree.branches {
+                            saved.update_listing(branch, &path, &tab.saved);
+                        }
                     }
                     tab.draft.clone_from(&saved.text.body);
                     tab.saved = saved;
@@ -306,9 +386,44 @@ impl Files {
         self.workspaces.entry(owner.clone()).or_default()
     }
 
+    pub fn file_view(
+        &mut self,
+        owner: &Owner,
+        epoch: u64,
+    ) -> (&mut Workspace, Option<&changes::List>) {
+        self.workspace(owner);
+        let changes = &self.changes;
+        let list = changes
+            .active(owner, epoch)
+            .then_some(changes.list.as_ref())
+            .flatten();
+        (
+            self.workspaces
+                .get_mut(owner)
+                .expect("workspace initialized"),
+            list,
+        )
+    }
+
     pub fn start(&mut self, owner: &Owner, action: Action) {
         if self.busy() {
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Action::Rename(selected, name) = &action {
+            let warning = if selected.owner != *owner || self.changes.busy() {
+                Some("Check the current project and wait for Review to finish.")
+            } else if !selected.can_rename(&self.workspaces, name) {
+                Some(
+                    "Close open tabs for this item in all chats before renaming. Project roots cannot be renamed here.",
+                )
+            } else {
+                None
+            };
+            if let Some(message) = warning {
+                self.workspaces.entry(owner.clone()).or_default().error = Some(message.into());
+                return;
+            }
         }
         let state = self.workspaces.entry(owner.clone()).or_default();
         let Some(task) = state.request(action) else {
@@ -342,6 +457,10 @@ impl Files {
                 "The file operation stopped. Check the file on disk.",
             )),
         };
+        #[cfg(target_os = "macos")]
+        if matches!(&done, Ok(Done::Renamed(_))) {
+            self.changes.poll(None, 0);
+        }
         if let Some(state) = self.workspaces.get_mut(&pending.owner) {
             state.complete(done);
         }

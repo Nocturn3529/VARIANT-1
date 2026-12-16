@@ -29,24 +29,35 @@ impl Manager {
 impl Desktop {
     pub(super) fn history(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
-        wordmark(&p, &self.logo, pos2(r.left() + 72., r.top() + 14.), 119.);
+        wordmark(&p, &self.logo, pos2(r.left() + 67., r.top() + 14.), 109.);
         let area = |y, h| Rect::from_min_size(r.min + vec2(10., y), vec2(r.width() - 20., h));
-        let new = area(39., 31.);
+        let new = area(28., 28.);
         let response = ui.interact(new, Id::unique("new-chat"), Sense::click());
         if response.hovered() {
-            p.rect_filled(new, 5., EDGE);
+            p.rect_filled(new, 0., EDGE);
         }
         symbol(&p, new.left_center() + vec2(15., 0.), Icon::Plus, PAPER);
         label(
             &p,
             new.left_center() + vec2(31., 0.),
             "New chat",
-            13.5,
-            PAPER,
+            12.,
+            SECONDARY,
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), "New chat"));
+        let key = Rect::from_center_size(
+            new.right_center() - vec2(24., 0.),
+            vec2(if cfg!(target_os = "macos") { 32. } else { 43. }, 20.),
+        );
+        p.rect_stroke(
+            key,
+            0.,
+            Stroke::new(1., Color32::from_gray(52)),
+            StrokeKind::Inside,
         );
         p.text(
-            new.right_center() - vec2(9., 0.),
-            Align2::RIGHT_CENTER,
+            key.center(),
+            Align2::CENTER_CENTER,
             if cfg!(target_os = "macos") {
                 "⌘ N"
             } else {
@@ -58,18 +69,23 @@ impl Desktop {
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.change(None)
         }
-        let jobs = area(73., 31.);
+        p.hline(
+            new.shrink(3.).x_range(),
+            new.bottom() + 2.,
+            (1., Color32::from_gray(25)),
+        );
+        let jobs = area(61., 28.);
         let automation = ui.interact(jobs, Id::unique("automations"), Sense::click());
         if automation.hovered() || automation.has_focus() {
-            p.rect_filled(jobs, 5., EDGE);
+            p.rect_filled(jobs, 0., EDGE);
         }
         symbol(&p, jobs.left_center() + vec2(15., 0.), Icon::Clock, MUTED);
         label(
             &p,
             jobs.left_center() + vec2(31., 0.),
             "Automations",
-            13.5,
-            PAPER,
+            12.,
+            SECONDARY,
         );
         automation.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Automations"));
         #[cfg(feature = "smoke")]
@@ -85,7 +101,7 @@ impl Desktop {
             self.tasks.open();
             ui.ctx().request_repaint();
         }
-        let project = area(107., 31.);
+        let project = area(91., 28.);
         let current = self
             .deck
             .sessions
@@ -104,7 +120,7 @@ impl Desktop {
             folder
         };
         if choose.hovered() {
-            p.rect_filled(project, 5., EDGE);
+            p.rect_filled(project, 0., EDGE);
         }
         symbol(
             &p,
@@ -116,8 +132,8 @@ impl Desktop {
             &p,
             Rect::from_min_max(project.min + vec2(31., 0.), project.max - vec2(7., 0.)),
             title,
-            13.,
-            PAPER,
+            12.,
+            SECONDARY,
         );
         choose.widget_info(|| WidgetInfo::labeled(Role::Button, current.is_some(), title));
         if let Some(item) = current
@@ -136,8 +152,8 @@ impl Desktop {
             self.menu = false;
             self.manager.focus_path = true;
         }
-        let search = area(149., 33.);
-        p.rect_filled(search, 6., INK);
+        let search = area(122., 28.);
+        p.rect_filled(search, 0., INK);
         symbol(
             &p,
             search.left_center() + vec2(15., 0.),
@@ -145,10 +161,14 @@ impl Desktop {
             MUTED,
         );
         let field = ui.put(
-            Rect::from_min_max(search.min + vec2(28., 6.), search.max - vec2(4., 4.)),
+            Rect::from_min_max(search.min + vec2(30., 5.), search.max - vec2(4., 4.)),
             TextEdit::singleline(&mut self.deck.library.query)
                 .char_limit(300)
-                .hint_text("Search conversations")
+                .hint_text(
+                    RichText::new("Search conversations")
+                        .size(11.5)
+                        .color(MUTED),
+                )
                 .font(FontId::proportional(12.))
                 .frame(Frame::NONE),
         );
@@ -168,7 +188,7 @@ impl Desktop {
         let mut panel = sub(
             ui,
             Rect::from_min_max(
-                pos2(r.left() + 6., search.bottom() + 12.),
+                pos2(r.left() + 6., search.bottom() + 6.),
                 r.max - vec2(6., 6.),
             ),
             "session-list",
@@ -177,6 +197,7 @@ impl Desktop {
         let groups = self.deck.library.groups(&self.deck.sessions);
         let mut select = None;
         let mut manage = None;
+        let mut detach = None;
         let mut expand = self.deck.library.archived_open;
         ScrollArea::vertical()
             .id_salt(("history", query))
@@ -192,9 +213,9 @@ impl Desktop {
                 ui.spacing_mut().item_spacing.y = 2.;
                 for group in groups {
                     let archived = group.items[0].archived;
-                    ui.add_space(6.);
+                    ui.add_space(4.);
                     let (section, head) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 23.),
+                        vec2(ui.available_width(), 21.),
                         if archived {
                             Sense::click()
                         } else {
@@ -207,14 +228,14 @@ impl Desktop {
                         group.title.to_uppercase()
                     };
                     let p = ui.painter();
-                    fit(
+                    fit_font(
                         p,
                         Rect::from_min_max(
                             section.min + vec2(10., 0.),
                             section.max - vec2(24., 0.),
                         ),
                         &label,
-                        11.,
+                        semibold(11.),
                         MUTED,
                     );
                     if archived && query.is_empty() {
@@ -225,7 +246,7 @@ impl Desktop {
                             symbol(
                                 p,
                                 section.right_center() - vec2(13., 0.),
-                                Icon::Chevron,
+                                Icon::ChevronDown,
                                 MUTED,
                             );
                         } else {
@@ -237,7 +258,7 @@ impl Desktop {
                     }
                     for session in group.items {
                         let snippet = self.deck.library.snippets.get(&session.id);
-                        let height = if snippet.is_some() { 49. } else { 31. };
+                        let height = if snippet.is_some() { 44. } else { 27. };
                         let (_, item) = ui.allocate_space(vec2(ui.available_width(), height));
                         let dots = Rect::from_center_size(
                             item.right_center() - vec2(15., 0.),
@@ -252,14 +273,19 @@ impl Desktop {
                         let edit =
                             ui.interact(dots, Id::unique(("actions", &session.id)), Sense::click());
                         let selected = session.id == self.deck.active;
-                        let hot =
-                            hit.hovered() || edit.hovered() || edit.has_focus() || hit.has_focus();
+                        let popover = Popup::menu(&edit);
+                        let actions_open = popover.is_open();
+                        let hot = actions_open
+                            || hit.hovered()
+                            || edit.hovered()
+                            || edit.has_focus()
+                            || hit.has_focus();
                         let p = ui.painter();
                         if selected || hot {
                             p.rect_filled(
                                 item,
-                                4.,
-                                Color32::from_gray(if selected { 35 } else { 29 }),
+                                0.,
+                                Color32::from_gray(if selected { 34 } else { 29 }),
                             );
                         }
                         if selected {
@@ -268,7 +294,7 @@ impl Desktop {
                                     item.left_center() + vec2(1., 0.),
                                     vec2(2., 18.),
                                 ),
-                                1.,
+                                0.,
                                 PAPER,
                             );
                         }
@@ -276,7 +302,7 @@ impl Desktop {
                         if selected || hot {
                             margin = 30.;
                             if edit.hovered() {
-                                p.rect_filled(dots, 4., Color32::from_gray(49));
+                                p.rect_filled(dots, 0., Color32::from_gray(49));
                             }
                             for offset in [-4., 0., 4.] {
                                 p.circle_filled(dots.center() + vec2(offset, 0.), 1.1, PAPER);
@@ -306,36 +332,73 @@ impl Desktop {
                         }
                         let title = Rect::from_min_max(
                             item.min + vec2(10., 0.),
-                            item.right_top() + vec2(-margin, 31.),
+                            item.right_top() + vec2(-margin, 27.),
                         );
-                        fit(
+                        fit_font(
                             p,
                             title,
                             &session.title,
-                            13.,
                             if selected {
-                                PAPER
+                                semibold(12.)
                             } else {
-                                Color32::from_gray(195)
+                                FontId::proportional(12.)
                             },
+                            if selected { PAPER } else { SECONDARY },
                         );
                         if let Some(text) = snippet {
-                            fit(p, title.translate(vec2(0., 18.)), text, 11., MUTED);
+                            fit(p, title.translate(vec2(0., 16.)), text, 11., MUTED);
                         }
                         hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &session.title));
-                        edit.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Manage chat"));
+                        edit.widget_info(|| {
+                            WidgetInfo::labeled(
+                                Role::Button,
+                                edit.enabled(),
+                                format!("Chat actions for {}", session.title),
+                            )
+                        });
                         #[cfg(feature = "smoke")]
-                        self.manager
-                            .targets
-                            .insert(session.id.clone(), dots.center());
-                        if hit.secondary_clicked()
-                            || edit.secondary_clicked()
-                            || edit
-                                .on_hover_text("Manage chat")
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                        {
+                        if edit.enabled() && edit.interact_rect.contains(dots.center()) {
+                            self.manager
+                                .targets
+                                .insert(session.id.clone(), dots.center());
+                        }
+                        popover.show(|ui| {
+                            ui.set_min_width(156.);
+                            let action = ui.button("Manage chat…");
+                            self.manager.watch("Manage chat", &action);
+                            if action.clicked() {
+                                manage = Some(Edit::new(session));
+                                ui.close();
+                            }
+                            if self.windows.supported
+                                && !self.pinned
+                                && self.config.runtime == Runtime::Native
+                                && !session.archived
+                                && !ui.ctx().embed_viewports()
+                            {
+                                let open = self.windows.contains(&session.id);
+                                let label = if open {
+                                    "Focus chat window"
+                                } else {
+                                    "Detach chat"
+                                };
+                                let action =
+                                    ui.add_enabled(open || self.deck.ready(), Button::new(label));
+                                self.manager.watch(label, &action);
+                                if action.clicked() {
+                                    detach = Some(session.id.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if hit.secondary_clicked() || edit.secondary_clicked() {
                             manage = Some(Edit::new(session));
+                        } else if edit
+                            .on_hover_text("Chat actions")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.menu = false;
                         } else if hit
                             .on_hover_text(snippet.unwrap_or(&session.title))
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -351,6 +414,8 @@ impl Desktop {
             self.deck.library.edit = Some(edit);
             self.menu = false;
             self.manager.focus_path = false;
+        } else if let Some(id) = detach {
+            self.detach_from_sidebar(ui.ctx(), &id);
         } else if let Some(id) = select {
             self.change(Some(&id));
         }
@@ -452,7 +517,6 @@ impl Desktop {
             .frame(
                 Frame::new()
                     .fill(PANEL)
-                    .corner_radius(12.)
                     .inner_margin(18)
                     .stroke((1., EDGE)),
             )
@@ -602,9 +666,18 @@ impl Desktop {
             if cmd.is_some() {
                 self.files.forget_project(&self.deck.active);
             }
+            if cmd.is_some() {
+                self.dock.follow_folder(&self.deck.active);
+            }
             self.post(cmd);
         } else if enabled && let Some(choice) = action {
+            let reveal = choice == Action::Project
+                && edit.original.id == self.deck.active
+                && !edit.root.is_empty();
             let cmd = edit.submit(choice);
+            if reveal && cmd.is_some() {
+                self.dock.follow_folder(&self.deck.active);
+            }
             self.post(cmd);
         }
     }

@@ -28,7 +28,7 @@ fn details(ui: &mut Ui, review: &Review) {
 }
 
 fn control(ui: &mut Ui, manager: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
-    let response = ui.add_enabled(enabled, Button::new(label).corner_radius(3.));
+    let response = ui.add_enabled(enabled, Button::new(label));
     manager.watch(label, &response);
     response.clicked()
 }

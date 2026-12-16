@@ -42,7 +42,7 @@ fn status(ui: &mut Ui, area: Rect, trace: &Trace, manager: &mut sidebar::Manager
     if trace.sending() {
         controls.disable();
     }
-    let response = controls.put(button, Button::new(action).corner_radius(2.));
+    let response = controls.put(button, Button::new(action));
     manager.watch(action, &response);
     response.clicked()
 }
@@ -61,13 +61,7 @@ fn review(
     let id = Id::unique(("share-managed-trace", trace.scope()));
     let seen = id.with("seen");
     let modal = Modal::new(id)
-        .frame(
-            Frame::new()
-                .fill(PANEL)
-                .stroke((1., EDGE))
-                .corner_radius(3.)
-                .inner_margin(16),
-        )
+        .frame(Frame::new().fill(PANEL).stroke((1., EDGE)).inner_margin(16))
         .show(ctx, |ui| {
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 64.).clamp(242., 510.));
@@ -108,10 +102,9 @@ fn review(
             };
             ui.weak(instruction);
             ui.horizontal_wrapped(|ui| {
-                let decline =
-                    ui.add_enabled(!trace.sending(), Button::new("Discard").corner_radius(2.));
+                let decline = ui.add_enabled(!trace.sending(), Button::new("Discard"));
                 manager.watch("Discard trace", &decline);
-                let button = Button::new("Share ZIP with code and model").corner_radius(2.);
+                let button = Button::new("Share ZIP with code and model");
                 let grant = ui.add_enabled(reviewed && trace.sharing(), button);
                 manager.watch("Share trace", &grant);
                 if decline.clicked() {

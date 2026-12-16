@@ -47,9 +47,8 @@ impl Desktop {
             ui.weak(format!("Review expires in {left} s"));
             let action = ui
                 .horizontal_wrapped(|ui| {
-                    let back = ui.add(Button::new("Back").corner_radius(3.));
-                    let close =
-                        ui.add_enabled(left > 0, Button::new("Close Python").corner_radius(3.));
+                    let back = ui.add(Button::new("Back"));
+                    let close = ui.add_enabled(left > 0, Button::new("Close Python"));
                     self.manager.watch("Cancel Python close", &back);
                     self.manager.watch("Confirm Python close", &close);
                     if back.clicked() {
@@ -72,7 +71,7 @@ impl Desktop {
         if let Some((pid, generation)) = self.continuity.reviewable_worker(&self.deck) {
             ui.strong("Idle Python process");
             ui.monospace(format!("PID {pid}   ·   Generation {generation}"));
-            let review = ui.add(Button::new("Review close…").small().corner_radius(3.));
+            let review = ui.add(Button::new("Review close…").small());
             self.manager.watch("Review Python close", &review);
             if review.clicked() {
                 let command = self.continuity.review_release(&self.deck, Instant::now());

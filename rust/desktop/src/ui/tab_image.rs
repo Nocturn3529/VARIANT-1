@@ -200,12 +200,12 @@ fn review(
     ui.separator();
     let mut next = None;
     ui.horizontal_wrapped(|ui| {
-        let cancel = ui.add(Button::new("Cancel").corner_radius(3.));
+        let cancel = ui.add(Button::new("Cancel"));
         manager.watch("Cancel tab image", &cancel);
         if cancel.clicked() {
             next = Some(Action::Cancel);
         }
-        let add = ui.add(Button::new("Add to draft").corner_radius(3.));
+        let add = ui.add(Button::new("Add to draft"));
         manager.watch("Add tab image", &add);
         if add.clicked() {
             next = Some(Action::Add);
@@ -230,6 +230,15 @@ impl Desktop {
             && self.dock.visible(Pane::Chat)
     }
 
+    pub(super) fn capture_available(&self) -> bool {
+        self.can_capture_tab()
+            && self.browser.visible_page(&self.deck.active).is_some()
+            && self
+                .deck
+                .current()
+                .is_some_and(|chat| filename(&chat.files).is_some())
+    }
+
     pub(super) fn capture_tab_button(&mut self, ui: &mut Ui) {
         if !self.can_capture_tab() {
             return;
@@ -246,8 +255,16 @@ impl Desktop {
             .on_hover_text(&page.origin)
             .on_disabled_hover_text("Remove an attachment to make room.");
         self.manager.watch("Capture visible tab", &button);
-        if button.clicked()
-            && let Some(image) = page.capture(&self.browser, ui.ctx())
+        if button.clicked() {
+            self.start_tab_capture(ui.ctx());
+            ui.close();
+        }
+    }
+
+    pub(super) fn start_tab_capture(&mut self, ctx: &Context) {
+        if self.capture_available()
+            && let Some(page) = self.browser.visible_page(&self.deck.active)
+            && let Some(image) = page.capture(&self.browser, ctx)
         {
             if let Some(chat) = self.deck.chats.get_mut(&self.deck.active)
                 && matches!(chat.notice.as_str(), FAILED | INVALID | EXPIRED)
@@ -261,7 +278,6 @@ impl Desktop {
                 expires: Instant::now() + LIFETIME,
                 stage: Stage::Taking(image),
             }));
-            ui.close();
         }
     }
 
@@ -293,13 +309,7 @@ impl Desktop {
             }
             self.browser.hide();
             let modal = Modal::new(Id::unique("review tab image"))
-                .frame(
-                    Frame::new()
-                        .fill(PANEL)
-                        .corner_radius(3.)
-                        .inner_margin(16)
-                        .stroke((1., EDGE)),
-                )
+                .frame(Frame::new().fill(PANEL).inner_margin(16).stroke((1., EDGE)))
                 .show(ctx, |ui| {
                     ui.set_width((ctx.content_rect().width() - 72.).clamp(248., 620.));
                     review(

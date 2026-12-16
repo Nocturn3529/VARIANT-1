@@ -8,6 +8,7 @@ use transfer::{Phase, Transfer};
 pub(crate) struct Windows {
     pub(super) supported: bool,
     entries: HashMap<String, Window>,
+    to_detach: Option<(u64, String, String)>,
 }
 
 struct Window {
@@ -105,6 +106,7 @@ fn idle(view: &Desktop) -> bool {
         && !view.attachments.busy()
         && !view.voice_modal_active()
         && !view.menu
+        && !view.footer_ui.blocking()
         && !view.settings.open
         && !view.tasks.open
         && view.deck.library.edit.is_none()
@@ -148,6 +150,7 @@ impl Windows {
 
     pub(super) fn reset(&mut self, deck: &mut Deck) {
         self.supported = false;
+        self.to_detach = None;
         for (_, mut w) in self.entries.drain() {
             w.restore(deck);
         }
@@ -373,7 +376,9 @@ impl Window {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dock = true;
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W)) {
+            if !self.view.footer_ui.blocking()
+                && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W))
+            {
                 self.dock = true
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
@@ -423,12 +428,19 @@ impl Window {
                     );
                     body.min.y += 32.;
                 }
-                if self.dock {
+                if self.dock || self.view.footer_ui.blocking() {
                     ui.disable()
                 }
+                let foot = Rect::from_min_max(body.left_bottom() - vec2(0., 25.), body.max);
+                body.max.y = foot.top();
                 if !self.view.pinned_agents(ui, agents, body) {
                     self.view.conversation(ui, body);
                 }
+                self.view.footer(ui, foot);
+                self.view.footer_surfaces(
+                    &ctx,
+                    quitting || self.dock || self.view.attachments.reviewing(),
+                );
                 #[cfg(feature = "smoke")]
                 if let Some(path) = self.capture.take() {
                     ctx.request_screenshot(move |pixels| {
@@ -462,21 +474,59 @@ impl Window {
 }
 
 impl Desktop {
-    pub(super) fn window_button(&mut self, ui: &mut Ui, rect: Rect) {
-        if !self.windows.supported || ui.ctx().embed_viewports() {
+    pub(super) fn detach_from_sidebar(&mut self, ctx: &Context, id: &str) {
+        if self.windows.focus(id)
+            || !self.windows.supported
+            || self.pinned
+            || self.config.runtime != Runtime::Native
+            || ctx.embed_viewports()
+            || !self
+                .deck
+                .sessions
+                .iter()
+                .any(|row| row.id == id && !row.archived)
+        {
             return;
         }
-        let active = self.deck.active.clone();
-        let detached = self.windows.contains(&active);
-        let label = if detached {
-            "Focus chat window"
-        } else {
-            "Detach chat"
+        self.list_only = false;
+        if self.deck.active == id {
+            self.detach(ctx);
+        } else if let Some(cmd) = self.deck.navigate(Some(id)) {
+            self.windows.to_detach = self
+                .deck
+                .switching
+                .as_ref()
+                .map(|(key, _)| (self.deck.epoch, id.to_owned(), key.clone()));
+            self.post(Some(cmd));
+        }
+    }
+
+    pub(super) fn finish_sidebar_detach(&mut self, ctx: &Context) {
+        let Some((epoch, id, request)) = &self.windows.to_detach else {
+            return;
         };
-        let action = tool(ui, label, rect, Icon::Detach, detached);
-        self.manager.watch(label, &action);
-        if action.clicked() && !self.windows.focus(&active) {
-            self.detach(ui.ctx());
+        if *epoch == self.deck.epoch
+            && self
+                .deck
+                .switching
+                .as_ref()
+                .is_some_and(|(key, _)| key == request)
+        {
+            return;
+        }
+        let ready = *epoch == self.deck.epoch
+            && self.deck.switching.is_none()
+            && *id == self.deck.active
+            && !self.quit_active()
+            && !self.footer_ui.blocking()
+            && self
+                .deck
+                .sessions
+                .iter()
+                .any(|row| row.id == *id && !row.archived);
+        self.windows.to_detach = None;
+        if ready {
+            self.detach(ctx);
         }
     }
 
@@ -522,6 +572,8 @@ impl Desktop {
             self.logo.clone(),
             true,
         ));
+        view.application_version
+            .clone_from(&self.application_version);
         view.deck.active = owner.clone();
         view.deck
             .sessions

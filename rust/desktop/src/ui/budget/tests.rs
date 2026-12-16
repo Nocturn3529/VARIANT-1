@@ -22,7 +22,7 @@ fn text(budget: &Budget, width: f32) -> String {
 }
 
 #[test]
-fn small_and_wide_inspectors_keep_limits_and_partial_measurements_visible() {
+fn small_and_wide_views_keep_limits_and_partial_measurements_visible() {
     let counters = vec![
         Counter {
             label: "Tokens",
@@ -71,7 +71,7 @@ fn incomplete_or_held_readings_never_claim_clearance() {
         ),
         (Budget::Recorded(Status::Held, vec![]), "on hold"),
         (Budget::Recorded(Status::Child, vec![]), "waiting for usage"),
-        (Budget::Stale, "Refresh details"),
+        (Budget::Stale, "Refresh usage"),
         (Budget::Unavailable, "unavailable"),
         (Budget::Invalid, "invalid"),
     ] {

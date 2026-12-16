@@ -482,14 +482,14 @@ impl Picker {
         if item.hovered() || mark.hovered() || selected || active {
             p.rect_filled(
                 region.shrink(1.),
-                6.,
+                0.,
                 Color32::from_gray(if selected { 39 } else { 33 }),
             );
         }
         if active || item.has_focus() {
             p.rect_stroke(
                 region.shrink(1.),
-                6.,
+                0.,
                 (1., GREEN.gamma_multiply(0.65)),
                 StrokeKind::Inside,
             );
@@ -497,7 +497,7 @@ impl Picker {
         if selected {
             p.rect_filled(
                 Rect::from_center_size(rect.left_center() + vec2(2., 0.), vec2(2., 19.)),
-                2.,
+                0.,
                 GREEN,
             );
         }
@@ -585,7 +585,7 @@ impl Picker {
                 },
             );
             if response.hovered() {
-                p.rect_filled(settings, 4., Color32::from_gray(49));
+                p.rect_filled(settings, 0., Color32::from_gray(49));
             }
             fit(
                 p,
@@ -597,7 +597,7 @@ impl Picker {
             symbol(
                 p,
                 settings.right_center() - vec2(10., 0.),
-                Icon::Chevron,
+                Icon::ChevronDown,
                 MUTED,
             );
             response.widget_info(|| {
@@ -784,7 +784,6 @@ impl Desktop {
             .show(ui.ctx(), |ui| {
                 Frame::new()
                     .fill(Color32::from_gray(24))
-                    .corner_radius(12)
                     .stroke((1., Color32::from_gray(61)))
                     .inner_margin(11)
                     .show(ui, |ui| {

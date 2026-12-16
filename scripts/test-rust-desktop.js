@@ -65,7 +65,7 @@ const {values} = parseArgs({
     changes: {type: 'boolean'},
     docking: {type: 'boolean'},
     'chat-windows': {type: 'boolean'},
-    'details-window': {type: 'boolean'},
+    'chat-actions': {type: 'boolean'},
     'get-started': {type: 'boolean'},
     'compare-profiles': {type: 'boolean'},
     'verify-artifacts': {type: 'boolean'},
@@ -1535,13 +1535,13 @@ async function main() {
   const existingServer = !!values['existing-server'];
   const fileImages = values.files ? ['files.png', 'conflict.png'] : [];
   const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
-  const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
+  const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'chat-actions', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.files) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
     else if (values.changes || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!setup && !existingServer && !values['chat-windows'] && !values['details-window'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!setup && !existingServer && !values['chat-windows'] && !values['chat-actions'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1744,7 +1744,7 @@ async function main() {
     if (managedOnly) env.VARIANT1_NATIVE_MANAGED_ONLY = '1';
     if (setup) env.VARIANT1_NATIVE_SETUP = '1';
     if (values['chat-windows']) env.VARIANT1_NATIVE_WINDOWS = '1';
-    if (values['details-window']) env.VARIANT1_NATIVE_DETAILS_WINDOW = '1';
+    if (values['chat-actions']) env.VARIANT1_NATIVE_CHAT_ACTIONS = '1';
     if (values.docking) env.VARIANT1_NATIVE_DOCK = '1';
     if (values.terminal) {
       env.VARIANT1_NATIVE_TERMINAL = '1';
@@ -2140,7 +2140,7 @@ async function main() {
           ...(voiceSettings ? ['speech-keys.png', 'service-keys.png'] : []),
           ...(voiceSettings && !bundleBin ? ['speech-key-review.png', 'service-key-review.png'] : []),
           ...(values['chat-windows'] ? ['chat-window.png', 'window-owner.png'] : []),
-          ...(values['details-window'] ? ['details-window.png', 'details-owner.png'] : []),
+          ...(values['chat-actions'] ? ['agents.png', 'empty-queue.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.summaries ? ['summary.png'] : []),
@@ -2328,7 +2328,7 @@ async function main() {
         changes: !!values.changes,
         docking: !!values.docking,
         chatWindows: !!values['chat-windows'],
-        detailsWindow: !!values['details-window'],
+        chatActions: !!values['chat-actions'],
         terminal: !!values.terminal,
         continuity: !!values.continuity,
         peers: !!values.peers,
@@ -2339,7 +2339,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
           Number(!!values['local-models']) + Number(checkpointRestore) +
-          3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['chat-actions'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

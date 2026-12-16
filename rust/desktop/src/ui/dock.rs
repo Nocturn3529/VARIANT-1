@@ -1,5 +1,6 @@
+mod chrome;
+mod layout;
 mod tiles;
-mod window;
 use super::*;
 use tiles::{HEADER, Plan, Tiles};
 
@@ -11,7 +12,6 @@ pub(super) enum Pane {
     Changes,
     Browser,
     Terminal,
-    Details,
 }
 
 impl Pane {
@@ -22,8 +22,35 @@ impl Pane {
             Self::Changes => "Changes",
             Self::Browser => "Browser",
             Self::Terminal => "Terminal",
-            Self::Details => "Details",
         }
+    }
+
+    fn label(self) -> &'static str {
+        if self == Self::Changes {
+            "Review"
+        } else {
+            self.title()
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Chat => Icon::Sidebar,
+            Self::Files => Icon::Folder,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            Self::Changes => Icon::Changes,
+            #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+            Self::Changes => Icon::Layout,
+            #[cfg(target_os = "macos")]
+            Self::Browser => Icon::Globe,
+            #[cfg(not(target_os = "macos"))]
+            Self::Browser => Icon::Windows,
+            Self::Terminal => Icon::Terminal,
+        }
+    }
+
+    fn tool(self) -> bool {
+        self != Self::Chat
     }
 
     fn close(self) -> &'static str {
@@ -32,7 +59,6 @@ impl Pane {
             Self::Changes => "Hide changes",
             Self::Browser => "Hide browser",
             Self::Terminal => "Hide terminal",
-            Self::Details => "Hide details",
             Self::Chat => unreachable!(),
         }
     }
@@ -50,10 +76,14 @@ struct Drag {
 pub(super) struct Dock {
     tiles: Tiles,
     pub focus: Pane,
+    owner: String,
+    show_folder: Option<String>,
+    rail: Option<f32>,
+    view: layout::View,
+    layouts: std::collections::HashMap<String, layout::Saved>,
     drag: Option<Drag>,
     visible: Vec<(Pane, Rect)>,
     preview: Option<Rect>,
-    detached: Option<window::Detached>,
 }
 
 impl Dock {
@@ -116,7 +146,9 @@ impl Dock {
         if released || !held {
             self.cancel_drag();
             if released && let Some((layout, _)) = proposal {
+                self.view.customized = true;
                 self.tiles = layout;
+                self.view.sizes.clear();
                 return true;
             }
         } else {
@@ -134,7 +166,7 @@ impl Dock {
         ));
         p.rect(
             rect,
-            3.,
+            0.,
             Color32::from_white_alpha(32),
             Stroke::new(1.5, Color32::from_gray(235)),
             StrokeKind::Inside,
@@ -157,18 +189,7 @@ impl Desktop {
         if self.console.open {
             panes.push(Pane::Terminal);
         }
-        if self.inspector && self.dock.detached.is_none() {
-            panes.push(Pane::Details);
-        }
         panes
-    }
-
-    pub(super) fn has_panels(&self) -> bool {
-        self.web_open()
-            || self.files_open()
-            || self.changes_open()
-            || self.console.open
-            || (self.inspector && self.dock.detached.is_none())
     }
 
     pub(super) fn changes_open(&self) -> bool {
@@ -183,27 +204,24 @@ impl Desktop {
     }
 
     pub(super) fn compact(&self, width: f32) -> bool {
-        width < if self.has_panels() { 920. } else { 700. }
+        width < if self.right_visible() { 920. } else { 700. }
     }
 
     pub(super) fn toggle_pane(&mut self, pane: Pane) {
         let show = !self.dock.visible(pane) || self.list_only;
+        self.dock.view.customized = true;
         self.menu = false;
         self.list_only = false;
         self.dock.cancel_drag();
         if show {
-            self.dock.focus = pane;
+            self.dock.reveal(pane);
+        } else {
+            self.dock.restore_zoom();
+            self.dock.view.minimized.retain(|p| *p != pane);
         }
         match pane {
             Pane::Chat => {}
             Pane::Terminal => self.console.open = show,
-            Pane::Details => {
-                self.inspector = show;
-                if show {
-                    let request = self.deck.inventory();
-                    self.post(request);
-                }
-            }
             Pane::Files => {
                 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 {
@@ -228,169 +246,43 @@ impl Desktop {
         }
     }
 
-    fn switcher(&mut self, ui: &mut Ui, area: Rect, plan: &Plan) {
-        let bar = Rect::from_min_size(area.min, vec2(area.width(), HEADER));
-        let mut child = sub(ui, bar.shrink2(vec2(4., 1.)), "compact panel switcher");
-        child.spacing_mut().item_spacing.x = 2.;
-        let width = (child.available_width() / plan.tabs.len() as f32 - 2.).min(95.);
-        child.horizontal_centered(|ui| {
-            for &pane in &plan.tabs {
-                let selected = plan.slots.iter().any(|(p, _)| *p == pane);
-                let response = ui.add_sized(
-                    [width, 23.],
-                    Button::selectable(selected, pane.title()).truncate(),
-                );
-                self.manager
-                    .watch(&format!("Show {}", pane.title()), &response);
-                if response.on_hover_text(pane.title()).clicked() {
-                    self.dock.focus = pane;
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
-    }
-
-    fn owner_caption(&self) -> String {
-        let title = self.deck.title();
-        let same_title = self
-            .deck
-            .sessions
-            .iter()
-            .filter(|s| !s.archived && s.title == title)
-            .nth(1)
-            .is_some();
-        if same_title {
-            format!(
-                "{} · {}",
-                self.deck
-                    .active
-                    .get(self.deck.active.len().saturating_sub(6)..)
-                    .unwrap_or(&self.deck.active),
-                title
-            )
-        } else {
-            title.to_owned()
-        }
-    }
-
-    fn pane_bar(
-        &mut self,
-        ui: &mut Ui,
-        pane: Pane,
-        rect: Rect,
-        can_drag: bool,
-        owner: &str,
-    ) -> (bool, bool) {
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
-        let mut handle = header;
-        let close = if pane == Pane::Chat {
-            false
-        } else {
-            handle.max.x -= 31.;
-            let button =
-                Rect::from_center_size(header.right_center() - vec2(16., 0.), Vec2::splat(25.));
-            let close = tool(ui, pane.close(), button, Icon::Close, false);
-            self.manager.watch(pane.close(), &close);
-            close.clicked()
-        };
-        if pane == Pane::Details && self.can_detach_details(ui.ctx()) {
-            let button =
-                Rect::from_center_size(handle.right_center() - vec2(14., 0.), Vec2::splat(25.));
-            handle.max.x -= 29.;
-            let action = tool(ui, "Detach details", button, Icon::Detach, false);
-            self.manager.watch("Detach details", &action);
-            if action.clicked() {
-                self.dock.detach_details(&self.deck.active, self.deck.epoch);
-                ui.ctx().request_repaint();
-            }
-        }
-        let drag = ui.interact(
-            handle,
-            Id::unique(("dock grip", pane, &self.deck.active)),
-            if can_drag {
-                Sense::click_and_drag()
-            } else {
-                Sense::hover()
-            },
-        );
-        self.manager.watch(&format!("Move {}", pane.title()), &drag);
-        let p = ui.painter().with_clip_rect(handle);
-        let y = handle.center().y;
-        let mut x = handle.left() + 10.;
-        if can_drag {
-            let tint = if drag.hovered() || drag.dragged() {
-                PAPER
-            } else {
-                MUTED
-            };
-            for dx in [0., 4.] {
-                for dy in [-4., 0., 4.] {
-                    p.circle_filled(pos2(x + dx, y + dy), 0.9, tint);
-                }
-            }
-            x += 14.;
-        }
-        if pane != Pane::Chat {
-            x = p
-                .text(
-                    pos2(x, y),
-                    Align2::LEFT_CENTER,
-                    pane.title(),
-                    FontId::proportional(13.),
-                    PAPER,
-                )
-                .right()
-                + 10.;
-        }
-        fit(
-            &p,
-            Rect::from_min_max(pos2(x, handle.top()), handle.max - vec2(7., 0.)),
-            owner,
-            if pane == Pane::Chat { 13. } else { 11.5 },
-            if pane == Pane::Chat { PAPER } else { MUTED },
-        );
-        ui.painter()
-            .hline(header.x_range(), header.bottom() - 0.5, (1., EDGE));
-        let start = can_drag && drag.drag_started_by(PointerButton::Primary);
-        if can_drag {
-            drag.on_hover_cursor(CursorIcon::Grab)
-                .on_hover_text(format!(
-                    "{owner}\nDrag to an edge to split or to the center to swap."
-                ));
-        } else {
-            drag.on_hover_text(owner);
-        }
-        (start, close)
-    }
-
     pub(super) fn docked(&mut self, ui: &mut Ui, area: Rect, blocked: bool) -> Option<Rect> {
         let open = self.open_panes();
-        self.dock.tiles.sync(&open, &mut self.dock.focus);
+        let keep_chat = self.browser_waiting();
+        let shown = self.dock.shown(&open, keep_chat);
         if !area.is_positive() || self.list_only {
             self.menu = false;
             self.dock.visible.clear();
             self.dock.cancel_drag();
             return None;
         }
-        let keep_chat = self.browser_waiting();
-        let mut plan = self.dock.tiles.plan(area, self.dock.focus, keep_chat);
+        let mut area = area;
+        self.dock.shelf(ui, &mut area);
+        let mut plan = self.dock.plan(&shown, area, keep_chat);
+        let mut splits = plan.dividers(&self.dock.view.sizes);
         let blocked = blocked
             || self.menu
             || self.settings.open
             || self.tasks.open
             || self.deck.switching.is_some()
             || self.deck.library.edit.is_some()
+            || !ui.is_enabled()
+            || Popup::is_any_open(ui.ctx())
             || self.deck.active.is_empty();
         if self.dock.dragging() && self.dock.update_drag(ui, &plan, area, &self.deck, blocked) {
             plan = self.dock.tiles.plan(area, self.dock.focus, keep_chat);
+            splits = plan.dividers(&self.dock.view.sizes);
         }
         if !plan.tabs.is_empty() {
             self.switcher(ui, area, &plan);
         }
         self.dock.visible.clone_from(&plan.slots);
-        let can_drag = !blocked && plan.tabs.is_empty();
+        let can_drag = !blocked
+            && plan.tabs.is_empty()
+            && self.dock.view.zoom.is_none()
+            && shown == self.dock.tiles;
         let mut browser = None;
-        let owner = (open.len() > 1).then(|| self.owner_caption());
+        let owner = (shown.items().count() > 1).then(|| self.owner_caption());
         if !self.dock.visible(Pane::Chat) {
             self.menu = false;
         }
@@ -406,13 +298,11 @@ impl Desktop {
             }
             let mut rect = outer;
             if pane != Pane::Chat {
-                ui.painter().rect_filled(outer, 0., PANEL);
+                ui.painter()
+                    .rect_filled(outer, 0., if pane == Pane::Files { PANEL } else { INK });
             }
             if let Some(owner) = owner.as_deref() {
                 let (start, close) = self.pane_bar(ui, pane, outer, can_drag, owner);
-                if pane == Pane::Details && self.dock.detached.is_some() {
-                    continue;
-                }
                 if start {
                     self.dock.focus = pane;
                     self.dock.drag = Some(Drag {
@@ -428,7 +318,11 @@ impl Desktop {
                     self.toggle_pane(pane);
                     continue;
                 }
-                rect.min.y += HEADER;
+                rect.min.y += match pane {
+                    Pane::Chat => HEADER,
+                    Pane::Browser | Pane::Files => 24.,
+                    _ => 24. + HEADER,
+                };
             }
             if !rect.is_positive() {
                 continue;
@@ -444,17 +338,23 @@ impl Desktop {
                     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                     self.files_panel(&mut child, rect, true);
                 }
-                Pane::Details => self.details(&mut child, rect),
                 Pane::Terminal => self.console_panel(&mut child, rect),
                 Pane::Browser => browser = Some(rect),
             }
         }
         for (_, rect) in &plan.slots {
             if rect.left() > area.left() {
-                ui.painter().vline(rect.left(), rect.y_range(), (1., EDGE));
+                ui.painter()
+                    .vline(rect.left(), rect.y_range(), (1., SOFT_LINE));
             }
             if rect.top() > area.top() {
-                ui.painter().hline(rect.x_range(), rect.top(), (1., EDGE));
+                ui.painter()
+                    .hline(rect.x_range(), rect.top(), (1., SOFT_LINE));
+            }
+        }
+        if !blocked && !self.dock.dragging() {
+            for split in splits {
+                self.divider(ui, split);
             }
         }
         browser

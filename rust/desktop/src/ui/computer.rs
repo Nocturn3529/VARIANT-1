@@ -14,13 +14,7 @@ fn show(
         .as_secs();
     let mut answer = None;
     let modal = Modal::new(Id::unique(("desktop-review", request.id())))
-        .frame(
-            Frame::new()
-                .fill(PANEL)
-                .stroke((1., EDGE))
-                .corner_radius(12.)
-                .inner_margin(18),
-        )
+        .frame(Frame::new().fill(PANEL).stroke((1., EDGE)).inner_margin(18))
         .show(ctx, |ui| {
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 72.).clamp(276., 536.));

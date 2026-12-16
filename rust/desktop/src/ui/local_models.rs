@@ -143,7 +143,7 @@ pub(super) fn draw(
             if show_startup {
                 let button = ui.add_enabled(
                     library.data.as_ref().is_some_and(|v| !v.switching),
-                    Button::new("Startup…").corner_radius(2.),
+                    Button::new("Startup…"),
                 );
                 manager.watch("Local startup", &button);
                 startup = button.clicked();

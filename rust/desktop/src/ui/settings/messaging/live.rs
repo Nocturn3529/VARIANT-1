@@ -276,7 +276,7 @@ pub(super) fn draw(
                     action = Some(Action::Live(Choice::Back));
                 }
                 if ui
-                    .add_enabled(valid, Button::new("Read connection…").corner_radius(3.))
+                    .add_enabled(valid, Button::new("Read connection…"))
                     .clicked()
                 {
                     action = Some(Action::Live(Choice::UseId));

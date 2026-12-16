@@ -140,13 +140,7 @@ impl Desktop {
         };
         panel.tick(Instant::now());
         let modal = Modal::new(Id::unique("mention-directory"))
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .corner_radius(3.)
-                    .inner_margin(16)
-                    .stroke((1., EDGE)),
-            )
+            .frame(Frame::new().fill(PANEL).inner_margin(16).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.).clamp(248., 480.));
                 directory(ui, &mut panel, &chat.mentions)

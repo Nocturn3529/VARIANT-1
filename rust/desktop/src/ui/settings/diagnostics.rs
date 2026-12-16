@@ -223,10 +223,7 @@ impl Panel {
         ui.strong("Diagnostics");
         ui.label("Review this profile and its model settings. Checks run locally without starting services, contacting providers or changing settings.");
         ui.add_space(6.);
-        let run = ui.add_enabled(
-            epoch > 0 && !self.waiting(),
-            Button::new("Run checks").corner_radius(2),
-        );
+        let run = ui.add_enabled(epoch > 0 && !self.waiting(), Button::new("Run checks"));
         manager.watch("Run checks", &run);
         let commands = if run.clicked() {
             self.run(epoch, now)

@@ -167,7 +167,7 @@ impl Budget {
 }
 
 impl Deck {
-    pub(crate) fn refresh_details(&mut self) -> Vec<Value> {
+    pub(crate) fn refresh_usage(&mut self) -> Vec<Value> {
         let commands = self.refresh_runtime();
         if self.recovery.native
             && let Some(command) = commands

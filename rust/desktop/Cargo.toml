@@ -39,7 +39,7 @@ dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPanel", "NSResponder", "NSSavePanel", "NSSound", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSUserDefaults", "NSData", "NSDictionary", "NSError", "NSValue"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKNavigation", "WKFrameInfo", "WKDownload", "WKDownloadDelegate", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKNavigation", "WKFrameInfo", "WKFindConfiguration", "WKFindResult", "WKDownload", "WKDownloadDelegate", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(windows)'.dependencies]

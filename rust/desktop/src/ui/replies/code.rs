@@ -102,7 +102,6 @@ pub(super) fn highlight(body: &str, language: &str) -> text::LayoutJob {
 pub(super) fn show(ui: &mut Ui, language: &str, body: &str, closed: bool, live: bool) {
     Frame::NONE
         .fill(PANEL)
-        .corner_radius(7)
         .stroke(Stroke::new(1., EDGE))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {

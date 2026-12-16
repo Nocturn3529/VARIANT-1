@@ -68,6 +68,16 @@ If work is present or the activity check fails, choose **Keep working**, **Minim
 
 Open **Settings → Workspace → Diagnostics** in the main window and choose **Run checks**. The profile and model runtime reports list findings and suggested fixes. The checks read local settings without contacting providers, starting services or changing the profile. After making a change, choose **Run checks** again to update the reports.
 
+## Use the footer
+
+Footer tools leave the right panel and its open files in place. In a narrow window, hover over a footer icon to see its name.
+
+- **Overview** opens over the workspace. Choose **Inference**, **System**, **Cloud** or **Models**. Use the pop-out button to keep Overview visible in a separate window and the dock button there to bring it back.
+- **System** shows the last 60 seconds of samples while Overview is open. Hover over a chart to inspect a sample. The VARIANT-1 share is included in the total. On a Mac without disk activity percentages, the disk chart shows read and write throughput. A dash means the device or host did not provide a measurement.
+- **Log monitor** opens a separate window for the same session events as **Live Logs** in a regular native profile. Filter the list, wrap lines or pin the window. **Copy** copies all event labels and times. **Clear** clears the shared in-memory list.
+- **Cache** opens the current chat’s runtime details. Warm means the last measured request reused prompt tokens. Cold means it reported zero. A dash means there is no current measurement. Choose **Manage kernels** in the main window to see live Python sessions and the current chat’s Python controls.
+- **Mutation** changes tool authoring for the current chat when the host allows it. The version at the far right opens **Updates** for manual release checks.
+
 ## Check usage
 
 Open **Settings → Workspace → Usage** in the main window to read this profile’s totals for today in UTC. Select **7 days** or **30 days** for a longer range through today. **Refresh** reads the report again. Only reported tokens count toward totals. A partial cost includes known prices only. Warnings about unconfirmed totals or ledger failures apply across the profile since launch.
@@ -106,13 +116,13 @@ If the history changes or the connection is interrupted, choose **Reload history
 
 In an idle chat, send `/system-status` to check the local system without selecting a model. `/remember` is retired. The app omits arguments to either command from the chat. If the host can’t confirm that a turn was saved, check its history before sending the message again. VARIANT-1 won’t automatically repeat the turn.
 
-With the native Rust service, type above the model picker during a turn. Press Enter or click **Steer** to prioritize an instruction at the next step. **Follow up** waits for the current response. **Pause** takes effect between steps, so a running request can finish first. **Resume** continues the same turn. Use **Stop** to end it. Open **Queue** to remove a waiting instruction or explicitly continue one held after Stop. Each chat has its own queue. When delivery is uncertain, the desktop checks the original ticket with the host without submitting the text again.
+With the native Rust service, type above the model picker during a turn. Press Enter or click **Steer** to prioritize an instruction at the next step. **Follow up** waits for the current response. **Pause** takes effect between steps, so a running request can finish first. **Resume** continues the same turn. Use **Stop** to end it. Open **Queue** above the composer or **Chats and windows → Message queue** to remove a waiting instruction or explicitly continue one held after Stop. Each chat has its own queue. When delivery is uncertain, the desktop checks the original ticket with the host without submitting the text again.
 
-Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
+Use **Goal** beside the send button or **Chats and windows → Chat goal** to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
 
-In a native chat, open **Conversation details → Session budget** to check recorded tokens, provider calls, cost in USD and wall time in seconds. A saved session limit applies separately from the goal’s token budget. Recorded totals can include child tasks. A missing measurement means the usage is unknown.
+In a native chat, select **Context** or its percentage beside the model and see **Session budget** to check recorded tokens, provider calls, cost in USD and wall time in seconds. A saved session limit applies separately from the goal’s token budget. Recorded totals can include child tasks. A missing measurement means the usage is unknown.
 
-A reached limit, pending child usage and a saved hold appear separately. A hold can remain even when the visible counts are below the limits, for example if a provider did not report a measurement. An invalid budget gets its own warning. After a turn or a refusal, select **Refresh details** when the chat is idle. Refreshing reads the current values without changing a limit, sending a draft or resuming held work.
+A reached limit, pending child usage and a saved hold appear separately. A hold can remain even when the visible counts are below the limits, for example if a provider did not report a measurement. An invalid budget gets its own warning. After a turn or a refusal, select **Refresh usage** when the chat is idle. Refreshing reads the current values without changing a limit, sending a draft or resuming held work.
 
 For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
 
@@ -140,7 +150,9 @@ You can include up to eight mentions alongside files. Select a mention to remove
 
 ### Add an image from a browser tab
 
-On macOS, open **Browser** next to its chat in the main window. Wait for the page to load. In the composer, choose **+ → Capture visible tab…**. Review the site, chat and visible page image. **Add to draft** attaches the PNG without sending it. Select **Cancel** to discard it. The preview expires after one minute and closes if the tab, page or chat changes.
+On macOS, open **Browser** next to its chat in the main window. Wait for the page to load. Choose **Capture visible tab…** in the browser toolbar or from **+** in the composer. Review the site, chat and visible page image. **Add to draft** attaches the PNG without sending it. Select **Cancel** to discard it. The preview expires after one minute and closes if the tab, page or chat changes.
+
+The browser toolbar also offers **Copy URL** and **Find in page**. **Automatic** fits the page to the pane. **Desktop**, **Tablet** and **Mobile** fit a selected aspect ratio inside the pane and let you adjust page zoom. These presets do not emulate another device.
 
 For a managed browser on macOS, use **+ → Review managed tabs…** in the idle chat that owns the browser. The list shows the site for each open web page. Opening the list leaves the browser as it is. **Preview…** captures that tab’s visible page. **Add to draft** checks the tab and image again. The tab list and preview each expire after 30 seconds. If the page or chat changes, start a new review.
 
@@ -156,23 +168,27 @@ If the task cannot resume here, [check the profiles before switching back](#comp
 
 ## Arrange the workspace
 
-Open **Project files**, **Review changes**, **Browser**, **Terminal** or **Conversation details** from the top bar where available. Each panel opens once and follows the selected chat. The panel heading shows its chat. Use the × in a heading to hide that panel.
+Open **Project files**, **Review changes**, **Browser** or **Terminal** from the top bar where available. Each panel opens once and follows the selected chat. The panel heading shows its chat. Use the × in a heading to hide that panel.
+
+Choose **Hide right panel** to put the tools away together. **Show right panel** restores them, or opens Files if none are open. The shortcut is **Cmd+Option+B** on Mac and **Ctrl+Alt+B** on Windows and Linux. Your edits and running terminals stay open.
 
 Drag a heading to a side edge to place the panel in a column, or to the top or bottom of another panel to stack them. Drop in the center to swap positions. The white outline shows the resulting bounds. Release outside the workspace or press Escape to cancel. If a move would leave too little space, no outline appears and releasing leaves the layout unchanged.
 
-When space runs out, use the tabs to switch panels. Widening the window restores the arrangement. The native desktop starts with the chat alone on the next launch.
+Drag a divider to resize adjacent panels. Double-click it to reset the split. Use the heading controls to maximize one panel or minimize it to the bottom of the workspace. Select a minimized panel to bring it back.
 
-### Open Details in its own window
+Open **Workbench layout** to choose **Split panels**, **Tabbed panels** or **Reset panel layout**. When a split no longer fits, tabs appear automatically. Widening the window restores the split. Customized layouts follow their chat during this session. The native desktop starts with the chat alone on the next launch.
 
-In the native app, open **Conversation details** and click **Detach details** beside the close button. The current tab moves to the window. Use **Conversation details** again to bring that same window forward. The main chat keeps its draft and remains the only owner of the conversation.
+### Use chat actions
 
-Choose **Dock details**, close the window or press **Cmd+W** on macOS to return the panel. It returns to its old position if the rest of the layout is unchanged. Switching chats, detaching the chat or losing the host connection returns Details to the main window.
+Open **Chats and windows** in the top bar. Under **Current chat**, select **Chat goal**, **Message queue**, **Agents**, **Tool catalog** or **Context usage**. Each opens a focused dialog over the workspace. Close it with × or Escape to return to the same draft and panel layout. Availability depends on the host and the selected chat.
+
+Choose **Refresh chat** from the same menu to check token usage, Mutation, the queue and goal status. Use **Cache → Manage kernels** in the footer to check Python sessions.
 
 ### Open a chat in its own window
 
-On a native host that supports chat windows, choose **Detach chat** on the top bar while a chat is idle. The chat, draft and unsent attachments move together. Selecting that conversation again brings its existing window forward. You can open another chat in the main window or detach a different conversation.
+On a native host that supports chat windows, open the left sidebar, select **…** beside an idle chat’s name and choose **Detach chat**. The chat, draft and unsent attachments move together. Selecting that conversation again brings its existing window forward. You can open another chat in the main window or detach a different conversation.
 
-Use **Dock chat** or close the chat window when idle to return it. If a reply is running, let it finish or stop it first. Dock the chat to change models, use dictation or manage turn controls. Detaching a chat brings its Details panel back to the main window.
+Use **Dock chat** or close the chat window when idle to return it. If a reply is running, let it finish or stop it first. Dock the chat to change models, use dictation or manage turn controls.
 
 If ownership is uncertain, choose **Check status**. A connection loss returns unsent text and attachments to the main window when possible. Check the conversation before sending anything again. The app never automatically resends a message or reopens detached windows after a restart. Unsent drafts live in memory until you quit.
 
@@ -180,13 +196,19 @@ If ownership is uncertain, choose **Check status**. A connection loss returns un
 
 When a chat moves between Windows and macOS or Linux, the saved folder may belong to the other system. Open the chat in the main window and select **Choose a local folder** in the sidebar or **Folder…** above the composer. Your draft stays in the composer until you send it. Finish any turn, resolve queued input and save or discard file edits. Enter the full path to an existing local folder and choose **Apply folder**. This changes the workspace for this chat and can restart Python. No files are copied. If another window changed the folder, select **Refresh project** and check the current location before choosing again.
 
-Open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs, even when two chats share a folder.
+Open **Project files** from the top bar. Choose a project folder for the current chat if needed. Expand a folder to list its contents. **Filter loaded files** searches the entries already loaded into the tree. Select a file to open it or switch to its existing tab. Select **Files** to return to the tree. Each chat keeps its own tabs, even when two chats share a folder.
+
+Right-click a file or folder to copy its relative or absolute path. To add a supported file to the current draft, Shift-click it or choose **Attach to chat**. This uses the saved file on disk. Save any edits you want to include first.
+
+On macOS, right-click an entry to **Reveal in Finder** or choose **Rename…**. Close tabs for the file or for files inside the folder before renaming, including in other chats. Enter a new name in the same folder and confirm with **Rename**. A rename cannot replace an existing entry.
 
 On Windows, enter the full path to a local project, such as `C:\Projects\Notes`. Network paths and linked files are unavailable. If a save cannot be confirmed, keep your draft and check the file and any named backup before trying again.
 
 Use **Save** or press Command-S on macOS or Ctrl-S on Windows and Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. If another program replaced the file, close its tab, refresh the folder and open the replacement. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
 
 This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs.
+
+For Markdown, choose **Preview** to see the current draft without saving it. Switch back to the editor to make changes. PNG and JPEG previews offer **Fit** and **Actual**. Actual size maps one image pixel to one screen pixel. Images are limited to 6,000,000 bytes, 8,192 pixels on either edge and 16,777,216 pixels total. Animated PNGs are unsupported.
 
 ### Select a folder on Windows or Linux
 
@@ -196,7 +218,9 @@ Select a folder to open it or **Up** to see its parent. The picker checks up to 
 
 ## Review local Git changes
 
-Choose **Review changes** in the top bar. The chat must have a project at the root of a local Git repository or linked worktree. Select a saved file under **Unstaged** or **Staged** to see its diff. A file with edits on both sides appears once in each group. **All changes** returns to the list. **Refresh** reads the project again. Moving to another chat clears the previous review, even if both use the same project. Select **View** to inspect the new chat’s project.
+Choose **Review changes** in the top bar. The chat must have a project at the root of a local Git repository or linked worktree. **Uncommitted** includes both **Unstaged** and **Staged**. Pick one group or use **Filter changed files** to narrow the list by path. A file with edits on both sides appears once in each group.
+
+Select a file to see its diff and line counts. Select a hunk heading to collapse or expand it. **All changes** returns to the list. **Refresh changes** reads the project again. Moving to another chat clears the previous review, even if both use the same project. Select **View** to inspect the new chat’s project.
 
 Review is read-only. It runs the system Git executable on demand using a private temporary copy of the index. It skips submodules, hooks, custom filters, external diff tools and personal Git settings. This can change how files with filters or global ignore rules appear. Renames appear as separate additions and deletions. Review does not include unsaved drafts.
 
@@ -206,7 +230,7 @@ The panel supports up to 2,000 entries and UTF-8 previews up to 512 KiB. Binary 
 
 ## Use the terminal
 
-With the native Rust service, open **Terminal** on the top bar to see the current chat’s terminal sessions and process logs. Opening the panel only reads status and output. Older hosts that can’t verify the process ID and revision allow read-only access. **+ New terminal** starts a shell in the chat’s project folder or workspace. Hover over the folder name for its full path. The chat name stays above the tabs even when several chats use the same project.
+With the native Rust service, open **Terminal** on the top bar to see the current chat’s terminal sessions and process logs. Opening the panel only reads status and output. Older hosts that can’t verify the process ID and revision allow read-only access. Choose **Open terminal** or **+** to start a shell in the chat’s project folder or workspace. Switch sessions using the numbered buttons on the left. Hover over the folder name for its full path.
 
 The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses pipes. Type one line and press Enter or select **Send**. Commands run with your account permissions. Avoid entering secrets because commands and output may be saved. The panel shows plain text, loading the last 64 KiB when you select a session and keeping up to 192 KiB of recent text. Full-screen programs and cursor positioning need a full terminal emulator.
 
@@ -216,7 +240,7 @@ When **Resize…** is available, check the selected terminal’s process ID and 
 
 ## Inspect child agents
 
-Open **Context → Agents** in the current native chat, or select **Agents** in a detached chat. The list shows up to 100 child agents, including nested agents and blocked outcomes. Select **Inspect** to read an agent’s task, reported outcome and up to 50 recent operations. The report comes from the agent. Verify important results independently.
+Open **Chats and windows → Agents** in the current native chat, or select **Agents** in a detached chat. The list shows up to 100 child agents, including nested agents and blocked outcomes. Select **Inspect** to read an agent’s task, reported outcome and up to 50 recent operations. The report comes from the agent. Verify important results independently.
 
 **Native tool receipts** shows up to 50 tool requests from the selected agent’s current run, newest first, when the host can verify them. Each row shows the tool and its status. **Pending** means no final outcome was recorded yet. **Effect unknown** means the host could not confirm what happened. Missing receipts do not establish that a tool was unused. Inputs and results stay out of this view.
 
@@ -224,25 +248,25 @@ Use **Refresh list** after an update. Details are unavailable during cleanup. Th
 
 ## Choose what Python saves
 
-Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
+Open **Cache → Manage kernels** in an idle chat on the native Rust service. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
 
 If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
 
-Automatic restore requires the same Python patch version and platform. If a mismatch blocks a cell, the cell hasn’t run. Keep the stopped profile copy and reopen it in the original environment to recover your variables. To start empty, choose **Save checkpoints** or **No checkpoints** under **Context → Python**, select **Apply settings** and submit the cell again. A later checkpoint can replace the saved one.
+Automatic restore requires the same Python patch version and platform. If a mismatch blocks a cell, the cell hasn’t run. Keep the stopped profile copy and reopen it in the original environment to recover your variables. To start empty, choose **Save checkpoints** or **No checkpoints** under **Cache → Manage kernels**, select **Apply settings** and submit the cell again. A later checkpoint can replace the saved one.
 
 ### Check recent Python cells
 
-In the main window of a regular profile, open **Context → Python → Recent cells…** to check the last 20 recorded cells for this chat. The newest appears first. Each row shows the process generation, execution count, outcome and timing when available. The list omits code and output. Use **Refresh** to check again.
+In the main window of a regular profile, open **Cache → Manage kernels → Recent cells…** to check the last 20 recorded cells for this chat. The newest appears first. Each row shows the process generation, execution count, outcome and timing when available. The list omits code and output. Use **Refresh** to check again.
 
 When available, **Review interrupt…** lets you request that the current Python cell stop. The chat turn can continue. If the cell takes too long to stop, Python may exit. **Review restart…** closes an idle Python process after confirmation. The next Python call starts a new one. Closing Python stops its background work and can lose variables even with checkpointing enabled. Check the process and generation before confirming. **Back** cancels the review. If the outcome is unclear, check the process and refresh Recent cells before trying again.
 
 ### Close an idle Python process
 
-In the main window of a regular profile, open **Context → Python** for an idle chat. Use **Refresh** to check the process. Choose **Review close…** to verify its process ID, generation and history sequence. **Back** leaves Python running. **Close Python** stops the process, including background work. You may lose in-memory state even if checkpoints are enabled. The next Python call starts a new process. If closing is unconfirmed, refresh to check the current process.
+In the main window of a regular profile, open **Cache → Manage kernels** for an idle chat. Use **Refresh** to check the process. Choose **Review close…** to verify its process ID, generation and history sequence. **Back** leaves Python running. **Close Python** stops the process, including background work. You may lose in-memory state even if checkpoints are enabled. The next Python call starts a new process. If closing is unconfirmed, refresh to check the current process.
 
 ### Restore a checkpoint after changing tool catalogs
 
-If Python couldn’t load a saved checkpoint after a catalog update, open **Context → Python** for that idle chat in the main window. **Review checkpoint…** appears when the host verifies the mismatch and no Python session is running. Compare the two catalog IDs, the saved and proposed session generations, and the counts of saved and excluded values. The review expires after 30 seconds. Switching chats, closing the inspector or disconnecting discards it.
+If Python couldn’t load a saved checkpoint after a catalog update, open **Cache → Manage kernels** for that idle chat in the main window. **Review checkpoint…** appears when the host verifies the mismatch and no Python session is running. Compare the two catalog IDs, the saved and proposed session generations, and the counts of saved and excluded values. The review expires after 30 seconds. Switching chats, closing the inspector or disconnecting discards it.
 
 Choose **Restore values** to start a new Python session with compatible values. Python won’t rerun earlier commands or tool calls. The result counts restored and skipped values from the saved set. Entries excluded when the checkpoint was saved are counted separately. If the restore succeeded but the host couldn’t save its link to the original checkpoint, keep using the new session. If the outcome is unknown, check the session before taking further action.
 
@@ -250,7 +274,7 @@ To start empty instead, choose **Save checkpoints** or **No checkpoints** and co
 
 ## Manage a chat’s tools
 
-With the native Rust service, open **Context → Tools**. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
+With the native Rust service, open **Chats and windows → Tool catalog** or choose **Context → Tools** beside the model. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
 
 - **Reset tools** keeps the same catalog. It clears the selected category and revokes grants and saved tool references. When Mutation can write, active slots return to their original versions or empty slots. With Mutation off or frozen, activated tools stay in place. Drafts and version history survive. A host that supports reset while Python is idle keeps ordinary variables in the running process.
 - **Update catalog** is offered for incompatible releases. It removes native category history, grants, activations, drafts, versions, trial and run records, and receipts for this chat, even with Mutation frozen. The native authoring preference is kept. For a legacy Python catalog the original stays intact and native authoring starts off.
@@ -580,7 +604,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--external-context` | Review and cancel a capture, then save one view of two synthetic messages. Read, search and expand an entry, reopen the same view after restart and verify the stored transcript. |
 | `--get-started` | Open the guide from an empty chat, review model setup options and explicitly run both Diagnostics reports. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
 | `--trial-profile` | Use a temporary profile and check the trial banner, paused schedules and Diagnostics. Verify that rejected paths leave the test directories unchanged. Set `VARIANT1_RUST_HOST_MODE=native-trial` for a source run. With `--bundled`, the harness passes the trial path to the executable. |
-| `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |
+| `--chat-actions` | Open Agents, Message queue and Context usage. Verify that the draft and chat layout survive, then switch conversations. |
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
@@ -603,7 +627,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
-| `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. The turn scenario adds the queue and saved goal. The runtime scenario adds the input breakdown in conversation details. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
+| `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. The turn scenario adds the queue and saved goal. The runtime scenario adds the input breakdown in Context usage. The chat actions scenario adds Agents and the empty queue. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
 | `VARIANT1_NATIVE_BINARY` | Use an absolute path to a smoke-enabled desktop binary when using a different Cargo target directory or release build. |
 
 To test the interactive paths with the native service, run each scenario separately. Add `--abrupt` to force an exit before the relaunch.
@@ -722,8 +746,8 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - Use the reasoning control beside a model to choose an effort level or turn reasoning on or off if the provider supports it. **Managed** and **Always on** indicate models without an adjustable control.
 - Select **Change** next to **New chats** or **Automatic** to set the default for future chats. Existing chats keep their model. A local default requires a loaded local model.
 - Enter sends a message. Shift+Enter inserts a newline. The stop control targets the active chat's run.
-- Select **Context** or its percentage beside the model to see the latest request’s input. The percentage uses the model's known context limit. Different requests can include different tool results, so usage may fall even when all messages remain. Conversation details lists cached tokens and a separate estimate for the next request when available.
-- Use **Mutation** in the footer to let the agent create and update tools for the current chat. The host must allow authoring and confirm that the chat is idle. Turning it off keeps activated tools available. If a change is unconfirmed, open **Conversation details** and choose **Refresh details** to check the setting, token usage and Python process.
+- Select **Context** or its percentage beside the model to see the latest request’s input. The percentage uses the model's known context limit. Different requests can include different tool results, so usage may fall even when all messages remain. Context usage lists cached tokens and a separate estimate for the next request when available.
+- Use **Mutation** in the footer to let the agent create and update tools for the current chat. The host must allow authoring and confirm that the chat is idle. Turning it off keeps activated tools available. If a change is unconfirmed, choose **Chats and windows → Refresh chat** and check the setting in the footer.
 - When an agent needs an answer, the chat shows a question above its composer. Choose an option, type a custom answer, or skip. A question mark identifies other chats waiting for input. The desktop checks outstanding questions on reconnect and never resends an answer automatically.
 - In the macOS browser, **+** opens another tab for this chat. Each chat has an in-memory WebKit data store for the lifetime of the app. Hiding the panel leaves pages alive. The profile remembers tab order, selection and eligible HTTP(S) addresses. URL fragments are removed and credentials and common authentication queries are excluded. Other paths and query strings can contain private information. Reopening the panel restores addresses without loading pages. Press **Go** to revisit one. Logins end on Quit.
 - An agent opening a new page in the displayed chat reveals the browser. Reading an existing hidden tab leaves the panel hidden. Tabs shown to the user and pages marked for handoff or delivery survive run cleanup. Unshown temporary tabs are eligible for cleanup. Agents can list, open, navigate, select, read text from and close tabs in their own chat.
@@ -766,7 +790,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS, Windows and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and additional detached panels, agent control of desktop apps, sign-in popups, browser downloads outside the supported Mac flow, speech provider installation and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS, Windows and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, context usage, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and additional detached panels, agent control of desktop apps, sign-in popups, browser downloads outside the supported Mac flow, speech provider installation and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

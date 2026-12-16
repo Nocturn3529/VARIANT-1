@@ -46,7 +46,7 @@ pub(super) fn list(ui: &mut Ui, list: &Listing, manager: &mut sidebar::Manager) 
                         } else {
                             "Add key…"
                         };
-                        let response = ui.add(Button::new(text).corner_radius(2.));
+                        let response = ui.add(Button::new(text));
                         manager.watch(
                             &format!("{} {} {text}", capability.title(), row.provider),
                             &response,
@@ -122,12 +122,9 @@ pub(super) fn review(
     ui.separator();
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
-        let back = ui.add(Button::new("Cancel").corner_radius(2.));
+        let back = ui.add(Button::new("Cancel"));
         manager.watch("Cancel speech key", &back);
-        let submit = ui.add_enabled(
-            edit.ready(&panel.key),
-            Button::new(edit.action()).corner_radius(2.),
-        );
+        let submit = ui.add_enabled(edit.ready(&panel.key), Button::new(edit.action()));
         if back.clicked() {
             panel.cancel();
         } else if submit.clicked() {

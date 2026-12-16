@@ -56,8 +56,8 @@ impl Desktop {
         ui.weak(format!("Review expires in {left} s"));
         let choice = ui
             .horizontal_wrapped(|ui| {
-                let back = ui.add(Button::new("Back").corner_radius(3.));
-                let apply = ui.add_enabled(left > 0, Button::new(confirm).corner_radius(3.));
+                let back = ui.add(Button::new("Back"));
+                let apply = ui.add_enabled(left > 0, Button::new(confirm));
                 self.manager.watch("Cancel Python action", &back);
                 self.manager.watch(confirm, &apply);
                 if back.clicked() {

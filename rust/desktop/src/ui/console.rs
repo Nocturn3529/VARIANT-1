@@ -1,3 +1,5 @@
+mod chrome;
+
 use super::{sidebar::Manager, *};
 use crate::console::{Console, Kind, Mode};
 use std::time::Instant;
@@ -27,66 +29,52 @@ impl Desktop {
     }
 
     pub(super) fn console_panel(&mut self, ui: &mut Ui, rect: Rect) {
-        let ui = &mut sub(
-            ui,
-            rect.shrink2(vec2(12., 10.)),
-            ("console", &self.deck.active),
-        );
+        let ui = &mut sub(ui, rect, ("console", &self.deck.active, self.deck.epoch));
         let console = &mut self.console;
-        let mut command = None;
+        let manager = &mut self.manager;
         let now = Instant::now();
         let active =
             console.active(&self.deck) && !self.pinned && !self.windows.contains(&self.deck.active);
         if active && console.reviewing_size() {
-            let action = resize(ui, &mut self.manager, console, &self.deck, now);
+            let ui = &mut sub(ui, rect.shrink(10.), "review terminal size");
+            let action = resize(ui, manager, console, &self.deck, now);
             self.post(action);
             return;
         }
-        let enabled = active && !console.writing() && !console.confirming();
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 22.),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                let refresh = ui.add_enabled(enabled, Button::new("Refresh").frame(false));
-                self.manager.watch("Refresh terminals", &refresh);
-                if refresh.clicked() {
-                    console.refresh();
-                }
-                if console.controls() && !console.rows.is_empty() {
-                    let new = ui.add_enabled(enabled && console.ready(), Button::new("+ New"));
-                    self.manager.watch("New terminal", &new);
-                    if new.clicked() {
-                        command = console.start(&self.deck, now);
-                    }
-                }
-            },
-        );
-        if !active || !console.open {
+        let (body, action) = chrome::panel(ui, manager, console, active);
+        let ui = &mut sub(ui, body, "terminal body");
+        if !active {
             ui.weak("Waiting for the current chat…");
             return;
         }
-        ui.add_space(5.);
+        let mut command = None;
+        match action {
+            Some(chrome::Action::Open) => command = console.start(&self.deck, now),
+            Some(chrome::Action::Interrupt) => command = console.interrupt(&self.deck, now),
+            Some(chrome::Action::ReviewStop) => console.review_stop(now),
+            Some(chrome::Action::Resize) => {
+                console.review_resize(now);
+                ui.ctx().request_repaint();
+                return;
+            }
+            Some(chrome::Action::Refresh) => {
+                console.refresh();
+                ui.ctx().request_repaint();
+                return;
+            }
+            None => {}
+        }
         if !console.note.is_empty() {
             ui.colored_label(Color32::LIGHT_YELLOW, console.note);
         }
         if !console.ready() {
-            if console.note.is_empty() {
-                ui.weak("Checking sessions…");
-            }
             return;
         }
         if !console.controls() {
             ui.weak("Read only. This host can’t verify process changes.");
         }
         if console.rows.is_empty() {
-            ui.separator();
-            ui.add_space(22.);
-            ui.vertical_centered(|ui| {
-                ui.strong("No sessions in this chat");
-                if !console.controls() {
-                    return;
-                }
-                ui.add_space(5.);
+            if console.controls() {
                 let folder = self
                     .deck
                     .sessions
@@ -94,157 +82,180 @@ impl Desktop {
                     .find(|s| s.id == self.deck.active)
                     .map(|s| s.root.as_str())
                     .filter(|s| !s.is_empty());
-                if let Some(path) = folder {
-                    ui.weak("New terminals start in the project folder.");
-                    ui.add(Label::new(path).truncate()).on_hover_text(path);
-                } else {
-                    ui.weak("New terminals start in this chat’s workspace.");
-                }
-                ui.add_space(10.);
-                let create = ui.add_enabled(enabled, Button::new("+ New terminal"));
-                self.manager.watch("New terminal", &create);
-                if create.clicked() {
+                if open_button(ui, manager, folder, console.writing()) {
                     command = console.start(&self.deck, now);
                 }
-            });
-        } else {
-            tabs(ui, &mut self.manager, console);
-            let Some(entry) = console.selected() else {
-                return;
-            };
-            let key = entry.key.clone();
-            let terminal = key.kind == Kind::Terminal;
-            let running = console.controls() && entry.running();
-            let cwd = entry.cwd.clone();
-            let dimensions = console.dimensions();
-            let mut summary = match entry.mode {
-                Mode::Pty => "PTY".to_owned(),
-                Mode::Pipes => "Pipes".to_owned(),
-                Mode::Process => "Process".to_owned(),
-            };
-            if let Some(code) = entry.code {
-                summary.push_str(&format!(" · Exit {code}"));
             } else {
-                summary.push_str(&format!(" · {}", entry.state.replace('_', " ")));
+                ui.weak("No sessions in this chat");
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(summary);
-                if running && !console.confirming() {
-                    if let Some(size) = dimensions {
-                        let button = ui
-                            .add_enabled(enabled, Button::new("Resize…").small())
-                            .on_hover_text(format!("{} columns × {} rows", size.cols, size.rows));
-                        self.manager.watch("Review terminal size", &button);
-                        if button.clicked() {
-                            console.review_resize(now);
-                        }
-                    }
-                    let interrupt = ui.add_enabled(enabled, Button::new("Interrupt").small());
-                    self.manager.watch("Interrupt terminal", &interrupt);
-                    if interrupt.clicked() {
-                        command = console.interrupt(&self.deck, now);
-                    }
-                    let stop = ui.add_enabled(
-                        enabled,
-                        Button::new(if terminal { "Close…" } else { "Stop…" }).small(),
-                    );
-                    self.manager.watch("Review terminal stop", &stop);
-                    if stop.clicked() {
-                        console.review_stop(now);
-                    }
-                }
-            });
-            let folder = std::path::Path::new(&cwd)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&cwd);
-            ui.add(
-                Label::new(RichText::new(format!("Folder · {folder}")).small().weak()).truncate(),
-            )
-            .on_hover_text(&cwd);
-            ui.add_space(5.);
-            if console.reviewing_size() {
-                ui.ctx().request_repaint();
-                return;
-            }
+        } else if let Some(entry) = console.selected() {
+            let terminal = entry.key.kind == Kind::Terminal;
+            let running = console.controls() && entry.running();
+            let key = entry.key.clone();
             if console.confirming() {
-                ui.strong(if terminal {
-                    "Close this terminal and stop its running command?"
-                } else {
-                    "Stop this process?"
-                });
+                ui.label(
+                    RichText::new(if terminal {
+                        "Close this terminal and stop its running command?"
+                    } else {
+                        "Stop this process?"
+                    })
+                    .font(semibold(12.))
+                    .color(PAPER),
+                );
                 ui.horizontal_wrapped(|ui| {
                     let cancel = ui.button("Cancel");
-                    self.manager.watch("Cancel terminal stop", &cancel);
-                    if cancel.clicked() {
-                        console.cancel();
-                    }
+                    manager.watch("Cancel terminal stop", &cancel);
                     let stop = ui.button(if terminal {
                         "Close terminal"
                     } else {
                         "Stop process"
                     });
-                    self.manager.watch("Confirm terminal stop", &stop);
-                    if stop.clicked() {
+                    manager.watch("Confirm terminal stop", &stop);
+                    if cancel.clicked() {
+                        console.cancel();
+                    } else if stop.clicked() {
                         command = console.stop(&self.deck, now);
                     }
                 });
             }
             let input = terminal && running && !console.confirming();
-            let space = ui.available_height() - if input { 76. } else { 12. };
-            let size = vec2(ui.available_width(), space.max(44.));
-            let rect = ui.allocate_space(size).1;
-            ui.painter().rect_filled(rect, 6., INK);
-            let log = &mut sub(ui, rect.shrink(8.), ("output", &key));
-            let area = ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .stick_to_bottom(true);
-            area.show(log, |ui| {
-                if console.output.clipped {
-                    ui.weak("Showing recent output");
-                }
-                if console.output.text.is_empty() {
-                    ui.weak(if running {
-                        "Waiting for output…"
-                    } else {
-                        "No output"
-                    });
-                } else {
-                    ui.add(
-                        Label::new(RichText::new(&console.output.text).monospace().color(PAPER))
-                            .wrap()
-                            .selectable(true),
-                    );
-                }
-            });
-            if input {
-                ui.add_space(4.);
-                ui.horizontal(|ui| {
-                    let edit = ui.add_enabled(
-                        !console.writing(),
-                        TextEdit::singleline(&mut *console.line)
-                            .id_salt(("input", &key))
-                            .font(TextStyle::Monospace)
-                            .hint_text("Send one line")
-                            .desired_width((ui.available_width() - 68.).max(40.)),
-                    );
-                    self.manager.watch("Terminal input", &edit);
-                    let send = ui.add_enabled(console.can_send(), Button::new("Send"));
-                    self.manager.watch("Send terminal line", &send);
-                    if send.clicked()
-                        || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                    {
-                        command = console.submit(&self.deck, now);
-                    }
-                });
-                ui.label(
-                    RichText::new("Input and output may be saved. Avoid secrets.")
-                        .small()
-                        .weak(),
-                );
+            let height = (ui.available_height() - if input { 64. } else { 0. }).max(1.);
+            let rect = ui.allocate_space(vec2(ui.available_width(), height)).1;
+            output(&mut sub(ui, rect, ("output", &key)), console, running);
+            if input && let Some(line) = send_line(ui, manager, console, &self.deck, now) {
+                command = Some(line);
             }
         }
         self.post(command);
+    }
+}
+
+fn open_button(ui: &mut Ui, manager: &mut Manager, folder: Option<&str>, opening: bool) -> bool {
+    let area = ui.available_rect_before_wrap();
+    let width = area.width().min(158.);
+    let center = pos2(
+        area.center().x,
+        (area.center().y - 10.).max(area.top() + 15.),
+    );
+    let rect = Rect::from_center_size(center, vec2(width, 30.));
+    let mut button = sub(ui, rect, "open terminal");
+    if opening {
+        button.disable();
+    }
+    let hit = button.interact(rect, button.make_persistent_id("create"), Sense::click());
+    let title = if opening {
+        "Opening terminal…"
+    } else {
+        "Open terminal"
+    };
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, hit.enabled(), title));
+    let p = button.painter();
+    p.rect_filled(
+        rect,
+        0.,
+        if hit.hovered() || hit.has_focus() {
+            EDGE
+        } else {
+            RAISED
+        },
+    );
+    let text = p.layout_no_wrap(title.into(), semibold(12.), PAPER);
+    let start = center.x - (text.size().x + 23.) * 0.5;
+    symbol(p, pos2(start + 8., center.y), Icon::Terminal, PAPER);
+    p.galley(
+        pos2(start + 23., center.y - text.size().y * 0.5),
+        text,
+        PAPER,
+    );
+    manager.watch("New terminal", &hit);
+    let detail = Rect::from_center_size(center + vec2(0., 29.), vec2(area.width(), 20.));
+    let note = if let Some(path) = folder {
+        format!("Starts in {path}")
+    } else {
+        "Starts in this chat’s workspace".into()
+    };
+    let label = ui.place(
+        detail,
+        Label::new(RichText::new(&note).size(11.).color(MUTED)).truncate(),
+    );
+    label.on_hover_text(note);
+    hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn output(ui: &mut Ui, console: &Console, running: bool) {
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            if console.output.clipped {
+                ui.weak("Showing recent output");
+            }
+            if console.output.text.is_empty() {
+                ui.weak(if running {
+                    "Waiting for output…"
+                } else {
+                    "No output"
+                });
+            } else {
+                ui.add(
+                    Label::new(
+                        RichText::new(&console.output.text)
+                            .font(FontId::monospace(12.))
+                            .color(Color32::from_rgb(207, 212, 220)),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
+        });
+}
+
+fn send_line(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    console: &mut Console,
+    deck: &Deck,
+    now: Instant,
+) -> Option<Value> {
+    let key = console.selected()?.key.clone();
+    let frame = ui.allocate_space(vec2(ui.available_width(), 30.)).1;
+    let width = frame.width();
+    let panel = &mut sub(ui, frame, ("terminal input", &key));
+    panel.painter().rect_filled(frame, 0., PANEL);
+    let submit = Rect::from_center_size(frame.right_center() - vec2(15., 0.), Vec2::splat(26.));
+    let bounds = Rect::from_min_max(
+        frame.min + vec2(6., 0.),
+        pos2(submit.left() - 4., frame.bottom()),
+    );
+    let mut input = sub(panel, bounds, "one line");
+    if console.writing() {
+        input.disable();
+    }
+    let edit = input.place(
+        bounds,
+        TextEdit::singleline(&mut *console.line)
+            .id_salt(("input", &key))
+            .frame(Frame::NONE)
+            .font(FontId::monospace(12.))
+            .hint_text("Send one line")
+            .desired_width((width - 38.).max(1.)),
+    );
+    manager.watch("Terminal input", &edit);
+    let mut button = sub(panel, submit, "send line");
+    if !console.can_send() {
+        button.disable();
+    }
+    let send = tool(&mut button, "Send terminal line", submit, Icon::Send, false);
+    manager.watch("Send terminal line", &send);
+    ui.label(
+        RichText::new("Input and output may be saved. Avoid secrets.")
+            .size(11.)
+            .color(MUTED),
+    );
+    if send.clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+        console.submit(deck, now)
+    } else {
+        None
     }
 }
 
@@ -295,54 +306,4 @@ fn resize(
         console.cancel();
         None
     }
-}
-
-fn tabs(ui: &mut Ui, manager: &mut Manager, console: &mut Console) {
-    let mut choice = None;
-    let selected = console.selected().map(|row| &row.key);
-    ScrollArea::horizontal().max_height(32.).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for (index, row) in console.rows.iter().enumerate() {
-                let active = selected == Some(&row.key);
-                let kind = if row.key.kind == Kind::Process {
-                    "Process"
-                } else {
-                    "Terminal"
-                };
-                let title = if row.label.is_empty() {
-                    kind
-                } else {
-                    &row.label
-                };
-                let label = format!(
-                    "{} · {}",
-                    title,
-                    row.pid
-                        .map_or_else(|| (index + 1).to_string(), |pid| pid.to_string())
-                );
-                let response =
-                    ui.add_enabled(!console.writing(), Button::new(label).selected(active));
-                manager.watch(&format!("Session {index}"), &response);
-                if response.clicked() {
-                    choice = Some(row.key.clone());
-                }
-                let mut details = format!("{kind} · {}\n{}", row.state, row.cwd);
-                if row.key.kind == Kind::Terminal
-                    && row
-                        .key
-                        .id
-                        .strip_prefix("term_")
-                        .is_some_and(|id| crate::local_models::hex(id, 32))
-                {
-                    details.push('\n');
-                    details.push_str(&row.key.id);
-                }
-                response.on_hover_text(details);
-            }
-        });
-    });
-    if let Some(key) = choice {
-        console.select(&key);
-    }
-    ui.separator();
 }

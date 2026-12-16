@@ -5,7 +5,7 @@ use super::*;
 use crate::messaging::{Action, Decision, PAGE, Pair, Panel, Policy, Snapshot, Tab};
 
 fn button(ui: &mut Ui, m: &mut sidebar::Manager, label: &str) -> bool {
-    let response = ui.add(Button::new(label).corner_radius(3.));
+    let response = ui.add(Button::new(label));
     m.watch(label, &response);
     response.clicked()
 }
@@ -148,11 +148,7 @@ fn list(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, data: &Snapshot) -
             } else {
                 format!("{name} ({len})")
             };
-            let response = ui.add(
-                Button::new(title)
-                    .corner_radius(3.)
-                    .selected(panel.tab == tab),
-            );
+            let response = ui.add(Button::new(title).selected(panel.tab == tab));
             m.watch(&format!("Messaging {name}"), &response);
             if response.clicked() && tab != panel.tab {
                 action = Some(Action::Tab(tab));
@@ -260,7 +256,7 @@ pub(super) fn draw(
         }
         if !panel.waiting() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let response = ui.add(Button::new("Refresh").corner_radius(3.));
+                let response = ui.add(Button::new("Refresh"));
                 manager.watch("Refresh messaging", &response);
                 if response.clicked() {
                     action = Some(Action::Refresh);

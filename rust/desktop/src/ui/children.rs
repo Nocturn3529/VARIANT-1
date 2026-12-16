@@ -38,9 +38,7 @@ fn roster(ui: &mut Ui, snapshot: &Snapshot) -> Option<Action> {
                     Label::new(RichText::new(label(row)).strong()).truncate(),
                 )
                 .on_hover_text(&row.id);
-                if row.cleanup.is_none()
-                    && ui.add(Button::new("Inspect").corner_radius(2.)).clicked()
-                {
+                if row.cleanup.is_none() && ui.add(Button::new("Inspect")).clicked() {
                     action = Some(Action::Detail(index));
                 }
             });
@@ -148,17 +146,14 @@ fn panel(ui: &mut Ui, agents: &Inspection) -> Option<Action> {
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if state.is_some_and(|s| s.detail.is_some()) {
-            if ui
-                .add(Button::new("Back to agents").corner_radius(2.))
-                .clicked()
-            {
+            if ui.add(Button::new("Back to agents")).clicked() {
                 action = Some(Action::Back);
             }
         } else {
             ui.strong("Child agents");
         }
         if ui
-            .add_enabled(!waiting, Button::new("Refresh list").corner_radius(2.))
+            .add_enabled(!waiting, Button::new("Refresh list"))
             .clicked()
         {
             action = Some(Action::Refresh);
@@ -210,20 +205,21 @@ impl Desktop {
         if !self.pinned || self.config.runtime != Runtime::Native {
             return false;
         }
-        let shown = self.inspector_tab == turns::Tab::Agents;
         if ui
-            .put(toggle, Button::new(if shown { "Chat" } else { "Agents" }))
+            .put(
+                toggle,
+                Button::new(if self.pinned_roster { "Chat" } else { "Agents" }),
+            )
             .clicked()
         {
-            if shown {
-                self.inspector_tab = turns::Tab::Details;
-                self.deck.agents.clear();
-            } else {
-                self.inspector_tab = turns::Tab::Agents;
+            self.pinned_roster = !self.pinned_roster;
+            if self.pinned_roster {
                 self.request_agents(None);
+            } else {
+                self.deck.agents.clear();
             }
         }
-        if self.inspector_tab != turns::Tab::Agents {
+        if !self.pinned_roster {
             return false;
         }
         let mut content = sub(ui, body.shrink(14.), "chat-agents");

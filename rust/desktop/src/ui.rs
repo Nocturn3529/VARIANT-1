@@ -23,6 +23,8 @@ mod exit;
 mod files;
 #[cfg(target_os = "macos")]
 pub(crate) mod folder;
+mod footer;
+mod header;
 mod history;
 mod local_models;
 mod mcp;
@@ -57,6 +59,19 @@ use eframe::egui::*;
 use serde_json::Value;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+fn menu_overlaps_page(ctx: &Context, bounds: Rect) -> bool {
+    Popup::is_any_open(ctx)
+        && ctx.memory(|memory| {
+            memory.areas().visible_layer_ids().iter().any(|layer| {
+                layer.order == Order::Foreground
+                    && memory
+                        .area_rect(layer.id)
+                        .is_some_and(|r| r.intersects(bounds))
+            })
+        })
+}
+
 fn token_count(n: u64) -> String {
     let mut text = n.to_string();
     for i in (1..text.len()).rev().skip(2).step_by(3) {
@@ -85,6 +100,7 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
 pub struct Desktop {
     exit: exit::Exit,
     activity: activity::Activity,
+    footer_ui: footer::Footer,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     status_menu: crate::tray::Menu,
     #[cfg(target_os = "macos")]
@@ -105,8 +121,9 @@ pub struct Desktop {
     list_only: bool,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     pub(super) files: crate::workbench::Files,
-    inspector: bool,
-    inspector_tab: turns::Tab,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    file_preview: Option<files::Preview>,
+    pinned_roster: bool,
     #[cfg(target_os = "macos")]
     pub browser: crate::browser::Browser,
     pub menu: bool,
@@ -139,21 +156,51 @@ pub struct Desktop {
 }
 
 pub(crate) fn desktop_style(ctx: &Context) {
+    ctx.set_fonts(desktop_fonts());
     let mut visuals = Visuals::dark();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., SOFT_LINE);
+    visuals.widgets.inactive.bg_fill = RAISED;
+    visuals.widgets.inactive.weak_bg_fill = RAISED;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1., Color32::from_gray(54));
+    visuals.widgets.inactive.fg_stroke.color = SECONDARY;
+    visuals.widgets.hovered.bg_fill = EDGE;
+    visuals.widgets.hovered.weak_bg_fill = EDGE;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1., Color32::from_gray(74));
+    visuals.widgets.hovered.fg_stroke.color = PAPER;
+    visuals.widgets.active.bg_fill = Color32::from_gray(54);
+    visuals.widgets.active.weak_bg_fill = Color32::from_gray(54);
+    visuals.widgets.active.fg_stroke.color = PAPER;
+    visuals.window_corner_radius = CornerRadius::ZERO;
+    visuals.menu_corner_radius = CornerRadius::ZERO;
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::ZERO;
+    }
+    visuals.weak_text_color = Some(MUTED);
     visuals.panel_fill = INK;
     visuals.window_fill = Color32::from_gray(23);
     visuals.extreme_bg_color = INK;
-    visuals.selection.bg_fill = Color32::from_rgb(48, 73, 30);
+    visuals.selection.bg_fill = Color32::from_gray(60);
     visuals.selection.stroke = Stroke::new(1., PAPER);
     visuals.widgets.noninteractive.fg_stroke.color = PAPER;
     ctx.set_visuals(visuals);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = vec2(7., 6.);
-        s.spacing.button_padding = vec2(9., 5.);
+        s.spacing.item_spacing = vec2(6., 4.);
         s.text_styles
-            .insert(TextStyle::Body, FontId::proportional(14.));
+            .insert(TextStyle::Small, FontId::proportional(10.5));
         s.text_styles
-            .insert(TextStyle::Button, FontId::proportional(13.));
+            .insert(TextStyle::Monospace, FontId::monospace(12.));
+        s.text_styles.insert(TextStyle::Heading, semibold(15.));
+        s.spacing.button_padding = vec2(7., 3.);
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(13.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(12.));
     });
 }
 
@@ -181,6 +228,7 @@ impl Desktop {
             focus_request: None,
             exit: Default::default(),
             activity: Default::default(),
+            footer_ui: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             status_menu: Default::default(),
             #[cfg(target_os = "macos")]
@@ -205,8 +253,9 @@ impl Desktop {
             list_only: false,
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             files: Default::default(),
-            inspector: false,
-            inspector_tab: turns::Tab::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            file_preview: None,
+            pinned_roster: false,
             menu: false,
             settings: settings::Settings::default(),
             server: None,
@@ -844,6 +893,9 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if self.footer_ui.receive(&value, &self.deck) {
+                        continue;
+                    }
                     self.check_external_owner();
                     if value["type"] == exit::RESULT {
                         self.exit.receive(&value);
@@ -1211,8 +1263,6 @@ impl Desktop {
                     if self.activity_visible() {
                         self.activity.observe(&self.deck, &value);
                     }
-                    let refresh = self.inspector
-                        && matches!(value["type"].as_str(), Some("run:settled" | "chat:session"));
                     for cmd in self.deck.ingest(value) {
                         self.post(Some(cmd));
                     }
@@ -1222,10 +1272,6 @@ impl Desktop {
                         .sync_trace(&self.deck, std::time::Instant::now());
                     if let Some(key) = self.deck.applied.take() {
                         self.models.remember(&self.config.data, key);
-                    }
-                    if refresh {
-                        let request = self.deck.inventory();
-                        self.post(request);
                     }
                 }
                 Wire::Offline => {
@@ -1327,6 +1373,8 @@ impl Desktop {
         }
         self.tick_server(ctx);
         self.tick_tools(ctx);
+        self.finish_sidebar_detach(ctx);
+        self.tick_footer(ctx);
         self.tick_continuity(ctx);
         self.tick_console(ctx);
         if self.computer.waiting() {
@@ -1340,10 +1388,7 @@ impl Desktop {
         if self.windows.contains(&self.deck.active) {
             self.deck.suggestions.clear();
         }
-        if self.inspector_tab != turns::Tab::Agents
-            || !self.details_visible()
-            || self.windows.contains(&self.deck.active)
-        {
+        if !self.pinned_roster && !self.showing_control(turns::Control::Agents) {
             self.deck.agents.clear();
         }
         if self.reviews.waiting() {
@@ -1392,7 +1437,7 @@ impl Desktop {
         if self.trace_reviewing() {
             return;
         }
-        if self.voice_modal_active() || self.attachments.reviewing() {
+        if self.footer_ui.blocking() || self.voice_modal_active() || self.attachments.reviewing() {
             return;
         }
         if self.computer.pending.is_some()
@@ -1418,12 +1463,29 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
             self.toggle_list(width, true)
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::B)) {
+            self.toggle_right();
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
             self.toggle_list(width, false)
         }
 
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.dock.cancel_drag() {
+            if self.footer_ui.dismiss_popup() || self.dock.cancel_drag() || Popup::is_any_open(ctx)
+            {
+                Popup::close_all(ctx);
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            if !self.menu
+                && self.dock.focus == Pane::Browser
+                && self.dock.visible(Pane::Browser)
+                && self.browser.dismiss_controls(&self.deck.active, ctx)
+            {
+                return;
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            if !self.menu && self.dock.visible(Pane::Files) && self.file_preview.take().is_some() {
+                ctx.request_repaint();
                 return;
             }
             if self.menu {
@@ -1444,6 +1506,8 @@ impl Desktop {
                 self.continuity.cancel();
             } else if self.tools.confirming() {
                 self.tools.cancel();
+            } else if self.dock.restore_zoom() {
+                ctx.request_repaint();
             } else if !self.deck.library.query.is_empty() {
                 self.deck.library.query.clear()
             } else if self.list_only {
@@ -1453,131 +1517,6 @@ impl Desktop {
             } else if self.deck.current().is_some_and(|c| c.pending.is_some()) {
                 let cmd = self.deck.cancel();
                 self.post(cmd);
-            }
-        }
-    }
-
-    fn top(&mut self, ui: &mut Ui, r: Rect) {
-        let drag = ui.interact(r, Id::unique("title area"), Sense::drag());
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
-        }
-        let mid = if r.width() > 790. {
-            r.center().x
-        } else {
-            r.left() + 138.
-        };
-        let bar = Rect::from_center_size(pos2(mid, r.center().y), vec2(99., 28.));
-        if r.width() > 790. {
-            ui.painter()
-                .rect(bar, 5., PANEL, Stroke::new(1., EDGE), StrokeKind::Inside);
-        }
-        let button = |i: f32| {
-            Rect::from_center_size(
-                pos2(bar.left() + 17. + i * 32., bar.center().y),
-                vec2(29., 24.),
-            )
-        };
-        if tool(
-            ui,
-            "Toggle conversations",
-            button(0.),
-            Icon::Sidebar,
-            if self.compact(r.width()) {
-                self.list_only
-            } else {
-                self.sidebar
-            },
-        )
-        .clicked()
-        {
-            self.toggle_list(r.width(), false)
-        }
-        let details = tool(
-            ui,
-            "Conversation details",
-            button(1.),
-            Icon::Dock,
-            self.inspector,
-        );
-        self.manager.watch("Conversation details", &details);
-        if details.clicked() {
-            self.toggle_details();
-        }
-        if tool(ui, "Search conversations", button(2.), Icon::Search, false).clicked() {
-            self.toggle_list(r.width(), true)
-        }
-        let right = |i: f32| {
-            Rect::from_center_size(r.right_center() - vec2(22. + i * 34., 0.), vec2(29., 26.))
-        };
-        let preferences = tool(ui, "Settings", right(0.), Icon::Gear, self.settings.open);
-        self.manager.watch("Settings", &preferences);
-        if preferences.clicked() {
-            self.settings.discard_external(&mut self.deck);
-            self.settings.toggle();
-            self.menu = false;
-        }
-        if tool(ui, "New chat", right(1.), Icon::Plus, false).clicked() {
-            self.change(None)
-        }
-        if self.config.runtime == Runtime::Native {
-            let detach_position = if cfg!(target_os = "macos") {
-                6.
-            } else if cfg!(any(target_os = "linux", windows)) {
-                5.
-            } else {
-                3.
-            };
-            if right(detach_position).left() > bar.right() + 3. {
-                self.window_button(ui, right(detach_position));
-            }
-            let position = if cfg!(target_os = "macos") { 4. } else { 2. };
-            let terminal = tool(
-                ui,
-                "Terminal",
-                right(position),
-                Icon::Terminal,
-                self.console.open,
-            );
-            self.manager.watch("Terminal", &terminal);
-            if terminal.clicked() {
-                self.toggle_pane(Pane::Terminal);
-            }
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-        {
-            let files = tool(
-                ui,
-                "Project files",
-                right(3.),
-                Icon::Folder,
-                self.files.open,
-            );
-            self.manager.watch("Project files", &files);
-            if files.clicked() {
-                self.toggle_pane(Pane::Files);
-            }
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-        {
-            let changes = tool(
-                ui,
-                "Review changes",
-                right(if cfg!(target_os = "macos") { 5. } else { 4. }),
-                Icon::Changes,
-                self.files.changes.open,
-            );
-            self.manager.watch("Review changes", &changes);
-            if changes.clicked() {
-                self.toggle_pane(Pane::Changes);
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let browser = tool(ui, "Browser", right(2.), Icon::Globe, self.browser.open);
-            self.manager.watch("Browser", &browser);
-            if browser.clicked() {
-                self.toggle_pane(Pane::Browser);
             }
         }
     }
@@ -1604,200 +1543,8 @@ impl Desktop {
         bar.bottom()
     }
 
-    fn footer(&mut self, ui: &mut Ui, r: Rect) {
-        let p = ui.painter();
-        p.rect_filled(r, 0., INK);
-        let connected = self.deck.epoch > 0;
-        let center = r.left_center() + vec2(17., 0.);
-        symbol(
-            p,
-            center,
-            Icon::Pulse,
-            if connected { MUTED } else { Color32::LIGHT_RED },
-        );
-        label(
-            p,
-            center + vec2(14., 0.),
-            if connected {
-                if self.config.is_rust() {
-                    "Rust host"
-                } else {
-                    "Python host"
-                }
-            } else {
-                "Offline"
-            },
-            11.,
-            MUTED,
-        );
-        let status = match self.deck.current().filter(|c| c.pending.is_some()) {
-            None if self.deck.setting.as_ref().is_some_and(|s| s.future) => "Saving default…",
-            None if self.deck.setting.is_some() => "Switching model…",
-            None => "Ready",
-            Some(c) if c.pending.as_ref().is_some_and(|t| t.stopping) => "Stopping",
-            Some(_) if self.browser_waiting() => "Waiting",
-            Some(c) => match c.controls.pause {
-                Pause::Paused => "Paused",
-                Pause::Pausing => "Pausing",
-                Pause::Running => "Working",
-            },
-        };
-        if connected {
-            label(
-                p,
-                center + vec2(102., 0.),
-                status,
-                11.,
-                if status == "Working" { GREEN } else { MUTED },
-            );
-        }
-        #[cfg(target_os = "macos")]
-        self.speech_stop(ui, r);
-        let wide = r.width() >= 505.;
-        #[cfg(target_os = "macos")]
-        let wide = wide && (!self.speech.can_stop() || r.width() >= 570.);
-        if wide {
-            p.text(
-                r.right_center() - vec2(12., 0.),
-                Align2::RIGHT_CENTER,
-                "VARIANT-1    /    Native",
-                FontId::proportional(11.),
-                MUTED,
-            );
-        }
-        if let Some(chat) = self.deck.current()
-            && chat.mutation.visible()
-        {
-            let state = &chat.mutation;
-            let enabled =
-                !self.windows.contains(&self.deck.active) && self.deck.can_toggle_mutation();
-            let right = r.right() - if wide { 143. } else { 7. };
-            let toggle = Rect::from_min_max(
-                pos2(right - 143., r.top() + 1.),
-                pos2(right, r.bottom() - 1.),
-            );
-            let label = state.label();
-            let hit = ui
-                .interact(
-                    toggle,
-                    Id::unique(("mutation", &self.deck.active)),
-                    if enabled {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
-                )
-                .on_hover_text(state.hint(chat.pending.is_some()));
-            hit.widget_info(|| {
-                WidgetInfo::selected(Role::Switch, enabled, state.enabled(), "Mutation")
-            });
-            let color = if !enabled {
-                MUTED
-            } else if state.enabled() {
-                GREEN
-            } else {
-                PAPER
-            };
-            if enabled && (hit.hovered() || hit.has_focus()) {
-                p.rect_filled(toggle, 5., Color32::from_gray(32));
-            }
-            let text = p.text(
-                toggle.right_center() - vec2(7., 0.),
-                Align2::RIGHT_CENTER,
-                label,
-                FontId::proportional(11.5),
-                color,
-            );
-            let track = Rect::from_center_size(text.left_center() - vec2(18., 0.), vec2(22., 12.));
-            p.rect_filled(
-                track,
-                6.,
-                if state.enabled() && enabled {
-                    GREEN
-                } else {
-                    Color32::from_gray(64)
-                },
-            );
-            p.circle_filled(
-                track.center() + vec2(if state.enabled() { 5. } else { -5. }, 0.),
-                4.,
-                if state.enabled() && enabled {
-                    INK
-                } else {
-                    PAPER
-                },
-            );
-            if enabled {
-                self.manager.watch("Mutation", &hit);
-                if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    let cmd = self.deck.toggle_mutation();
-                    self.post(cmd);
-                }
-            }
-        }
-    }
-
-    fn toggle_details(&mut self) {
-        if self.focus_details_window() {
-            return;
-        }
-        self.inspector_tab = turns::Tab::Details;
-        self.toggle_pane(Pane::Details);
-    }
-
-    fn details(&mut self, ui: &mut Ui, r: Rect) {
-        let mut detail = sub(ui, r.shrink2(vec2(15., 12.)), "inspector");
-        if self.windows.contains(&self.deck.active) {
-            detail.weak("Dock this chat to manage its settings and queued messages.");
-            detail.disable();
-        }
-        self.detail_tabs(&mut detail);
-        ScrollArea::vertical()
-            .id_salt((
-                "session-details",
-                &self.deck.active,
-                self.inspector_tab as u8,
-                self.inspector_tab == turns::Tab::Agents
-                    && self
-                        .deck
-                        .agents
-                        .state()
-                        .is_some_and(|state| state.detail.is_some()),
-            ))
-            .auto_shrink([false, false])
-            .show(&mut detail, |ui| {
-                ui.push_id(
-                    (&self.deck.active.clone(), self.inspector_tab as u8),
-                    |ui| {
-                        if self.inspector_tab == turns::Tab::Details {
-                            self.session_details(ui)
-                        } else {
-                            self.turn_panel(ui)
-                        }
-                    },
-                );
-            });
-    }
-
-    fn session_details(&mut self, detail: &mut Ui) {
-        detail.add_space(6.);
-        if !self.details_detached() {
-            detail.heading(self.deck.title());
-        }
-        if let Some(item) = self.deck.sessions.iter().find(|s| s.id == self.deck.active)
-            && !item.project.is_empty()
-        {
-            detail.weak(&item.project);
-        }
+    fn context_usage(&self, detail: &mut Ui) {
         if let Some(chat) = self.deck.current() {
-            detail.add_space(14.);
-            detail.separator();
-            detail.weak("Model");
-            detail.label(chat.model_label());
-            if let Some(name) = chat.route["provider"].as_str() {
-                detail.weak(name);
-            }
-            detail.add_space(10.);
             let usage = &chat.usage;
             detail.weak(if usage.previous {
                 "Last known input"
@@ -1842,39 +1589,36 @@ impl Desktop {
             {
                 budget::section(detail, &chat.budget);
             }
-            if chat.mutation.visible() {
-                detail.add_space(14.);
-                detail.strong(chat.mutation.label());
-                detail.weak(chat.mutation.hint(chat.pending.is_some()));
-            }
-            detail.add_space(14.);
-            detail.weak("Session");
-            detail.label(format!(
-                "{} messages",
-                self.deck.history_total().unwrap_or(chat.lines.len() as u64)
-            ));
-            if let Some((pid, generation)) = self.deck.workers.get(&self.deck.active) {
-                detail.label(format!("Python process {pid} · generation {generation}"));
-            } else if let Some(generation) = chat.generation {
-                detail.label(format!("Python kernel · generation {generation}"));
-            }
-            if detail
-                .add_enabled(
-                    self.deck.ready() && !chat.mutation.waiting(),
-                    Button::new("Refresh details").small(),
-                )
-                .clicked()
-            {
-                let request = self.deck.inventory();
-                self.post(request);
-                for cmd in self.deck.refresh_details() {
-                    self.post(Some(cmd));
-                }
-                for cmd in self.deck.refresh_control_state() {
-                    self.post(Some(cmd));
-                }
-            }
         }
+    }
+
+    fn usage_actions(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            let refresh = ui.add_enabled(
+                self.can_refresh_chat(),
+                Button::new("Refresh usage").small(),
+            );
+            self.manager.watch("Refresh usage", &refresh);
+            if refresh.clicked() {
+                for cmd in self.deck.refresh_usage() {
+                    self.post(Some(cmd));
+                }
+            }
+            if self.can_open_control(turns::Control::Tools) {
+                let tools = ui.small_button("Tools").on_hover_text("Open tool catalog");
+                self.manager.watch("Context tools", &tools);
+                if tools.clicked() {
+                    self.open_control(turns::Control::Tools);
+                }
+                let python = ui
+                    .add_enabled(self.deck.ready(), Button::new("Python").small())
+                    .on_hover_text("Manage kernels");
+                self.manager.watch("Context Python", &python);
+                if python.clicked() {
+                    self.footer_ui.open_kernels();
+                }
+            }
+        });
     }
 
     fn conversation(&mut self, ui: &mut Ui, r: Rect) {
@@ -1947,7 +1691,7 @@ impl Desktop {
             let height = (copy.size().y + 14.).max(31.);
             let line =
                 Rect::from_min_size(pos2(box_rect.left(), top + 3. - height), vec2(w, height));
-            ui.painter().rect_filled(line, 5., Color32::from_gray(26));
+            ui.painter().rect_filled(line, 0., Color32::from_gray(26));
             let message = Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(80., 0.));
             if copy.elided {
                 ui.interact(message, Id::unique("composer notice"), Sense::hover())
@@ -2049,7 +1793,7 @@ impl Desktop {
                 .show(&mut area, |ui| {
                     let width = ui.available_width().min(760.);
                     let left = (ui.available_width() - width) * 0.5;
-                    ui.add_space(22.);
+                    ui.add_space(15.);
                     ui.horizontal_top(|ui| {
                         ui.add_space((left - 7.).max(0.));
                         ui.vertical(|ui| {
@@ -2120,7 +1864,7 @@ impl Desktop {
                                     });
                                 });
                             }
-                            ui.add_space(16.);
+                            ui.add_space(10.);
                         });
                     });
                 });
@@ -2130,6 +1874,7 @@ impl Desktop {
                 Rect::from_min_max(r.min, pos2(r.right(), top)),
                 &self.logo,
                 self.animate,
+                self.deck.current().is_some_and(|c| !c.draft.is_empty()),
             );
             self.setup_hint(ui, content);
         }
@@ -2144,7 +1889,7 @@ impl Desktop {
         self.paste_images(ui, engaged);
         p.rect(
             box_rect,
-            17.,
+            18.,
             Color32::from_gray(23),
             Stroke::new(1., Color32::from_gray(if engaged { 79 } else { 54 })),
             StrokeKind::Inside,
@@ -2153,7 +1898,7 @@ impl Desktop {
             self.draft_files(ui, box_rect);
         }
         let input = Rect::from_min_max(
-            box_rect.min + vec2(16., 12. + files_height),
+            box_rect.min + vec2(19., 17. + files_height),
             box_rect.right_top() + vec2(-16., 55. + files_height),
         );
         let ready = self.deck.ready();
@@ -2192,7 +1937,7 @@ impl Desktop {
                 .id_salt("draft-scroll")
                 .auto_shrink([false, true])
                 .show(&mut editor, |ui| {
-                    ui.add(
+                    let editor = ui.add(
                         TextEdit::multiline(&mut chat.draft)
                             .interactive(
                                 !chat.history_unavailable && !self.deck.deletion.committing(),
@@ -2202,17 +1947,22 @@ impl Desktop {
                             .desired_width(f32::INFINITY)
                             .desired_rows(2)
                             .frame(Frame::NONE)
-                            .hint_text(if waiting && !self.pinned && chat.controls.synced {
-                                "Steer with Enter, or choose Follow up…"
-                            } else {
-                                "Ask VARIANT-1 anything…"
-                            })
+                            .hint_text(
+                                RichText::new(if waiting && !self.pinned && chat.controls.synced {
+                                    "Steer with Enter, or choose Follow up…"
+                                } else {
+                                    "Ask VARIANT-1 anything…"
+                                })
+                                .size(14.5)
+                                .color(Color32::from_gray(175)),
+                            )
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                     );
+                    self.manager.watch("Chat draft", &editor);
                 });
         }
         let attachment_width = self.attach_button(ui, box_rect);
-        let center = box_rect.left_bottom() + vec2(14. + attachment_width, -28.);
+        let center = box_rect.left_bottom() + vec2(15. + attachment_width, -30.);
         let label_text = self
             .deck
             .current()
@@ -2243,7 +1993,7 @@ impl Desktop {
             symbol(
                 &p,
                 self.model.right_center() - vec2(15., 0.),
-                Icon::Chevron,
+                Icon::ChevronDown,
                 MUTED,
             );
         }
@@ -2295,7 +2045,7 @@ impl Desktop {
                 .on_hover_text("Manage this chat’s goal");
             self.manager.watch("Goal", &hit);
             if hit.clicked() {
-                self.open_tab(turns::Tab::Goal)
+                self.open_control(turns::Control::Goal)
             }
         }
         if !self.pinned && right - self.model.right() > 90. {
@@ -2335,17 +2085,15 @@ impl Desktop {
                         ));
                         ui.weak("Each request can use a different amount.");
                     } else {
-                        ui.label("View conversation details");
+                        ui.label("View context usage and session budget");
                     }
                 });
+            meter.widget_info(|| {
+                WidgetInfo::labeled(Role::Button, meter.enabled(), "Context usage")
+            });
             self.manager.watch("Context", &meter);
             if meter.clicked() {
-                if self.details_visible() && self.inspector_tab != turns::Tab::Details {
-                    self.focus_details_window();
-                    self.inspector_tab = turns::Tab::Details;
-                } else {
-                    self.toggle_details();
-                }
+                self.open_control(turns::Control::Usage);
             }
         }
         let hit = ui
@@ -2479,12 +2227,11 @@ fn prompt(ui: &mut Ui, text: &str, w: f32) {
     ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
         let frame = Frame::NONE
             .fill(Color32::from_gray(34))
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(13, 10));
+            .inner_margin(Margin::symmetric(11, 7));
         frame.show(ui, |ui| {
             ui.set_max_width(w * 0.8 - 24.);
             ui.add(
-                Label::new(RichText::new(text).size(15.).color(PAPER))
+                Label::new(RichText::new(text).size(13.5).color(PAPER))
                     .wrap()
                     .selectable(true)
                     .halign(Align::Min),
@@ -2501,7 +2248,7 @@ impl eframe::App for Desktop {
             if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_DICTATION").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_WINDOWS").is_some()
-                || std::env::var_os("VARIANT1_NATIVE_DETAILS_WINDOW").is_some()
+                || std::env::var_os("VARIANT1_NATIVE_CHAT_ACTIONS").is_some()
             {
                 input.focused = true;
             }
@@ -2535,19 +2282,24 @@ impl eframe::App for Desktop {
         #[cfg(feature = "smoke")]
         self.manager.targets.clear();
         let r = ui.max_rect();
+        self.bind_workbench();
         #[cfg(target_os = "macos")]
         if self.browser.prepare(&ctx, _frame, &self.deck) {
-            self.dock.focus = Pane::Browser;
+            self.dock.reveal(Pane::Browser);
             self.list_only = false;
         }
-        self.check_details_window(&ctx);
         self.attachments.poll(&mut self.deck);
         self.keyboard(&ctx, r.width());
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
         #[cfg(target_os = "macos")]
         let reviewing = reviewing || self.trace_reviewing();
         let quitting = self.quit_active();
-        if reviewing || quitting || self.voice_modal_active() || self.attachments.reviewing() {
+        if reviewing
+            || quitting
+            || self.voice_modal_active()
+            || self.attachments.reviewing()
+            || self.footer_ui.blocking()
+        {
             self.menu = false;
             ui.disable();
         }
@@ -2555,7 +2307,11 @@ impl eframe::App for Desktop {
             if self.list_only { r.width() } else { 0. }
         } else {
             self.list_only = false;
-            if self.sidebar { 215. } else { 0. }
+            if self.sidebar {
+                self.history_width(r.width())
+            } else {
+                0.
+            }
         };
         let top = Rect::from_min_size(r.min, vec2(r.width(), 36.));
         let foot = Rect::from_min_size(r.left_bottom() - vec2(0., 25.), vec2(r.width(), 25.));
@@ -2576,8 +2332,16 @@ impl eframe::App for Desktop {
             ui.painter().rect_filled(side, 0., PANEL);
             ui.painter().vline(side.right(), side.y_range(), (1., EDGE));
             self.history(ui, side);
+            if !self.list_only
+                && !self.dock.dragging()
+                && !self.settings.open
+                && !self.tasks.open
+                && !self.menu
+            {
+                self.history_resize(ui, side);
+            }
         }
-        self.top(ui, top);
+        let _header_menu = self.top(ui, top);
         let _browser = self.docked(
             ui,
             mid,
@@ -2587,23 +2351,27 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         {
             if let Some(bounds) = _browser {
-                self.browser.panel(
-                    ui,
-                    _frame,
-                    bounds,
-                    &self.deck.active,
-                    reviewing
-                        || self.dock.dragging()
-                        || self.hide_for_image()
-                        || self.voice_modal_active()
-                        || quitting
-                        || self.settings.open
-                        || self.tasks.open
-                        || self.menu
-                        || self.deck.switching.is_some()
-                        || self.deck.library.edit.is_some()
-                        || self.deck.deletion.active(),
-                );
+                let covered = reviewing
+                    || self.dock.dragging()
+                    || self.hide_for_image()
+                    || self.voice_modal_active()
+                    || quitting
+                    || self.settings.open
+                    || self.tasks.open
+                    || self.menu
+                    || self.footer_ui.covers(bounds)
+                    || _header_menu
+                    || menu_overlaps_page(&ctx, bounds)
+                    || self.deck.switching.is_some()
+                    || self.deck.library.edit.is_some()
+                    || self.deck.deletion.active();
+                self.browser.capture_available = !covered && self.capture_available();
+                self.browser
+                    .panel(ui, _frame, bounds, &self.deck.active, covered);
+                if self.browser.take_capture_request() && !covered {
+                    self.start_tab_capture(&ctx);
+                    ctx.request_repaint();
+                }
             } else {
                 self.browser.hide();
             }
@@ -2637,8 +2405,10 @@ impl eframe::App for Desktop {
             #[cfg(target_os = "macos")]
             self.review_trace(&ctx);
         }
+        let blocked =
+            reviewing || quitting || self.voice_modal_active() || self.attachments.reviewing();
+        self.footer_surfaces(&ctx, blocked);
         self.show_windows(&ctx);
-        self.show_details_window(&ctx, reviewing || quitting);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(self, &ctx);

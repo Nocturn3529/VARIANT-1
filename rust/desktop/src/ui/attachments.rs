@@ -11,6 +11,8 @@ struct Batch {
     epoch: u64,
     owner: String,
     files: Receiver<Selected>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    project: Option<crate::workbench::Owner>,
 }
 
 #[derive(Default)]
@@ -64,9 +66,39 @@ impl Picker {
         self.loading = Some(Batch {
             epoch: deck.epoch,
             owner: deck.active.clone(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            project: None,
             files,
         });
         Some(tx)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn attach_project(
+        &mut self,
+        deck: &Deck,
+        selected: crate::workbench::Selection,
+        ctx: Context,
+    ) {
+        if !files::current(deck, &selected.owner) {
+            return;
+        }
+        let Some(tx) = self.begin(deck) else {
+            return;
+        };
+        if let Some(batch) = self.loading.as_mut() {
+            batch.project = Some(selected.owner.clone());
+        }
+        let _ = std::thread::Builder::new()
+            .name("project-attachment".into())
+            .spawn(move || {
+                let files = selected
+                    .read()
+                    .and_then(|data| File::from_bytes(selected.name(), data))
+                    .map(|file| vec![file]);
+                let _ = tx.send(files);
+                ctx.request_repaint();
+            });
     }
 
     pub(super) fn poll(&mut self, deck: &mut Deck) {
@@ -74,6 +106,15 @@ impl Picker {
             return;
         };
         if batch.epoch != deck.epoch || batch.owner != deck.active || !deck.can_attach() {
+            self.loading = None;
+            return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if batch
+            .project
+            .as_ref()
+            .is_some_and(|owner| !files::current(deck, owner))
+        {
             self.loading = None;
             return;
         }
@@ -156,7 +197,6 @@ pub(super) fn chips(ui: &mut Ui, items: &[Chip], width: f32, standalone: bool) {
         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
             Frame::NONE
                 .fill(Color32::from_gray(27))
-                .corner_radius(7)
                 .inner_margin(Margin::symmetric(10, 5))
                 .show(ui, |ui| {
                     ui.set_max_width((width * 0.8 - 20.).max(1.));
@@ -225,7 +265,7 @@ impl Desktop {
         if dropped.is_empty()
             || !self
                 .drop_position(ui)
-                .map_or_else(|| !self.has_panels(), |p| rect.contains(p))
+                .map_or_else(|| !self.right_visible(), |p| rect.contains(p))
         {
             return;
         }
@@ -247,7 +287,7 @@ impl Desktop {
         {
             return 0.;
         }
-        let bounds = Rect::from_center_size(rect.left_bottom() + vec2(29., -28.), Vec2::splat(31.));
+        let bounds = Rect::from_center_size(rect.left_bottom() + vec2(29., -30.), Vec2::splat(31.));
         if self.attachments.busy() {
             ui.put(bounds, Spinner::new().size(15.).color(GREEN));
             return 38.;
@@ -268,6 +308,11 @@ impl Desktop {
             bounds.center(),
             15.5,
             Color32::from_gray(if plus.hovered() { 50 } else { 34 }),
+        );
+        p.circle_stroke(
+            bounds.center(),
+            15.5,
+            Stroke::new(1., Color32::from_gray(54)),
         );
         symbol(
             p,
@@ -435,6 +480,33 @@ impl Desktop {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn project_file_is_discarded_when_the_project_changes_during_loading() {
+        let mut deck = Deck::default();
+        deck.recovery.native = true;
+        deck.online(1);
+        let path = if cfg!(windows) {
+            r"C:\project"
+        } else {
+            "/project"
+        };
+        let item = json!({"id":"a","project":{"root":path},"messages":[]});
+        deck.ingest(json!({"type":"chat:sessions","active_id":"a","items":[item]}));
+        deck.ingest(json!({"type":"chat:session","inline_attachments":true,"session":item}));
+        let owner = crate::workbench::Owner::from_chat(&deck.sessions[0]).unwrap();
+        assert!(files::current(&deck, &owner));
+        let mut picker = Picker::default();
+        let tx = picker.begin(&deck).unwrap();
+        picker.loading.as_mut().unwrap().project = Some(owner);
+        let file = File::from_bytes("readme.txt", b"fixture".to_vec()).unwrap();
+        assert!(tx.send(Ok(vec![file])).is_ok());
+        deck.sessions[0].root.push_str("-changed");
+        picker.poll(&mut deck);
+        assert!(!picker.busy());
+        assert!(deck.chats["a"].files.is_empty());
+    }
+
     #[test]
     fn delayed_picker_results_cannot_land_after_a_switch_or_reconnect() {
         let mut deck = Deck::default();

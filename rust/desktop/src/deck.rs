@@ -33,6 +33,7 @@ fn nonce() -> String {
 #[derive(Default, Clone)]
 pub struct Summary {
     pub(crate) binding: Binding,
+    pub(crate) updated_seconds: Option<u64>,
     #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) project_revision: Option<i64>,
     pub id: String,
@@ -1527,7 +1528,7 @@ impl Deck {
                             && self.recovery.native
                             && let Some(notice) = chat.budget.refused(&msg["error"])
                         {
-                            chat.recover(&format!("{notice} Check Conversation details."));
+                            chat.recover(&format!("{notice} Check Context usage."));
                             return vec![];
                         }
                         let guidance = match (kind, msg["error"].as_str()) {

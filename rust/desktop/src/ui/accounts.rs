@@ -417,19 +417,13 @@ fn actions(
                 );
                 ui.add_space(6.);
                 if let Some(code) = &verification.code {
-                    Frame::new()
-                        .fill(INK)
-                        .corner_radius(6.)
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(code.as_str()).monospace().size(20.).strong(),
-                                )
+                    Frame::new().fill(INK).inner_margin(10).show(ui, |ui| {
+                        ui.add(
+                            Label::new(RichText::new(code.as_str()).monospace().size(20.).strong())
                                 .wrap()
                                 .selectable(true),
-                            );
-                        });
+                        );
+                    });
                 }
                 let left = deadline
                     .saturating_duration_since(now)

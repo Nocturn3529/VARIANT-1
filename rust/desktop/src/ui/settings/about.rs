@@ -3,12 +3,12 @@ use super::*;
 const RELEASES: &str = "https://github.com/Nocturn3529/VARIANT-1/releases";
 
 #[derive(Default)]
-pub(super) struct About {
+pub(in crate::ui) struct About {
     notice: Option<&'static str>,
 }
 
 impl About {
-    pub(super) fn show(&mut self, ui: &mut Ui, version: Option<&str>) {
+    pub(in crate::ui) fn show(&mut self, ui: &mut Ui, version: Option<&str>) {
         self.panel(
             ui,
             version,
@@ -31,6 +31,59 @@ impl About {
         ui.add(Label::new(text).wrap().selectable(true));
         ui.add_space(4.);
         ui.label("Project releases");
+        self.releases(
+            ui,
+            #[cfg(target_os = "macos")]
+            open,
+        );
+    }
+
+    pub(in crate::ui) fn updates(
+        &mut self,
+        ui: &mut Ui,
+        logo: &TextureHandle,
+        version: Option<&str>,
+    ) {
+        Frame::new()
+            .fill(PANEL)
+            .inner_margin(10)
+            .stroke((1., EDGE))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(vec2(115., 32.), Sense::hover());
+                    wordmark(ui.painter(), logo, mark.center(), 115.);
+                    ui.add_space(6.);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        let build = if cfg!(feature = "bundled") {
+                            "Native desktop"
+                        } else {
+                            "Development build"
+                        };
+                        ui.label(RichText::new(build).size(11.).color(MUTED));
+                        let label = version.map_or_else(
+                            || "Version unavailable".to_owned(),
+                            |v| format!("Version {v}"),
+                        );
+                        ui.add(
+                            Label::new(RichText::new(label).font(semibold(13.)))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                });
+            });
+        ui.add_space(4.);
+        ui.label(RichText::new("Manual updates").font(semibold(13.)));
+        self.releases(
+            ui,
+            #[cfg(target_os = "macos")]
+            open_releases,
+        );
+    }
+
+    fn releases(&mut self, ui: &mut Ui, #[cfg(target_os = "macos")] open: impl FnOnce() -> bool) {
         ui.add(
             Label::new(RichText::new(RELEASES).monospace())
                 .wrap()

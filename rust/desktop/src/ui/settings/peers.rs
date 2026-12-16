@@ -8,7 +8,7 @@ fn code(ui: &mut Ui, id: &str) {
 }
 
 fn tab(ui: &mut Ui, name: &str, active: bool, manager: &mut sidebar::Manager) -> bool {
-    let button = ui.add(Button::new(name).selected(active).corner_radius(3.));
+    let button = ui.add(Button::new(name).selected(active));
     manager.watch(&format!("Peers {name}"), &button);
     !active && button.clicked()
 }
@@ -46,14 +46,11 @@ fn review(ui: &mut Ui, row: &Connection, until: Instant, now: Instant) -> Option
         .div_ceil(1000);
     ui.weak(format!("Connection review expires in {seconds} s"));
     ui.horizontal_wrapped(|ui| {
-        if ui.add(Button::new("Cancel").corner_radius(3.)).clicked() {
+        if ui.add(Button::new("Cancel")).clicked() {
             action = Some(Action::Cancel);
         }
         if ui
-            .add_enabled(
-                seconds > 0,
-                Button::new("Save inbox only").corner_radius(3.),
-            )
+            .add_enabled(seconds > 0, Button::new("Save inbox only"))
             .clicked()
         {
             action = Some(Action::Confirm);
@@ -84,21 +81,21 @@ fn bridge(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
         ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             if panel.setup_profile().is_some() {
-                let review = ui.add(Button::new("Review setup…").corner_radius(3.));
+                let review = ui.add(Button::new("Review setup…"));
                 manager.watch("Review Grok setup", &review);
                 if review.clicked() {
                     action = Some(Action::ReviewSetup);
                 }
             }
             if panel.sessions_profile().is_some() {
-                let review = ui.add(Button::new("Saved sessions…").corner_radius(3.));
+                let review = ui.add(Button::new("Saved sessions…"));
                 manager.watch("Review Grok sessions", &review);
                 if review.clicked() {
                     action = Some(Action::ReviewSessions);
                 }
             }
             if panel.launch_profile().is_some() {
-                let review = ui.add(Button::new("New session…").corner_radius(3.));
+                let review = ui.add(Button::new("New session…"));
                 manager.watch("Review new Grok session", &review);
                 if review.clicked() {
                     action = Some(Action::ReviewLaunch(None));
@@ -131,17 +128,14 @@ fn bridge(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
                         } else {
                             "Connect…"
                         })
-                        .small()
-                        .corner_radius(3.),
+                        .small(),
                     );
                     if button.clicked() {
                         action = Some(Action::ReviewController(index));
                     }
                 });
                 if panel.permission_offered(index)
-                    && ui
-                        .add(Button::new("Review permission…").corner_radius(3.))
-                        .clicked()
+                    && ui.add(Button::new("Review permission…")).clicked()
                 {
                     action = Some(Action::ReviewPermission(index));
                 }
@@ -149,7 +143,7 @@ fn bridge(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
             if row.legacy {
                 ui.label("Saved preference · Agent prompt");
                 if row.editable() {
-                    let hit = ui.add(Button::new("Review inbox only…").corner_radius(3.));
+                    let hit = ui.add(Button::new("Review inbox only…"));
                     manager.watch("Review inbox delivery", &hit);
                     if hit.clicked() {
                         action = Some(Action::Review(index));
@@ -218,10 +212,10 @@ fn confirmation(
         .div_ceil(1000);
     ui.weak(format!("Review expires in {seconds} s"));
     ui.horizontal_wrapped(|ui| {
-        if ui.add(Button::new("Cancel").corner_radius(3.)).clicked() {
+        if ui.add(Button::new("Cancel")).clicked() {
             return Some(Action::Cancel);
         }
-        ui.add_enabled(seconds > 0, Button::new(label).corner_radius(3.))
+        ui.add_enabled(seconds > 0, Button::new(label))
             .clicked()
             .then_some(confirm)
     })
@@ -322,7 +316,7 @@ fn permission(ui: &mut Ui, state: &Permission, now: Instant) -> Option<Action> {
         "Choose a response, then confirm within {seconds} s."
     ));
     ui.horizontal_wrapped(|ui| {
-        if ui.add(Button::new("Cancel").corner_radius(3.)).clicked() {
+        if ui.add(Button::new("Cancel")).clicked() {
             return Some(Action::Cancel);
         }
         for (index, choice) in state.choices.iter().enumerate() {
@@ -331,10 +325,7 @@ fn permission(ui: &mut Ui, state: &Permission, now: Instant) -> Option<Action> {
             } else {
                 "Reject once"
             };
-            if ui
-                .add_enabled(seconds > 0, Button::new(label).corner_radius(3.))
-                .clicked()
-            {
+            if ui.add_enabled(seconds > 0, Button::new(label)).clicked() {
                 return Some(Action::ChoosePermission(index));
             }
         }
@@ -398,7 +389,7 @@ fn launch(ui: &mut Ui, state: &Launch, now: Instant) -> Option<Action> {
                 ],
             );
             ui.separator();
-            ui.add(Button::new("Back to bridge").corner_radius(3.))
+            ui.add(Button::new("Back to bridge"))
                 .clicked()
                 .then_some(Action::Refresh)
         }
@@ -421,17 +412,10 @@ fn sessions(ui: &mut Ui, state: &Sessions, now: Instant) -> Option<Action> {
             state.page,
             state.rows.len()
         ));
-        if ui
-            .add(Button::new("Back to bridge").corner_radius(3.))
-            .clicked()
-        {
+        if ui.add(Button::new("Back to bridge")).clicked() {
             action = Some(Action::CloseSessions);
         }
-        if state.more()
-            && ui
-                .add(Button::new("Review next page…").corner_radius(3.))
-                .clicked()
-        {
+        if state.more() && ui.add(Button::new("Review next page…")).clicked() {
             action = Some(Action::ReviewSessions);
         }
     });
@@ -457,8 +441,7 @@ fn sessions(ui: &mut Ui, state: &Sessions, now: Instant) -> Option<Action> {
         if state.resumable(index).is_some()
             && ui
                 .push_id(&row.id, |ui| {
-                    ui.add(Button::new("Resume…").small().corner_radius(3.))
-                        .clicked()
+                    ui.add(Button::new("Resume…").small()).clicked()
                 })
                 .inner
         {
@@ -496,7 +479,7 @@ fn page(
         if tab(ui, "Grok bridge", panel.page == Query::Bridge, manager) {
             action = Some(Action::Show(Query::Bridge));
         }
-        let refresh = ui.add(Button::new("Refresh").corner_radius(3.));
+        let refresh = ui.add(Button::new("Refresh"));
         manager.watch("Refresh peers", &refresh);
         if refresh.clicked() {
             action = Some(Action::Refresh);
@@ -577,7 +560,7 @@ fn page(
                         });
                         ui.label(&row.status);
                         if !current {
-                            let history = ui.add(Button::new("History").small().corner_radius(3.));
+                            let history = ui.add(Button::new("History").small());
                             manager.watch("Peer history", &history);
                             if history.clicked() {
                                 action = Some(Action::Show(Query::history(&row.peer)));
@@ -601,11 +584,7 @@ fn page(
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(if row.sent { "Sent" } else { "Received" });
                         ui.weak(format!("{}   ·   #{}", row.kind, row.sequence));
-                        if !history
-                            && ui
-                                .add(Button::new("History").small().corner_radius(3.))
-                                .clicked()
-                        {
+                        if !history && ui.add(Button::new("History").small()).clicked() {
                             action = Some(Action::Show(Query::history(&row.peer)));
                         }
                     });

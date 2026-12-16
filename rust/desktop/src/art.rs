@@ -4,11 +4,57 @@ use eframe::egui::{
 use std::time::Duration;
 
 pub const GREEN: Color32 = Color32::from_rgb(163, 230, 53);
-pub const INK: Color32 = Color32::from_rgb(10, 11, 11);
-pub const PANEL: Color32 = Color32::from_rgb(20, 20, 20);
-pub const EDGE: Color32 = Color32::from_gray(41);
-pub const MUTED: Color32 = Color32::from_gray(163);
-pub const PAPER: Color32 = Color32::from_gray(233);
+pub const INK: Color32 = Color32::from_rgb(9, 10, 10);
+pub const PANEL: Color32 = Color32::from_gray(20);
+pub const RAISED: Color32 = Color32::from_gray(34);
+pub const EDGE: Color32 = Color32::from_gray(42);
+pub const SOFT_LINE: Color32 = Color32::from_gray(32);
+pub const SECONDARY: Color32 = Color32::from_gray(200);
+pub const MUTED: Color32 = Color32::from_gray(145);
+pub const PAPER: Color32 = Color32::from_gray(234);
+
+const STRONG: &str = "Geist Semibold";
+
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(STRONG.into()))
+}
+
+pub fn desktop_fonts() -> egui::FontDefinitions {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    let mut fonts = FontDefinitions::default();
+    let body = FontFamily::Proportional;
+    let bold = FontFamily::Name(STRONG.into());
+    fonts
+        .families
+        .insert(bold.clone(), fonts.families[&body].clone());
+    for (family, name, data) in [
+        (
+            body,
+            "Geist",
+            include_bytes!("../fonts/Geist-Regular.ttf").as_slice(),
+        ),
+        (
+            bold,
+            STRONG,
+            include_bytes!("../fonts/Geist-SemiBold.ttf").as_slice(),
+        ),
+        (
+            FontFamily::Monospace,
+            "Geist Mono",
+            include_bytes!("../fonts/GeistMono-Regular.ttf").as_slice(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(data).into());
+        fonts
+            .families
+            .get_mut(&family)
+            .unwrap()
+            .insert(0, name.into());
+    }
+    fonts
+}
 
 pub fn logo(ctx: &egui::Context) -> TextureHandle {
     let svg = include_str!("../../../assets/branding/logo-wordmark-light.svg")
@@ -39,17 +85,19 @@ pub fn wordmark(p: &Painter, logo: &TextureHandle, center: Pos2, width: f32) {
     );
 }
 
+mod meadow;
+
 fn hash(x: u32, y: u32) -> f32 {
-    let mut a = x.wrapping_mul(0x9e3779b9) ^ y.wrapping_mul(0xa341316c);
-    a = (a ^ (a >> 16)).wrapping_mul(0x7feb352d);
-    ((a ^ (a >> 15)) & 65535) as f32 / 65535.
+    let n = x.wrapping_mul(1_597_334_677) ^ y.wrapping_mul(3_812_015_801);
+    let n = (n ^ (n >> 16)).wrapping_mul(2_246_822_519);
+    (n ^ (n >> 13)) as f32 / 4_294_967_296.
 }
 
 fn sprout(p: &Painter, base: Pos2, t: f32) {
     let palette = [
         0x265438, 0x437f35, 0x69ac2c, 0x8dd628, 0xaeeb39, 0xd1fd68, 0xebffad, 0x142209,
     ];
-    let x0 = base.x + (t * 0.31).sin() * 34.;
+    let x0 = base.x + (t * 0.31).sin() * 28.;
     let bob = (t * 3.1).sin() * 0.85;
     let pixel = |x: f32, y: f32, color: usize, w: f32, h: f32| {
         let rgb = palette[color];
@@ -91,19 +139,24 @@ fn sprout(p: &Painter, base: Pos2, t: f32) {
             pixel(x, y, shade, 1., 1.);
         }
     }
-    let blink = if t % 4.3 < 0.14 { 1. } else { 3. };
+    let blink = if t % 4.3 < 0.14 { 1. } else { 4. };
     for x in [-4., 2.] {
-        pixel(x, -7. + bob - blink * 0.6, 7, 1.5, blink);
+        pixel(x, -7. + bob - blink * 0.6, 7, 2., blink);
     }
     pixel(-1., -5. + bob, 7, 1., 1.);
     pixel(-6., -10. + bob, 6, 2., 1.);
 }
 
-pub fn welcome(ui: &egui::Ui, rect: Rect, logo: &TextureHandle, animate: bool) {
-    if rect.height() < 120. {
+pub fn welcome(ui: &egui::Ui, rect: Rect, logo: &TextureHandle, animate: bool, writing: bool) {
+    if rect.height() <= 39. {
         return;
     }
     let p = ui.painter_at(rect);
+    let width = 230.0_f32.min(rect.width() * 0.66);
+    if rect.height() <= 135. {
+        wordmark(&p, logo, rect.center(), width);
+        return;
+    }
     let t = if animate {
         ui.input(|i| i.time) as f32
     } else {
@@ -112,61 +165,17 @@ pub fn welcome(ui: &egui::Ui, rect: Rect, logo: &TextureHandle, animate: bool) {
     if animate && ui.input(|i| i.focused) {
         ui.ctx().request_repaint_after(Duration::from_millis(84));
     }
-    let center = rect.center() - vec2(0., rect.height() * 0.019);
-    let width = 240.0_f32.min(rect.width() * 0.66);
+    let short = rect.height() <= 205.;
+    let mut scene = p.clone();
+    scene.set_opacity(if writing {
+        0.32
+    } else if short {
+        0.48
+    } else {
+        0.94
+    });
+    meadow::show(&scene, rect, t);
+    let center = rect.center() + vec2(0., if short { 21. } else { -8. });
     wordmark(&p, logo, center, width);
-    sprout(&p, center + vec2(width * 0.17, -width * 0.09), t);
-    if rect.height() < 270. {
-        return;
-    }
-    let w = (rect.width() / 2.) as i32;
-    let tones = [0x102019, 0x182e20, 0x244429, 0x386032, 0x63933c, 0x99c44a];
-    let dot = |x: f32, y: f32, shade: usize| {
-        let c = tones[shade];
-        p.rect_filled(
-            Rect::from_min_size(pos2(x.round(), y.round()), vec2(2., 2.)),
-            0.,
-            Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8),
-        );
-    };
-    for layer in (0..3).rev() {
-        let i = layer as f32;
-        for col in 0..w {
-            let u = col as f32;
-            let edge = (u / w as f32 - 0.5).abs() * 2.;
-            let x = rect.left() + u * 2.;
-            let y = rect.bottom()
-                - ((0.045 + 0.155 * edge.powf(2.7)) * (1. + i * 0.16) + 0.05 * i) * rect.height()
-                + 8. * (u * 0.046 + i * 3.).sin()
-                + 6. * (0.105 * u + 0.8 * i).sin()
-                + 3. * (0.22 * u + i).sin();
-            p.rect_filled(
-                Rect::from_min_max(pos2(x, y.round()), pos2(x + 2., rect.bottom())),
-                0.,
-                Color32::from_rgb(11, 18, 14),
-            );
-            if hash(col as u32, 500 + layer) > 0.14 {
-                dot(x, y, 3 - layer as usize)
-            }
-            for d in 1..24 {
-                if hash(col as u32, d + layer * 140) < 0.64 * 0.84_f32.powi(d as i32) {
-                    dot(
-                        x,
-                        y + 2. * d as f32,
-                        (2_usize).saturating_sub(layer as usize + d as usize / 6),
-                    )
-                }
-            }
-        }
-    }
-    for n in 0..72 {
-        let x = rect.left() + hash(n, 6) * rect.width() + 6. * (0.5 * t + n as f32).sin();
-        let y = rect.top()
-            + rect.height() * (0.12 + 0.8 * hash(n, 9))
-            + 7. * (0.38 * t + 2. * n as f32).cos();
-        let strength = (t * 0.9 + n as f32 * 0.51).cos().max(0.) * hash(n, 32);
-        if strength > 0.09 {
-            dot(x, y, (strength * 5.) as usize)
-        }
-    }
+    sprout(&p, center + vec2(width * 0.17, -width * 0.095), t);
 }

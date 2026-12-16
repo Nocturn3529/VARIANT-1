@@ -209,7 +209,7 @@ impl sidebar::Manager {
             ui.add_space(33.);
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
-                ui.painter().circle_filled(r.center(), 15., EDGE);
+                ui.painter().rect_filled(r, 0., EDGE);
                 symbol(ui.painter(), r.center(), Icon::Clock, PAPER);
                 ui.strong("No automations yet");
                 ui.label(small("Schedule a recurring task with this chat’s model."));
@@ -458,13 +458,7 @@ impl Desktop {
         let mut close = false;
         let mut cancel = false;
         let modal = Modal::new(Id::unique("automations-dialog"))
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .corner_radius(if trial || t.review.is_some() { 4. } else { 12. })
-                    .inner_margin(20)
-                    .stroke((1., EDGE)),
-            )
+            .frame(Frame::new().fill(PANEL).inner_margin(20).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 574.));
                 ui.set_max_height(ctx.content_rect().height() - 72.);

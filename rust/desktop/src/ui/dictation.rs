@@ -89,7 +89,7 @@ impl Desktop {
     pub(super) fn dictation_modal(&mut self, ctx: &Context) {
         let Some(panel) = &self.dictation else { return };
         let mut action = None;
-        let modal=Modal::new(Id::unique("dictation")).frame(Frame::new().fill(PANEL).corner_radius(14.).inner_margin(22).stroke((1.,EDGE))).show(ctx,|ui|{
+        let modal=Modal::new(Id::unique("dictation")).frame(Frame::new().fill(PANEL).inner_margin(22).stroke((1.,EDGE))).show(ctx,|ui|{
             ui.set_width((ctx.content_rect().width()-76.).clamp(245.,410.));
             ui.heading("Dictation");
             ui.add_space(8.);

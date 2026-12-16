@@ -64,8 +64,8 @@ impl crate::continuity::Preview {
         ui.weak(format!("Review expires in {left} s"));
 
         ui.horizontal_wrapped(|ui| {
-            let cancel = ui.add(Button::new("Cancel").corner_radius(3.));
-            let apply = ui.add_enabled(left > 0, Button::new("Restore values").corner_radius(3.));
+            let cancel = ui.add(Button::new("Cancel"));
+            let apply = ui.add_enabled(left > 0, Button::new("Restore values"));
             (cancel, apply)
         })
         .inner
@@ -76,11 +76,9 @@ impl Desktop {
     pub(super) fn tick_continuity(&mut self, ctx: &Context) {
         let visible = !self.pinned
             && !self.windows.contains(&self.deck.active)
-            && self.details_visible()
-            && self.inspector_tab == turns::Tab::Python
+            && self.footer_ui.managing()
             && self.config.runtime == Runtime::Native
             && self.deck.supports_turn_controls()
-            && !self.list_only
             && !self.settings.open
             && !self.tasks.open
             && !self.menu
@@ -110,7 +108,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn continuity_panel(&mut self, ui: &mut Ui) {
+    pub(in crate::ui) fn python_panel(&mut self, ui: &mut Ui) {
         if self.recent_panel(ui) {
             return;
         }
@@ -130,7 +128,7 @@ impl Desktop {
             );
             self.manager.watch("Refresh Python", &refresh);
             if recent_available {
-                let recent = ui.add(Button::new("Recent cells…").small().corner_radius(3.));
+                let recent = ui.add(Button::new("Recent cells…").small());
                 self.manager.watch("Recent cells", &recent);
                 request_recent = recent.clicked();
             }
@@ -242,7 +240,7 @@ impl Desktop {
         if controller.can_inspect() {
             ui.strong("Tool catalog changed");
             ui.label("Python couldn’t load this chat’s checkpoint automatically. Review the checkpoint or turn off automatic restore below to start empty.");
-            let inspect = ui.add(Button::new("Review checkpoint…").corner_radius(3.));
+            let inspect = ui.add(Button::new("Review checkpoint…"));
             self.manager.watch("Review checkpoint", &inspect);
             if inspect.clicked() {
                 let command = controller.inspect(&self.deck, Instant::now());

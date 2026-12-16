@@ -5,10 +5,10 @@ mod attachments;
 mod browser_settings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod changes;
+mod chat_actions;
 mod commands;
 mod console;
 mod continuity;
-mod details_window;
 #[cfg(target_os = "macos")]
 mod dictation;
 #[cfg(target_os = "macos")]
@@ -56,7 +56,7 @@ mod web_search;
 mod windows;
 mod workspace;
 use crate::ui::Desktop;
-use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
+use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, vec2};
 use std::{
     env, fs,
     path::PathBuf,
@@ -73,6 +73,7 @@ pub struct Smoke {
     first: String,
     second: String,
     target: Option<Pos2>,
+    original_composer: Option<eframe::egui::Rect>,
     #[cfg(target_os = "macos")]
     expected_drop: Option<eframe::egui::Rect>,
     #[cfg(target_os = "macos")]
@@ -89,7 +90,6 @@ pub struct Smoke {
     capture_started: Option<Instant>,
     #[cfg(target_os = "macos")]
     browser_settings_ready: Option<Instant>,
-    details_id: Option<eframe::egui::ViewportId>,
     mcp_port: Option<u16>,
     deadline: Option<Instant>,
 }
@@ -138,6 +138,19 @@ impl Smoke {
             });
         }
     }
+    fn sidebar_action(&mut self, app: &Desktop, owner: &str, name: &str) -> bool {
+        let choice = app.manager.targets.get(name);
+        let Some(&center) = choice.or_else(|| app.manager.targets.get(owner)) else {
+            return false;
+        };
+        if self.target.replace(center) != Some(center) {
+            return false;
+        }
+        self.target = None;
+        self.click(center);
+        choice.is_some()
+    }
+
     fn capture_ready(&mut self) -> bool {
         let started = self.capture_started.get_or_insert_with(Instant::now);
         if started.elapsed() < Duration::from_millis(300) {
@@ -185,7 +198,7 @@ impl Smoke {
                 return;
             }
         }
-        let mut hit = None;
+        let mut hit: Option<String> = None;
         match self.step {
             40 | 44 | 46 | 48 | 50 if state.edit.is_none() => {
                 if self.step >= 44 {
@@ -195,7 +208,9 @@ impl Smoke {
                     assert!(item.pinned);
                 }
                 assert_eq!(item.archived, self.step == 48);
-                hit = Some(self.second.clone());
+                if !self.sidebar_action(app, &self.second.clone(), "Manage chat") {
+                    return;
+                }
             }
             41 => hit = Some("Name".into()),
             42 => {
@@ -589,15 +604,15 @@ impl Smoke {
                 assert!(!chat.mutation.enabled());
                 Some("Context")
             }
-            131 => {
+            131 if app.manager.targets.contains_key("Refresh usage") => {
+                if !self.capture_ready() {
+                    return;
+                }
                 self.snapshot(ctx, "runtime");
                 None
             }
-            132 if self.output.join("runtime.png").is_file() => Some("Context"),
-            133 => {
-                self.click(app.composer.left_top() + vec2(65., 23.));
-                None
-            }
+            132 if self.output.join("runtime.png").is_file() => Some("Close Context usage"),
+            133 => Some("Chat draft"),
             134 => {
                 self.input.push(Event::Text(again.into()));
                 None
@@ -670,13 +685,13 @@ impl Smoke {
                 self.click(typing);
                 None
             }
-            151 | 155 | 160 | 163 | 170 | 173 => {
+            151 | 155 | 161 | 164 | 172 | 175 => {
                 let input = match self.step {
                     151 => first,
                     155 => remove,
-                    160 => later,
-                    163 => steer,
-                    170 => second,
+                    161 => later,
+                    164 => steer,
+                    172 => second,
                     _ => parked,
                 };
                 self.input.push(Event::Text(input.into()));
@@ -694,65 +709,66 @@ impl Smoke {
             156 if c.draft == remove => Some("Follow up"),
             157 if state.ready() && rows.len() == 1 && rows[0].text == remove => Some("Queue · 1"),
             158 => Some("Remove"),
-            159 if state.ready() && rows.is_empty() => {
-                self.click(typing);
-                None
-            }
-            161 if c.draft == later => Some("Follow up"),
-            162 if state.ready() && rows.len() == 1 => {
+            159 if state.ready() && rows.is_empty() => Some("Close Message queue"),
+            160 if state.ready() && rows.is_empty() => Some("Chat draft"),
+            162 if c.draft == later => Some("Follow up"),
+            163 if state.ready() && rows.len() == 1 => {
                 assert!(rows[0].follow_up);
                 self.click(typing);
                 None
             }
-            164 if c.draft == steer => Some("Steer"),
-            165 if state.ready() && rows.len() == 2 => {
+            165 if c.draft == steer => Some("Steer"),
+            166 if state.ready() && rows.len() == 2 => {
                 assert!(!rows[1].follow_up);
                 fs::write(self.output.join("release-paused"), []).unwrap();
                 None
             }
-            166 if state.pause == Pause::Paused => Some("Queue · 2"),
-            167 if app.manager.targets.contains_key("Remove") => {
+            167 if state.pause == Pause::Paused => Some("Queue · 2"),
+            168 if app.manager.targets.contains_key("Remove") => {
                 self.snapshot(ctx, "queue");
                 None
             }
-            168 if self.output.join("queue.png").is_file() => Some("Resume"),
-            169 if end("Indigo next.") && rows.is_empty() && c.lines.len() == 8 => {
+            169 if self.output.join("queue.png").is_file() => Some("Close Message queue"),
+            170 if self.output.join("queue.png").is_file() => Some("Resume"),
+            171 if end("Indigo next.") && rows.is_empty() && c.lines.len() == 8 => {
                 assert_eq!(c.lines[4].text, steer);
                 assert_eq!(c.lines[6].text, later);
                 self.click(typing);
                 None
             }
-            171 if c.draft == second => {
+            173 if c.draft == second => {
                 self.click(app.send.center());
                 None
             }
-            172 if self.output.join("waiting-cancelled").exists() && c.pending.is_some() => {
+            174 if self.output.join("waiting-cancelled").exists() && c.pending.is_some() => {
                 self.click(typing);
                 None
             }
-            174 if c.draft == parked => Some("Follow up"),
-            175 if state.ready() && rows.len() == 1 => {
+            176 if c.draft == parked => Some("Follow up"),
+            177 if state.ready() && rows.len() == 1 => {
                 self.click(app.send.center());
                 None
             }
-            176 if c.pending.is_none() && rows.len() == 1 && rows[0].state == "parked" => {
+            178 if c.pending.is_none() && rows.len() == 1 && rows[0].state == "parked" => {
                 fs::write(self.output.join("release-cancelled"), []).unwrap();
                 None
             }
-            177 => Some("Continue"),
-            178 if end("Continued once.") && rows.is_empty() && c.goals.synced => Some("Goal tab"),
-            179 => Some("Objective"),
-            180 => {
+            179 if rows.len() == 1 => Some("Queue · 1"),
+            180 => Some("Continue"),
+            181 if end("Continued once.") && rows.is_empty() => Some("Close Message queue"),
+            182 if end("Continued once.") && rows.is_empty() && c.goals.synced => Some("Goal"),
+            183 => Some("Objective"),
+            184 => {
                 self.input.push(Event::Text(objective.into()));
                 None
             }
-            181 if c.goals.objective == objective => Some("Budget"),
-            182 => {
+            185 if c.goals.objective == objective => Some("Budget"),
+            186 => {
                 self.input.push(Event::Text("200".into()));
                 None
             }
-            183 if c.goals.budget == "200" => Some("Start goal"),
-            184 if end("All checked.") && goal.is_some_and(|g| g.status == Status::Budget) => {
+            187 if c.goals.budget == "200" => Some("Start goal"),
+            188 if end("All checked.") && goal.is_some_and(|g| g.status == Status::Budget) => {
                 let g = goal.unwrap();
                 assert_eq!(g.objective, objective);
                 assert_eq!(g.used, 322);
@@ -761,19 +777,23 @@ impl Smoke {
                 self.snapshot(ctx, "goal");
                 None
             }
-            185 if self.output.join("goal.png").is_file() => {
+            189 if self.output.join("goal.png").is_file() => Some("Close Chat goal"),
+            190 if self.output.join("goal.png").is_file() => {
+                if !self.capture_ready() {
+                    return;
+                }
                 self.snapshot(ctx, "conversation");
                 self.step = 14;
                 return;
             }
-            190 if c.goals.synced && goal.is_some_and(|g| g.status == Status::Budget) => {
+            191 if c.goals.synced && goal.is_some_and(|g| g.status == Status::Budget) => {
                 assert!(end("All checked."));
                 assert!(rows.is_empty());
                 Some("Goal")
             }
-            191 => Some("Clear"),
-            192 => Some("Clear goal"),
-            193 if c.goals.synced && goal.is_none() && !c.goals.waiting() => {
+            192 => Some("Clear"),
+            193 => Some("Clear goal"),
+            194 if c.goals.synced && goal.is_none() && !c.goals.waiting() => {
                 assert!(end("All checked."));
                 self.step = 33;
                 return;
@@ -851,8 +871,8 @@ impl Smoke {
             }
             return;
         }
-        if env::var("VARIANT1_NATIVE_DETAILS_WINDOW").as_deref() == Ok("1")
-            && self.details_window(app, ctx)
+        if env::var("VARIANT1_NATIVE_CHAT_ACTIONS").as_deref() == Ok("1")
+            && self.chat_actions(app, ctx)
         {
             return;
         }
@@ -1379,7 +1399,7 @@ impl Smoke {
                 assert_eq!(c.lines[1].text, "The amber notebook is here.");
                 assert_eq!(c.route["model"], "restart-amber");
                 if turns {
-                    self.step = 190;
+                    self.step = 191;
                     return;
                 }
                 if runtime {

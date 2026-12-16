@@ -244,6 +244,7 @@ impl Deck {
         Some((&chat.lines, None))
     }
 
+    #[cfg(any(test, feature = "smoke"))]
     pub(crate) fn history_total(&self) -> Option<u64> {
         if !self.history_owner() {
             return None;

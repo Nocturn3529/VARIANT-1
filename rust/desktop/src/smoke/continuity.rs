@@ -18,9 +18,9 @@ impl Smoke {
         let label = match (self.step, self.answer_step) {
             (_, 0) if first => {
                 self.fixture_root();
-                "Context"
+                "Session runtime"
             }
-            (_, 1) => "Python tab",
+            (_, 1) => "Manage kernels",
             (13, 2) if p.is_some_and(|v| v.inherited && v.revision == 0) => "Save checkpoints",
             (13, 3) if c.reviewing() == Some(Change::Set(Setting::Save)) => {
                 "Cancel Python settings"
@@ -42,24 +42,25 @@ impl Smoke {
                 self.snapshot(ctx, "continuity");
                 ""
             }
-            (13, 7) if self.output.join("continuity.png").exists() => {
+            (13, 7) if self.output.join("continuity.png").exists() => "Close Kernel manager",
+            (13, 8) if p.is_none() => {
                 app.change(Some(&self.second));
                 ""
             }
-            (13, 8)
-                if app.deck.active == self.second
-                    && p.is_some_and(|v| v.inherited && v.revision == 0) =>
-            {
+            (13, 9) if app.deck.active == self.second => "Session runtime",
+            (13, 10 | 14) => "Manage kernels",
+            (13, 11) if p.is_some_and(|v| v.inherited && v.revision == 0) => "Close Kernel manager",
+            (13, 12) if p.is_none() => {
                 app.change(Some(&self.first));
                 ""
             }
-            (13, 9)
+            (13, 13) if first => "Session runtime",
+            (13, 15)
                 if first && p.is_some_and(|v| v.revision == 1 && v.effective == Setting::Save) =>
             {
-                "Context"
+                "Close Kernel manager"
             }
-            (13, 10) => "Context",
-            (13, 11) if !app.manager.targets.contains_key("Python tab") => return false,
+            (13, 16) if p.is_none() => return false,
             (32, 2)
                 if p.is_some_and(|v| {
                     v.revision == 1 && v.blocked && v.effective == Setting::Off
@@ -120,8 +121,10 @@ impl Smoke {
             panic!("Checkpoint review failed. {}", c.note);
         }
         let label = match self.step {
-            0 | 30 => "Context",
-            1 | 31 => "Python tab",
+            0 => "Context",
+            1 => "Context Python",
+            30 => "Session runtime",
+            31 => "Manage kernels",
             2 if c.can_inspect() => {
                 if !self.capture_ready() {
                     return;

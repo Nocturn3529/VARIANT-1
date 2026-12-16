@@ -211,7 +211,8 @@ pub(super) fn sections(
     let mut list = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.y = if dense { 1. } else { 2. };
         if dense {
-            ui.spacing_mut().button_padding.y = 2.;
+            ui.spacing_mut().button_padding.y = 1.;
+            ui.spacing_mut().interact_size.y = height;
         }
         for &(group, pages) in GROUPS {
             if !pages.iter().any(|p| p.visible(native)) {
@@ -243,9 +244,12 @@ pub(super) fn sections(
                     continue;
                 }
                 let selected = page == current;
-                let mut button = Button::new((page.name(), Atom::grow()))
-                    .min_size(vec2(ui.available_width(), height))
-                    .frame_when_inactive(selected);
+                let mut button = Button::new((
+                    RichText::new(page.name()).size(if dense { 12. } else { 12.5 }),
+                    Atom::grow(),
+                ))
+                .min_size(vec2(ui.available_width(), height))
+                .frame_when_inactive(selected);
                 if selected {
                     button = button.fill(Color32::from_gray(40)).stroke(Stroke::NONE);
                 }
@@ -269,7 +273,7 @@ pub(super) fn sections(
                         response.rect.left_center() + vec2(1., 0.),
                         vec2(2., 15.),
                     );
-                    ui.painter().rect_filled(bar, 1., GREEN);
+                    ui.painter().rect_filled(bar, 0., GREEN);
                 }
                 manager.watch(page.target(), &response);
                 if response.clicked() {

@@ -26,6 +26,22 @@ pub(super) struct Location {
 }
 
 impl Location {
+    pub(super) fn selected(self, root: &Path, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let changed = || io::Error::other("The project changed. Refresh the file list.");
+        if identity(root)? != self.parent.root {
+            return Err(changed());
+        }
+        windows::selected_attachment(
+            &root.join(path.parent().ok_or_else(changed)?),
+            self.parent.parent,
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(changed)?,
+            self.leaf,
+            limit,
+        )
+    }
+
     pub(super) fn new(parent: windows::Location, leaf: Node) -> Self {
         Self { parent, leaf }
     }

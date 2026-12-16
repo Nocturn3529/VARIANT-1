@@ -105,7 +105,7 @@ impl View {
             .0;
         let mut body = sub(ui, r, ("changes", p.id(), p.index));
         body.spacing_mut().item_spacing = Vec2::ZERO;
-        body.painter().rect_filled(r, 4., INK);
+        body.painter().rect_filled(r, 0., INK);
         let output = ScrollArea::both()
             .id_salt(("diff", p.id(), p.index))
             .auto_shrink([false, false])
@@ -185,7 +185,6 @@ impl View {
                 Frame::new()
                     .fill(PANEL)
                     .inner_margin(16)
-                    .corner_radius(10.)
                     .stroke((1., EDGE)),
             )
             .show(ctx, |ui| {

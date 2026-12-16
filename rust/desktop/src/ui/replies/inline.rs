@@ -15,7 +15,6 @@ fn styled(base: &TextFormat, mark: &str) -> TextFormat {
     if mark.starts_with('`') {
         style.font_id = FontId::monospace((style.font_id.size - 1.).max(12.));
         style.background = Color32::from_gray(39);
-        style.background_corner_radius = 3.into();
         style.color = GREEN;
     } else {
         if mark.len() >= 2 {

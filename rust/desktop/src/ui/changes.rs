@@ -1,17 +1,47 @@
+mod diff;
+#[cfg(test)]
+mod tests;
+
 use super::{sidebar::Manager, *};
 use crate::workbench::{
     Owner,
-    changes::{Changes, Patch, Side},
+    changes::{Change, Changes, List, Patch, Side},
 };
 
-const PLUS: Color32 = Color32::from_rgb(161, 224, 182);
-const MINUS: Color32 = Color32::from_rgb(255, 171, 163);
-const BLUE: Color32 = Color32::from_rgb(166, 201, 243);
+const PLUS: Color32 = Color32::from_rgb(171, 211, 180);
+const MINUS: Color32 = Color32::from_rgb(239, 170, 162);
+const MODIFIED: Color32 = Color32::from_rgb(228, 199, 141);
+const ROW: f32 = 36.;
 
 fn side(side: Side) -> &'static str {
     match side {
         Side::Staged => "Staged",
         Side::Working => "Unstaged",
+    }
+}
+
+#[derive(Clone, Default)]
+struct Review {
+    scope: Option<Side>,
+    search: Option<String>,
+    collapsed: [bool; 2],
+    diff: diff::View,
+}
+
+impl Review {
+    fn paths(&self, files: &[Change], side: Side) -> Vec<usize> {
+        if self.scope.is_some_and(|scope| scope != side) {
+            return Vec::new();
+        }
+        let query = self.search.as_deref().unwrap_or("").trim().to_lowercase();
+        files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| {
+                file.side == side && (query.is_empty() || file.path.to_lowercase().contains(&query))
+            })
+            .map(|(index, _)| index)
+            .collect()
     }
 }
 
@@ -30,221 +60,386 @@ pub(super) fn show(
         return;
     }
     let active = changes.active(owner, epoch);
-    let mut refresh = false;
-    let mut back = false;
-    ui.horizontal(|ui| {
-        let width = ui.available_width();
-        if active && changes.patch.is_some() {
-            let list = ui.button("‹ All changes");
-            manager.watch("All changes", &list);
-            back = list.clicked();
-        } else if let Some(list) = changes.list.as_ref().filter(|_| active) {
-            let label = if list.initial() {
-                format!("{} · No commits", list.branch())
-            } else {
-                list.branch().into()
-            };
-            ui.allocate_ui_with_layout(
-                vec2((width - 84.).max(56.), 22.),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.weak("Git");
-                    ui.add(Label::new(RichText::new(label).strong()).truncate())
-                        .on_hover_text(list.branch());
-                },
-            );
+    let key = ui.make_persistent_id(("review", owner, epoch));
+    let mut review = ui
+        .data_mut(|d| d.remove_temp::<Review>(key))
+        .unwrap_or_default();
+    let Some(list) = changes.list.as_ref().filter(|_| active) else {
+        if let Some(message) = changes.error.filter(|_| active) {
+            ui.colored_label(MINUS, message);
         } else {
-            ui.weak("Local Git changes");
+            ui.weak("Select View to check this chat’s project.");
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let reload = ui.button(if active { "Refresh" } else { "View" });
-            manager.watch("Refresh changes", &reload);
-            refresh = reload.clicked();
-        });
-    });
+        let view = ui.button(if active { "Retry" } else { "View" });
+        manager.watch("Refresh changes", &view);
+        if view.clicked() {
+            changes.request(owner, epoch, None);
+            ui.ctx().request_repaint();
+        }
+        return;
+    };
+
+    ui.spacing_mut().item_spacing.y = 0.;
+    let mut back = false;
+    let mut choice = None;
+    let scope = review.scope;
+    let (refresh, list_requested) =
+        toolbar(ui, manager, list, &mut review, changes.patch.is_some());
     if refresh {
         changes.request(owner, epoch, None);
         ui.ctx().request_repaint();
         return;
     }
-    if !active {
-        ui.weak("Select View to check this chat’s project.");
-        return;
-    }
-    if back {
-        changes.patch = None;
-    }
     if let Some(message) = changes.error {
         ui.colored_label(MINUS, message);
     }
     if let Some(patch) = &changes.patch {
-        patch_ui(ui, patch);
-        return;
+        back = list_requested
+            || scope != review.scope
+            || file_header(ui, &patch.file, Some(patch)).clicked();
+        if !back {
+            review.diff.show(ui, patch);
+        }
+    } else {
+        if list_requested {
+            review.search = if review.search.is_some() {
+                None
+            } else {
+                Some(String::new())
+            };
+        }
+        choice = paths(ui, manager, list, &mut review, list_requested);
     }
-    let Some(list) = &changes.list else {
-        return;
+    if back || choice.is_some() {
+        review.diff = diff::View::default();
+        if back {
+            changes.patch = None;
+        } else {
+            changes.request(owner, epoch, choice);
+        }
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(key, review));
+}
+
+fn toolbar(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    list: &List,
+    review: &mut Review,
+    patch: bool,
+) -> (bool, bool) {
+    let bar = ui.allocate_space(vec2(ui.available_width(), 34.)).1;
+    let p = ui.painter().clone();
+    let button =
+        |x: f32| Rect::from_center_size(bar.right_center() - vec2(x, 0.), Vec2::splat(26.));
+    let refresh = tool(ui, "Refresh changes", button(13.), Icon::Refresh, false);
+    manager.watch("Refresh changes", &refresh);
+    let label = if patch {
+        "All changes"
+    } else {
+        "Filter changed files"
     };
-    if list.rows.is_empty() {
-        ui.add_space(12.);
-        ui.strong("No local file changes");
-    }
-    ui.add(
-        Label::new(
-            RichText::new("Saved files · No custom filters or submodules")
-                .small()
-                .weak(),
-        )
-        .wrap(),
+    let list_button = tool(
+        ui,
+        label,
+        button(41.),
+        if patch { Icon::List } else { Icon::Search },
+        !patch && review.search.is_some(),
     );
+    if patch {
+        manager.watch("All changes", &list_button);
+    }
+    let mut r = bar.shrink2(vec2(0., 3.));
+    let caption = review.scope.map_or("Uncommitted", side);
+    let wide = bar.width() >= 310.;
+    let left = if wide { 25. } else { 6. };
+    let name = p.layout_no_wrap(caption.into(), semibold(12.), PAPER);
+    r.max.x = (r.left() + name.size().x + left + 21.).min(bar.right() - 57.);
+    let pick = ui
+        .interact(r, ui.make_persistent_id("review scope"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    pick.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            pick.enabled(),
+            format!("Choose review scope · {caption}"),
+        )
+    });
+    if pick.hovered() || pick.has_focus() {
+        p.rect_filled(r, 0., RAISED);
+    }
+    if wide {
+        symbol(
+            &p,
+            r.left_center() + vec2(11., 0.),
+            Icon::Changes,
+            SECONDARY,
+        );
+    }
+    p.with_clip_rect(r).galley(
+        r.left_center() + vec2(left, -name.size().y * 0.5),
+        name,
+        PAPER,
+    );
+    symbol(
+        &p,
+        r.right_center() - vec2(10., 0.),
+        Icon::ChevronDown,
+        SECONDARY,
+    );
+    Popup::menu(&pick).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.;
+        ui.set_width(188.);
+        for scope in [None, Some(Side::Working), Some(Side::Staged)] {
+            let count = list
+                .rows
+                .iter()
+                .filter(|row| scope.is_none_or(|s| s == row.side))
+                .count();
+            let text = format!("{}   {count}", scope.map_or("Uncommitted", side));
+            if ui
+                .selectable_value(&mut review.scope, scope, text)
+                .clicked()
+            {
+                review.collapsed = [false; 2];
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.weak("Saved files · Read only\nNo custom filters or submodules");
+    });
+    let branch = Rect::from_min_max(
+        pos2(r.right() + 6., r.top()),
+        pos2(bar.right() - 58., r.bottom()),
+    );
+    if branch.width() >= 19. {
+        symbol(&p, branch.left_center() + vec2(7., 0.), Icon::Branch, MUTED);
+        let full = if list.initial() {
+            format!("{} · No commits", list.branch())
+        } else {
+            list.branch().into()
+        };
+        if branch.width() >= 42. {
+            fit(
+                &p,
+                Rect::from_min_max(branch.min + vec2(19., 0.), branch.max),
+                &full,
+                12.,
+                MUTED,
+            );
+        }
+        ui.interact(branch, ui.scope_id().with("review branch"), Sense::hover())
+            .on_hover_text(full);
+    }
+    (refresh.clicked(), list_button.clicked())
+}
+
+fn paths(
+    ui: &mut Ui,
+    _manager: &mut Manager,
+    list: &List,
+    review: &mut Review,
+    focus: bool,
+) -> Option<usize> {
+    if let Some(query) = &mut review.search {
+        let field = ui.add(
+            TextEdit::singleline(query)
+                .hint_text("Filter changed files")
+                .desired_width(f32::INFINITY)
+                .char_limit(256),
+        );
+        if focus {
+            field.request_focus();
+        }
+        ui.add_space(6.);
+    }
     let mut choice = None;
     ScrollArea::vertical()
-        .id_salt("changed paths")
+        .id_salt(("changed paths", review.scope, &review.search))
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            let mut first = 0;
-            for kind in [Side::Working, Side::Staged] {
-                let count = list.rows.iter().filter(|entry| entry.side == kind).count();
-                if count == 0 {
+            let mut found = false;
+            for (slot, kind) in [Side::Working, Side::Staged].into_iter().enumerate() {
+                let indices = review.paths(&list.rows, kind);
+                if indices.is_empty() {
                     continue;
                 }
-                ui.add_space(8.);
-                ui.label(RichText::new(format!("{}  {count}", side(kind))).strong());
-                ui.separator();
-                let row = 27.;
-                let width = ui.available_width();
-                let (area, _) =
-                    ui.allocate_exact_size(vec2(width, row * count as f32), Sense::hover());
+                found = true;
+                let closed = &mut review.collapsed[slot];
+                let (r, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                let caption = format!("{}  {}", side(kind), indices.len());
+                response.widget_info(|| {
+                    WidgetInfo::labeled(Role::Button, response.enabled(), &caption)
+                });
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_filled(r, 0., PANEL);
+                }
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    *closed = !*closed;
+                }
+                symbol(
+                    ui.painter(),
+                    r.left_center() + vec2(10., 0.),
+                    chevron(!*closed),
+                    MUTED,
+                );
+                ui.painter().text(
+                    r.left_center() + vec2(23., 0.),
+                    Align2::LEFT_CENTER,
+                    caption,
+                    semibold(12.),
+                    SECONDARY,
+                );
+                if *closed {
+                    continue;
+                }
+                let area = ui
+                    .allocate_space(vec2(ui.available_width(), ROW * indices.len() as f32))
+                    .1;
                 let visible = ui.clip_rect().intersect(area);
-                let begin = ((visible.top() - area.top()) / row).floor().max(0.) as usize;
-                let end = ((visible.bottom() - area.top()) / row).ceil().max(0.) as usize;
-                for i in begin..end.min(count) {
-                    let index = first + i;
-                    let file = &list.rows[index];
-                    let r = Rect::from_min_size(
-                        area.left_top() + vec2(0., i as f32 * row),
-                        vec2(width, row),
+                let start = ((visible.top() - area.top()) / ROW).floor().max(0.) as usize;
+                let end = ((visible.bottom() - area.top()) / ROW).ceil().max(0.) as usize;
+                for (i, &index) in indices.iter().enumerate().take(end).skip(start) {
+                    let rect = Rect::from_min_size(
+                        area.min + vec2(0., i as f32 * ROW),
+                        vec2(area.width(), ROW),
                     );
-                    let hit = ui.interact(
-                        r,
-                        ui.make_persistent_id((file.side, &file.path)),
-                        Sense::click(),
-                    );
-                    if hit.hovered() || hit.has_focus() {
-                        ui.painter().rect_filled(r, 4., EDGE);
-                    }
-                    let tint = match file.status {
-                        "New" | "Added" => PLUS,
-                        "Deleted" | "Conflict" => MINUS,
-                        _ => BLUE,
-                    };
-                    let file_rect = Rect::from_min_max(r.min + vec2(4., 0.), r.max - vec2(71., 0.));
-                    fit(ui.painter(), file_rect, &file.path, 13., PAPER);
-                    ui.painter().text(
-                        r.right_center() - vec2(4., 0.),
-                        Align2::RIGHT_CENTER,
-                        file.status,
-                        FontId::proportional(11.5),
-                        tint,
-                    );
-                    hit.widget_info(|| {
-                        WidgetInfo::labeled(
-                            Role::Button,
-                            hit.enabled(),
-                            format!("{} {}", file.status, file.path),
-                        )
-                    });
+                    let mut row = sub(ui, rect, ("changed file", index));
+                    let hit = file_header(&mut row, &list.rows[index], None);
                     #[cfg(feature = "smoke")]
-                    manager.watch(&format!("Changed path {index}"), &hit);
-                    if hit
-                        .on_hover_text(&file.path)
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
+                    _manager.watch(&format!("Changed path {index}"), &hit);
+                    if hit.clicked() {
                         choice = Some(index);
                     }
                 }
-                first += count;
+            }
+            if !found {
+                ui.add_space(14.);
+                ui.weak(if list.rows.is_empty() {
+                    "No local file changes"
+                } else if review
+                    .search
+                    .as_deref()
+                    .is_some_and(|q| !q.trim().is_empty())
+                {
+                    "No matching files"
+                } else {
+                    "No changes in this scope"
+                });
             }
         });
-    if let Some(index) = choice {
-        changes.request(owner, epoch, Some(index));
-        ui.ctx().request_repaint();
+    choice
+}
+
+fn chevron(open: bool) -> Icon {
+    if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
     }
 }
 
-fn patch_ui(ui: &mut Ui, patch: &Patch) {
-    ui.add(Label::new(RichText::new(&patch.file.path).strong()).wrap());
-    ui.horizontal_wrapped(|ui| {
-        ui.weak(format!("{} · {}", side(patch.file.side), patch.file.status));
-        if patch.added > 0 {
-            ui.colored_label(PLUS, format!("+{}", patch.added));
+fn file_header(ui: &mut Ui, file: &Change, patch: Option<&Patch>) -> Response {
+    let row = ui.allocate_space(vec2(ui.available_width(), ROW)).1;
+    let p = ui.painter().clone();
+    let menu = Rect::from_center_size(row.right_center() - vec2(15., 0.), Vec2::splat(26.));
+    let mut r = row;
+    r.max.x = menu.left();
+    let hit = ui.interact(
+        r,
+        ui.make_persistent_id((file.side, &file.path)),
+        Sense::click(),
+    );
+    p.rect_filled(
+        row,
+        0.,
+        if hit.hovered() || hit.has_focus() {
+            RAISED
+        } else {
+            PANEL
+        },
+    );
+    p.hline(row.x_range(), row.top(), Stroke::new(1., SOFT_LINE));
+    symbol(
+        &p,
+        r.left_center() + vec2(10., 0.),
+        chevron(patch.is_some()),
+        MUTED,
+    );
+    let mut path = r.shrink2(vec2(5., 0.));
+    if r.width() > 175. {
+        symbol(&p, r.left_center() + vec2(31., 0.), Icon::File, MUTED);
+        path.min.x = r.left() + 44.;
+    } else {
+        path.min.x = r.left() + 23.;
+    }
+    let mut badge = |value: String, color| {
+        let drawn = p.text(
+            path.right_center(),
+            Align2::RIGHT_CENTER,
+            value,
+            FontId::monospace(11.),
+            color,
+        );
+        path.max.x = drawn.left() - 6.;
+    };
+    if let Some(data) = patch {
+        if data.removed > 0 {
+            badge(format!("−{}", data.removed), MINUS);
         }
-        if patch.removed > 0 {
-            ui.colored_label(MINUS, format!("−{}", patch.removed));
+        if data.added > 0 {
+            badge(format!("+{}", data.added), PLUS);
+        }
+    }
+    if patch.is_none_or(|data| data.added + data.removed == 0) {
+        let color = match file.status {
+            "New" | "Added" => PLUS,
+            "Deleted" | "Conflict" => MINUS,
+            _ => MODIFIED,
+        };
+        badge(file.status.into(), color);
+    }
+    path_label(&p, path, &file.path);
+    let title = format!("{} · {} · {}", file.path, side(file.side), file.status);
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, hit.enabled(), &title));
+    let more = tool(ui, "File actions", menu, Icon::More, false);
+    Popup::menu(&more).show(|ui| {
+        ui.label(RichText::new(format!("{} · {}", side(file.side), file.status)).weak());
+        if ui.button("Copy relative path").clicked() {
+            ui.ctx().copy_text(file.path.clone());
+            ui.close();
+        }
+        if let Some(patch) = patch
+            && !patch.lines.is_empty()
+            && ui.button("Copy diff").clicked()
+        {
+            ui.ctx().copy_text(patch.lines.join("\n"));
+            ui.close();
         }
     });
-    ui.separator();
-    if patch.lines.is_empty() {
-        ui.weak("Empty file");
-        return;
-    }
-    let width = ui.available_width();
-    let row = 20.;
-    let digits = patch
-        .numbers
-        .iter()
-        .flatten()
-        .flatten()
-        .max()
-        .copied()
-        .unwrap_or(1)
-        .to_string()
-        .len();
-    let column = 12. + 7. * digits as f32;
-    let gutter = 2. * column + 6.;
-    ui.spacing_mut().item_spacing = Vec2::ZERO;
-    ScrollArea::both()
-        .id_salt(("local patch", patch.file.side, &patch.file.path))
-        .auto_shrink([false, false])
-        .show_rows(ui, row, patch.lines.len(), |ui, rows| {
-            for i in rows {
-                let line = &patch.lines[i];
-                let (background, tint) = match line.as_bytes().first() {
-                    Some(b'+') => (Color32::from_rgb(19, 43, 31), PLUS),
-                    Some(b'-') => (Color32::from_rgb(53, 28, 31), MINUS),
-                    Some(b'@') => (Color32::from_rgb(25, 34, 45), BLUE),
-                    _ => (INK, PAPER),
-                };
-                let value = ui.painter().layout_no_wrap(
-                    line.replace('\t', "    "),
-                    FontId::monospace(13.),
-                    tint,
-                );
-                let size = vec2(width.max(value.size().x + 16. + gutter), row);
-                let r = ui.allocate_space(size).1;
-                ui.painter().rect_filled(r, 0., background);
-                if !line.starts_with("@@ ") {
-                    for (side, n) in patch.numbers[i].iter().enumerate() {
-                        if let Some(number) = n {
-                            ui.painter().text(
-                                r.left_center() + vec2((1. + side as f32) * column, 0.),
-                                Align2::RIGHT_CENTER,
-                                number,
-                                FontId::monospace(11.),
-                                MUTED,
-                            );
-                        }
-                    }
-                }
-                let left = if line.starts_with("@@ ") {
-                    8.
-                } else {
-                    8. + gutter
-                };
-                ui.painter().galley(
-                    r.left_center() + vec2(left, -value.size().y / 2.),
-                    value,
-                    tint,
-                );
-            }
-        });
+    hit.on_hover_text(title)
+        .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn path_label(p: &Painter, rect: Rect, path: &str) {
+    let path = path.trim_end_matches('/');
+    let (dir, file) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
+    let mut job = text::LayoutJob::simple_singleline(file.into(), semibold(12.), PAPER);
+    job.wrap.max_width = rect.width().max(1.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let name = p.layout_job(job);
+    let x = if !dir.is_empty() && rect.width() - name.size().x > 29. {
+        let folder = p.layout_no_wrap(dir.to_owned(), FontId::proportional(12.), MUTED);
+        let width = folder.size().x.min(rect.width() - name.size().x);
+        let dir_rect = Rect::from_min_size(rect.min, vec2(width, rect.height()));
+        fit(p, dir_rect, dir, 12., MUTED);
+        dir_rect.right()
+    } else {
+        rect.left()
+    };
+    p.with_clip_rect(rect)
+        .galley(pos2(x, rect.center().y - name.size().y * 0.5), name, PAPER);
 }

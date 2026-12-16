@@ -9,6 +9,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+pub(super) mod rename;
+
 const ROW_LIMIT: usize = 4096;
 const CONFLICT: &str = "The file or its folder changed on disk. Your draft is still here.";
 const INVALID: &str = "Choose a regular file inside this project.";
@@ -38,6 +41,7 @@ pub(super) struct Location {
 pub(crate) struct Entry {
     pub name: String,
     pub folder: bool,
+    pub(super) inode: u64,
 }
 
 #[derive(Debug)]
@@ -118,6 +122,7 @@ pub(super) fn list(root: &Path, path: &Path, expected: Option<Node>) -> Result<L
         entries.push(Entry {
             name: name.to_owned(),
             folder,
+            inode: item.ino(),
         });
     }
     entries.sort_by_cached_key(|v| (!v.folder, v.name.to_lowercase()));
@@ -167,6 +172,40 @@ pub(super) struct Snapshot {
     pub text: Text,
     version: Version,
     pub location: Location,
+}
+
+impl Snapshot {
+    #[cfg(target_os = "macos")]
+    pub(super) fn is_entry(&self, location: Location, inode: u64) -> bool {
+        self.location == location && self.version.node.1 == inode
+    }
+
+    pub(super) fn update_listing(&self, listing: &mut Listing, path: &Path, prior: &Self) {
+        if listing.location == prior.location
+            && let Some(entry) = listing.entries.iter_mut().find(|e| {
+                !e.folder && e.inode == prior.version.node.1 && listing.path.join(&e.name) == path
+            })
+        {
+            entry.inode = self.version.node.1;
+        }
+    }
+}
+
+impl Location {
+    pub(super) fn selected(
+        self,
+        root: &Path,
+        path: &Path,
+        limit: u64,
+        inode: u64,
+    ) -> Result<Vec<u8>> {
+        if identity(root)? != self.root {
+            return Err(Error::other(CONFLICT));
+        }
+        read_bound(root, path, limit, |parent, leaf| {
+            parent == (self.parent.0, self.parent.1) && leaf.1 == inode
+        })
+    }
 }
 
 fn read(file: &mut File, location: Location) -> Result<Snapshot> {
