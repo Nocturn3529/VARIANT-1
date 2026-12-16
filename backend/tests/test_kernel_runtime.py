@@ -2258,6 +2258,16 @@ async def test_steer_caught_interrupt_waits_for_safe_boundary_without_replacemen
 async def test_interrupt_escalates_to_job_kill_and_fences_generation(
     kernel_stack, tmp_path,
 ):
+    await _exercise_hard_interrupt(kernel_stack, tmp_path, "host")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["stop", "steer_then_stop"])
+async def test_hard_stop_preserves_the_terminal_initiator(kernel_stack, tmp_path, intent):
+    await _exercise_hard_interrupt(kernel_stack, tmp_path, intent)
+
+
+async def _exercise_hard_interrupt(kernel_stack, tmp_path, intent):
     manager, runtimes, _ = kernel_stack
     runtimes.ensure_runtime("chat-hard", is_new=True)
     cancelled = asyncio.Event()
@@ -2268,7 +2278,8 @@ async def test_interrupt_escalates_to_job_kill_and_fences_generation(
             "import signal, time\n"
             "from pathlib import Path\n"
             "signal.signal(signal.SIGINT, lambda *_args: None)\n"
-            f"Path({str(ready)!r}).write_text('ready', encoding='utf-8')\n"
+            f"with Path({str(ready)!r}).open('a', encoding='utf-8') as effect:\n"
+            "    effect.write('ready')\n"
             "while True:\n"
             "    time.sleep(0.1)\n"
         ),
@@ -2277,11 +2288,30 @@ async def test_interrupt_escalates_to_job_kill_and_fences_generation(
         cancellation=cancelled,
     ))
     for _ in range(400):
-        if ready.exists():
+        if ready.exists() and ready.stat().st_size:
             break
         await asyncio.sleep(0.01)
-    assert ready.exists()
-    cancelled.set()
+    assert ready.read_text(encoding="utf-8") == "ready"
+    if intent == "host":
+        cancelled.set()
+    else:
+        if intent == "steer_then_stop":
+            waiting = asyncio.Event()
+            emit = manager.emit
+
+            def observe(event, **fields):
+                emit(event, **fields)
+                if event == "kernel:steer_waiting_safe_boundary":
+                    waiting.set()
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(manager, "emit", observe)
+                steer = await manager.interrupt("chat-hard", intent="steer")
+                assert steer["status"] == "requested"
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+                assert not task.done()
+        stop = await manager.interrupt("chat-hard", intent="stop")
+        assert stop["status"] == "requested"
     result = await asyncio.wait_for(task, timeout=8)
     follow = await manager.execute(
         chat_id="chat-hard",
@@ -2295,6 +2325,10 @@ async def test_interrupt_escalates_to_job_kill_and_fences_generation(
         assert follow.ok
         assert follow.generation == result.generation + 1
         assert "new-generation" in follow.output.text()
+        assert ready.read_text(encoding="utf-8") == "ready"
+        assert result.error_code == "kernel_cell_cancelled"
+        expected = "the host" if intent == "host" else "Stop"
+        assert expected in result.error_message
     finally:
         await manager.shutdown()
 
