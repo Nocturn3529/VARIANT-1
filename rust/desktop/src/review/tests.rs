@@ -100,6 +100,23 @@ fn read_all(reviews: &mut Reviews) {
 }
 
 #[test]
+fn review_preserves_full_unsigned_file_identity() {
+    for (inode, accepted) in [
+        (u128::MAX.to_string(), true),
+        (format!("{}0", u128::MAX), false),
+        ("-1".to_owned(), false),
+    ] {
+        let mut proposal = frame();
+        proposal["preview"]["files"][0]["base"]["inode"] = inode.into();
+        seal(&mut proposal);
+        let mut deck = active();
+        let mut reviews = online(&mut deck);
+        reviews.receive(&mut deck, proposal, Instant::now());
+        assert_eq!(reviews.pending.is_some(), accepted);
+    }
+}
+
+#[test]
 fn all_files_require_an_explicit_single_decision_bound_to_the_digest() {
     let (mut deck, mut reviews) = pending();
     let r = reviews.pending.as_mut().unwrap();
