@@ -22,6 +22,10 @@ HOST = Path("bin/variant1-host.exe")
 WORKER = Path("bin/variant1-worker.exe")
 
 
+class InstallationRefused(Exception):
+    pass
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -59,12 +63,15 @@ class Package:
             [self.inspector, "--verify-installation", app, "--record", self.record],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=240,
         )
-        assert result.returncode == int(blocked) and not result.stderr, (result.returncode, result.stderr[:240])
+        assert result.returncode in (0, 1) and not result.stderr, (result.returncode, result.stderr[:240])
         report = json.loads(result.stdout)
         assert report["schema"] == "variant1.installation-verification.v1"
-        if blocked:
+        if result.returncode:
             assert report["status"] == "blocked" and report["reason"]
+            if not blocked:
+                raise InstallationRefused(report["reason"])
             return report["reason"]
+        assert not blocked, "Expected a refused installation"
         assert report == {**self.stage, "schema": report["schema"], "status": "ok"}
         assert json.loads((app / "package.json").read_bytes()) == {"version": report["version"]}
         for file, name in ((DESKTOP, "desktop"), (HOST, "host"), (WORKER, "worker")):
@@ -128,7 +135,6 @@ def exercise(home: Path, old: Package, new: Package, handoff: bool):
     unpack(archive, checksum, ready, new)
     checks["clean_install"] = new.check(ready)
     checks["wrong_record"] = old.check(ready, blocked=True)
-    checks["cancel_before_replacement"] = old.check(live)
     try:
         ready.rename(live)
     except FileExistsError:
@@ -136,28 +142,64 @@ def exercise(home: Path, old: Package, new: Package, handoff: bool):
     else:
         raise AssertionError("Replaced an occupied folder")
 
-    # A separate process exits at the gap between the two manual directory moves.
-    interrupted = subprocess.run(
-        [sys.executable, "-I", "-c", "import os, sys; os.rename(sys.argv[1], sys.argv[2]); os._exit(23)",
-         live, backup], timeout=20, cwd=home,
-    )
-    assert interrupted.returncode == 23 and not live.exists()
-    old.check(backup)
-    backup.rename(live)
-    checks["interrupted_before_promotion"] = old.check(live)
-
-    def promote():
+    def replace(approve, *, interrupt=False):
         old.check(live)
-        new.check(ready)
+        candidate = new.check(ready)
+        assert not os.path.lexists(backup)
+        if not approve(candidate):
+            return False
+        if interrupt:
+            child = subprocess.run(
+                [sys.executable, "-I", "-c",
+                 "import os, sys; os.rename(sys.argv[1], sys.argv[2]); os._exit(23)",
+                 live, backup], timeout=20, cwd=home,
+            )
+            assert child.returncode == 23 and not os.path.lexists(live)
+            old.check(backup)
+            backup.rename(live)
+            checks["interrupted_before_promotion"] = old.check(live)
+            return False
         live.rename(backup)
         try:
             ready.rename(live)
-            checks["replacement"] = new.check(live)
-            checks["prior_retained"] = old.check(backup)
+            new.check(live)
+            old.check(backup)
         except BaseException:
             if not live.exists():
                 backup.rename(live)
             raise
+        return True
+
+    def approve(candidate):
+        return candidate == new.stage["tree_sha256"]
+
+    decision = {}
+
+    def interrupt_and_restore():
+        decisions = []
+
+        def cancel(candidate):
+            decisions.append(candidate)
+            return False
+
+        before = live.stat(), ready.stat()
+        promoted = replace(cancel)
+        assert not promoted
+        assert decisions == [new.stage["tree_sha256"]] and not os.path.lexists(backup)
+        assert os.path.samestat(before[0], live.stat()) and os.path.samestat(before[1], ready.stat())
+        checks["cancel_before_replacement"] = old.check(live)
+        decision.update(approved=False, candidate=decisions[0], live_unchanged=True,
+                        staged_unchanged=True, backup_created=False)
+        promoted = replace(approve, interrupt=True)
+        assert not promoted
+        assert os.path.samestat(before[0], live.stat()) and os.path.samestat(before[1], ready.stat())
+        new.check(ready)
+
+    def promote():
+        promoted = replace(approve)
+        assert promoted
+        checks["replacement"] = new.stage["tree_sha256"]
+        checks["prior_retained"] = old.stage["tree_sha256"]
 
     def restore():
         old.check(backup)
@@ -168,24 +210,53 @@ def exercise(home: Path, old: Package, new: Package, handoff: bool):
         checks["candidate_retained"] = new.check(returned)
         return new.inspector
 
-    data = None
+    data = interruption = None
     if handoff:
         os.environ["VARIANT1_RUST_HOST"] = str(live / HOST)
         sys.path.insert(0, str(ROOT / "backend"))
-        from tests.test_rust_host_release_handoff import rehearse
+        from tests.test_rust_host_release_handoff import rehearse, rehearse_interrupted_install
 
+        interrupted = home / "Interrupted"
+        interrupted.mkdir()
+        interruption = rehearse_interrupted_install(interrupted, live, new.inspector, interrupt_and_restore)
         working = home / "Handoff"
         working.mkdir()
         data = rehearse(working, live, previous_host=live / HOST, previous_package=live,
                         install_candidate=promote, restore_previous=restore)
     else:
+        interrupt_and_restore()
         promote()
         restore()
+    diagnostic = None
+    if new.stage.get("managed_browser_sha256"):
+        shutil.copytree(new.app, ready)
+        promoted = replace(approve)
+        assert promoted
+        shell, = (live / "runtimes/playwright/browsers").glob("chromium_headless_shell-*/**/chrome-headless-shell.exe")
+        log = shell.with_name("debug.log")
+        with log.open("xb") as stream:
+            stream.write(b"synthetic Chromium diagnostic\n")
+        reason = new.check(live, blocked=True)
+        assert reason == "managed_browser_unverified"
+        old.check(backup)
+        live.rename(ready)
+        backup.rename(live)
+        restored = old.check(live)
+        try:
+            replace(approve)
+        except InstallationRefused as refused:
+            assert str(refused) == reason
+        else:
+            raise AssertionError("Changed browser candidate was accepted")
+        assert not os.path.lexists(backup) and old.check(live) == restored
+        diagnostic = {"synthetic": True, "refused": reason, "restored": restored,
+                      "preserved_log_sha256": digest(ready / log.relative_to(live))}
     assert old.check(live) == old.check(old.app)
     assert new.check(returned) == new.check(new.app)
     assert digest(archive) == checksum
     return {"archive_sha256": checksum, "archive_bytes": archive.stat().st_size,
-            "checks": checks, "data": data, "source_apps_unchanged": True}
+            "checks": checks, "data": data, "cancellation": decision, "interruption": interruption,
+            "browser_diagnostic": diagnostic, "source_apps_unchanged": True}
 
 
 def main():
