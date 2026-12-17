@@ -64,14 +64,15 @@ def bootstrap() -> tuple[int, dict]:
 
 
 def websocket_protocol():
-    from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol
-    from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
+    from uvicorn.protocols.websockets import auto
+
+    protocol = auto.AutoWebSocketsProtocol
+    if protocol is None or protocol is not getattr(auto, "WebSocketsSansIOProtocol", None):
+        return protocol
+
     from websockets.protocol import State
 
-    if AutoWebSocketsProtocol is not WebSocketsSansIOProtocol:
-        return AutoWebSocketsProtocol
-
-    class AdapterWebSocket(WebSocketsSansIOProtocol):
+    class AdapterWebSocket(protocol):
         def shutdown(self):
             # A close frame may already be queued while Uvicorn still tracks the connection.
             if self.handshake_complete and self.conn.state is State.CLOSING:
