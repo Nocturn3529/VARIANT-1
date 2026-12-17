@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import time
 
 import psutil
 import pytest
@@ -13,7 +14,7 @@ from tests.test_rust_host_managed_browser import choose, site, state, tool
 from tests.test_rust_host_media import saved
 
 
-pytestmark = pytest.mark.skipif(
+requires_native_browser = pytest.mark.skipif(
     not BINARY or os.environ.get("VARIANT1_RUST_TEST_BROWSER") != "1",
     reason="requires the native host and an explicit local Playwright fixture",
 )
@@ -22,6 +23,18 @@ pytestmark = pytest.mark.skipif(
 def register(ws):
     request(ws, "register", "host:register", selection_recovery=True)
     frame(ws, "browser:host:registered", available=True)
+
+
+def wait_settled(ws, run_id, *, timeout=35.0, clock=time.monotonic):
+    deadline = clock() + timeout
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise TimeoutError(f"timed out in {timeout:.1f}s")
+        msg = json.loads(ws.recv(timeout=remaining))
+        assert msg["type"] != "browser:host:command", msg
+        if msg["type"] == "run:settled" and msg.get("run_id") == run_id:
+            return msg
 
 
 def _process_names(process):
@@ -39,6 +52,7 @@ def _process_names(process):
     return names
 
 
+@requires_native_browser
 def test_external_element_expiry_screenshot_blob_and_capture_lifetime(tmp_path, provider, site):
     url, visits = site
     with running(tmp_path, mode="native") as host, host.ws() as ws:
@@ -69,11 +83,7 @@ page.mark(kind="handoff")
 """}
         submit(ws, chat, "capture", "read and capture the synthetic page")
         run = frame(ws, "start", ticket_id="capture")["run_id"]
-        while True:
-            msg = json.loads(ws.recv(timeout=35))
-            assert msg["type"] != "browser:host:command", msg
-            if msg["type"] == "run:settled" and msg["run_id"] == run:
-                break
+        wait_settled(ws, run)
         assert len(provider.calls) == 2
         messages = provider.calls[-1]["messages"]
         result, = (json.loads(m["content"]) for m in messages if m["role"] == "tool")
@@ -90,6 +100,7 @@ page.mark(kind="handoff")
         assert "iVBOR" not in host.log.read_text(errors="replace")
 
 
+@requires_native_browser
 def test_external_native_host_exit_retires_the_owned_browser_without_replay(tmp_path, provider, site):
     url, visits = site
     with running(tmp_path, mode="native") as host, host.ws() as ws:
@@ -118,3 +129,100 @@ print(page.observe().text)
         assert visits == [""]
         assert not psutil.Process(host.proc.pid).children(recursive=True)
         host.shutdown()
+
+
+class _FakeClock:
+    def __init__(self, start=100.0):
+        self.now = float(start)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += float(seconds)
+
+
+class _FakeSocket:
+    def __init__(self, clock, steps):
+        self._clock = clock
+        self._steps = list(steps)
+        self.timeouts = []
+
+    def recv(self, *, timeout=None):
+        assert timeout is not None and timeout > 0
+        self.timeouts.append(timeout)
+        assert self._steps, "unexpected recv after scripted steps ended"
+        elapsed, outcome = self._steps.pop(0)
+        self._clock.advance(elapsed)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return json.dumps(outcome)
+
+
+def test_wait_settled_shrinks_remaining_timeout_across_periodic_frames():
+    clock = _FakeClock()
+    ws = _FakeSocket(clock, [
+        (4.0, {"type": "heartbeat"}),
+        (11.5, {"type": "delta", "text": "partial"}),
+        (7.0, {"type": "run:settled", "run_id": "run-1"}),
+    ])
+    settled = wait_settled(ws, "run-1", timeout=35.0, clock=clock)
+    assert settled == {"type": "run:settled", "run_id": "run-1"}
+    assert ws.timeouts == [pytest.approx(35.0), pytest.approx(31.0), pytest.approx(19.5)]
+    assert clock.now == pytest.approx(122.5)
+
+
+def test_wait_settled_ignores_other_run_settlements_until_matching_run():
+    clock = _FakeClock()
+    ws = _FakeSocket(clock, [
+        (3.0, {"type": "run:settled", "run_id": "other-run"}),
+        (5.0, {"type": "run:settled"}),
+        (4.0, {"type": "run:settled", "run_id": "target-run"}),
+    ])
+    settled = wait_settled(ws, "target-run", timeout=35.0, clock=clock)
+    assert settled == {"type": "run:settled", "run_id": "target-run"}
+    assert ws.timeouts == [pytest.approx(35.0), pytest.approx(32.0), pytest.approx(27.0)]
+
+
+def test_wait_settled_rejects_browser_host_command_immediately():
+    clock = _FakeClock()
+    ws = _FakeSocket(clock, [
+        (1.0, {"type": "heartbeat"}),
+        (1.0, {"type": "browser:host:command", "command": "navigate"}),
+        (1.0, {"type": "run:settled", "run_id": "run-1"}),
+    ])
+    with pytest.raises(AssertionError):
+        wait_settled(ws, "run-1", timeout=35.0, clock=clock)
+    assert len(ws.timeouts) == 2
+
+
+@pytest.mark.parametrize("last_step", [5.0, 6.5])
+def test_wait_settled_enforces_single_monotonic_budget_against_periodic_noise(last_step):
+    clock = _FakeClock()
+    ws = _FakeSocket(clock, [
+        (10.0, {"type": "heartbeat"}),
+        (10.0, {"type": "run:settled", "run_id": "wrong-run"}),
+        (10.0, {"type": "progress"}),
+        (last_step, {"type": "heartbeat"}),
+        (1.0, {"type": "run:settled", "run_id": "target-run"}),
+    ])
+    with pytest.raises(TimeoutError):
+        wait_settled(ws, "target-run", timeout=35.0, clock=clock)
+    assert ws.timeouts == [
+        pytest.approx(35.0),
+        pytest.approx(25.0),
+        pytest.approx(15.0),
+        pytest.approx(5.0),
+    ]
+    assert clock.now == pytest.approx(130.0 + last_step)
+
+
+def test_wait_settled_propagates_socket_timeout():
+    clock = _FakeClock()
+    ws = _FakeSocket(clock, [
+        (12.0, {"type": "heartbeat"}),
+        (23.0, TimeoutError("timed out in 23.0s")),
+    ])
+    with pytest.raises(TimeoutError):
+        wait_settled(ws, "run-1", timeout=35.0, clock=clock)
+    assert ws.timeouts == [pytest.approx(35.0), pytest.approx(23.0)]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from dataclasses import dataclass
+import gzip
 import hashlib
 import io
 import json
@@ -139,12 +140,39 @@ def _validate_relative_symlink(link_target: str, link_rel_parent: Path, root: Pa
         assert depth >= 0, f"Symlink target escapes installation root: {link_target}"
 
 
+def _run_interrupted_move(source: Path, destination: Path, cwd: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run renameat2(RENAME_NOREPLACE) in an isolated child and exit abruptly with code 23."""
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            (
+                "import ctypes, os, sys; "
+                "rc = ctypes.CDLL(None, use_errno=True).syscall("
+                "ctypes.c_long(316), ctypes.c_int(-100), ctypes.c_char_p(os.fsencode(sys.argv[1])), "
+                "ctypes.c_int(-100), ctypes.c_char_p(os.fsencode(sys.argv[2])), ctypes.c_uint(1)); "
+                "assert rc == 0; os._exit(23)"
+            ),
+            str(source),
+            str(destination),
+        ],
+        timeout=20,
+        cwd=cwd,
+    )
+
+
 def make_archive(package: Package, archive_path: Path) -> tuple[str, dict[str, int]]:
     """Create a deterministic PAX .tar.gz preserving relative symlinks and executable permissions."""
     entries = 0
     expanded_bytes = 0
     root = package.app.resolve(strict=True)
-    with tarfile.open(archive_path, "x:gz", compresslevel=1, format=tarfile.PAX_FORMAT) as archive:
+    with (
+        archive_path.open("xb") as raw_stream,
+        gzip.GzipFile(filename="", mode="wb", compresslevel=1, fileobj=raw_stream, mtime=0) as gz_stream,
+        tarfile.open(fileobj=gz_stream, mode="w|", format=tarfile.PAX_FORMAT) as archive,
+    ):
         for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
             rel = item.relative_to(root).as_posix()
             info = item.lstat()
@@ -364,25 +392,7 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
         raise AssertionError("Replaced an occupied Linux installation folder")
 
     # 8. Separate child exits abruptly in the gap between moving old live -> backup and promoting ready -> live
-    interrupted = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            "-c",
-            (
-                "import ctypes, os, sys; "
-                "rc = ctypes.CDLL(None, use_errno=True).syscall("
-                "ctypes.c_long(316), ctypes.c_int(-100), ctypes.c_char_p(os.fsencode(sys.argv[1])), "
-                "ctypes.c_int(-100), ctypes.c_char_p(os.fsencode(sys.argv[2])), ctypes.c_uint(1)); "
-                "assert rc == 0; os._exit(23)"
-            ),
-            str(live),
-            str(backup),
-        ],
-        timeout=20,
-        cwd=home,
-    )
+    interrupted = _run_interrupted_move(live, backup, home)
     assert interrupted.returncode == 23 and not os.path.lexists(live)
     assert backup.lstat().st_ino == original_inode
     old.check(backup)
@@ -414,11 +424,78 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
         return new.inspector
 
     data = None
+    cancellation_populated = None
+    interrupted_return = None
     if handoff:
         os.environ["VARIANT1_RUST_HOST"] = str(live / HOST)
         sys.path.insert(0, str(checkout / "backend"))
-        from tests.test_rust_host_release_handoff import rehearse
+        from artifacts import ContentAddressedArtifactStore
+        from tests.test_rust_host import loopback_provider
+        from tests.test_rust_host_electron_profile import desktop
+        from tests.test_rust_host_profile_check import snapshot
+        from tests.test_rust_host_profile_transition import check_chat
+        from tests.test_rust_host_release_handoff import previous_chat, rehearse, reject_duplicates, turn
 
+        # (a) Populated-profile cancellation proof (before prepare and before replacement)
+        cancel_home = home / "Cancel populated"
+        cancel_home.mkdir(mode=0o700)
+        cancel_profile = desktop(cancel_home / "Previous profile Ω")
+        with loopback_provider(cancel_home) as provider:
+            shutil.copytree(cancel_home / "config", cancel_profile / "config")
+            cancel_prompts = ["Before cancel Ω"]
+            with previous_chat(cancel_profile, live / HOST, live) as (ws, session):
+                sid = session["id"]
+                check_chat(session, sid, [])
+                assert not provider.calls
+                turn(ws, sid, "initial", cancel_prompts[0])
+            saved_artifact = ContentAddressedArtifactStore(
+                str(cancel_profile / "data/astb/artifacts")
+            ).put_bytes(
+                b"cancel fixture", scope="chat:" + sid, kind="attachment", media_type="text/plain"
+            )
+            before_cancel = snapshot(cancel_profile)
+            calls_before = len(provider.calls)
+
+            cancel_before_dest = cancel_home / "Cancelled before prepare"
+            assert plan_install(archive, checksum, cancel_before_dest, new, lambda _phase: False) is None
+            assert not os.path.lexists(cancel_before_dest)
+            live_unchanged()
+            assert snapshot(cancel_profile) == before_cancel
+
+            cancel_decisions: list[str] = []
+
+            def stop_after_prepare(phase: str) -> bool:
+                cancel_decisions.append(phase)
+                return phase == "before_prepare"
+
+            cancel_after_dest = cancel_home / "Cancelled before replacement Ω"
+            assert plan_install(archive, checksum, cancel_after_dest, new, stop_after_prepare) is None
+            assert cancel_decisions == ["before_prepare", "after_prepare"]
+            new.check(cancel_after_dest)
+            shutil.rmtree(cancel_after_dest)
+            live_unchanged()
+            assert snapshot(cancel_profile) == before_cancel
+
+            with previous_chat(cancel_profile, live / HOST, live) as (ws, session):
+                check_chat(session, sid, cancel_prompts)
+                rejected_cancel = reject_duplicates(ws, sid, "initial")
+            assert rejected_cancel == 1
+            assert len(provider.calls) == calls_before
+
+        cancellation_populated = {
+            "profile_unchanged_after_cancel_before_prepare": True,
+            "profile_unchanged_after_cancel_before_replacement": True,
+            "live_app_unchanged": True,
+            "chat_intact": True,
+            "turns": len(cancel_prompts),
+            "messages": 2,
+            "rejected_duplicates": rejected_cancel,
+            "provider_calls": calls_before,
+            "extra_provider_calls": 0,
+            "artifact_bytes": saved_artifact.bytes,
+        }
+
+        # (b) Clean rollback proof
         working = home / "Handoff"
         working.mkdir(mode=0o700)
         data = rehearse(
@@ -429,6 +506,87 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
             install_candidate=promote,
             restore_previous=restore,
         )
+
+        # (c) Interrupted return proof on fresh isolated folders
+        ir_root = home / "Interrupted return"
+        ir_root.mkdir(mode=0o700)
+        live_ir = ir_root / "VARIANT-1 Native"
+        backup_ir = ir_root / "Previous Ω"
+        ready_ir = ir_root / "Candidate 東京"
+        returned_ir = ir_root / "After rollback"
+        working_ir = home / "Handoff Interrupted Return"
+        working_ir.mkdir(mode=0o700)
+
+        shutil.copytree(old.app, live_ir, symlinks=True)
+        orig_ir_inode = live_ir.lstat().st_ino
+        old.check(live_ir)
+        unpack(archive, checksum, ready_ir, new)
+        cand_ir_inode = ready_ir.lstat().st_ino
+        ir_events: dict[str, object] = {}
+
+        def promote_ir() -> None:
+            assert live_ir.lstat().st_ino == orig_ir_inode
+            old.check(live_ir)
+            new.check(ready_ir)
+            move_exclusive(live_ir, backup_ir)
+            move_exclusive(ready_ir, live_ir)
+            assert live_ir.lstat().st_ino == cand_ir_inode and backup_ir.lstat().st_ino == orig_ir_inode
+            ir_events["replacement"] = new.check(live_ir)
+            ir_events["prior_retained"] = old.check(backup_ir)
+
+        def restore_interrupted() -> Path:
+            old.check(backup_ir)
+            new.check(live_ir)
+            profile_names = ("Previous profile Ω", "Working copy 東京", "Before rollback")
+            before_snapshots = {name: snapshot(working_ir / name) for name in profile_names}
+
+            proc = _run_interrupted_move(live_ir, returned_ir, ir_root)
+            assert proc.returncode == 23
+            assert not os.path.lexists(live_ir)
+            assert returned_ir.lstat().st_ino == cand_ir_inode
+            assert backup_ir.lstat().st_ino == orig_ir_inode
+            old.check(backup_ir)
+            new.check(returned_ir)
+            assert {name: snapshot(working_ir / name) for name in profile_names} == before_snapshots
+
+            # Explicit operator recovery after verifying backup_ir
+            move_exclusive(backup_ir, live_ir)
+            assert live_ir.lstat().st_ino == orig_ir_inode
+            recovered_tree = old.check(live_ir)
+            assert {name: snapshot(working_ir / name) for name in profile_names} == before_snapshots
+
+            ir_events["interrupted_exit_code"] = proc.returncode
+            ir_events["live_absent_after_interrupt"] = True
+            ir_events["profiles_unchanged_after_interrupt"] = True
+            ir_events["operator_recovery"] = recovered_tree
+            ir_events["candidate_retained"] = new.check(returned_ir)
+            return new.inspector
+
+        ir_data = rehearse(
+            working_ir,
+            live_ir,
+            previous_host=live_ir / HOST,
+            previous_package=live_ir,
+            install_candidate=promote_ir,
+            restore_previous=restore_interrupted,
+        )
+        assert ir_data["turns"] == 3 and ir_data["messages"] == 6
+        assert ir_data["verified_receipts"] == {
+            "run_settlements": 2,
+            "budget_events": 2,
+            "budget_charges": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1,
+        }
+        assert ir_data["retained_artifacts"]["grants"] >= 1
+        assert ir_data["retained_artifacts"]["objects"] >= 1
+        assert ir_data["cell_executions"] == 1
+        assert ir_data["rollback_cell_executions"] == 1
+        assert ir_data["rejected_duplicates"] == 5
+        assert ir_data["original_unchanged"] is True and ir_data["backup_unchanged"] is True
+        assert old.check(live_ir) == old.stage["tree_sha256"]
+        assert new.check(returned_ir) == new.stage["tree_sha256"]
+        interrupted_return = {**ir_events, "handoff": ir_data}
     else:
         promote()
         restore()
@@ -442,6 +600,9 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
         "contents": contents,
         "checks": checks,
         "data": data,
+        "clean_rollback": data,
+        "cancellation_populated": cancellation_populated,
+        "interrupted_return": interrupted_return,
         "source_apps_unchanged": True,
     }
 
@@ -530,6 +691,8 @@ def main() -> None:
         "candidate": new.stage,
         "format": "private-tar-gz",
         "same_version": old.stage["version"] == new.stage["version"],
+        "manual_folder_replacement": True,
+        "installed_updater": False,
         "gui": False,
         "update_feed": False,
         "scratch_removed": True,

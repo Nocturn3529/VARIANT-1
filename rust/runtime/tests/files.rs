@@ -634,6 +634,199 @@ fn publication_and_rollback_preserve_permissions_and_mac_extended_attributes() -
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_posix_acl_v2(
+    user_perm: u16,
+    extra_uid: u32,
+    extra_perm: u16,
+    group_perm: u16,
+    mask_perm: u16,
+    other_perm: u16,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(4 + 5 * 8);
+    buf.extend_from_slice(&2_u32.to_ne_bytes());
+    for (tag, perm, id) in [
+        (0x01_u16, user_perm, u32::MAX),
+        (0x02_u16, extra_perm, extra_uid),
+        (0x04_u16, group_perm, u32::MAX),
+        (0x10_u16, mask_perm, u32::MAX),
+        (0x20_u16, other_perm, u32::MAX),
+    ] {
+        buf.extend_from_slice(&tag.to_ne_bytes());
+        buf.extend_from_slice(&perm.to_ne_bytes());
+        buf.extend_from_slice(&id.to_ne_bytes());
+    }
+    buf
+}
+
+#[cfg(target_os = "linux")]
+fn linux_get_xattr(path: &Path, key: &std::ffi::CStr) -> Result<Vec<u8>> {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path)?;
+    let len = unsafe { libc::fgetxattr(file.as_raw_fd(), key.as_ptr(), std::ptr::null_mut(), 0) };
+    anyhow::ensure!(
+        len >= 0,
+        "fgetxattr({key:?}) failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let mut buf = vec![0_u8; len as usize];
+    if !buf.is_empty() {
+        let got = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                key.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        anyhow::ensure!(
+            got == len,
+            "fgetxattr({key:?}) read mismatch: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(buf)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_set_xattr(path: &Path, key: &std::ffi::CStr, value: &[u8]) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path)?;
+    let ptr = if value.is_empty() {
+        std::ptr::null()
+    } else {
+        value.as_ptr().cast()
+    };
+    let rc = unsafe { libc::fsetxattr(file.as_raw_fd(), key.as_ptr(), ptr, value.len(), 0) };
+    anyhow::ensure!(
+        rc == 0,
+        "fsetxattr({key:?}) failed: {}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_publication_and_cancellation_preserve_mode_mtime_xattrs_and_posix_acl() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, SystemTime};
+
+    let pinned_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (mode, user_perm, group_perm, mask_perm, other_perm) in [
+        (0o751_u32, 7_u16, 5_u16, 5_u16, 1_u16),
+        (0o400_u32, 4_u16, 0_u16, 0_u16, 0_u16),
+    ] {
+        let project = Project::new()?;
+        let path = project.cwd.join(format!("target-{mode:o}"));
+        fs::write(&path, "original")?;
+
+        let acl = linux_posix_acl_v2(user_perm, 65534, 4, group_perm, mask_perm, other_perm);
+        linux_set_xattr(&path, c"user.variant1.tag", b"alpha")?;
+        linux_set_xattr(&path, c"user.variant1.empty", b"")?;
+        linux_set_xattr(&path, c"user.variant1.utf8", "東京".as_bytes())?;
+        linux_set_xattr(&path, c"system.posix_acl_access", &acl)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        fs::File::options()
+            .read(true)
+            .open(&path)?
+            .set_modified(pinned_mtime)?;
+
+        let expected_acl = linux_get_xattr(&path, c"system.posix_acl_access")?;
+        let cancel_args = json!({"path": path, "content": "cancelled-write"});
+        let cancel_auth = project.auth("cancel", &cancel_args)?;
+        let cancelled = project.files.apply_patch(&cancel_args, &cancel_auth, &|| {
+            fs::read_to_string(&path).ok().as_deref() == Some("cancelled-write")
+        });
+        assert_eq!(error_code(&cancelled.unwrap_err()), "cancelled");
+        assert_eq!(fs::read_to_string(&path)?, "original");
+        let cancel_meta = fs::metadata(&path)?;
+        assert_eq!(cancel_meta.permissions().mode() & 0o7777, mode);
+        assert_eq!(cancel_meta.modified()?, pinned_mtime);
+        assert_eq!(linux_get_xattr(&path, c"user.variant1.tag")?, b"alpha");
+        assert_eq!(linux_get_xattr(&path, c"user.variant1.empty")?, b"");
+        assert_eq!(
+            linux_get_xattr(&path, c"user.variant1.utf8")?,
+            "東京".as_bytes()
+        );
+        assert_eq!(
+            linux_get_xattr(&path, c"system.posix_acl_access")?,
+            expected_acl
+        );
+
+        let commit_args = json!({"path": path, "content": "committed-write"});
+        let commit_auth = project.auth("commit", &commit_args)?;
+        project
+            .files
+            .apply_patch(&commit_args, &commit_auth, &|| false)?;
+        assert_eq!(fs::read_to_string(&path)?, "committed-write");
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o7777, mode);
+        assert_eq!(linux_get_xattr(&path, c"user.variant1.tag")?, b"alpha");
+        assert_eq!(linux_get_xattr(&path, c"user.variant1.empty")?, b"");
+        assert_eq!(
+            linux_get_xattr(&path, c"user.variant1.utf8")?,
+            "東京".as_bytes()
+        );
+        assert_eq!(
+            linux_get_xattr(&path, c"system.posix_acl_access")?,
+            expected_acl
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_crash_recovery_preserves_xattrs_acl_mode_and_mtime() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, SystemTime};
+
+    let project = Project::new()?;
+    let first = project.cwd.join("first");
+    fs::write(&first, "original")?;
+
+    let acl = linux_posix_acl_v2(7, 65534, 4, 5, 5, 1);
+    linux_set_xattr(&first, c"user.variant1.crash", b"keep-me")?;
+    linux_set_xattr(&first, c"system.posix_acl_access", &acl)?;
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o751))?;
+    let pinned_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .read(true)
+        .open(&first)?
+        .set_modified(pinned_mtime)?;
+    let expected_acl = linux_get_xattr(&first, c"system.posix_acl_access")?;
+
+    let args = json!({
+        "changes": [
+            {"path": "first", "content": "published"},
+            {"path": "second", "content": "later"}
+        ]
+    });
+    let auth = project.auth("crash-xattr", &args)?;
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        project.files.apply_patch(&args, &auth, &|| {
+            if fs::read_to_string(&first).ok().as_deref() == Some("published") {
+                panic!("interrupted after first publication");
+            }
+            false
+        })
+    }));
+    assert!(crashed.is_err());
+
+    assert_eq!(Files::recover_patches(&project.journal)?, 1);
+    assert_eq!(fs::read_to_string(&first)?, "original");
+    assert!(!project.cwd.join("second").exists());
+    let recovered_meta = fs::metadata(&first)?;
+    assert_eq!(recovered_meta.permissions().mode() & 0o7777, 0o751);
+    assert_eq!(recovered_meta.modified()?, pinned_mtime);
+    assert_eq!(linux_get_xattr(&first, c"user.variant1.crash")?, b"keep-me");
+    assert_eq!(
+        linux_get_xattr(&first, c"system.posix_acl_access")?,
+        expected_acl
+    );
+    Ok(())
+}
+
 #[test]
 fn complete_reads_and_windows_preserve_line_endings_hashes_and_literal_paths() -> Result<()> {
     let project = Project::new()?;
