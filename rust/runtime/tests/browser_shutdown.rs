@@ -62,7 +62,7 @@ async fn site() -> Result<(String, Arc<Notify>)> {
 // Observe only descendants of this fixture's own driver. Chromium and ffmpeg
 // may have their own sessions, so a count of the launcher's group is insufficient.
 const OBSERVE: &str = r#"
-import json, psutil, sys, time
+import json, os, psutil, sys, time
 
 def kind(name):
     if 'ffmpeg' in name:
@@ -71,13 +71,22 @@ def kind(name):
         return 'browser'
     return 'helper'
 
+def is_node(proc):
+    if proc.name().lower() in ('node', 'node.exe'):
+        return True
+    try:
+        exe = proc.exe()
+        return bool(exe) and os.path.basename(exe).lower() in ('node', 'node.exe')
+    except (psutil.Error, OSError):
+        return False
+
 owner = psutil.Process(int(sys.argv[1]))
 deadline = time.monotonic() + 5
 while True:
     rows = []
     for driver in owner.children():
         try:
-            if driver.name().lower() not in ('node', 'node.exe'):
+            if not is_node(driver):
                 continue
             for p in [driver] + driver.children(recursive=True):
                 try:

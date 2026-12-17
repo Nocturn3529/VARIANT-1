@@ -59,6 +59,17 @@ def direct(profile):
             time.sleep(.05)
         else:
             pytest.fail("Python host never published its connection record")
+        with httpx.Client(trust_env=False, timeout=2) as client:
+            while time.monotonic() < deadline and proc.poll() is None:
+                try:
+                    response = client.get(f"http://127.0.0.1:{data['port']}/health")
+                    if response.status_code == 200 and response.json().get("instance_id") == data["instance_id"]:
+                        break
+                except httpx.TransportError:
+                    pass
+                time.sleep(.05)
+            else:
+                pytest.fail("Python host never became ready on /health")
         yield proc
         with httpx.Client(trust_env=False, timeout=5) as client:
             response = client.post(f"http://127.0.0.1:{data['port']}/shutdown",

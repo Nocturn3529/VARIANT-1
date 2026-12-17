@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import psutil
 import pytest
@@ -21,6 +22,21 @@ pytestmark = pytest.mark.skipif(
 def register(ws):
     request(ws, "register", "host:register", selection_recovery=True)
     frame(ws, "browser:host:registered", available=True)
+
+
+def _process_names(process):
+    names = []
+    try:
+        if not process.is_running():
+            return names
+        names.append(process.name().lower())
+    except psutil.Error:
+        return names
+    try:
+        names.append(Path(process.exe()).name.lower())
+    except (OSError, psutil.Error):
+        pass
+    return names
 
 
 def test_external_element_expiry_screenshot_blob_and_capture_lifetime(tmp_path, provider, site):
@@ -53,7 +69,11 @@ page.mark(kind="handoff")
 """}
         submit(ws, chat, "capture", "read and capture the synthetic page")
         run = frame(ws, "start", ticket_id="capture")["run_id"]
-        frame(ws, "run:settled", run_id=run)
+        while True:
+            msg = json.loads(ws.recv(timeout=35))
+            assert msg["type"] != "browser:host:command", msg
+            if msg["type"] == "run:settled" and msg["run_id"] == run:
+                break
         assert len(provider.calls) == 2
         messages = provider.calls[-1]["messages"]
         result, = (json.loads(m["content"]) for m in messages if m["role"] == "tool")
@@ -84,7 +104,7 @@ print(page.observe().text)
         assert "local only" in out and visits == [""]
         assert state(ws, chat, "ready")["state"] == "ready"
         descendants = psutil.Process(host.proc.pid).children(recursive=True)
-        names = [p.name().lower() for p in descendants if p.is_running()]
+        names = [name for p in descendants for name in _process_names(p)]
         assert any("node" in name for name in names)
         assert any("chrome" in name or "headless" in name for name in names)
         host.proc.kill()

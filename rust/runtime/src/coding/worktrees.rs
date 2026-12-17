@@ -118,14 +118,20 @@ pub(super) fn slot(managed: &Path, repo: &str, id: &str) -> Result<PathBuf> {
 
 fn registered_path(row: &Value, target: &Path) -> bool {
     let registered = Path::new(text(row, "root"));
-    if registered == target {
-        return true;
-    }
     #[cfg(windows)]
-    if let (Ok(a), Ok(b)) = (git::git_path(registered), git::git_path(target)) {
-        return Path::new(a) == Path::new(b);
+    {
+        if registered == target {
+            return true;
+        }
+        if let (Ok(a), Ok(b)) = (git::git_path(registered), git::git_path(target)) {
+            return Path::new(a) == Path::new(b);
+        }
+        false
     }
-    false
+    #[cfg(not(windows))]
+    {
+        registered == target
+    }
 }
 
 impl CodingRuntime {

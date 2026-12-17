@@ -354,6 +354,9 @@ impl Runtime {
         env.insert("PW_CLI_DISPLAY_VERSION".into(), WHEEL.into());
         #[cfg(unix)]
         env.insert("PATH".into(), "/usr/bin:/bin".into());
+        #[cfg(target_os = "linux")]
+        // Ensure glibc interprets non-ASCII profile/workspace paths as UTF-8 when host locale is unset.
+        env.insert("LC_CTYPE".into(), "C.UTF-8".into());
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
