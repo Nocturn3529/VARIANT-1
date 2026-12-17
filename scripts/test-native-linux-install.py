@@ -425,6 +425,7 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
 
     data = None
     cancellation_populated = None
+    interrupted_promotion = None
     interrupted_return = None
     if handoff:
         os.environ["VARIANT1_RUST_HOST"] = str(live / HOST)
@@ -434,7 +435,13 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
         from tests.test_rust_host_electron_profile import desktop
         from tests.test_rust_host_profile_check import snapshot
         from tests.test_rust_host_profile_transition import check_chat
-        from tests.test_rust_host_release_handoff import previous_chat, rehearse, reject_duplicates, turn
+        from tests.test_rust_host_release_handoff import (
+            previous_chat,
+            rehearse,
+            rehearse_interrupted_install,
+            reject_duplicates,
+            turn,
+        )
 
         # (a) Populated-profile cancellation proof (before prepare and before replacement)
         cancel_home = home / "Cancel populated"
@@ -495,7 +502,71 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
             "artifact_bytes": saved_artifact.bytes,
         }
 
-        # (b) Clean rollback proof
+        # (b) Populated-profile interrupted promotion proof via shared hook on fresh isolated folders
+        ip_root = home / "Interrupted promotion"
+        ip_root.mkdir(mode=0o700)
+        live_ip = ip_root / "VARIANT-1 Native"
+        backup_ip = ip_root / "Previous Ω"
+        ready_ip = ip_root / "Candidate 東京"
+        working_ip = home / "Handoff Interrupted Promotion"
+        working_ip.mkdir(mode=0o700)
+
+        shutil.copytree(old.app, live_ip, symlinks=True)
+        orig_ip_inode = live_ip.lstat().st_ino
+        old.check(live_ip)
+        unpack(archive, checksum, ready_ip, new)
+        cand_ip_inode = ready_ip.lstat().st_ino
+        ip_events: dict[str, object] = {}
+
+        def interrupt_and_restore_promotion() -> None:
+            assert live_ip.lstat().st_ino == orig_ip_inode
+            old.check(live_ip)
+            new.check(ready_ip)
+
+            proc = _run_interrupted_move(live_ip, backup_ip, ip_root)
+            assert proc.returncode == 23
+            assert not os.path.lexists(live_ip)
+            assert backup_ip.lstat().st_ino == orig_ip_inode
+            assert ready_ip.lstat().st_ino == cand_ip_inode
+            old.check(backup_ip)
+            candidate_tree = new.check(ready_ip)
+
+            move_exclusive(backup_ip, live_ip)
+            assert not os.path.lexists(backup_ip)
+            assert live_ip.lstat().st_ino == orig_ip_inode
+            recovered_tree = old.check(live_ip)
+
+            ip_events["interrupted_exit_code"] = proc.returncode
+            ip_events["live_absent_after_interrupt"] = True
+            ip_events["operator_recovery"] = recovered_tree
+            ip_events["candidate_retained"] = candidate_tree
+
+        ip_data = rehearse_interrupted_install(
+            working_ip,
+            live_ip,
+            new.inspector,
+            interrupt_and_restore_promotion,
+        )
+        assert ip_data["reopened_previous"] is True
+        assert ip_data["messages"] == 2
+        assert ip_data["provider_calls"] == 2
+        assert ip_data["cell_executions"] == 1
+        assert ip_data["rejected_duplicates"] == 1
+        assert ip_data["verified_receipts"] == {
+            "run_settlements": 1,
+            "budget_events": 1,
+            "budget_charges": 1,
+            "tool_admissions": 1,
+            "tool_outcomes": 1,
+        }
+        assert ip_data["retained_artifacts"]["objects"] >= 1
+        assert ip_data["retained_artifacts"]["grants"] >= 1
+        assert ip_data["backup_unchanged"] is True
+        assert old.check(live_ip) == old.stage["tree_sha256"]
+        assert new.check(ready_ip) == new.stage["tree_sha256"]
+        interrupted_promotion = {**ip_events, "handoff": ip_data}
+
+        # (c) Clean rollback proof
         working = home / "Handoff"
         working.mkdir(mode=0o700)
         data = rehearse(
@@ -507,7 +578,7 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
             restore_previous=restore,
         )
 
-        # (c) Interrupted return proof on fresh isolated folders
+        # (d) Interrupted return proof on fresh isolated folders
         ir_root = home / "Interrupted return"
         ir_root.mkdir(mode=0o700)
         live_ir = ir_root / "VARIANT-1 Native"
@@ -602,6 +673,7 @@ def exercise(home: Path, checkout: Path, old: Package, new: Package, handoff: bo
         "data": data,
         "clean_rollback": data,
         "cancellation_populated": cancellation_populated,
+        "interrupted_promotion": interrupted_promotion,
         "interrupted_return": interrupted_return,
         "source_apps_unchanged": True,
     }
