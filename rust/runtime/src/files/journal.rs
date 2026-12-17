@@ -531,6 +531,55 @@ impl Journal {
     }
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn recovery_keeps_a_replacement_with_the_same_low_file_id_and_digest() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("published");
+    fs::write(&path, b"same contents")?;
+    let (current, digest) = inspect(&path)?;
+    let mut different = current;
+    different.4 ^= 1 << 127;
+    let mut wal = Wal {
+        operations: vec![Entry {
+            path: path.clone(),
+            candidate: temp.path().join("moved"),
+            published_signature: Some(different),
+            published_sha256: digest,
+            ..Entry::default()
+        }],
+        ..Wal::default()
+    };
+    let saved = serde_json::to_vec(&wal)?;
+    serde_json::from_slice::<Wal>(&saved)?.restore()?;
+    assert_eq!(fs::read(&path)?, b"same contents");
+    wal.operations[0].published_signature = Some(current);
+    wal.restore()?;
+    assert!(!path.try_exists()?);
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_journal_uses_exact_decimal_file_ids_for_legacy_and_wide_entries() -> Result<()> {
+    for id in [42, u128::from(u64::MAX), u128::MAX] {
+        let row =
+            format!(r#"{{"operations":[{{"published_signature":[true,3,5,7,{id},33206]}}]}}"#);
+        let wal: Wal = serde_json::from_reader(row.as_bytes())?;
+        let original = Signature(true, 3, 5, 7, id, 33206);
+        assert_eq!(wal.operations[0].published_signature, Some(original));
+        let encoded = serde_json::to_vec(&wal)?;
+        let document: Value = serde_json::from_slice(&encoded)?;
+        assert_eq!(
+            document["operations"][0]["published_signature"][4].to_string(),
+            id.to_string()
+        );
+        let reopened: Wal = serde_json::from_reader(encoded.as_slice())?;
+        assert_eq!(reopened.operations[0].published_signature, Some(original));
+    }
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 #[test]
 fn finished_patch_releases_lock_while_an_inherited_descriptor_is_open() -> Result<()> {

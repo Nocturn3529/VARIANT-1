@@ -87,6 +87,7 @@ impl Picker {
         if let Err(message) = result.and_then(|files| {
             if !files.is_empty() {
                 chat.files.add(files)?;
+                #[cfg(any(target_os = "linux", windows, test))]
                 if chat.notice == directory::FILE_REFUSED {
                     chat.notice.clear();
                 }

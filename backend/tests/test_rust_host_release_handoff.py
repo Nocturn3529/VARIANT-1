@@ -112,6 +112,61 @@ def checked_worker(ws, provider, package):
     return worker
 
 
+def rehearse_interrupted_install(home, package, inspector, interrupt_and_restore):
+    binary = package / "bin" / ("variant1-host" + SUFFIX)
+    assert inspector.is_file() and not inspector.is_relative_to(package)
+    profile = desktop(home / "Installed profile")
+    backup = home / "Before interruption"
+    marker = home / "one-time-effect"
+    prompt = "Before interrupted update"
+    with loopback_provider(home) as provider:
+        shutil.copytree(home / "config", profile / "config")
+        with previous_chat(profile, binary, package) as (ws, session):
+            sid = session["id"]
+            check_chat(session, sid, [])
+            provider.tool = cell(marker, sid, True)
+            turn(ws, sid, "before", prompt)
+            provider.tool = None
+            worker = checked_worker(ws, provider, package)
+        assert not worker.is_running() and marker.read_bytes() == b"x"
+        assert len(provider.calls) == 2
+        saved = ContentAddressedArtifactStore(str(profile / "data/astb/artifacts")).put_bytes(
+            b"retained before interruption", scope="chat:" + sid, kind="attachment", media_type="text/plain"
+        )
+        copied = selected(inspector, profile, "copy", backup)
+        original, untouched = snapshot(profile), snapshot(backup)
+        interrupt_and_restore()
+        assert snapshot(profile) == original
+        verified = selected(inspector, profile, "check", "--verify-copy", backup,
+                            "--verify-upgrade", "--verify-artifacts")
+        assert verified["verified_copy"] == copied["verified_copy"]
+        with previous_chat(profile, binary, package) as (ws, session):
+            check_chat(session, sid, [prompt])
+            assert len(session["messages"]) == 2
+            rejected = reject_duplicates(ws, sid, "before")
+            assert not inventory(ws)
+        assert len(provider.calls) == 2 and marker.read_bytes() == b"x"
+        report = selected(inspector, backup, "check", "--verify-history", profile,
+                          "--verify-upgrade", "--verify-artifacts")
+        assert report["verified_history"]["extended_branches"] == 0
+        receipts = report["verified_receipts"]
+        assert receipts == {
+            "run_settlements": 1, "budget_events": 1, "budget_charges": 1,
+            "tool_admissions": 1, "tool_outcomes": 1,
+        }
+        artifacts = report["verified_artifacts"]
+        assert artifacts["status"] == "retained"
+        assert artifacts["retained"]["objects"] >= 1 and artifacts["retained"]["grants"] >= 1
+        assert report["trial_profile"]["artifact_integrity"]["bytes"] >= saved.bytes
+        assert snapshot(backup) == untouched
+        return {
+            "reopened_previous": True, "messages": len(session["messages"]),
+            "provider_calls": len(provider.calls), "cell_executions": marker.stat().st_size,
+            "rejected_duplicates": rejected, "verified_receipts": receipts,
+            "retained_artifacts": artifacts["retained"], "backup_unchanged": True,
+        }
+
+
 def rehearse(home, package=None, *, previous_host=None, previous_package=None,
              install_candidate=None, restore_previous=None):
     assert not previous_package or previous_host == previous_package / "bin" / ("variant1-host" + SUFFIX)

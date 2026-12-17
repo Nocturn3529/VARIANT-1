@@ -1,0 +1,985 @@
+{
+  "offline_compatibility": {
+    "python": "3.13.15",
+    "offline_loopback": true,
+    "selected": 455,
+    "counts": {
+      "passed": 455
+    },
+    "defaults": {
+      "WebSocketProtocol": 333,
+      "WebSocketsSansIOProtocol": 122
+    },
+    "uvicorn_count": 52,
+    "websockets_count": 9,
+    "ineligible_by_uvicorn_metadata": [
+      [
+        "0.50.2",
+        "12.0"
+      ],
+      [
+        "0.51.0",
+        "12.0"
+      ],
+      [
+        "0.52.0",
+        "12.0"
+      ],
+      [
+        "0.52.1",
+        "12.0"
+      ],
+      [
+        "0.52.2",
+        "12.0"
+      ],
+      [
+        "0.52.3",
+        "12.0"
+      ],
+      [
+        "0.52.4",
+        "12.0"
+      ],
+      [
+        "0.53.0",
+        "12.0"
+      ],
+      [
+        "0.54.0",
+        "12.0"
+      ],
+      [
+        "0.55.0",
+        "12.0"
+      ],
+      [
+        "0.56.0",
+        "12.0"
+      ],
+      [
+        "0.57.0",
+        "12.0"
+      ],
+      [
+        "0.58.0",
+        "12.0"
+      ]
+    ],
+    "pre035": 189,
+    "open_close_code": 1012,
+    "already_closing_code": 1000,
+    "observations_sha256": "70383b17b102c5d5ce19b698791d6b6222f175f2ec37fdf3b4a6a03413797b5a",
+    "pairs": {
+      "0.27.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.27.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.28.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.28.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.29.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.2": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.3": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.4": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.5": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.30.6": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.31.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.31.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.32.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.32.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.33.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.34.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.34.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.34.2": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.34.3": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.35.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.36.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.36.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.37.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.38.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.39.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.40.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.41.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.42.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.43.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.44.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.45.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.46.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.47.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.48.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.49.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.50.0": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.50.1": [
+        "12.0",
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.50.2": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.51.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.52.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.52.1": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.52.2": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.52.3": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.52.4": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.53.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.54.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.55.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.56.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.57.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ],
+      "0.58.0": [
+        "13.0",
+        "13.0.1",
+        "13.1",
+        "14.0",
+        "14.1",
+        "14.2",
+        "15.0",
+        "15.0.1"
+      ]
+    }
+  },
+  "runs": {
+    "01-before": {
+      "counts": {
+        "failure": 2,
+        "passed": 2
+      },
+      "junit_sha256": "e98d88ae8a4e20fe1e0aa76f8d7b5a4561833ac31670d28c9f96c63ab8dd06a6",
+      "other_outcomes": {
+        "tests/test_host_adapter_parent.py::test_adapter_does_not_require_sansio_for_other_protocols[Protocol]": "failure",
+        "tests/test_host_adapter_parent.py::test_adapter_does_not_require_sansio_for_other_protocols[None]": "failure"
+      }
+    },
+    "02-adapter": {
+      "counts": {
+        "passed": 30
+      },
+      "junit_sha256": "16e2efe4d61e1dedbc1abbe2c9e4fea07f49aaf56bb82287939d6d495b300a4c"
+    },
+    "03-six-winrel4": {
+      "counts": {
+        "passed": 6
+      },
+      "junit_sha256": "dd4608dc2892686e3d71af47e951b3d2a6b68fe5a8341a013e5e4e825f3a7116",
+      "requested": {
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[8]": "passed",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[None]": "passed",
+        "tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts": "passed",
+        "tests/test_kernel_runtime.py::test_shutdown_kills_kernel_grandchild": "passed",
+        "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console": "passed",
+        "tests/test_rust_host_source_worker.py::test_source_probe_matches_extended_backend_to_the_exact_environment": "passed"
+      }
+    },
+    "04-pair-smoke": {
+      "counts": {
+        "passed": 8,
+        "failure": 1
+      },
+      "junit_sha256": "3ad7f33eddac515477a359e721023f65c10da96f2ab9c1d2af5dfe87542cd492",
+      "other_outcomes": {
+        "uvicorn-0.49.0_websockets-14.0": "failure"
+      }
+    },
+    "05-pair-smoke": {
+      "counts": {
+        "passed": 9
+      },
+      "junit_sha256": "55517d4f003bc39c62154326dd95eeaa487c94591ef1f26b70ef43fdcb9da5d7"
+    },
+    "06-offline-pairs": {
+      "counts": {
+        "passed": 455
+      },
+      "junit_sha256": "165020bd970da3e2deacee7ca343beda340ad4c189203edb7fe20227c9976e64"
+    },
+    "07-adapter-final": {
+      "counts": {
+        "passed": 30
+      },
+      "junit_sha256": "7170240f1a11d8d2f8b023420e0616c3b5533adb201e21cd8350df704e295c8a"
+    },
+    "08-pr32-committed": {
+      "counts": {
+        "passed": 36
+      },
+      "junit_sha256": "db1ae453b29b72d580841b03607effd8b15bcfc273f540a96b01777f38998eff",
+      "requested": {
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[8]": "passed",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[None]": "passed",
+        "tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts": "passed",
+        "tests/test_kernel_runtime.py::test_shutdown_kills_kernel_grandchild": "passed",
+        "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console": "passed",
+        "tests/test_rust_host_source_worker.py::test_source_probe_matches_extended_backend_to_the_exact_environment": "passed"
+      },
+      "tests": [
+        "tests/test_host_adapter_parent.py::test_adapter_does_not_require_sansio_for_other_protocols[Protocol]",
+        "tests/test_host_adapter_parent.py::test_adapter_does_not_require_sansio_for_other_protocols[None]",
+        "tests/test_host_adapter_parent.py::test_adapter_shutdown_during_websocket_close[False]",
+        "tests/test_host_adapter_parent.py::test_adapter_shutdown_during_websocket_close[True]",
+        "tests/test_host_adapter_parent.py::test_windows_host_waits_for_readable_publication[PermissionError]",
+        "tests/test_host_adapter_parent.py::test_windows_host_waits_for_readable_publication[FileNotFoundError]",
+        "tests/test_host_adapter_parent.py::test_ready_preserves_read_failure_and_deadline[nt-2]",
+        "tests/test_host_adapter_parent.py::test_ready_preserves_read_failure_and_deadline[posix-1]",
+        "tests/test_host_adapter_parent.py::test_only_a_verified_venv_parent_may_redirect_on_windows",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-name-different]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-parent-32]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[34-parent-24]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[11-birth-3]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-birth-4]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[34-birth-1]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[11-alive-False]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-alive-False]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[34-alive-False]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-None]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-25_0]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-25.0]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-True]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-34]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-25_1]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[34-25]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[0-25]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[25-25]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[101-25]",
+        "tests/test_host_adapter_parent.py::test_inaccessible_process_proof_is_rejected",
+        "tests/test_host_adapter_parent.py::test_source_checks_follow_only_the_owned_interpreter",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[8]",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[None]",
+        "tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts",
+        "tests/test_kernel_runtime.py::test_shutdown_kills_kernel_grandchild",
+        "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console",
+        "tests/test_rust_host_source_worker.py::test_source_probe_matches_extended_backend_to_the_exact_environment"
+      ]
+    },
+    "private-adapter": {
+      "counts": {
+        "passed": 33
+      },
+      "junit_sha256": "9541ab715d4e3c56c1b39c8f67d3d3ee8b9fe6f4c41e59c4d6f82a404292fded",
+      "tests": [
+        "tests/test_host_adapter_parent.py::test_adapter_does_not_require_sansio_for_other_protocols[Protocol]",
+        "tests/test_host_adapter_parent.py::test_adapter_does_not_require_sansio_for_other_protocols[None]",
+        "tests/test_host_adapter_parent.py::test_adapter_shutdown_during_websocket_close[False]",
+        "tests/test_host_adapter_parent.py::test_adapter_shutdown_during_websocket_close[True]",
+        "tests/test_host_adapter_parent.py::test_windows_host_waits_for_readable_publication[PermissionError]",
+        "tests/test_host_adapter_parent.py::test_windows_host_waits_for_readable_publication[FileNotFoundError]",
+        "tests/test_host_adapter_parent.py::test_ready_preserves_read_failure_and_deadline[nt-2]",
+        "tests/test_host_adapter_parent.py::test_ready_preserves_read_failure_and_deadline[posix-1]",
+        "tests/test_host_adapter_parent.py::test_only_a_verified_venv_parent_may_redirect_on_windows",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-name-different]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-parent-32]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[34-parent-24]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[11-birth-3]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-birth-4]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[34-birth-1]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[11-alive-False]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[25-alive-False]",
+        "tests/test_host_adapter_parent.py::test_wrong_or_stale_process_fails_closed[34-alive-False]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-None]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-25_0]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-25.0]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-True]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-34]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[11-25_1]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[34-25]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[0-25]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[25-25]",
+        "tests/test_host_adapter_parent.py::test_malformed_and_missing_process_identities_are_rejected[101-25]",
+        "tests/test_host_adapter_parent.py::test_inaccessible_process_proof_is_rejected",
+        "tests/test_host_adapter_parent.py::test_source_checks_follow_only_the_owned_interpreter",
+        "tests/test_rust_host.py::test_invalid_adapter_bootstrap_never_installs_a_server",
+        "tests/test_rust_host.py::test_source_adapter_handles_unicode_profile_with_redirected_legacy_stdio",
+        "tests/test_rust_host_greeting.py::test_python_adapter_retains_its_launcher_identity"
+      ]
+    },
+    "private-frozen": {
+      "counts": {
+        "passed": 1
+      },
+      "junit_sha256": "ce49f0d5ae5bb365d142fc5ae9b37cb7a2cba9625b81ba97ef0147b4ca40612b",
+      "tests": [
+        "tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency"
+      ]
+    },
+    "private-package": {
+      "counts": {
+        "passed": 4,
+        "skipped": 1
+      },
+      "junit_sha256": "fdb71d84b2a25d91e03700e38347f9aedfc606d6868ea549a812831f878aebec",
+      "tests": [
+        "tests/test_rust_host_packaged.py::test_package_copy_preserves_links_and_isolates_changes",
+        "tests/test_rust_host_packaged.py::test_unsafe_install_fails_before_dispatch",
+        "tests/test_rust_host_packaged.py::test_installed_host_restores_real_worker_without_checkout",
+        "tests/test_rust_host_packaged.py::test_moved_worker_path_with_colon_never_splits_into_search_directories",
+        "tests/test_rust_host_packaged.py::test_worker_contract_and_payload_are_checked_before_publication"
+      ],
+      "skip_reasons": {
+        "requires a frozen worker on Unix": 1
+      },
+      "other_outcomes": {
+        "tests/test_rust_host_packaged.py::test_moved_worker_path_with_colon_never_splits_into_search_directories": "skipped"
+      }
+    },
+    "private-patch": {
+      "counts": {
+        "passed": 9
+      },
+      "junit_sha256": "64fc2e013cb3830ecdcd087745cecc2f26f6aaef3560642054d113dc494dc899",
+      "tests": [
+        "tests/test_rust_host_patch.py::test_one_time_review_is_bound_to_the_main_connection_and_exact_preview",
+        "tests/test_rust_host_patch.py::test_no_write_on_refusal_expired_authority_or_changed_base[decline]",
+        "tests/test_rust_host_patch.py::test_no_write_on_refusal_expired_authority_or_changed_base[digest]",
+        "tests/test_rust_host_patch.py::test_no_write_on_refusal_expired_authority_or_changed_base[admission]",
+        "tests/test_rust_host_patch.py::test_no_write_on_refusal_expired_authority_or_changed_base[change]",
+        "tests/test_rust_host_patch.py::test_no_write_on_refusal_expired_authority_or_changed_base[switch]",
+        "tests/test_rust_host_patch.py::test_no_write_on_refusal_expired_authority_or_changed_base[stop]",
+        "tests/test_rust_host_patch.py::test_no_reviewer_and_lost_connection_do_not_imply_consent",
+        "tests/test_rust_host.py::test_native_project_and_worker_ownership"
+      ]
+    },
+    "private-selection": {
+      "counts": {
+        "passed": 46,
+        "skipped": 3
+      },
+      "junit_sha256": "1e9d4a2b9e95dfa149ef8fcb69f45a0669aa155b4cc82570d0e17d7763dbfef5",
+      "tests": [
+        "tests/test_kernel_launch_selection.py::test_bad_opt_in_fails_before_storage_ownership[]",
+        "tests/test_kernel_launch_selection.py::test_bad_opt_in_fails_before_storage_ownership[relative]",
+        "tests/test_kernel_launch_selection.py::test_bad_opt_in_fails_before_storage_ownership[missing]",
+        "tests/test_kernel_launch_selection.py::test_bad_opt_in_fails_before_storage_ownership[directory]",
+        "tests/test_kernel_launch_selection.py::test_bad_opt_in_fails_before_storage_ownership[not-executable]",
+        "tests/test_kernel_launch_selection.py::test_default_launch_ignores_later_environment_changes",
+        "tests/test_kernel_launch_selection.py::test_windows_limits_count_both_launcher_and_worker",
+        "tests/test_kernel_launch_selection.py::test_selection_is_fixed_and_preserves_worker_args[source]",
+        "tests/test_kernel_launch_selection.py::test_selection_is_fixed_and_preserves_worker_args[configured]",
+        "tests/test_kernel_launch_selection.py::test_selection_is_fixed_and_preserves_worker_args[packaged]",
+        "tests/test_kernel_launch_selection.py::test_supervisor_symlink_target_is_resolved_once",
+        "tests/test_mutation_worker_cleanup.py::test_launcher_cannot_spawn_interpreter_before_job_assignment",
+        "tests/test_native_worker_bundle.py::test_source_digest_follows_list_order_and_normalizes_crlf_only",
+        "tests/test_native_worker_bundle.py::test_tree_digest_uses_global_utf8_order_and_counts_each_hardlink",
+        "tests/test_native_worker_bundle.py::test_links_preserve_literal_target_and_refuse_escaping_dangling_and_cycles",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[ok]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[versions]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[duplicate]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[oversize]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[failed]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[timeout]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[runtime]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[source]",
+        "tests/test_native_worker_bundle.py::test_publication_requires_one_isolated_gated_probe_and_unchanged_contents[exit]",
+        "tests/test_native_worker_bundle.py::test_probe_is_strictly_gated_and_otherwise_unreachable",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[ok-None]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[unfrozen-identity]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[python-identity]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[prefix-identity]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[profile-profiles]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[external-dependencies]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[metadata-dependencies]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[data-data]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[missing-roles]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[edge-roles]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[wheel_loader-roles]",
+        "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[wheel_entry-roles]",
+        "tests/test_native_worker_freeze.py::test_other_platforms_keep_the_original_module_cache[win32]",
+        "tests/test_native_worker_freeze.py::test_other_platforms_keep_the_original_module_cache[linux]",
+        "tests/test_native_worker_freeze.py::test_frozen_worker_rejects_missing_duplicate_or_changed_inputs",
+        "tests/test_native_worker_freeze.py::test_frozen_probe_preserves_success_fallback_and_explicit_font_policy",
+        "tests/test_native_worker_freeze.py::test_worker_spec_archives_the_bounded_probe_even_with_cached_analysis",
+        "tests/test_native_source_requirements.py::test_source_dependencies_are_pinned_for_each_platform[darwin-requirements-macos-arm64.lock]",
+        "tests/test_native_source_requirements.py::test_source_dependencies_are_pinned_for_each_platform[linux-requirements-linux-x86_64.lock]",
+        "tests/test_native_source_requirements.py::test_source_dependencies_are_pinned_for_each_platform[win32-requirements.lock]",
+        "tests/test_native_source_requirements.py::test_browser_requirements_match_the_playwright_dependency_tree",
+        "tests/test_native_source_requirements.py::test_edge_dependencies_are_pinned_by_the_worker_constraints",
+        "tests/test_native_source_requirements.py::test_source_dependencies_match_the_data_profile_closure",
+        "tests/test_native_source_requirements.py::test_worker_and_setup_imports_are_available_without_the_server"
+      ],
+      "skip_reasons": {
+        "Unprivileged symlink creation varies on Windows": 1,
+        "Creating Windows symlinks can require elevation": 1,
+        "The actual spec only transforms macOS workers": 1
+      },
+      "other_outcomes": {
+        "tests/test_kernel_launch_selection.py::test_supervisor_symlink_target_is_resolved_once": "skipped",
+        "tests/test_native_worker_bundle.py::test_links_preserve_literal_target_and_refuse_escaping_dangling_and_cycles": "skipped",
+        "tests/test_native_worker_freeze.py::test_worker_spec_archives_the_bounded_probe_even_with_cached_analysis": "skipped"
+      }
+    },
+    "private-source": {
+      "counts": {
+        "passed": 27,
+        "skipped": 1
+      },
+      "junit_sha256": "496fc53ec9cc65719c057400b83413e14e968f7ff27fa0c7744c4047e71d1c1e",
+      "requested": {
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[8]": "passed",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[None]": "passed",
+        "tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts": "passed",
+        "tests/test_kernel_runtime.py::test_shutdown_kills_kernel_grandchild": "passed",
+        "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console": "passed",
+        "tests/test_rust_host_source_worker.py::test_source_probe_matches_extended_backend_to_the_exact_environment": "passed"
+      },
+      "tests": [
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[8]",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[None]",
+        "tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts",
+        "tests/test_kernel_runtime.py::test_shutdown_kills_kernel_grandchild",
+        "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console",
+        "tests/test_rust_host_source_worker.py::test_source_probe_matches_extended_backend_to_the_exact_environment",
+        "tests/test_rust_host_source_worker.py::test_explicit_source_check_imports_the_pinned_data_packages",
+        "tests/test_rust_host_source_worker.py::test_source_host_opens_without_python_server[native]",
+        "tests/test_rust_host_source_worker.py::test_source_host_opens_without_python_server[native-trial]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_entrypoint_fails_before_opening_a_profile[adapter-server.py-False]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_entrypoint_fails_before_opening_a_profile[adapter-server.py-True]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_entrypoint_fails_before_opening_a_profile[native-kernel_runtime/worker_main.py-False]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_entrypoint_fails_before_opening_a_profile[native-kernel_runtime/worker_main.py-True]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_entrypoint_fails_before_opening_a_profile[native-trial-kernel_runtime/mutation_worker.py-False]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_entrypoint_fails_before_opening_a_profile[native-trial-kernel_runtime/mutation_worker.py-True]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[missing-native]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[missing-native-trial]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[missing-adapter]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[directory-native]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[directory-native-trial]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[directory-adapter]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[empty-native]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[empty-native-trial]",
+        "tests/test_rust_host_source_worker.py::test_unavailable_interpreter_fails_before_opening_a_profile[empty-adapter]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[clean]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[PYTHONHOME]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[paths]",
+        "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[mac-launcher]"
+      ],
+      "skip_reasons": {
+        "The minimal worker fixture uses Unix links": 1
+      },
+      "other_outcomes": {
+        "tests/test_rust_host_source_worker.py::test_explicit_source_check_imports_the_pinned_data_packages": "skipped"
+      }
+    },
+    "private-supervisor": {
+      "counts": {
+        "passed": 9,
+        "skipped": 3
+      },
+      "junit_sha256": "5e8f26f45168ac9e20d6862d4419ec4d5ce9c35d86f2dff64e106dec434128ad",
+      "tests": [
+        "tests/test_rust_kernel_supervisor.py::test_only_matching_supervisor_confirmation_completes_the_write",
+        "tests/test_rust_kernel_supervisor.py::test_supervisor_preserves_interpreter_identity_state_and_bridge",
+        "tests/test_rust_kernel_supervisor.py::test_wrong_launcher_identity_cannot_fall_back_to_direct_python",
+        "tests/test_rust_kernel_supervisor.py::test_disconnect_after_effect_is_never_replayed[pid]",
+        "tests/test_rust_kernel_supervisor.py::test_disconnect_after_effect_is_never_replayed[supervisor_pid]",
+        "tests/test_rust_kernel_supervisor.py::test_lost_write_receipt_preserves_only_observed_terminal[False]",
+        "tests/test_rust_kernel_supervisor.py::test_lost_write_receipt_preserves_only_observed_terminal[True]",
+        "tests/test_rust_kernel_supervisor.py::test_idle_disconnect_reclaims_descendants_without_another_call[pid]",
+        "tests/test_rust_kernel_supervisor.py::test_idle_disconnect_reclaims_descendants_without_another_call[supervisor_pid]",
+        "tests/test_rust_kernel_supervisor.py::test_no_interpreter_before_ownership",
+        "tests/test_rust_kernel_supervisor.py::test_host_loss_reaps_worker_and_grandchild_even_when_signals_race[stdin_closed]",
+        "tests/test_rust_kernel_supervisor.py::test_host_loss_reaps_worker_and_grandchild_even_when_signals_race[parent_exited]"
+      ],
+      "skip_reasons": {
+        "Windows assigns a suspended process": 1,
+        "POSIX session and parent PID contract": 2
+      },
+      "other_outcomes": {
+        "tests/test_rust_kernel_supervisor.py::test_no_interpreter_before_ownership": "skipped",
+        "tests/test_rust_kernel_supervisor.py::test_host_loss_reaps_worker_and_grandchild_even_when_signals_race[stdin_closed]": "skipped",
+        "tests/test_rust_kernel_supervisor.py::test_host_loss_reaps_worker_and_grandchild_even_when_signals_race[parent_exited]": "skipped"
+      }
+    }
+  },
+  "private_matrix_sha256": "023d51769ed39a1be9264744b473337388dec2cbf5c43e8e5a4882d259849b63"
+}

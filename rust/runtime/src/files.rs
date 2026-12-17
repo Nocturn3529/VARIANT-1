@@ -93,7 +93,7 @@ fn missing(error: &anyhow::Error) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Signature(bool, u64, i64, u64, u64, u32);
+struct Signature(bool, u64, i64, u64, u128, u32);
 
 fn signature(file: &File) -> Result<Signature> {
     let metadata = file.metadata()?;
@@ -108,7 +108,7 @@ fn signature(file: &File) -> Result<Signature> {
                 .saturating_mul(1_000_000_000)
                 .saturating_add(metadata.mtime_nsec()),
             metadata.dev(),
-            metadata.ino(),
+            u128::from(metadata.ino()),
             metadata.mode(),
         ))
     }

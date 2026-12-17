@@ -1,5 +1,15 @@
 # Windows x64 native qualification
 
+## 18 December 2026 · Windows fixes and integration with PR #31
+
+The [updated Windows results](windows-native/2026-12-18/README.md) cover the four review fixes on `d39ee46c` and a private integration with PR #31 at `e7f3bcfe`. The tested combined Git tree is `62b4bd1fd12ed3d6cda3a6c90bc4ac821ca2d698`. It includes the current chat actions and the Windows linked-worktree scenario. No integration commit was added to either branch.
+
+The six named Windows tests passed on both sources. The combined backend selection passed 129 tests with eight platform skips. Strict Clippy passed on the workspace and all four desktop configurations. The combined Rust workspace passed 1,393 tests, followed by 68 opt-ins. All 92 desktop scenarios passed across the standard and supplemental runs. The [build record](windows-native/2026-12-18/builds.json) pins the host to its matching worker manifest.
+
+**Keep the launch default unchanged.** The installer checks exercise a manual folder replacement. An automatic Windows updater and installer remain outside the verified native delivery path. A Chromium diagnostic file still invalidates a writable payload. [Recovery instructions](windows-native/2026-12-18/README.md#return-to-a-verified-folder) explain how to preserve it and restore the previous verified folder.
+
+## 16 December 2026 · Original baseline and Windows qualification through `c50ba9d7`
+
 The Windows team tested [8ae702c2](https://github.com/Nocturn3529/VARIANT-1/commit/8ae702c2ce9b476907583cdd57c2934524b6b604) from [PR #31](https://github.com/Nocturn3529/VARIANT-1/pull/31) in a detached checkout. The Windows fixes are on [draft PR #32](https://github.com/Nocturn3529/VARIANT-1/pull/32). The branch tip of #31 advanced to `b5059e39` during qualification. The baseline results apply to the requested commit. All measurements below are local to Windows x64 on 16 December 2026.
 
 ## Decision for the migration owners

@@ -1,4 +1,6 @@
 import asyncio
+import inspect
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,12 +11,23 @@ import pytest
 import host_adapter
 
 
+@pytest.mark.parametrize("selected", [asyncio.Protocol, None])
+def test_adapter_does_not_require_sansio_for_other_protocols(monkeypatch, selected):
+    from uvicorn.protocols.websockets import auto
+
+    monkeypatch.setattr(auto, "AutoWebSocketsProtocol", selected)
+    monkeypatch.delattr(auto, "WebSocketsSansIOProtocol", raising=False)
+    monkeypatch.setitem(sys.modules, "uvicorn.protocols.websockets.websockets_sansio_impl", None)
+    assert host_adapter.websocket_protocol() is selected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("already_closing", [False, True])
 async def test_adapter_shutdown_during_websocket_close(already_closing):
     import uvicorn
     from uvicorn.server import ServerState
-    from websockets.asyncio.client import connect
+    from websockets import connect
+    from websockets.exceptions import ConnectionClosed
     from websockets.protocol import State
 
     loop = asyncio.get_running_loop()
@@ -27,10 +40,11 @@ async def test_adapter_shutdown_during_websocket_close(already_closing):
             await send({"type": "websocket.accept"})
             text = (await receive())["text"]
             await send({"type": "websocket.send", "text": text})
+            connection, = state.connections
             if already_closing:
                 await send({"type": "websocket.close", "code": 1000})
-            connection, = state.connections
-            assert connection.conn.state is (State.CLOSING if already_closing else State.OPEN)
+            if hasattr(connection, "conn"):
+                assert connection.conn.state is (State.CLOSING if already_closing else State.OPEN)
             connection.shutdown()
         except Exception as exc:
             finished.set_exception(exc)
@@ -44,12 +58,16 @@ async def test_adapter_shutdown_during_websocket_close(already_closing):
     )
     async with listener, asyncio.timeout(8):
         port = listener.sockets[0].getsockname()[1]
-        async with connect(f"ws://127.0.0.1:{port}/", proxy=None) as client:
+        options = {"proxy": None} if "proxy" in inspect.signature(connect).parameters else {}
+        async with connect(f"ws://127.0.0.1:{port}/", **options) as client:
             await client.send("fixture Ω")
             assert await client.recv() == "fixture Ω"
             await finished
             await client.wait_closed()
-            assert client.close_code == (1000 if already_closing else 1012)
+            with pytest.raises(ConnectionClosed) as closed:
+                await client.recv()
+            assert closed.value.rcvd is not None
+            assert closed.value.rcvd.code == (1000 if already_closing else 1012)
 
 
 @pytest.mark.parametrize("failure", [PermissionError, FileNotFoundError])
