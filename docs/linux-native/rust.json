@@ -1,0 +1,485 @@
+{
+  "baseline-rust-fmt-root": {
+    "code": 0,
+    "elapsed_s": 22.0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "baseline-rust-fmt-desktop": {
+    "code": 1,
+    "elapsed_s": 8.0,
+    "sha256": "78902dbcb0237dd5d3d71a5494b52561173258f621fac9c6e8488beb9f200094",
+    "diff_files": [
+      "rust/desktop/src/host/compare.rs",
+      "rust/desktop/src/host/compare/process.rs",
+      "rust/desktop/src/host/compare/report.rs",
+      "rust/desktop/src/host/compare/report/artifacts.rs",
+      "rust/desktop/src/host/compare/report/jobs.rs",
+      "rust/desktop/src/host/compare/tests.rs"
+    ],
+    "note": "Same 6 pre-existing files under rust/desktop/src/host/compare* as Windows report."
+  },
+  "baseline-rust-clippy": {
+    "code": 101,
+    "elapsed_s": 488.0,
+    "sha256": "ca23ff3499103af1a4bd289fd7259aa439f25f4c5a3d59a917e177e044f1b062",
+    "errors": [
+      {
+        "lint": "clippy::needless_bool",
+        "file": "rust/runtime/src/coding/worktrees.rs:121",
+        "reason": "#[cfg(windows)] branch compiled out on Linux leaves `if cond { return true; } false`"
+      },
+      {
+        "lint": "clippy::needless_bool",
+        "file": "rust/runtime/src/mutation_worker/process.rs:247",
+        "reason": "#[cfg(windows)] branch compiled out on Linux leaves `if cond { return true; } false`"
+      }
+    ]
+  },
+  "baseline-rust-clippy-diagnostic-no-needless-bool": {
+    "code": 0,
+    "elapsed_s": 207.0,
+    "sha256": "750df5168705316bb603cf42d694caa8d048742819ad63c927ef112b8f85dae2",
+    "note": "Confirms zero additional Clippy errors across the rest of the workspace once needless_bool is allowed."
+  },
+  "baseline-rust-build-release": {
+    "code": 0,
+    "elapsed_s": 1847.0,
+    "sha256": "effa40961369d34243a12850a6733b9281a35a0fe4ccb65be3ce14a647a3a608"
+  },
+  "baseline-rust-tests": {
+    "code": 101,
+    "elapsed_s": 2755.0,
+    "sha256": "6808a1e37acb23d1da912ddd71963d407a8783139de186ce21763e1303bbd3ec",
+    "blocks": 113,
+    "nested_subprocess_summaries_excluded": 9,
+    "passed": 1474,
+    "failed": 1,
+    "ignored": {
+      "count": 79,
+      "by_reason": {
+        "requires the backend Python environment, with FTS5": 10,
+        "requires backend Python virtual environment": 8,
+        "requires the backend Python environment": 7,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "requires a packaged CPython worker": 3,
+        "requires the backend Python interpreter": 2,
+        "needs the local CPython layout": 2,
+        "requires the Python backend environment": 2,
+        "requires backend Python": 2,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "requires the backend CPython environment": 2,
+        "subprocess fixture invoked by run_bounded": 1,
+        "local subprocess fixture": 1,
+        "subprocess only": 1,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the development Python virtual environment": 1,
+        "uses the desktop Node fixture": 1,
+        "uses the source backend Python environment and a private loopback host": 1,
+        "uses a temporary local peer harness and a private loopback host": 1,
+        "requires backend Python and croniter": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the backend Python environment with httpx": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "check subprocess in disposable repository": 1,
+        "subprocess for execution command tests": 1,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "isolated subprocess for environment selectors": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+      }
+    },
+    "failing_targets": [
+      {
+        "target": "artifact_tools",
+        "cases": [
+          "publication_pdf_uses_scoped_previews_and_refuses_lost_unicode"
+        ]
+      }
+    ],
+    "failure_triage": [
+      {
+        "crate": "variant1-runtime",
+        "target": "artifact_tools",
+        "test": "publication_pdf_uses_scoped_previews_and_refuses_lost_unicode",
+        "error": "Error: PDF font coverage cannot represent U+03AE",
+        "classification": "real_linux_bug",
+        "source_location": "rust/runtime/src/artifact_tools/publication/fonts.rs:28-34",
+        "summary": "Linux PDF fallback font table hardcodes only Debian/Ubuntu /usr/share/fonts/truetype/... paths; all 4 fail to open on Arch/Omarchy (and Fedora/RHEL/openSUSE), leaving only bundled CJK subsets that lack U+03AE (Greek lowercase eta with tonos 'ή' in 'Αθήνα') and Devanagari."
+      }
+    ]
+  },
+  "baseline-rust-files-tmpfs": {
+    "code": 0,
+    "elapsed_s": 1.0,
+    "sha256": "ae4e617320d5a8376006349bd59b253f5362cea045a37f4b53e1500f6ef53960",
+    "passed": 23,
+    "failed": 0,
+    "ignored": 0
+  },
+  "baseline-rust-files-btrfs": {
+    "code": 0,
+    "elapsed_s": 1.0,
+    "sha256": "f6c7312ea97f1cd13df23d84dae77b10590d49589ccb957318a2ede2cab92c5e",
+    "passed": 23,
+    "failed": 0,
+    "ignored": 0
+  },
+  "baseline-optin-checks": {
+    "code": 101,
+    "elapsed_s": 1752.0,
+    "sha256": "2ef3f178fedf16b220b41996910f3617a06a36a025fc5b99bb48dabb0f37bb1b",
+    "passed": 65,
+    "failed": 4,
+    "ignored": 0,
+    "excluded_subprocess_fixture_filters": [
+      "child_fixture",
+      "verify_environment",
+      "fixture_recipe",
+      "pipe_fixture",
+      "coding_fixture_check_process",
+      "command_fixture",
+      "storage_fixture",
+      "ws_fixture"
+    ],
+    "failing_targets": [
+      {
+        "target": "artifact_tools",
+        "cases": [
+          "publication_binary_exports_open_in_python_readers"
+        ],
+        "failed": 1
+      },
+      {
+        "target": "browser_legacy",
+        "cases": [
+          "existing_python_profile_reopens_in_place_and_preserves_recordings"
+        ],
+        "failed": 1
+      },
+      {
+        "target": "browser_shutdown",
+        "cases": [],
+        "failed": 1
+      },
+      {
+        "target": "continuity",
+        "cases": [
+          "source_packaged_source_preserves_pinned_state_and_never_replays_effects"
+        ],
+        "failed": 1
+      }
+    ],
+    "failure_triage": [
+      {
+        "target": "variant1-runtime tests/artifact_tools.rs",
+        "case": "publication_binary_exports_open_in_python_readers",
+        "error": "Error: PDF font coverage cannot represent U+03AE",
+        "classification": "real_linux_bug",
+        "root_cause": "Same Debian/Ubuntu font path issue in rust/runtime/src/artifact_tools/publication/fonts.rs:28-34 as baseline test-ws failure."
+      },
+      {
+        "target": "variant1-runtime tests/browser_legacy.rs",
+        "case": "existing_python_profile_reopens_in_place_and_preserves_recordings",
+        "error": "Error: Unexpected persistent browser state",
+        "classification": "needs_phase2_diagnosis",
+        "note": "Seed Chromium session succeeded, directory moved to first.dir, subsequent reopen returned wrong title."
+      },
+      {
+        "target": "variant1-runtime tests/browser_shutdown.rs",
+        "case": "managed_browser_shutdown",
+        "error": "Error: No live driver / Owner did not complete",
+        "classification": "real_linux_test_bug",
+        "root_cause": "rust/runtime/tests/browser_shutdown.rs:74 filters owner.children() with `driver.name().lower() not in ('node', 'node.exe')`, but Playwright's node driver sets pthread comm to 'MainThread' on Linux (identical to backend/tests/test_native_external_browser.py:87-88)."
+      },
+      {
+        "target": "variant1-runtime tests/continuity.rs",
+        "case": "source_packaged_source_preserves_pinned_state_and_never_replays_effects",
+        "error": "Error: automatic restore failed before cell admission / auto_restore_interpreter_mismatch",
+        "classification": "environment_version_mismatch",
+        "root_cause": "Source backend/.venv is Python 3.13.18 while packaged variant1-worker is pinned CPython 3.13.15; Restore::Automatic enforces matching Python patch level."
+      }
+    ],
+    "browser_tree_integrity": {
+      "verdict": "intact_zero_mutations",
+      "staged_optin_copy_manifest_diff_bytes": 0,
+      "checkout_playwright_browsers_manifest_diff_bytes": 0,
+      "pre_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c",
+      "post_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c",
+      "staged_with_browser_post_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c"
+    }
+  },
+  "desktop-build-default": {
+    "code": 0,
+    "elapsed_s": 1195.0,
+    "sha256": "0fe6be14fec9e08eba709f744eb9fbdba15576215c65476d3feeea59039763f1"
+  },
+  "desktop-clippy-default": {
+    "code": 0,
+    "elapsed_s": 284.0,
+    "sha256": "b2db43d1c5fbb3b30069e3af6d8c827ea5bae31111f02392fe4c22cbcbc9434b"
+  },
+  "desktop-tests-default": {
+    "code": 0,
+    "elapsed_s": 598.0,
+    "sha256": "d5e2645511693008579bd3d4fcc2abe299ba312c9771602ef122a8b2dc3f9921",
+    "passed": 731,
+    "failed": 0,
+    "ignored": 0
+  },
+  "desktop-build-smoke": {
+    "code": 0,
+    "elapsed_s": 126.0,
+    "sha256": "455c7754afa7477f0b727d7f40c4e435dce415a531823df66570985b87dbb110"
+  },
+  "desktop-clippy-smoke": {
+    "code": 0,
+    "elapsed_s": 36.0,
+    "sha256": "0411ae13425b2d9c5ebcb8faee09c2f69df2377e23bfa6dc77eb230da0f6e25a"
+  },
+  "desktop-tests-smoke": {
+    "code": 0,
+    "elapsed_s": 153.0,
+    "sha256": "8d9cc487a57fd7fb2ed58b6e48bf02ee090a6e0889f6f5a6b93db82097e1f1b5",
+    "passed": 742,
+    "failed": 0,
+    "ignored": 0
+  },
+  "desktop-build-bundled": {
+    "code": 0,
+    "elapsed_s": 114.0,
+    "sha256": "1f67eaa27cf9b9821fb770829d6b90151b9d7dede1f8c21495a5d231c8617855"
+  },
+  "desktop-clippy-bundled": {
+    "code": 0,
+    "elapsed_s": 33.0,
+    "sha256": "d05877a35c8d31f85209e2ebe8608b66a01fdf25e5ecff48713161cced05d19c"
+  },
+  "desktop-tests-bundled": {
+    "code": 0,
+    "elapsed_s": 135.0,
+    "sha256": "0f429ac187bc39208e80587592fba7ceaf99b9447667020dc424f5b63360274a",
+    "passed": 692,
+    "failed": 0,
+    "ignored": 0
+  },
+  "desktop-build-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 121.0,
+    "sha256": "c8c3d4c1f2c58f62bc8ba2e79554b8bd7fce4d10d3fccf66b5bcca65af7a570a"
+  },
+  "desktop-clippy-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 37.0,
+    "sha256": "f3aee37852953361e69206019a238874a5144a9cfcfff7cd8d2395e6da0c0006"
+  },
+  "desktop-tests-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 158.0,
+    "sha256": "9b57c1e6bf6a5c04d6fe621942bf58fee3725421142c09668e97fb2272d0786f",
+    "passed": 703,
+    "failed": 0,
+    "ignored": 0
+  },
+  "linrel1-note": "rust/desktop was untouched in Phase 3A; all four desktop configurations remain identical to the baseline runs above.",
+  "linrel1-rust-fmt-root": {
+    "code": 0,
+    "elapsed_s": 14.0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "linrel1-rust-fmt-desktop": {
+    "status": "unchanged_from_baseline",
+    "exit_code": 1,
+    "note": "rust/desktop/ untouched in Phase 3A; same 6 pre-existing compare* files as baseline."
+  },
+  "linrel1-rust-clippy": {
+    "code": 0,
+    "elapsed_s": 217.0,
+    "sha256": "e95319ddadb3d6d97bcd8664eb59c38949d6b543549944bd4deb032cdcb11a0b",
+    "errors": []
+  },
+  "linrel1-rust-build-release": {
+    "code": 0,
+    "elapsed_s": 748.0,
+    "sha256": "9cba257a7ccca233ef3fbfe54c0ee324956b54d67c193d562a5793bf0c3bb33f"
+  },
+  "linrel1-rust-tests": {
+    "code": 0,
+    "elapsed_s": 1831.0,
+    "sha256": "00d4f6770a2b6efc9a35b19f221930428c92be822e7e48ac00b1d1768a8bd351",
+    "blocks": 113,
+    "nested_subprocess_summaries_excluded": 9,
+    "passed": 1475,
+    "failed": 0,
+    "ignored": {
+      "count": 79,
+      "by_reason": {
+        "requires the backend Python environment, with FTS5": 10,
+        "requires backend Python virtual environment": 8,
+        "requires the backend Python environment": 7,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "requires a packaged CPython worker": 3,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "needs the local CPython layout": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "requires backend Python": 2,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires the Python backend environment": 2,
+        "requires the backend CPython environment": 2,
+        "requires the backend Python interpreter": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "check subprocess in disposable repository": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "isolated subprocess for environment selectors": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "local subprocess fixture": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "requires backend Python and croniter": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the backend Python environment with httpx": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "requires the development Python virtual environment": 1,
+        "subprocess fixture invoked by run_bounded": 1,
+        "subprocess for execution command tests": 1,
+        "subprocess only": 1,
+        "uses a temporary local peer harness and a private loopback host": 1,
+        "uses the desktop Node fixture": 1,
+        "uses the source backend Python environment and a private loopback host": 1
+      }
+    }
+  },
+  "linrel1-rust-files-btrfs": {
+    "code": 0,
+    "elapsed_s": 1.0,
+    "sha256": "e45a6cc9204424fff08481a7600097050c90be0d0ac9c8ccf9736958b261ee04",
+    "passed": 23,
+    "failed": 0,
+    "ignored": 0
+  },
+  "linrel1-optin-checks": {
+    "code": 101,
+    "elapsed_s": 197.0,
+    "sha256": "45737710af7812f403f034a126b35d742c1429b74946c8f169e6890b0af98bf7",
+    "passed": 68,
+    "failed": 1,
+    "ignored": 0,
+    "excluded_subprocess_fixture_filters": [
+      "child_fixture",
+      "verify_environment",
+      "fixture_recipe",
+      "pipe_fixture",
+      "coding_fixture_check_process",
+      "command_fixture",
+      "storage_fixture",
+      "ws_fixture"
+    ],
+    "failing_targets": [
+      {
+        "target": "continuity",
+        "cases": [
+          "source_packaged_source_preserves_pinned_state_and_never_replays_effects"
+        ]
+      }
+    ],
+    "failure_triage": [
+      {
+        "target": "variant1-runtime tests/continuity.rs",
+        "case": "source_packaged_source_preserves_pinned_state_and_never_replays_effects",
+        "error": "Error: automatic restore failed before cell admission / auto_restore_interpreter_mismatch",
+        "classification": "environment_version_mismatch",
+        "root_cause": "KernelConfig::source (rust/runtime/src/kernel.rs:147-164) unconditionally selects <app_root>/backend/.venv/bin/python (3.13.18 on this host) and ignores VARIANT1_TEST_PYTHON; frozen worker is pinned CPython 3.13.15."
+      }
+    ],
+    "browser_tree_integrity": {
+      "verdict": "intact_zero_mutations",
+      "staged_optin_linrel1_manifest_diff_bytes": 0,
+      "pre_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c",
+      "post_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c"
+    }
+  },
+  "linrel1-continuity-31315": {
+    "env_override_attempt": {
+      "code": 101,
+      "elapsed_s": 18.0,
+      "sha256": "1e9641579a0e64b7f592a23b6c150733a6e01bcb1e3d3e2b06c31d03eac1a665",
+      "passed": 0,
+      "failed": 1,
+      "finding": "Confirms KernelConfig::source ignores VARIANT1_TEST_PYTHON and binds app_root/backend/.venv/bin/python (3.13.18)."
+    },
+    "isolated_31315_checkout": {
+      "code": 0,
+      "python_version": "3.13.15",
+      "sha256": "fc835fe1e3faea72f4e9d8091431678d636639ab7fe86a9c404a9074c447716a",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "case": "source_packaged_source_preserves_pinned_state_and_never_replays_effects",
+      "note": "Isolated checkout mirror with backend/.venv pointing to CPython 3.13.15 worker environment."
+    }
+  },
+  "repaired_files": [
+    {
+      "path": "rust/runtime/src/artifact_tools/publication/fonts.rs",
+      "insertions": 72,
+      "deletions": 42,
+      "rationale": "Support Arch/Omarchy/Fedora/Debian system font directories in publication fallback font search so U+03AE PDF glyph check passes without changing Debian preference order."
+    },
+    {
+      "path": "rust/runtime/src/browser/transport/layout.rs",
+      "insertions": 3,
+      "deletions": 0,
+      "rationale": "Inject LC_CTYPE=C.UTF-8 on Linux in Runtime::prepare() so Chromium LevelDB AsUTF8Unsafe() handles non-ASCII profile paths (e.g. 'profile Δ') when host clears env."
+    },
+    {
+      "path": "rust/runtime/src/browser/transport/tests.rs",
+      "insertions": 2,
+      "deletions": 0,
+      "rationale": "Assert LC_CTYPE=C.UTF-8 is set in Linux Runtime::prepare() unit test."
+    },
+    {
+      "path": "rust/runtime/src/coding/worktrees.rs",
+      "insertions": 12,
+      "deletions": 6,
+      "rationale": "Eliminate cfg(windows) clippy::needless_bool lint cleanly on Linux while preserving identical behavior."
+    },
+    {
+      "path": "rust/runtime/src/mutation_worker/process.rs",
+      "insertions": 7,
+      "deletions": 6,
+      "rationale": "Eliminate cfg(windows) clippy::needless_bool lint cleanly on Linux while preserving identical behavior."
+    },
+    {
+      "path": "rust/runtime/tests/browser_shutdown.rs",
+      "insertions": 11,
+      "deletions": 2,
+      "rationale": "Match Playwright node child by either comm name or os.path.basename(exe) so Linux MainThread pthread comm is recognized cleanly."
+    }
+  ]
+}
