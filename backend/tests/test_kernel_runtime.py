@@ -2003,6 +2003,34 @@ async def test_concurrent_same_chat_cells_share_one_serialized_lease(kernel_stac
         await manager.shutdown()
 
 
+def _frozen_path_matches_worker(prefix, worker_dir, *, windows):
+    if not prefix:
+        return False
+    if os.path.samefile(prefix[0], worker_dir):
+        return True
+    dll_dir = os.path.join(worker_dir, "_internal", "pywin32_system32")
+    return (
+        windows and len(prefix) >= 2
+        and os.path.isdir(dll_dir)
+        and os.path.samefile(prefix[0], dll_dir)
+        and os.path.samefile(prefix[1], worker_dir)
+    )
+
+
+def test_frozen_path_allows_only_the_bundled_pywin32_prefix_on_windows(tmp_path):
+    worker_dir = tmp_path / "Variant1Backend"
+    dll_dir = worker_dir / "_internal" / "pywin32_system32"
+    other = tmp_path / "other" / "_internal" / "pywin32_system32"
+    dll_dir.mkdir(parents=True)
+    other.mkdir(parents=True)
+    assert _frozen_path_matches_worker([worker_dir], worker_dir, windows=True)
+    assert _frozen_path_matches_worker([dll_dir, worker_dir], worker_dir, windows=True)
+    assert not _frozen_path_matches_worker([dll_dir, worker_dir], worker_dir, windows=False)
+    assert not _frozen_path_matches_worker([other, worker_dir], worker_dir, windows=True)
+    assert not _frozen_path_matches_worker([dll_dir, other, worker_dir], worker_dir, windows=True)
+    assert not _frozen_path_matches_worker([dll_dir], worker_dir, windows=True)
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not os.environ.get("VARIANT1_TEST_KERNEL_EXE"),
@@ -2014,12 +2042,12 @@ async def test_frozen_worker_has_no_system_python_dependency(kernel_stack):
     result = await manager.execute(
         chat_id="chat-frozen-path",
         code=(
-            "import os, shutil, sys\n"
+            "import json, os, shutil, sys\n"
             "print('PYTHON=' + str(shutil.which('python') or 'NONE'))\n"
             "print('EXECUTABLE=' + sys.executable)\n"
             "print('FROZEN=' + str(bool(getattr(sys, 'frozen', False))))\n"
             "print('VENV=' + str(os.environ.get('VIRTUAL_ENV') or 'NONE'))\n"
-            "print('PATH0=' + os.environ.get('PATH', '').split(os.pathsep)[0])"
+            "print('PATH_PREFIX=' + json.dumps(os.get_exec_path()[:2]))"
         ),
         run_id="run-frozen-path",
         outer_tool_call_id="outer-frozen-path",
@@ -2031,7 +2059,8 @@ async def test_frozen_worker_has_no_system_python_dependency(kernel_stack):
         assert values["FROZEN"] == "True"
         assert values["VENV"] == "NONE"
         assert os.path.samefile(values["EXECUTABLE"], worker)
-        assert os.path.samefile(values["PATH0"], os.path.dirname(worker))
+        prefix = json.loads(values["PATH_PREFIX"])
+        assert _frozen_path_matches_worker(prefix, os.path.dirname(worker), windows=os.name == "nt"), prefix
         if os.name == "nt":
             assert values["PYTHON"] == "NONE"
     finally:
