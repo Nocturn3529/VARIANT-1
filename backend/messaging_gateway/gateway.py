@@ -9,6 +9,7 @@ from dataclasses import replace
 from weakref import WeakValueDictionary
 import json
 import os
+import re
 import secrets
 import time
 
@@ -28,6 +29,25 @@ _DEFAULT_CONFIG = {
     "enabled": False, "adapters": {}, "sessions": {},
     "pairing": {"pending": [], "approved": []},
 }
+
+
+def _pairing_adapter(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-z0-9._-]{1,128}", value) is not None
+
+
+def _pairing_id(value) -> str:
+    if type(value) is int and -(1 << 63) <= value < (1 << 64):
+        return str(value)
+    if (not isinstance(value, str) or not value or len(value) > 512 or value.strip() != value
+            or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", value)
+            or len(value.encode("utf-8")) > 512):
+        return ""
+    return value
+
+
+def _paired(row, platform: str, user: str) -> bool:
+    return (isinstance(row, dict) and row.get("platform") == platform
+            and _pairing_id(row.get("user_id")) == user)
 
 
 def _normalize_catalog_value(field: dict, value):
@@ -323,56 +343,91 @@ class MessagingGateway:
             "approved": [dict(row) for row in pairing.get("approved") or () if isinstance(row, dict)],
         }
 
-    def _record_pairing_request(self, envelope: MessageEnvelope) -> None:
-        pairing = self._pairing()
-        pending = [dict(row) for row in pairing.get("pending") or () if isinstance(row, dict)]
-        if any(row.get("platform") == envelope.adapter
-               and str(row.get("user_id")) == str(envelope.user_id) for row in pending):
-            return
-        pending.append({
-            "request_id": secrets.token_hex(8), "platform": envelope.adapter,
-            "user_id": str(envelope.user_id), "user_name": str(envelope.user_name or ""),
-            "conversation_id": str(envelope.conversation_id),
-        })
-        pairing["pending"] = pending[-200:]
-        self.save()
+    def _save_pairing(self, **changes) -> None:
+        config = {**self.config, "pairing": {**self._pairing(), **changes}}
+        self.save(config)
+        self.config = config
 
-    def approve_pairing(self, platform: str, request_id: str) -> bool:
+    def _record_pairing_request(self, envelope: MessageEnvelope) -> None:
+        platform = envelope.adapter
+        user = _pairing_id(envelope.user_id)
+        if not _pairing_adapter(platform) or not user:
+            return
+        self.reload_config()
         pairing = self._pairing()
-        pending = [dict(row) for row in pairing.get("pending") or () if isinstance(row, dict)]
-        row = next((item for item in pending if item.get("platform") == platform
-                    and item.get("request_id") == request_id), None)
-        if row is None:
+        pending = pairing["pending"]
+        if any(_paired(row, platform, user)
+               for group in (pending, pairing["approved"]) for row in group):
+            return
+        request = secrets.token_hex(8)
+        if any(isinstance(row, dict) and row.get("platform") == platform
+               and row.get("request_id") == request for row in pending):
+            return
+        row = {
+            "request_id": request, "platform": platform,
+            "user_id": user, "user_name": str(envelope.user_name or ""),
+            "conversation_id": str(envelope.conversation_id),
+        }
+        self._save_pairing(pending=[*pending[-199:], row])
+
+    def _decide_pairing(self, platform: str, request_id: str, user_id, *, approve: bool) -> bool:
+        if (not _pairing_adapter(platform) or not isinstance(request_id, str)
+                or not _pairing_id(request_id)):
             return False
-        pairing["pending"] = [item for item in pending if item is not row]
-        approved = [dict(item) for item in pairing.get("approved") or () if isinstance(item, dict)]
-        if not any(item.get("platform") == platform
-                   and str(item.get("user_id")) == str(row.get("user_id")) for item in approved):
-            approved.append({key: row.get(key) for key in (
-                "platform", "user_id", "user_name", "conversation_id")})
-        pairing["approved"] = approved
-        self.save()
+        self.reload_config()
+        pairing = self._pairing()
+        pending = pairing["pending"]
+        matches = [row for row in pending if isinstance(row, dict)
+                   and row.get("platform") == platform and row.get("request_id") == request_id]
+        if len(matches) != 1:
+            return False
+        row = matches[0]
+        user = _pairing_id(row.get("user_id"))
+        if (not user or (user_id is not None and _pairing_id(user_id) != user)
+                or sum(_paired(item, platform, user) for item in pending) != 1):
+            return False
+        approved = pairing["approved"]
+        if approve:
+            if any(_paired(item, platform, user) for item in approved):
+                return False
+            grant = {key: row[key] for key in ("platform", "user_id", "user_name", "conversation_id")
+                     if key in row}
+            approved = [*approved, grant]
+        self._save_pairing(pending=[item for item in pending if item is not row], approved=approved)
         return True
 
+    def approve_pairing(self, platform: str, request_id: str, *, user_id=None) -> bool:
+        return self._decide_pairing(platform, request_id, user_id, approve=True)
+
+    def deny_pairing(self, platform: str, request_id: str, *, user_id=None) -> bool:
+        return self._decide_pairing(platform, request_id, user_id, approve=False)
+
     def revoke_pairing(self, platform: str, user_id: str) -> bool:
+        user = _pairing_id(user_id)
+        if not _pairing_adapter(platform) or not user:
+            return False
+        self.reload_config()
         pairing = self._pairing()
-        approved = [dict(row) for row in pairing.get("approved") or () if isinstance(row, dict)]
-        kept = [row for row in approved if not (
-            row.get("platform") == platform and str(row.get("user_id")) == str(user_id))]
+        approved = pairing["approved"]
+        kept = [row for row in approved if not _paired(row, platform, user)]
         if len(kept) == len(approved):
             return False
-        pairing["approved"] = kept
-        self.save()
+        retired = {row["request_id"] for row in pairing["pending"]
+                   if _paired(row, platform, user) and isinstance(row.get("request_id"), str)}
+        pending = [row for row in pairing["pending"] if not (
+            _paired(row, platform, user) or (
+                isinstance(row, dict) and row.get("platform") == platform
+                and isinstance(row.get("request_id"), str) and row["request_id"] in retired))]
+        self._save_pairing(pending=pending, approved=kept)
         return True
 
     def authorized(self, envelope: MessageEnvelope) -> tuple[bool, str]:
+        user = _pairing_id(envelope.user_id)
+        if not user or not _pairing_adapter(envelope.adapter):
+            return False, "invalid messaging identity"
         cfg = self.adapter_config(envelope.adapter)
         approved = self._pairing().get("approved") or []
-        paired = any(
-            isinstance(item, dict) and item.get("platform") == envelope.adapter
-            and str(item.get("user_id")) == str(envelope.user_id)
-            for item in approved
-        )
+        paired = any(_paired(item, envelope.adapter, user) for item in approved)
         users = {str(item) for item in (cfg.get("allowed_users") or [])}
         conversations = {str(item) for item in (cfg.get("allowed_conversations") or [])}
         if not (cfg.get("allow_all") is True or paired or users or conversations):
@@ -906,4 +961,5 @@ class MessagingGateway:
             "adapters": adapter_rows,
             "stats": dict(self._stats), "session_count": len(self.config.get("sessions") or {}),
             "plugin_errors": list(self.plugin_errors), "pairing": self.pairing_state(),
+            "pairing_deny_supported": True,
         }

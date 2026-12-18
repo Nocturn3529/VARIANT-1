@@ -5,8 +5,11 @@ from contextlib import aclosing, nullcontext
 import json
 
 from model_providers import ProviderRequestError
+from model_runtime import recovery_authority
 from model_runtime.context import LocalModelMismatch, normalize_model_route, context_limit_tokens, validate_local_model_route
 from model_runtime.engine_manager import _local_lifecycle_slot
+from model_runtime.image_fallback import looks_like_image_rejection
+from model_runtime.runtime_catalog import check_credential_name
 from model_runtime.provider_recovery import PROFILES, REQUEST_BUDGET, RequestBudget, classify_provider_error
 
 
@@ -24,10 +27,18 @@ def normalized_routes(router, rows):
     return [normalize_recovery_route(router, row) for row in rows]
 
 
+def _check_local_reference(router):
+    check_credential_name(getattr(getattr(router, "engine", None), "api_key_env", None))
+
+
 def initial_effective_route(router, primary, policy, allow_recovery=True):
+    if primary["mode"] == "local":
+        _check_local_reference(router)
     if not allow_recovery or not policy["enabled"]:
         return primary
     if not router._recovery_cooldowns.remaining(route_key(router, primary)):
+        return primary
+    if not recovery_authority.allowed(router, router.recovery_scope()):
         return primary
     for candidate in normalized_routes(router, policy["fallback_routes"]):
         if route_key(router, candidate) != route_key(router, primary) and not router._recovery_cooldowns.remaining(route_key(router, candidate)):
@@ -90,6 +101,7 @@ async def stream_with_recovery(router, messages, options, *, recovery_profile=No
         try:
             selected_mode = requested_mode if requested_mode in {"local", "cloud"} else router.mode
             if selected_mode == "local":
+                _check_local_reference(router)
                 budget.consume("local")
             async with aclosing(router._stream_selected(messages, **options)) as stream:
                 async for part in stream:
@@ -172,6 +184,8 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                 admit = changed or bool(explicit_auxiliary)
                 gate = _local_lifecycle_slot(router) if candidate["mode"] == "local" else nullcontext()
                 async with gate:
+                    if scope.primary["mode"] == "local" or candidate["mode"] == "local":
+                        _check_local_reference(router)
                     if admit:
                         try:
                             _admit_context(router, candidate, call_messages, call_options)
@@ -182,7 +196,8 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                             continue
                     else:
                         validate_local_model_route(router, candidate)
-                    with router.temporary_model_route(candidate):
+                    approval = recovery_authority.dispatch(router, scope) if admit else nullcontext()
+                    with approval, router.temporary_model_route(candidate):
                         if candidate["mode"] == "local":
                             if enabled and not router.engine_ready:
                                 raise ProviderRequestError("local", "Selected local engine is unavailable", status_code=404)
@@ -204,6 +219,11 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                 if visible or emitted_tools or bool(getattr(error, "model_output_observed", False)):
                     if isinstance(error, ProviderRequestError):
                         error.model_output_observed = True
+                        error.clean_turn_replay_safe = False
+                    raise
+                if call_options.get("image_b64") and looks_like_image_rejection(error):
+                    if isinstance(error, ProviderRequestError):
+                        error.failure_kind = "unsupported_modality"
                         error.clean_turn_replay_safe = False
                     raise
                 failure = classify_provider_error(error)

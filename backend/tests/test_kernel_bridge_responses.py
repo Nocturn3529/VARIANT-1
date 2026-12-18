@@ -145,3 +145,44 @@ def test_browser_compaction_retains_all_handle_identities_and_independent_metada
     assert observation['elements'][-1].click() == {'clicked': 'page-a:b1-999'}
     assert observation['elements'][-1].metadata['cell_origin']['run_id'] == 'run-a'
     assert observation['data_ref'] == original['data_ref']
+
+
+@pytest.mark.asyncio
+async def test_close_settles_partial_clients_without_abort_clients():
+    connected = asyncio.Event()
+    calls = []
+
+    class ObservedBridge(KernelBridgeServer):
+        async def _serve(self, reader, writer):
+            connected.set()
+            return await super()._serve(reader, writer)
+
+    async def invoke(request):
+        calls.append(request)
+        return {'ok': True}
+
+    server = ObservedBridge(secret=b'test', nonce='closing', generation=1, invoke_handler=invoke)
+    host, port = await server.start()
+    socket_server = server._server
+    reader, writer = await asyncio.open_connection(host, port)
+    try:
+        writer.write(b'\x00')
+        await writer.drain()
+        await asyncio.wait_for(connected.wait(), 2)
+
+        async def wait_closed():
+            assert not server._handlers
+            await socket_server.wait_closed()
+
+        server._server = SimpleNamespace(close=socket_server.close, wait_closed=wait_closed)
+        await asyncio.wait_for(server.close(), 2)
+        await server.close()
+        assert not calls and not server._handlers
+        try:
+            assert await asyncio.wait_for(reader.read(1), 2) == b''
+        except ConnectionResetError:
+            pass
+    finally:
+        writer.close()
+        socket_server.close()
+        await asyncio.wait_for(socket_server.wait_closed(), 2)

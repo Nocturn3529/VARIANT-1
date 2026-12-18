@@ -137,6 +137,7 @@ def hello_payload(srv: Any, orphan: dict | None) -> dict:
     session_context = srv.require_runtime().session_context
     return {
         "type": "hello",
+        "instance_id": srv.instance_id,
         "ready": bool(getattr(srv, "startup_ready", False)),
         "startup_error": str(getattr(srv, "startup_error", "") or ""),
         "version": srv.version,

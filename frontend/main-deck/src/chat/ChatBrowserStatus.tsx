@@ -32,11 +32,11 @@ export function BrowserReadinessActions({chatId, showSelection = true, compact =
       selectSettingsCategory("browser"); navigateTo("settings");
     }}>{compact ? "Settings" : "Browser settings"}</Button>}
     {chat.pending_operation_id && chat.actions.includes("retry") && <Button tone="quiet" disabled={!settings.connected || pending}
-      onClick={() => resolveBrowserOperation(chatId, "retry")}>
+      onClick={() => resolveBrowserOperation(chatId, "retry", chat.pending_operation_id)}>
       {pending ? "Checking…" : compact ? "Retry" : "Retry connection"}
     </Button>}
     {chat.pending_operation_id && chat.actions.includes("cancel") && <Button tone="quiet" disabled={!settings.connected || pending}
-      onClick={() => resolveBrowserOperation(chatId, "cancel")}>{compact ? "Cancel" : "Cancel browser request"}</Button>}
+      onClick={() => resolveBrowserOperation(chatId, "cancel", chat.pending_operation_id)}>{compact ? "Cancel" : "Cancel browser request"}</Button>}
     {!compact && settings.errors[`resolve:${chatId}`] && <span role="alert">{settings.errors[`resolve:${chatId}`]}</span>}
   </div>;
 }

@@ -15,6 +15,7 @@ from core_invariants import (
     sqlite_wal_connection,
     sqlite_writer_lock,
 )
+from execution_hosts.storage_ownership import checked_database_path
 from work_fabric.repository import CHAT_GOAL_MIGRATION_VERSION
 
 STATUSES = ("active", "paused", "blocked", "budget_limited", "usage_limited", "complete")
@@ -121,7 +122,7 @@ class ChatGoalStore:
         self.path = path
         self._clock = clock
         self._lock = sqlite_writer_lock(path)
-        with self._lock, sqlite_read_connection(lambda: sqlite_wal_connection(path)) as conn:
+        with self._lock, sqlite_read_connection(self._connect) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS chat_goal(
@@ -166,15 +167,18 @@ class ChatGoalStore:
                 conn.execute("ALTER TABLE chat_goal ADD COLUMN objective_revision INTEGER NOT NULL DEFAULT 1")
             conn.execute("UPDATE chat_goal SET submitted_objective=objective WHERE submitted_objective=''")
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite_wal_connection(checked_database_path(self.path))
+
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
-        with sqlite_unit_of_work(lambda: sqlite_wal_connection(self.path), self._lock,
+        with sqlite_unit_of_work(self._connect, self._lock,
                                  fault_name="chat_goal.before_commit") as conn:
             yield conn
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
-        with sqlite_read_connection(lambda: sqlite_wal_connection(self.path)) as conn:
+        with sqlite_read_connection(self._connect) as conn:
             yield conn
 
     @staticmethod
@@ -209,6 +213,22 @@ class ChatGoalStore:
             return conn.execute(
                 "SELECT 1 FROM chat_goal WHERE goal_id=? AND cleared_at IS NULL "
                 "AND status IN ('active','budget_limited')", (goal_id,)).fetchone() is not None
+
+    def pause_native_goals(self) -> int:
+        with self._write() as conn:
+            if conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_goal_activation'").fetchone() is None:
+                return 0
+            rows = conn.execute(
+                "SELECT g.* FROM chat_goal g JOIN native_goal_activation a "
+                "ON g.chat_id=a.chat_id AND g.goal_id=a.goal_id AND g.active_since=a.active_since "
+                "WHERE g.status='active' AND g.cleared_at IS NULL"
+            ).fetchall()
+            now = self._clock()
+            for row in rows:
+                self._set_status_tx(conn, self._row(row), "paused",
+                                    "Paused after restart. Check the last turn before resuming.", now)
+            conn.execute("DELETE FROM native_goal_activation")
+            return len(rows)
 
     def active_chat_ids(self) -> list[str]:
         with self._read() as conn:

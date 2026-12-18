@@ -82,8 +82,9 @@ function tarCommand() {
 }
 
 function verifyMacApp(app) {
-  execFileSync('codesign', ['--verify', '--deep', '--strict', app], {stdio: 'pipe'});
-  const shown = spawnSync('codesign', ['-dv', app], {encoding: 'utf8'});
+  const codesign = '/usr/bin/codesign';
+  execFileSync(codesign, ['--verify', '--deep', '--strict', app], {stdio: 'pipe', timeout: 30000});
+  const shown = spawnSync(codesign, ['-dv', app], {encoding: 'utf8', timeout: 15000});
   const fields = {};
   for (const line of String(shown.stderr || '').split(/\r?\n/)) {
     const at = line.indexOf('=');
@@ -162,6 +163,7 @@ module.exports = {
   assetFor,
   driverEntry,
   installCuaDriver,
+  verifyMacApp,
 };
 
 if (require.main === module) {

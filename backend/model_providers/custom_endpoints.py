@@ -36,11 +36,21 @@ def endpoint_id(value: Any, name: Any = "") -> str:
 
 
 def endpoint_url(value: Any) -> str:
-    raw = _text(value, 2000).rstrip("/")
-    parsed = urlsplit(raw)
+    if (not isinstance(value, str) or len(value) > 8192 or any(c.isspace() or not c.isprintable() for c in value)
+            or any(c in value for c in ("?", "#", "\\"))):
+        raise ValueError("Use a complete HTTP or HTTPS endpoint without query or fragment.")
+    raw = value.rstrip("/")
+    try:
+        parsed = urlsplit(raw)
+        valid = parsed.hostname and parsed.port != 0
+    except ValueError:
+        raise ValueError("Invalid endpoint address.") from None
+    if not valid or any(part in {".", ".."} for part in parsed.path.split("/")) or re.search(
+            r"%(?:2e|25|2f|5c)", parsed.path, re.I):
+        raise ValueError("Use an absolute HTTP or HTTPS endpoint with an unambiguous path.")
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("endpoint URL must be an absolute HTTP or HTTPS URL")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError("endpoint URL must not contain embedded credentials")
     path = parsed.path.rstrip("/")
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))

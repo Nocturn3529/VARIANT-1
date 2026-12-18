@@ -43,12 +43,6 @@ import {
   setOverviewContext,
 } from "./overviewStore";
 import {
-  ingestPlugins,
-  refreshPlugins,
-  setPluginsConnection,
-  setPluginsContext,
-} from "./pluginsStore";
-import {
   ingest,
   refresh,
   setContext,
@@ -265,14 +259,6 @@ reg("react-runtime-browser-settings", storeModuleHooks({
 
 reg("react-runtime-peers",storeModuleHooks({setContext:setPeerContext,setConnection:setPeerConnection,ingest:ingestPeers}));
 reg("react-runtime-kernels", storeModuleHooks({setContext:setKernelInventoryContext,setConnection:setKernelInventoryConnection,ingest:ingestKernelInventory}));
-
-reg("react-runtime-plugins", storeModuleHooks({
-  setContext: setPluginsContext,
-  setConnection: setPluginsConnection,
-  ingest: ingestPlugins,
-  settingsCategory: "plugins",
-  onSettings: refreshPlugins,
-}));
 
 reg("react-runtime-about", storeModuleHooks({
   setContext: setAboutContext,

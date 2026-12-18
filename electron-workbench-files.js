@@ -80,8 +80,11 @@ function editorBytes(draft, original) {
 }
 
 function workbenchFileOperations(appRoot, packagedResources) {
+  const {VARIANT1_RUST_HOST: rustHost, VARIANT1_RUST_HOST_MODE: rustMode} = process.env;
   return async (operation, source, target) => {
-    const launch = resolveBackendLaunch(appRoot, packagedResources, ['--workbench-file', operation, source, target]);
+    const launch = resolveBackendLaunch(
+      appRoot, packagedResources, ['--workbench-file', operation, source, target], rustHost, rustMode,
+    );
     try {
       await runFile(launch.command, launch.args, {windowsHide: true});
     } catch (error) {

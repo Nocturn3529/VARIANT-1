@@ -12,11 +12,13 @@ import secrets
 import sys
 import time
 import uuid
+from pathlib import Path
 from weakref import WeakValueDictionary
 from typing import Any, Callable
 
 from capability_broker import CapabilityRef
 from core_invariants import canonical_digest
+from execution_hosts.storage_ownership import check_storage_directory, check_storage_file
 from project_context import current_project_context
 from run_context import current_run_context
 from session_catalog.profiles import is_action_surface
@@ -51,6 +53,27 @@ from .capsules import (
 )
 
 
+def _kernel_supervisor(limits: KernelLimits) -> str:
+    configured = os.environ.get("VARIANT1_RUST_KERNEL_SUPERVISOR")
+    if configured is None:
+        return ""
+    if not os.path.isabs(configured):
+        raise KernelUnavailable("VARIANT1_RUST_KERNEL_SUPERVISOR requires an absolute executable path")
+    try:
+        path = os.path.realpath(configured, strict=True)
+    except (OSError, ValueError) as exc:
+        raise KernelUnavailable("Cannot resolve VARIANT1_RUST_KERNEL_SUPERVISOR") from exc
+    if not os.path.isfile(path) or not os.access(path, os.X_OK) or (
+        sys.platform == "win32" and not path.lower().endswith(".exe")
+    ):
+        raise KernelUnavailable("VARIANT1_RUST_KERNEL_SUPERVISOR must point to an executable file")
+    if sys.platform == "win32" and limits.max_processes == 1:
+        raise KernelUnavailable(
+            "VARIANT1_RUST_KERNEL_SUPERVISOR and its worker cannot share a Windows Job with max_processes=1"
+        )
+    return path
+
+
 class KernelRuntimeManager:
     """Process service mapping durable chat IDs to lazy kernel leases."""
 
@@ -82,6 +105,7 @@ class KernelRuntimeManager:
         self.app_root = os.path.abspath(app_root)
         self.limits = limits or KernelLimits()
         self.worker_executable = os.path.abspath(worker_executable) if worker_executable else ""
+        self.kernel_supervisor = _kernel_supervisor(self.limits)
         self.catalog_service = catalog_service
         self.new_kernel_allowed = new_kernel_allowed or (lambda: True)
         self.fanout_limit_resolver = fanout_limit_resolver
@@ -166,25 +190,28 @@ class KernelRuntimeManager:
             pass
 
     def _sweep_stale_roots(self) -> None:
-        os.makedirs(self.root, exist_ok=True)
-        _restrict_path(self.root, directory=True)
+        root = self._storage_owner.checked_scratch()
+        _restrict_path(str(root), directory=True)
         from file_paths import remove_tree
 
-        for chat in os.scandir(self.root):
+        for chat in os.scandir(root):
             if not chat.is_dir(follow_symlinks=False):
                 self.emit('kernel:scratch_preserved', status='unknown_owner')
                 continue
             try:
-                with os.scandir(chat.path) as entries:
+                with os.scandir(check_storage_directory(Path(chat.path), create=False)) as entries:
                     generations = list(entries)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 self.emit('kernel:scratch_preserved', status='cleanup_unverified', error=str(exc)[:300])
                 continue
             for generation in generations:
                 if not generation.is_dir(follow_symlinks=False):
                     continue
                 try:
-                    with open(os.path.join(generation.path, 'owner.json'), 'rb') as stream:
+                    path, info = check_storage_file(Path(generation.path) / "owner.json")
+                    with path.open("rb") as stream:
+                        if info is None or not os.path.samestat(info, os.fstat(stream.fileno())):
+                            continue
                         raw = stream.read(8193)
                     owner = json.loads(raw) if len(raw) <= 8192 else None
                     dead = (isinstance(owner, dict)
@@ -217,6 +244,11 @@ class KernelRuntimeManager:
             os.path.dirname(os.path.abspath(__file__)), "worker_main.py"
         )
         return [sys.executable, worker_main]
+
+    def supervise_worker(self, command: list[str]) -> list[str]:
+        if self.kernel_supervisor:
+            return [self.kernel_supervisor, "--", *command]
+        return command
 
     def namespace_document(
         self,
@@ -381,12 +413,10 @@ class KernelRuntimeManager:
                 await existing.close(reason="dead_generation_reaped", hard=True)
                 existing = None
             if existing is not None and not existing._closed:
-                if (
-                    existing.state in {"ready", "busy"}
-                    and self._lease_identity_matches(
-                        existing, identity, workspace_fingerprint
-                    )
-                ):
+                reusable = existing.state in {"ready", "busy"}
+                if reusable:
+                    existing.require_scratch()
+                if reusable and self._lease_identity_matches(existing, identity, workspace_fingerprint):
                     if auto_restore:
                         await self.continuity.maybe_auto_restore(existing)
                     else:
@@ -421,10 +451,16 @@ class KernelRuntimeManager:
                         self._require_kernel_admission()
                         await self._evict_for_capacity()
                         self._require_kernel_admission()
-                        generation = int(self.registry.advance_kernel_generation(clean))
-                        chat_root = os.path.join(self.root, _safe_chat_dir(clean))
-                        os.makedirs(chat_root, exist_ok=True)
+                        root = self._storage_owner.checked_scratch()
+                        try:
+                            chat_root = str(check_storage_directory(root / _safe_chat_dir(clean)))
+                        except (OSError, ValueError) as exc:
+                            raise KernelUnavailable("Kernel chat directory is unavailable") from exc
                         _restrict_path(chat_root, directory=True)
+                        floor = self.cell_ledger.generation_floor(clean)
+                        generation = int(self.registry.advance_kernel_generation(
+                            clean, generation_floor=floor,
+                        ))
                         generation_root = os.path.join(
                             chat_root,
                             f"generation-{generation:08d}-{secrets.token_hex(8)}",
@@ -591,6 +627,7 @@ class KernelRuntimeManager:
             lease.admitted_cells -= 1
 
     async def _execute_admitted(self, lease, admission, code, on_chunk, timeout_s):
+        lease.require_scratch()
         started_at = time.time()
         context = dict(
             execution_id=admission.execution_id, chat_id=admission.chat_id,
@@ -860,6 +897,8 @@ class KernelRuntimeManager:
         runtime_chat_id: str,
         *,
         intent: str = "stop",
+        expected_generation: int | None = None,
+        expected_execution_id: str | None = None,
     ) -> dict[str, Any]:
         """Request a targeted active-cell interrupt.
 
@@ -873,6 +912,10 @@ class KernelRuntimeManager:
         if not chat_id:
             raise ValueError("runtime_chat_id is required")
         lease = self._leases.get(chat_id)
+        if expected_generation is not None and (
+            lease is None or lease._closed or lease.generation != expected_generation
+        ):
+            return self._superseded(expected_generation, lease)
         if lease is None or lease._closed:
             return {
                 "schema": "variant1.kernel-control.v1",
@@ -890,7 +933,11 @@ class KernelRuntimeManager:
                 "kernel_generation": int(lease.generation),
             }
         selected_intent = "steer" if str(intent) == "steer" else "stop"
-        execution_id = lease._request_interrupt(intent=selected_intent, send=False)
+        execution_id = lease._request_interrupt(
+            intent=selected_intent, send=False, expected_execution_id=expected_execution_id,
+        )
+        if not execution_id and expected_execution_id is not None:
+            return self._superseded(lease.generation, lease)
         if not execution_id:
             return {
                 "schema": "variant1.kernel-control.v1",
@@ -1414,10 +1461,12 @@ class KernelRuntimeManager:
                     str(chat_id)
                 ),
             }
+        launcher_pid = int(lease.process.pid) if lease.process is not None else None
         return {
             "state": str(lease.state),
             "generation": int(lease.generation),
-            "pid": int(lease.process.pid) if lease.process is not None else None,
+            "pid": lease.worker_pid if self.kernel_supervisor else launcher_pid,
+            **({"supervisor_pid": launcher_pid} if self.kernel_supervisor else {}),
             "workspace_root": lease.workspace_root,
             "workspace_roots": list(lease.workspace_roots),
             "workspace_revision": int(lease.workspace_revision),

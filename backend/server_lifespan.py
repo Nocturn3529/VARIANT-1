@@ -119,7 +119,10 @@ async def start_optional_services(h: Any) -> None:
     except Exception as e:
         _record_worker_failure(h, "extensions", e, degrade=False)
     try:
-        if router is not None and router.wants_local_engine():
+        from model_runtime.external_runtime import ExternalOpenAIRuntime
+
+        if (router is not None and router.wants_local_engine()
+                and not isinstance(getattr(router, "engine", None), ExternalOpenAIRuntime)):
             await runtime.models.reconcile_local_engine()
             print("[variant1-backend] local engine ready", flush=True)
     except Exception as exc:
@@ -153,7 +156,7 @@ async def start_optional_services(h: Any) -> None:
             None,
         )
         if recipes is not None and autostart is not None:
-            recipes.start_launch(str(autostart["id"]))
+            recipes.launch_on_startup(str(autostart["id"]))
             print(f"[variant1-backend] inference recipe autostart queued: {autostart['name']}", flush=True)
     except Exception as e:
         _record_worker_failure(h, "recipe-autostart", e, degrade=False)
@@ -164,10 +167,12 @@ async def start_optional_services(h: Any) -> None:
         mgr = getattr(h, "searxng", None)
         if mgr is not None and ws is not None:
             cfg = ws.web_search if hasattr(ws, "web_search") else {}
-            provider = str((cfg or {}).get("provider") or "variant1").lower()
+            from web_search.providers import provider_name
+            from web_search.selection import may_start
+            provider = provider_name(cfg or {})
             searx = (cfg or {}).get("searxng") if isinstance((cfg or {}).get("searxng"), dict) else {}
             mgr.configure(searx)
-            if provider == "searxng":
+            if provider == "searxng" and may_start(cfg, mgr.base_url):
                 await mgr.ensure_started_if_autostart()
                 print(
                     f"[variant1-backend] searxng "
@@ -309,8 +314,12 @@ async def shutdown(h: Any) -> dict:
         service = getattr(runtime, name, None)
         if service is not None:
             await close(name, service.shutdown, sync=True)
-    for name in ("session_runtimes", "kernel"):
-        await close(name, getattr(runtime, name).shutdown)
+    sessions, kernel = runtime.session_runtimes, runtime.kernel
+    if getattr(kernel, "registry", None) is sessions:
+        await close("session_runtimes", lambda: sessions.shutdown(defer_to_kernel_manager=kernel))
+    else:
+        await close("session_runtimes", sessions.shutdown)
+    await close("kernel", kernel.shutdown)
     for name in ("local_models", "inference_benchmarks", "runtime_recipes", "runtime_installer"):
         service = getattr(h, name, None)
         if service is not None and hasattr(service, "shutdown"):

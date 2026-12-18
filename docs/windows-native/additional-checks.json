@@ -1,0 +1,299 @@
+{
+  "launcher": {
+    "rebuilt_developer_tool": {
+      "source": "1ff28d7063987f6e176f83dd3e0be6c6079afbc8",
+      "probe": {
+        "elapsed": 175.4194109,
+        "sha256": "85339b95c15db8d264449a82d48336354f5f0517cde53ad582a19dd663fa31a5",
+        "exit": 0
+      },
+      "build": {
+        "elapsed": 19.4939897,
+        "sha256": "ba1316d388eca3bd629ae8159924602fb3555521642bc08667433cf3cf0243fe",
+        "exit": 0
+      },
+      "release_launcher_sha256": "24a1edf302ef63d72fe35e678d69f14af95ed94f488ed61574b4dbe5f0ca8493",
+      "test": {
+        "elapsed": 3.0211078,
+        "sha256": "4a2034a59dabcb41eff19d8495cdff75fefd2f89f9de3d777c5b7e0c634014d3",
+        "exit": 0,
+        "passed": 16,
+        "failed": 0,
+        "ignored": 0
+      },
+      "clippy": {
+        "elapsed": 6.4164262,
+        "sha256": "6d207dee5d5ad01a4887416c988cf7381002168637d58de4e2a59e76ca2c4a62",
+        "exit": 0
+      },
+      "source_probe_sha256": "186f0ee7904b847bca4c043de5156be3cb0a959830de1d3bb029958cde985c57"
+    },
+    "check-launcher-pin01": {
+      "command": "cargo native --check",
+      "started": "2026-12-16T11:56:38.3429115Z",
+      "elapsed_s": 3.1497291,
+      "sha256": "d6965e5dbff0d398b287d6462ff01b9ff352d331f323bf6d98a0e52007f91b10",
+      "revision": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+      "code": 1
+    },
+    "check-launcher-winrel4-01": {
+      "command": "cargo native --check",
+      "started": "2026-12-16T11:56:46.3433406Z",
+      "elapsed_s": 7.1223587,
+      "sha256": "d6965e5dbff0d398b287d6462ff01b9ff352d331f323bf6d98a0e52007f91b10",
+      "revision": "0d2b749d65f3e1da98753dc971b0d2e3159456f3",
+      "code": 1
+    },
+    "check-launcher-minimal-01": {
+      "command": "cargo native --check",
+      "started": "2026-12-16T11:59:15.3926190Z",
+      "elapsed_s": 12.2503474,
+      "sha256": "d6965e5dbff0d398b287d6462ff01b9ff352d331f323bf6d98a0e52007f91b10",
+      "revision": "0d2b749d65f3e1da98753dc971b0d2e3159456f3",
+      "worker_probe_sha256": "8251a33b543840766c5d90ff35c02396dca0c3e5ee41dbad956bac0caf77d205",
+      "code": 1
+    },
+    "check-launcher-minimal-02": {
+      "command": "cargo native --check",
+      "started": "2026-12-16T11:59:53.8699036Z",
+      "elapsed_s": 720.7005985,
+      "sha256": "00e9c7f73a25e178af55a0c74b592e9a60092bcd81d663a8920ad02cde4d69a4",
+      "revision": "0d2b749d65f3e1da98753dc971b0d2e3159456f3",
+      "worker_probe_sha256": "186f0ee7904b847bca4c043de5156be3cb0a959830de1d3bb029958cde985c57",
+      "code": 0
+    },
+    "check-launcher-final-01": {
+      "command": "cargo native --check",
+      "started": "2026-12-16T13:04:29.2597290Z",
+      "elapsed_s": 339.7364511,
+      "sha256": "314d0ddc3c8ea94906741d154a9984148404e7f2b89db3c638ec505595249df4",
+      "revision": "1ff28d7063987f6e176f83dd3e0be6c6079afbc8",
+      "code": 0
+    },
+    "identity_controls": {
+      "plain_original": {
+        "return_code": 0,
+        "protocol": "variant1.repl-protocol.v1",
+        "diagnostic_bytes": 0,
+        "probe_sha256": "8251a33b543840766c5d90ff35c02396dca0c3e5ee41dbad956bac0caf77d205"
+      },
+      "extended_original": {
+        "return_code": 1,
+        "protocol": "",
+        "diagnostic_bytes": 0,
+        "probe_sha256": "8251a33b543840766c5d90ff35c02396dca0c3e5ee41dbad956bac0caf77d205"
+      },
+      "extended_fixed": {
+        "return_code": 0,
+        "protocol": "variant1.repl-protocol.v1",
+        "diagnostic_bytes": 0,
+        "probe_sha256": "e3091b532d97748e5188eaf56da87e5aaad829115ac865be402d35b06383edf7"
+      },
+      "plain_fixed": {
+        "return_code": 0,
+        "protocol": "variant1.repl-protocol.v1",
+        "diagnostic_bytes": 0,
+        "probe_sha256": "e3091b532d97748e5188eaf56da87e5aaad829115ac865be402d35b06383edf7"
+      },
+      "sibling_fixed": {
+        "return_code": 1,
+        "protocol": "",
+        "diagnostic_bytes": 0,
+        "probe_sha256": "e3091b532d97748e5188eaf56da87e5aaad829115ac865be402d35b06383edf7"
+      },
+      "sibling_omitted_check": {
+        "return_code": 0,
+        "protocol": "variant1.repl-protocol.v1",
+        "diagnostic_bytes": 0,
+        "probe_sha256": "a1d612862fd4616dae78170845d3eb0b269b1beebd54800d99d54908a8301f47"
+      }
+    },
+    "launcher-gui-01": {
+      "source_checkout": "0d2b749d",
+      "probe_sha256": "186f0ee7904b847bca4c043de5156be3cb0a959830de1d3bb029958cde985c57",
+      "runs": [
+        {
+          "launch": 1,
+          "survivors": 0,
+          "record_released": true
+        }
+      ],
+      "observed_pid_birth": 48,
+      "pre_build_host_sha256": "1f0c57b1b6bf43a0466ce9fcd02e43c7c8ad3c73aade5d0ae99bf0c4c6eff612",
+      "pre_build_desktop_sha256": "df09fc6df42b9ce61377c7a77f899d0116f2f99e1661afec191db596e4e1b02b",
+      "note": "Timed out during rebuild before the desktop opened."
+    },
+    "launcher-gui-02": {
+      "source_checkout": "0d2b749d",
+      "probe_sha256": "186f0ee7904b847bca4c043de5156be3cb0a959830de1d3bb029958cde985c57",
+      "runs": [
+        {
+          "launch": 1,
+          "connected": true,
+          "scheduler": true,
+          "active_before_second": true,
+          "second_launch_same_owner": true,
+          "exit": "forced",
+          "survivors": 0,
+          "record_released": true
+        },
+        {
+          "launch": 2,
+          "connected": true,
+          "scheduler": true,
+          "active_before_second": true,
+          "exit": "normal",
+          "survivors": 0,
+          "record_released": true
+        }
+      ],
+      "observed_pid_birth": 30,
+      "pre_build_host_sha256": "1f0c57b1b6bf43a0466ce9fcd02e43c7c8ad3c73aade5d0ae99bf0c4c6eff612",
+      "pre_build_desktop_sha256": "df09fc6df42b9ce61377c7a77f899d0116f2f99e1661afec191db596e4e1b02b",
+      "note": "Warm-up succeeded. Cargo rebuilt the host, so the recorded starting hash predates the running host."
+    },
+    "launcher-gui-03": {
+      "source_checkout": "0d2b749d",
+      "probe_sha256": "186f0ee7904b847bca4c043de5156be3cb0a959830de1d3bb029958cde985c57",
+      "host_sha256": "11cba23278424191e28829b183a398adec03bcf4220ac9c8800090c7d2244456",
+      "desktop_sha256": "df09fc6df42b9ce61377c7a77f899d0116f2f99e1661afec191db596e4e1b02b",
+      "runs": [
+        {
+          "launch": 1,
+          "connected": true,
+          "scheduler": true,
+          "active_before_second": true,
+          "live_hashes_verified": true,
+          "second_launch_same_owner": true,
+          "exit": "forced",
+          "survivors": 0,
+          "record_released": true
+        },
+        {
+          "launch": 2,
+          "connected": true,
+          "scheduler": true,
+          "active_before_second": true,
+          "live_hashes_verified": true,
+          "exit": "normal",
+          "survivors": 0,
+          "record_released": true
+        }
+      ],
+      "observed_pid_birth": 28,
+      "note": "Both executables verified before launch, while running and after closure."
+    }
+  },
+  "hard_stop": {
+    "base": "0d2b749d65f3e1da98753dc971b0d2e3159456f3",
+    "paths": [
+      "backend/kernel_runtime/lease.py",
+      "backend/tests/test_kernel_runtime.py"
+    ],
+    "before-python": {
+      "counts": {
+        "passed": 1,
+        "failure": 2
+      },
+      "exit": 1,
+      "rust_supervisor": false,
+      "log_sha256": "ff1cdfb053615617007d75ea81bebc3b4aafab59b091e52ef2ed34758f4cb44f",
+      "junit_sha256": "1f20fb580079d87e5f71929c845144140b9e25e38b0c5128787c8435cb8c0083",
+      "controls": {
+        "tests.test_kernel_runtime::test_interrupt_escalates_to_job_kill_and_fences_generation": "passed",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[stop]": "failure",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[steer_then_stop]": "failure"
+      }
+    },
+    "before-supervised": {
+      "counts": {
+        "passed": 1,
+        "failure": 2
+      },
+      "exit": 1,
+      "rust_supervisor": true,
+      "log_sha256": "8402be55e4ff2520c5bb49ddead27cd966e33d2f8aae4d4fca556325c5ea568a",
+      "junit_sha256": "82bae0a688c08c48138c260bb468077d7768de979e5e69990ea141c59b35b633",
+      "controls": {
+        "tests.test_kernel_runtime::test_interrupt_escalates_to_job_kill_and_fences_generation": "passed",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[stop]": "failure",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[steer_then_stop]": "failure"
+      }
+    },
+    "after-python": {
+      "counts": {
+        "passed": 33
+      },
+      "exit": 0,
+      "rust_supervisor": false,
+      "log_sha256": "33b0ec7c7ef74c647f4090f26970f87db05dd1c72dc6171506341525cdd0a85c",
+      "junit_sha256": "296d764b8266330c90d478d44f59cf29c1911e109f58b21ad0141483ccb2bdce",
+      "controls": {
+        "tests.test_kernel_runtime::test_interrupt_escalates_to_job_kill_and_fences_generation": "passed",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[stop]": "passed",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[steer_then_stop]": "passed"
+      }
+    },
+    "after-supervised": {
+      "counts": {
+        "passed": 33
+      },
+      "exit": 0,
+      "rust_supervisor": true,
+      "log_sha256": "a4a98fda6791a56fc163950c53bd49002a80ae743598c2f74c189c975b4feab4",
+      "junit_sha256": "9635f6d06b78cfd41380084badea20a3abef543bbc5a736093481938843a4b81",
+      "controls": {
+        "tests.test_kernel_runtime::test_interrupt_escalates_to_job_kill_and_fences_generation": "passed",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[stop]": "passed",
+        "tests.test_kernel_runtime::test_hard_stop_preserves_the_terminal_initiator[steer_then_stop]": "passed"
+      }
+    },
+    "119-hard-stop-python": {
+      "revision": "1ff28d7063987f6e176f83dd3e0be6c6079afbc8",
+      "counts": {
+        "PASSED": 33
+      },
+      "exit": 0,
+      "rust_supervisor": false,
+      "log_sha256": "cb82a8027fa0d210891872a8513414916ed3ffd28a9a9f34cecc93219762180b",
+      "junit_sha256": "2de930b9de5e9a71730cfaaa3bc6ecc7d0aed60aba4e747db3d0771fdc0df8d1",
+      "controls": {
+        "tests/test_kernel_runtime.py::test_interrupt_escalates_to_job_kill_and_fences_generation": "PASSED",
+        "tests/test_kernel_runtime.py::test_hard_stop_preserves_the_terminal_initiator[stop]": "PASSED",
+        "tests/test_kernel_runtime.py::test_hard_stop_preserves_the_terminal_initiator[steer_then_stop]": "PASSED"
+      }
+    },
+    "120-hard-stop-winrel4": {
+      "revision": "1ff28d7063987f6e176f83dd3e0be6c6079afbc8",
+      "counts": {
+        "PASSED": 33
+      },
+      "exit": 0,
+      "rust_supervisor": true,
+      "log_sha256": "8a5feebeb148c63ad8b707dab0f5839d8cb8209b91ace5e2dd6dc3a78a0088c9",
+      "junit_sha256": "51cddadf86278d8556e9a7c2af34ac3449270325e9ff3e7636f46e2e03db2350",
+      "controls": {
+        "tests/test_kernel_runtime.py::test_interrupt_escalates_to_job_kill_and_fences_generation": "PASSED",
+        "tests/test_kernel_runtime.py::test_hard_stop_preserves_the_terminal_initiator[stop]": "PASSED",
+        "tests/test_kernel_runtime.py::test_hard_stop_preserves_the_terminal_initiator[steer_then_stop]": "PASSED"
+      }
+    }
+  },
+  "launch-01": {
+    "counts": {
+      "PASSED": 8
+    },
+    "junit_sha256": "b600455c3ff688635c952a5a6ea6d7e22ff93e1378458f2a7647f66ada84bc02",
+    "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "source_probe_passed": true
+  },
+  "post-launcher": {
+    "counts": {
+      "PASSED": 29,
+      "SKIPPED": 1
+    },
+    "junit_sha256": "bb9d798bafc6f4f739d0ca0fe4f3fa8be8327e7eba59f9dfd6216b04bac62d13",
+    "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "source_probe_passed": true
+  }
+}

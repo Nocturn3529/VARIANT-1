@@ -1,0 +1,440 @@
+{
+  "environment": {
+    "os": {
+      "distro": "Omarchy 4.6.1 (ID_LIKE=arch)",
+      "kernel": "7.3.6-17-omarchy #1 SMP PREEMPT_DYNAMIC Wed, 09 Dec 2026",
+      "arch": "x86_64",
+      "target_triple": "x86_64-unknown-linux-gnu"
+    },
+    "hardware": {
+      "cpu": "Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz (4 cores / 8 threads, max 4.2 GHz)",
+      "logical_cpus": 8,
+      "ram_total_kib": 3748968,
+      "gpu": "Intel CometLake-U GT2 [UHD Graphics] (rev 02), kernel driver i915",
+      "graphics_stack": {
+        "mesa": "1:26.3.1-3",
+        "vulkan_icd_loader": "1.4.363.0-1",
+        "vulkan_drivers": [
+          "vulkan-intel 1:26.3.1-3 (intel_icd.json, intel_hasvk_icd.json)",
+          "lavapipe (lvp_icd.json)"
+        ],
+        "libglvnd": "1.7.0-3",
+        "libdrm": "2.4.134-1",
+        "intel_media_driver": "26.3.5-1.1",
+        "diagnostic_tools": "vulkaninfo/glxinfo/eglinfo not installed (not installed to avoid system changes)"
+      }
+    },
+    "filesystems": {
+      "/tmp": {
+        "fstype": "tmpfs",
+        "size": "1.8G",
+        "options": "rw,nosuid,nodev,nr_inodes=1048576,inode64,huge=advise,usrquota",
+        "user_xattr": "works (setfattr/getfattr user.* ok)"
+      },
+      "/home (checkout)": {
+        "fstype": "btrfs",
+        "source": "/dev/mapper/root[/@home]",
+        "options": "rw,noatime,compress=zstd:1,ssd,space_cache=v2,subvolid=257,subvol=/@home",
+        "user_xattr": "works",
+        "free": "59G"
+      },
+      "/ and /var/tmp": {
+        "fstype": "btrfs",
+        "options": "rw,noatime,compress=zstd:1,ssd,space_cache=v2,subvolid=256,subvol=/@"
+      }
+    },
+    "desktop": {
+      "compositor": "Hyprland 0.57.2 (commit 11cbc6c5, pkg 0.57.2-12.1)",
+      "session_type": "wayland",
+      "WAYLAND_DISPLAY": "wayland-1",
+      "DISPLAY": ":0",
+      "xwayland": "xorg-xwayland 24.1.15-1 running (Xwayland :0 -rootless)",
+      "GDK_BACKEND": "wayland,x11,*",
+      "QT_QPA_PLATFORM": "wayland;xcb",
+      "portals": [
+        "xdg-desktop-portal 1.22.1-2",
+        "xdg-desktop-portal-hyprland 1.5.0-2"
+      ]
+    },
+    "toolchain": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5, host x86_64-unknown-linux-gnu",
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "clippy": "clippy 0.1.100 (20ddd01716 2026-11-25)",
+      "rustfmt": "rustfmt 1.11.0-stable (20ddd01716 2026-11-25)",
+      "rust_matches_windows_report": "yes (Windows used Rust 1.100.1)",
+      "git": "2.56.1",
+      "node": "v26.12.0 (mise)",
+      "npm": "11.20.0",
+      "python_system": "3.14.10 (/usr/bin/python3)",
+      "python_backend_venv": "3.13.18 (uv-managed cpython-3.13-linux-x86_64-gnu); worker_bundle.py pins 3.13.15",
+      "python_3_13_15_availability": "uv lists cpython-3.13.15-linux-x86_64-gnu <download available>; mise ls-remote also lists 3.13.15",
+      "uv": "0.13.12",
+      "mise": "2026.12.8",
+      "gcc": "16.2.1 20260810",
+      "clang": "23.1.5",
+      "binutils_ld": "2.47",
+      "cmake": "4.5.1",
+      "pkg_config": "3.0.11 (pkgconf)"
+    },
+    "dev_libraries": {
+      "wayland": "1.26.0-1",
+      "wayland-protocols": "1.50-1",
+      "libxkbcommon": "1.13.2-1",
+      "libx11": "1.8.14-1",
+      "libxcb": "1.17.0-1",
+      "libxrandr": "1.5.5-1",
+      "libxi": "1.8.4-1",
+      "libxcursor": "1.2.3-1",
+      "gtk3": "1:3.24.52-2",
+      "gtk4": "1:4.24.2-1",
+      "webkit2gtk-4.1": "2.54.3-1",
+      "libsoup3": "3.8.1-1",
+      "openssl": "4.1.1-1",
+      "dbus": "1.16.4-1",
+      "fontconfig": "2:2.18.4-1",
+      "freetype2": "2.15.0-1",
+      "alsa-lib": "1.2.16.1-1",
+      "pipewire": "1:1.6.12-1",
+      "libayatana-appindicator": "0.6.1-1",
+      "not_installed": [
+        "libxdo",
+        "xdotool",
+        "webkit2gtk (4.0)"
+      ]
+    }
+  },
+  "cargo_native_check": {
+    "baseline": {
+      "code": 0,
+      "elapsed_s": 695.0,
+      "log_sha256": "45100f76bcb673000d5c6a7130afd3ed9a31d34ebb910cb39866c4fe41ca5e0b",
+      "note": "Probes backend/.venv/bin/python (3.13.18) with -I -B worker.py; checks sys.prefix samefile(backend/.venv), core.v1+data.v1, psutil + 32 data.v1 packages; succeeded rc=0."
+    },
+    "linrel1": {
+      "code": 0,
+      "elapsed_s": 154.0,
+      "log_sha256": "f35eaaf94cfd1592b8d446b20d2d603db966b223c43c1667bf4f7ef72818eb39"
+    }
+  },
+  "wayland_and_xwayland_probes": {
+    "wayland": {
+      "elapsed_s": 4.92,
+      "exit_code": 0,
+      "client": {
+        "class": "variant1.native",
+        "initialClass": "variant1.native",
+        "title": "VARIANT-1",
+        "xwayland": false,
+        "at": [
+          12,
+          12
+        ],
+        "size": [
+          1342,
+          720
+        ],
+        "floating": false,
+        "workspace": 9,
+        "pid": 167271
+      },
+      "captures": 4,
+      "note": "Opened on native Wayland (xwayland: false) by default."
+    },
+    "xwayland_fallback": {
+      "elapsed_s": 3.5,
+      "exit_code": 0,
+      "client": {
+        "class": "variant1.native",
+        "initialClass": "variant1.native",
+        "title": "VARIANT-1",
+        "xwayland": true,
+        "size": [
+          1342,
+          720
+        ],
+        "workspace": 9,
+        "pid": 186127
+      },
+      "captures": 4,
+      "note": "With WAYLAND_DISPLAY unset, fell back cleanly to XWayland (xwayland: true)."
+    }
+  },
+  "real_git_review": {
+    "regular": {
+      "exit_code": 0,
+      "elapsed_s": 3.88,
+      "reference": {
+        "version": "git version 2.56.1",
+        "linked": false,
+        "status": [
+          "MM Guide 東京.md",
+          "?? :new.txt"
+        ],
+        "staged": [
+          "-Original note.",
+          "+Ready for review."
+        ],
+        "working": [
+          "-Ready for review.",
+          "+Updated with an example."
+        ],
+        "indexHash": "fd77e9d66fe0be1ed24b3b3e92f481da1ad1dcb002d1bbccc4a40eb1024eca0d",
+        "crlf": "CRLF on disk, LF in index, clean in Git and absent from the 3 review rows"
+      },
+      "index_and_worktree_preserved": true
+    },
+    "linked_worktree": {
+      "exit_code": 0,
+      "elapsed_s": 3.91,
+      "reference": {
+        "version": "git version 2.56.1",
+        "linked": true,
+        "status": [
+          "MM Guide 東京.md",
+          "?? :new.txt"
+        ],
+        "staged": [
+          "-Original note.",
+          "+Ready for review."
+        ],
+        "working": [
+          "-Ready for review.",
+          "+Updated with an example."
+        ],
+        "indexHash": "51e9652f90a9076dea0cb4a909738d40f666b0a706e5e37bf400434c40a702ac",
+        "crlf": "CRLF on disk, LF in index, clean in Git and absent from the 3 review rows"
+      },
+      "index_and_worktree_preserved": true
+    }
+  },
+  "isolated_wayland_clipboard_and_picker": {
+    "compositor": "sway 1.12 (WLR_BACKENDS=headless, xwayland disable, private XDG_RUNTIME_DIR, DISPLAY unset)",
+    "user_clipboard_touched": false,
+    "text_paste": {
+      "status": "passed",
+      "tool": "wl-copy + wtype Ctrl+V",
+      "screenshot": "<scratch>/desktop/sway-text-paste.png"
+    },
+    "image_paste_png": {
+      "status": "passed",
+      "tool": "wl-copy --type image/png + wtype Ctrl+V",
+      "backend": "egui-winit arboard?/wayland-data-control",
+      "observed": "Pasted image.png attachment chip created",
+      "screenshot": "<scratch>/desktop/sway-image-paste.png"
+    },
+    "plus_menu_popup": {
+      "status": "passed",
+      "observed": "Choose files... and Mention a peer... rendered",
+      "screenshot": "<scratch>/desktop/sway-p6.png"
+    },
+    "in_app_file_chooser_pointer_click": {
+      "status": "not_driven_interactively",
+      "reason": "Headless sway seat0 reports Capabilities: 0 (no pointer device); swaymsg cursor commands are no-ops and egui popup did not accept Tab into menu item. Covered by 8 passing ui::directory::* Rust unit tests (including linked_files_are_not_offered, swapped_or_unsupported_file_rejects_the_whole_selection, capacity_and_folder_replacement_prevent_loading, never_follows_a_replaced_selected_folder_or_links) and 3 passing ui::attachments::paste::* unit tests."
+    },
+    "desktop_unit_tests_relevant": 20
+  },
+  "early_native_checks": {
+    "checkout": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+    "ci_linux_smoke": {
+      "command": "backend/.venv/bin/python -I -B scripts/ci-linux-smoke.py",
+      "passed": true,
+      "output": "linux_smoke_ok UnsupportedDesktopAdapter 1",
+      "log_sha256": "c623b7e495317fdb6a11cb7af005030842c0d093e44dea5e9727c75d9920f7ee"
+    },
+    "frozen_worker_identity_check": {
+      "selector": {
+        "VARIANT1_TEST_KERNEL_EXE": "<lab>/worker-stage/root/bin/variant1-worker"
+      },
+      "worker_manifest": {
+        "arch": "x86_64",
+        "bytes": 367913154,
+        "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "entries": 760,
+        "executable_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+        "platform": "linux",
+        "profiles": [
+          "core.v1",
+          "data.v1"
+        ],
+        "protocol": "variant1.repl-protocol.v1",
+        "python": "3.13.15",
+        "roles": [
+          "repl",
+          "mutation",
+          "extension",
+          "install",
+          "speech"
+        ],
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.worker-bundle.v1",
+        "version": "0.1.1-preview.4"
+      },
+      "command": "node scripts/test-python.js tests/test_kernel_runtime.py -k 'frozen_worker or packaged'",
+      "selected": 1,
+      "passed": 1,
+      "failed": 0,
+      "pytest_seconds": 3.33,
+      "test_id": "tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency",
+      "log_sha256": "2bb38c098f2344fcea3517e1e85cfac71bcac32b60c27228062c0842ee2b4d52",
+      "junit_sha256": "87b68055854ade6604b0305d0d032ca31147fff4a998325e8dbda1afe8f1e3d4"
+    },
+    "rust_ffi_and_kernel_supervisor": {
+      "selectors": {
+        "VARIANT1_RUST_EXECUTION_HOSTS": "target/release/libvariant1_execution_hosts.so",
+        "VARIANT1_RUST_HOST_SERVICES": "target/release/libvariant1_host_services.so",
+        "VARIANT1_RUST_KERNEL_SUPERVISOR": "target/release/variant1-kernel-supervisor"
+      },
+      "binaries_sha256": {
+        "libvariant1_execution_hosts.so": "10e63b6ab85694372886885834e24bc21c5f3bf9aad8c6f0e5d738c83df77f94",
+        "libvariant1_host_services.so": "30b0ce4317053e0bdff319d861bd479d9dd43786eb6af6edbfeb7cffff53bd3e",
+        "variant1-kernel-supervisor": "05dbb32635029a595121cd4c79d64c970c6b09a198910df8e54f79e81713e375"
+      },
+      "modules": [
+        "tests/test_rust_execution_hosts.py",
+        "tests/test_rust_host_services.py",
+        "tests/test_rust_kernel_bridge.py",
+        "tests/test_native_bridge_codec.py",
+        "tests/test_rust_kernel_supervisor.py"
+      ],
+      "collected": 70,
+      "passed": 70,
+      "failed": 0,
+      "skipped": 0,
+      "pytest_seconds": 21.25,
+      "log_sha256": "a87160ea4ea6b9459e3a9c80f000657a3b0ba501610f0877b978d2b98df661ad",
+      "junit_sha256": "2bdba741dbf4f9484a9697f582dad9aa233e749292d89f18a00062ad2df7f806"
+    },
+    "isolated_playwright_browsers_independent_inodes": true
+  },
+  "standalone_node_checks": {
+    "test-workbench-files.js": {
+      "command": "node scripts/test-workbench-files.js",
+      "status": "passed",
+      "recorded_in": "coordinator-linux-audit.md",
+      "coverage": "UTF-8, atomic failure, concurrent conflict, external edits, line endings, Linux user.variant-test xattr + system.posix_acl_access POSIX ACL retention, 0o4640 setuid refusal, hard-link refusal, atomic rename"
+    },
+    "test-stage-native-playwright.js + test-native-rollout.test.js": {
+      "command": "node --test scripts/test-stage-native-playwright.js scripts/test-native-rollout.test.js",
+      "status": "passed",
+      "passed": 19,
+      "failed": 0,
+      "recorded_in": "coordinator-linux-audit.md",
+      "coverage": "Playwright wheel RECORD verification, relocation, relative link scoping, rollout report/capture/handoff contract checks"
+    },
+    "test-native-smoke-contracts.js": {
+      "status": "not_recorded_in_scratch",
+      "note": "No saved run log or summary found under scratch/linux-qual at assembly time."
+    },
+    "test-native-key-catalog.js": {
+      "status": "not_recorded_in_scratch",
+      "note": "No saved run log or summary found under scratch/linux-qual at assembly time."
+    }
+  },
+  "payload_audits": {
+    "python_venv": {
+      "python_version": "3.13.18",
+      "pip_check": {
+        "status": "pass",
+        "exit_code": 0,
+        "output": "No broken requirements found."
+      },
+      "lock_validation": {
+        "lock_file": "backend/requirements-linux-x86_64.lock",
+        "lock_header_target": "Python 3.13.16 / linux x86_64",
+        "status": "pass",
+        "exit_code": 0,
+        "pins": 86,
+        "missing": [],
+        "version_mismatches": [],
+        "unexpected": [],
+        "declared_imports_verified": "32/32"
+      },
+      "data_profile_verification": {
+        "command": "backend/.venv/bin/python -I -B scripts/verify-backend-data.py",
+        "status": "pass",
+        "exit_code": 0,
+        "profile_id": "data.v1",
+        "digest": "ef693a8d0dce001e07e7eac89198b1eb335e5120fce74ce1406e4a6e3018e092",
+        "packages": {
+          "duckdb": "1.5.5",
+          "matplotlib": "3.11.1",
+          "numpy": "2.5.1",
+          "pandas": "3.0.5",
+          "plotly": "6.9.0",
+          "psutil": "6.1.1",
+          "pyarrow": "25.0.0",
+          "safetensors": "0.8.0"
+        }
+      }
+    },
+    "playwright_payload": {
+      "wheel_dist_info": "playwright-1.61.0.dist-info",
+      "wheel_version": "1.61.0",
+      "driver_core_version": "1.61.1-beta-1782139630000",
+      "record_total_entries": 185,
+      "record_driver_entries": 109,
+      "actual_driver_files": 109,
+      "missing_driver_files": [],
+      "extra_driver_files": [],
+      "hash_mismatches": [],
+      "size_mismatches": [],
+      "driver_symlinks": 0,
+      "driver_hardlinks_nlink_gt_1": 0,
+      "wheel_hardlinks_nlink_gt_1": 0,
+      "browsers_root": "backend/.playwright-browsers",
+      "browsers": {
+        "chromium-1228": {
+          "exists": true,
+          "installation_complete_marker": true,
+          "executable": "chrome-linux64/chrome",
+          "executable_ok": true,
+          "ldd_missing_libs": [],
+          "regular_files": 305,
+          "symlinks": 0,
+          "escaping_symlinks": [],
+          "hardlinks_nlink_gt_1": 0,
+          "special_entries": []
+        },
+        "chromium_headless_shell-1228": {
+          "exists": true,
+          "installation_complete_marker": true,
+          "executable": "chrome-headless-shell-linux64/chrome-headless-shell",
+          "executable_ok": true,
+          "ldd_missing_libs": [],
+          "regular_files": 289,
+          "symlinks": 0,
+          "escaping_symlinks": [],
+          "hardlinks_nlink_gt_1": 0,
+          "special_entries": []
+        },
+        "ffmpeg-1011": {
+          "exists": true,
+          "installation_complete_marker": true,
+          "executable": "ffmpeg-linux",
+          "executable_ok": true,
+          "regular_files": 4,
+          "symlinks": 0,
+          "escaping_symlinks": [],
+          "hardlinks_nlink_gt_1": 0,
+          "special_entries": []
+        }
+      },
+      "stage_unit_tests": {
+        "command": "node --test scripts/test-stage-native-playwright.js",
+        "passed": 6,
+        "failed": 0
+      }
+    },
+    "cua_driver": {
+      "directory": "bin/cua-driver",
+      "version_file": "0.57.0",
+      "version_file_sha256": "732a28434aa873bdb52464b39e12ee5f81781dc1c81eb4eb8867f660842a40ab",
+      "binary_path": "bin/cua-driver/cua-driver",
+      "binary_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+      "binary_bytes": 37438032,
+      "elf_type": "ELF 64-bit LSB pie executable, x86-64, dynamically linked, stripped",
+      "cli_version_output": "cua-driver 0.57.0",
+      "ldd_missing_libs": []
+    }
+  }
+}

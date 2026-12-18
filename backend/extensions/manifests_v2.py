@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Mapping
 
 from core_invariants import canonical_json_bytes as _stable
-from file_paths import is_reparse_or_link
+
+from .source_manifest import ExtensionManifestError, source_manifest
+from .source_manifest import _IGNORED as _IGNORED
 
 PLUGIN_MANIFEST = "variant1.plugin.json"
 CONTRIBUTION_KINDS = frozenset({
@@ -24,11 +24,6 @@ CONTRIBUTION_KINDS = frozenset({
 })
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}$")
 _VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
-_IGNORED = frozenset({".git", ".hg", ".svn", ".venv", "venv", "__pycache__", "node_modules", "dist", "build"})
-
-
-class ExtensionManifestError(ValueError):
-    pass
 
 
 def _relative_path(value: Any, field: str) -> str:
@@ -170,44 +165,6 @@ def load_extension_manifest(root: str | Path) -> ExtensionManifest:
     if not isinstance(value, Mapping):
         raise ExtensionManifestError("plugin manifest root must be an object")
     return parse_extension_manifest(value)
-
-
-def source_manifest(root: str | Path) -> tuple[list[dict[str, Any]], str]:
-    original = Path(root).absolute()
-    if is_reparse_or_link(str(original)):
-        raise ExtensionManifestError("extension source root is a link or reparse point")
-    base = original.resolve()
-    rows: list[dict[str, Any]] = []
-    total = 0
-    paths: list[Path] = []
-    pending = [base]
-    while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as entries:
-            children = sorted(entries, key=lambda item: item.name)
-        for child in children:
-            if child.name in _IGNORED:
-                continue
-            path = Path(child.path)
-            if is_reparse_or_link(str(path)):
-                raise ExtensionManifestError(
-                    f"extension source contains a link or reparse point: "
-                    f"{path.relative_to(base).as_posix()}"
-                )
-            if child.is_dir(follow_symlinks=False):
-                pending.append(path)
-            elif child.is_file(follow_symlinks=False):
-                paths.append(path)
-    for path in sorted(paths, key=lambda p: p.relative_to(base).as_posix()):
-        relative = path.relative_to(base)
-        data = path.read_bytes(); total += len(data)
-        if total > 64 * 1024 * 1024:
-            raise ExtensionManifestError("extension source exceeds 64 MiB")
-        rows.append({"path": relative.as_posix(), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
-    if not rows:
-        raise ExtensionManifestError("extension source is empty")
-    digest = hashlib.sha256(_stable(rows)).hexdigest()
-    return rows, digest
 
 
 __all__ = ["CONTRIBUTION_KINDS", "ExtensionManifest", "ExtensionManifestError",

@@ -11,6 +11,7 @@ import uuid
 
 import httpx
 
+from model_runtime.borrowed import binding
 from model_runtime.platform_store import AtomicJsonStore
 from model_runtime.openai_sse import OpenAIChatSSEDecoder
 
@@ -52,20 +53,24 @@ class InferenceBenchmark:
             "recommendations": self.recommendations(),
         }
 
-    def start(self, endpoint: str, model: str, *, runtime_id: str = "", rounds: int = 3, prompt: str = "Explain why local inference is useful in three concise sentences.") -> dict:
+    def start(self, endpoint: str, model: str, *, runtime_id: str = "", rounds: int = 3,
+              prompt: str = "Explain why local inference is useful in three concise sentences.", engine=None) -> dict:
         if self._task and not self._task.done():
             raise RuntimeError("a benchmark is already running")
         endpoint = str(endpoint or "").strip().rstrip("/")
         if not endpoint.startswith(("http://", "https://")):
             raise ValueError("benchmark endpoint must be an http:// or https:// URL")
         rounds = max(1, min(10, int(rounds or 3)))
+        transport = binding(engine)
+        if transport and not transport.serves(endpoint):
+            transport = None
         self.job = {
             "id": uuid.uuid4().hex[:12], "status": "queued", "endpoint": endpoint,
             "model": str(model or "default"), "runtime_id": str(runtime_id or ""),
             "rounds": rounds, "completed_rounds": 0, "progress": 0,
             "error": "", "created_at": time.time(),
         }
-        self._task = asyncio.create_task(self._run(dict(self.job), str(prompt or "")[:2000]), name="inference-benchmark")
+        self._task = asyncio.create_task(self._run(dict(self.job), str(prompt or "")[:2000], transport), name="inference-benchmark")
         return dict(self.job)
 
     async def cancel(self) -> bool:
@@ -84,13 +89,13 @@ class InferenceBenchmark:
         except Exception:
             pass
 
-    async def _run(self, job: dict, prompt: str) -> None:
+    async def _run(self, job: dict, prompt: str, transport=None) -> None:
         assert self.job is not None
         self.job["status"] = "running"
         await self._emit()
         samples = []
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, read=180.0), trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, read=180.0), trust_env=False, transport=transport) as client:
                 for index in range(int(job["rounds"])):
                     samples.append(await self._one(client, job["endpoint"], job["model"], prompt))
                     if self.job is None:

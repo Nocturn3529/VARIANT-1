@@ -56,32 +56,42 @@ async def test_job_cancel_reaches_wait_after_revision_advances(kernel_stack, tmp
 
     manager.broker.registry.get("read_file").handler = create
     original_wait = work.jobs.wait
+    wait_started = tmp_path / "job-wait-started"
 
     async def advance_and_wait(job_id, **kwargs):
         current = work.jobs.require(job_id)
-        work.jobs.pause(job_id, expected_revision=current.revision)
+        paused = work.jobs.pause(job_id, expected_revision=current.revision)
+        assert paused.status == "paused" and paused.revision > current.revision
+        wait_started.touch()
         return await original_wait(job_id, **kwargs)
 
     work.jobs.wait = advance_and_wait
     try:
-        result = await asyncio.wait_for(manager.execute(chat_id=chat, run_id="job-run", outer_tool_call_id="job-call", code="""
-import asyncio, time
+        result = await asyncio.wait_for(manager.execute(chat_id=chat, run_id="job-run", outer_tool_call_id="job-call", code=f"""
+import asyncio
+from pathlib import Path
 job = tools.read_file(path='create')
 pending = asyncio.create_task(job.wait.async_(timeout_s=20))
-await asyncio.sleep(.3)
-assert not pending.done()
-start = time.monotonic()
+started = Path({str(wait_started)!r})
+while not started.is_file() and not pending.done():
+    await asyncio.sleep(.01)
+assert not pending.done(), pending
 cancelled = await job.cancel.async_()
-await pending
-assert time.monotonic() - start < 2
+waited = await pending
+assert job.id == cancelled.id == waited.id
+assert job.revision < cancelled.revision == waited.revision
+assert cancelled.metadata['status'] == waited.metadata['status'] == 'cancelled'
 print(cancelled.metadata['status'])
 """), 15)
         assert result.ok, result.to_dict()
         assert "cancelled" in result.output.text()
         latest = work.jobs.require(created[0].job_id)
-        assert latest.terminal and latest.revision > created[0].revision
+        assert latest.terminal and latest.status == "cancelled"
+        assert latest.revision > created[0].revision
     finally:
         await manager.shutdown()
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.name != "nt", reason="Windows PIPE signal contract")
 async def test_process_signal_receipt_and_stop_during_wait_reach_kernel(kernel_stack, tmp_path):

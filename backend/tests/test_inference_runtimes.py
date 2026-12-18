@@ -56,12 +56,16 @@ def test_runtime_catalog_keeps_llamacpp_bundled_and_optional_engines_guided():
 
 def test_runtime_configuration_normalizes_endpoint_and_validates_env_name():
     cfg = _cfg()
-    configured = configure_runtime(cfg, "vllm", {
+    updates = {
         "endpoint": "http://localhost:9000/v1/",
         "model": "new/model",
         "context_size": 65536,
-        "api_key_env": "VLLM_API_KEY",
-    })
+    }
+    with pytest.raises(ValueError, match="credential"):
+        configure_runtime(cfg, "vllm", {**updates, "api_key_env": "VLLM_API_KEY"})
+    configure_runtime(cfg, "vllm", updates)
+    configured = configure_runtime(cfg, "vllm", {"api_key_env": "VLLM_API_KEY"})
+    assert configured["api_key_env"] == "VLLM_API_KEY"
 
     assert configured["endpoint"] == "http://localhost:9000"
     assert runtime_config(cfg, "vllm")["model"] == "new/model"

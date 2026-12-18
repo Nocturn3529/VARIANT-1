@@ -898,6 +898,46 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
 
     __slots__ = ("_browser_snapshot",)
 
+    def _browser_artifact(self, row: dict[str, Any]) -> Any:
+        raw = row.get("artifact")
+        ref = row.get("artifact_ref")
+        if (row.get("state") != "completed" or not isinstance(raw, dict)
+                or not isinstance(ref, str) or not ref.startswith("artifact://sha256/")):
+            return raw
+        digest = ref.removeprefix("artifact://sha256/")
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            return raw
+        body = raw.get(REMOTE_HANDLE_KEY)
+        if (not isinstance(body, dict) or body.get("service") != "artifacts"
+                or body.get("kind") != "blob" or body.get("id") != ref):
+            return raw
+        blob = _parse_remote_handle(raw, _remote_handle_bridge(self._router_id))
+        if not isinstance(blob, Variant1ResourceHandle):
+            return raw
+        fields = blob.metadata
+        if (type(row.get("bytes")) is not int or row["bytes"] < 0
+                or fields.get("ref") != ref or fields.get("sha256") != digest
+                or fields.get("bytes") != row.get("bytes")):
+            return raw
+        return blob
+
+    def _metadata_item(self, metadata: dict[str, Any], name: str) -> Any:
+        value = metadata[name]
+        if self.service != "browser":
+            return value
+        if self.kind == "trace" and name == "artifact":
+            return self._browser_artifact(metadata)
+        if self.kind == "page" and name in ("download", "downloads"):
+            rows = value if name == "downloads" else [value]
+            if isinstance(rows, list):
+                for row in rows:
+                    if (isinstance(row, dict) and "artifact" in row
+                            and row.get("target_id") == self.id
+                            and isinstance(row.get("operation_id"), str) and row["operation_id"]
+                            and row.get("operation_id") == metadata.get("operation_id")):
+                        row["artifact"] = self._browser_artifact(row)
+        return value
+
     def __getattr__(self, name: str) -> Any:
         if self.service == "browser" and not name.startswith("_"):
             snapshot = getattr(self, "_browser_snapshot", {})
@@ -915,7 +955,7 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
         if not name.startswith("_") and self._method_descriptor(name) is None:
             metadata = self.metadata
             if name in metadata:
-                return metadata[name]
+                return self._metadata_item(metadata, name)
         return super().__getattr__(name)
 
     def __getitem__(self, name: str) -> Any:
@@ -926,7 +966,7 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
             return getattr(self, name)
         if name in self.identity:
             return self.identity[name]
-        return self.metadata[name]
+        return self._metadata_item(self.metadata, name)
 
     def get(self, name: str, default: Any = None) -> Any:
         try:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import sqlite3
 import time
 import uuid
@@ -17,6 +18,7 @@ from core_invariants import (
     sqlite_wal_connection,
     sqlite_writer_lock,
 )
+from execution_hosts.storage_ownership import check_database
 from work_fabric.scope import (
     WorkScope,
     append_json_scope_visibility,
@@ -113,13 +115,12 @@ class BrowserFabricStore:
     def __init__(self, path: str | None = None, *, data_dir: str | None = None) -> None:
         if path and data_dir:
             raise ValueError("pass either path or data_dir, not both")
-        self.path = os.path.abspath(path or default_browser_fabric_path(data_dir=data_dir))
+        self.path = str(check_database(Path(path or default_browser_fabric_path(data_dir=data_dir)).absolute()))
         self._write_lock = sqlite_writer_lock(self.path)
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_wal_connection(self.path)
+        return sqlite_wal_connection(str(check_database(Path(self.path))))
 
     @staticmethod
     def _append_scope_filter(

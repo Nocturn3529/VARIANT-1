@@ -27,11 +27,16 @@ class ChildOutcomes:
                 (chat_id, parent_chat_id),
             ).fetchone() is not None
 
-    def bind_outcome_run(self,child_id,generation,run_id):
+    def bind_outcome_run(self, child_id, generation, run_id, *, assignment=None, claim=None):
         """Called by the native worker action boundary, not by the model."""
         revision = None
         parent_chat_id = ''
         with self._lock,self._connect() as conn:
+            if assignment is not None:
+                conn.execute("BEGIN IMMEDIATE")
+                assignment.check_in_transaction(conn, child_id)
+                if claim is not None:
+                    claim.check(conn)
             row=conn.execute(
                 'SELECT parent_chat_id,status,run_generation,outcome_run_id '
                 'FROM astb_child_handle WHERE child_id=?',

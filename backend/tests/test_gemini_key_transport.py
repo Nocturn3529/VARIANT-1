@@ -166,13 +166,11 @@ async def test_gemini_discovery_uses_a_header(transport, monkeypatch, reject):
 @pytest.mark.parametrize("reject", [False, True])
 async def test_gemini_speech_uses_a_header(transport, monkeypatch, reject):
     router, install = transport
-
-    async def key(*_args):
-        return _KEY
-
-    monkeypatch.setattr(speech, "_key", key)
+    monkeypatch.setenv("GEMINI_API_KEY", _KEY)
+    config = {"tts": {"gemini": {"model": "fixture"}}}
 
     def mock_request(request):
+        assert request.url.host == "generativelanguage.googleapis.com"
         assert request.url.path.endswith("/models/fixture:generateContent")
         assert not request.url.query
         assert request.headers["x-goog-api-key"] == _KEY
@@ -185,8 +183,8 @@ async def test_gemini_speech_uses_a_header(transport, monkeypatch, reject):
     install(mock_request)
     if reject:
         with pytest.raises(speech.SpeechProviderError, match="HTTP 403") as caught:
-            await speech._gemini_tts(router, {}, {}, "fixture", "Kore", "fixture")
+            await speech.synthesize("gemini", router, config, "fixture", voice="Kore")
         assert _KEY not in str(caught.value)
     else:
-        result = await speech._gemini_tts(router, {}, {}, "fixture", "Kore", "fixture")
+        result = await speech.synthesize("gemini", router, config, "fixture", voice="Kore")
         assert result.mime_type == "audio/wav" and result.data.startswith(b"RIFF")

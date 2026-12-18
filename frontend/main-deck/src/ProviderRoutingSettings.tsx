@@ -59,16 +59,22 @@ export function ProviderRoutingSettings(){
   const catalog=context.sessionId===sessionId ? context.modelProviders : [];
   useEffect(()=>{if(state.connected && sessionId)requestModelOptions(sessionId);},[state.connected,sessionId]);
   const disabled=busy || !state.connected || !state.config;
+  const offers=state.activation==="offers";
+  const review=state.activation==="manual" ? "The native app saved these backups for manual use."
+    : state.activation==="changed" ? "A saved recovery destination or account changed."
+    : state.activation==="unverified" ? "These backups have no record of approved destinations." : "";
   return <div className="provider-routing-settings">
     <SettingsSection title="Provider recovery" description="Choose explicit backups for provider failures. Recovery starts disabled and does not replay completed tool actions." action={<Button disabled={busy || !state.connected} onClick={()=>{
       refreshProviderRouting();
       if(sessionId)requestModelOptions(sessionId,{refresh:true});
     }}>Refresh saved settings</Button>}>
-      <SettingToggleRow title="Enable configured recovery" checked={draft.enabled} disabled={disabled} onChange={enabled=>editProviderRouting({...draft,enabled})}/>
+      {review && state.connected && <p className="settings-feedback" role="status">{review} Automatic recovery is off. Check the accounts and server addresses in Settings, then review these models before you enable recovery and save routing.</p>}
+      {offers && state.connected && <p className="settings-feedback" role="status">This host offers backups for review. Each switch needs confirmation. Saved internal routes stay inactive.</p>}
+      <SettingToggleRow title={offers ? "Offer backups for review" : "Enable configured recovery"} checked={draft.enabled} disabled={disabled} onChange={enabled=>editProviderRouting({...draft,enabled})}/>
       <div className="routing-budgets"><label>Maximum attempts<input aria-label="Maximum attempts" type="number" min={1} max={12} step={1} disabled={disabled} value={Number.isNaN(draft.max_attempts)?"":draft.max_attempts} onChange={event=>editProviderRouting({...draft,max_attempts:event.target.valueAsNumber})}/></label><label>Wait budget (seconds)<input aria-label="Wait budget in seconds" type="number" min={0} max={600} disabled={disabled} value={Number.isNaN(draft.max_wait_seconds)?"":draft.max_wait_seconds} onChange={event=>editProviderRouting({...draft,max_wait_seconds:event.target.valueAsNumber})}/></label></div>
     </SettingsSection>
-    <SettingsSection title="Main backups" description="The chat’s chosen model remains primary. These routes are tried in order when recovery is enabled."><RouteChain label="Main backups" rows={draft.fallback_routes} disabled={disabled} catalog={catalog} onChange={fallback_routes=>editProviderRouting({...draft,fallback_routes})}/></SettingsSection>
-    {ROUTING_PROFILES.map(profile=><SettingsSection key={profile} title={profileNames[profile]} description="An optional ordered chain for this internal request profile. A configured chain supplies its first route and backups."><RouteChain label={profileNames[profile]} rows={draft.auxiliary_routes[profile] || []} disabled={disabled} catalog={catalog} onChange={routes=>editProviderRouting({...draft,auxiliary_routes:{...draft.auxiliary_routes,[profile]:routes}})}/></SettingsSection>)}
+    <SettingsSection title="Main backups" description={offers ? "After an eligible failure, you can review a backup for the current chat." : "The chat’s chosen model remains primary. These routes are tried in order when recovery is enabled."}><RouteChain label="Main backups" rows={draft.fallback_routes} disabled={disabled} catalog={catalog} onChange={fallback_routes=>editProviderRouting({...draft,fallback_routes})}/></SettingsSection>
+    {ROUTING_PROFILES.map(profile=><SettingsSection key={profile} title={profileNames[profile]} description={offers ? "Saved for later review. This host does not use internal routes." : "An optional ordered chain for this internal request profile. A configured chain supplies its first route and backups."}><RouteChain label={profileNames[profile]} rows={draft.auxiliary_routes[profile] || []} disabled={disabled} catalog={catalog} onChange={routes=>editProviderRouting({...draft,auxiliary_routes:{...draft.auxiliary_routes,[profile]:routes}})}/></SettingsSection>)}
     {!state.connected?<p role="status">Backend disconnected. Your draft is retained.</p>:null}
     {state.error?<p className="settings-feedback is-error" role="alert">{state.error}</p>:null}{state.notice?<p className="settings-feedback" role="status">{state.notice}</p>:null}
     <div className="settings-save-actions"><Button tone="primary" disabled={disabled || !state.dirty} onClick={()=>saveProviderRouting()}>{busy?"Waiting…":"Save routing"}</Button><Button disabled={busy || !state.config || !state.dirty} onClick={()=>revertProviderRouting()}>Revert draft</Button>{!draft.enabled?<span>Configured chains remain inactive while recovery is off.</span>:null}</div>

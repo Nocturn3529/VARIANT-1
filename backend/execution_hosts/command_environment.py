@@ -6,6 +6,8 @@ import ntpath
 import os
 from collections.abc import Mapping
 
+from child_environment import filter_environment
+
 
 def windows_system_executable(name: str) -> str:
     root = os.environ.get("SystemRoot") or r"C:\Windows"
@@ -19,7 +21,7 @@ def windows_system_executable(name: str) -> str:
 
 
 def helper_environment() -> dict[str, str]:
-    return {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1"}
+    return {**filter_environment(os.environ), "NoDefaultCurrentDirectoryInExePath": "1"}
 
 
 def noninteractive_environment(delta: Mapping[str, str]) -> dict[str, str]:

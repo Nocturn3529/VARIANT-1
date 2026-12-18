@@ -580,8 +580,9 @@ class ChatGoalService:
         self._loop = asyncio.get_running_loop()
         try:
             await asyncio.to_thread(self.migrate_legacy_goals)
+            await asyncio.to_thread(self.store.pause_native_goals)
         except Exception:
-            _LOG.exception("legacy goal migration failed")
+            _LOG.exception("goal startup failed")
             raise
         for chat_id in await asyncio.to_thread(self.store.active_chat_ids):
             await self.continue_if_idle(chat_id)

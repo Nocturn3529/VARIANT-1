@@ -1,0 +1,23 @@
+-c requirements-build.lock
+-c requirements-worker-build.lock
+
+duckdb
+matplotlib
+numpy
+pandas
+plotly
+psutil
+pyarrow
+safetensors
+
+contourpy
+cycler
+fonttools
+kiwisolver
+narwhals
+packaging
+pillow
+pyparsing
+python-dateutil
+six
+tzdata ; sys_platform == "win32"

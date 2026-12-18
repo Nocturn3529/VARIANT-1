@@ -39,6 +39,65 @@ def test_unmeasured_memory_is_not_reported_as_zero_pressure():
     assert result["pressure"]["process_memory_ratio"] is None
 
 
+def test_failed_sample_clears_previous_usage_without_inventing_a_zero(monkeypatch):
+    import psutil
+    from kernel_runtime.capsule_worker import KernelCapsuleWorker
+    from kernel_runtime.lease import KernelLease
+
+    worker = KernelCapsuleWorker(
+        SimpleNamespace(namespace={"kept": "value"}),
+        reinstall_namespace=lambda _: None, document={},
+    )
+    lease = KernelLease.__new__(KernelLease)
+    sample = SimpleNamespace(
+        memory_info=lambda: SimpleNamespace(rss=75, vms=120),
+        cpu_times=lambda: SimpleNamespace(user=0.0, system=1.0),
+        num_threads=lambda: 2,
+    )
+    monkeypatch.setattr(psutil, "Process", lambda: sample)
+    lease._accept_repl_resource(worker.resource_snapshot())
+    assert status(100, lease._resource_snapshot["process"])["pressure"]["process_memory_ratio"] == 0.75
+
+    def unavailable():
+        raise psutil.AccessDenied(1)
+
+    monkeypatch.setattr(psutil, "Process", unavailable)
+    snapshot = worker.resource_snapshot()
+    assert snapshot["process"] == {}
+    assert snapshot["namespace"]["values"] == 1
+    lease._accept_repl_resource(snapshot)
+    failed = status(100, lease._resource_snapshot["process"])
+    assert failed["measurement_source"] == "unavailable"
+    assert failed["pressure"]["process_memory_ratio"] is None
+
+    sample.memory_info = lambda: SimpleNamespace(rss=0, vms=0)
+    monkeypatch.setattr(psutil, "Process", lambda: sample)
+    lease._accept_repl_resource(worker.resource_snapshot())
+    zero = status(100, lease._resource_snapshot["process"])
+    assert zero["measurement_source"] == "worker_snapshot"
+    assert zero["process"]["rss_bytes"] == 0
+    assert zero["process"]["cpu_user_s"] == 0.0
+    assert zero["pressure"]["process_memory_ratio"] == 0.0
+
+    sample.memory_info = unavailable
+    lease._accept_repl_resource(worker.resource_snapshot())
+    partial = status(100, lease._resource_snapshot["process"])
+    assert partial["process"] == {"threads": 2, "cpu_user_s": 0.0, "cpu_system_s": 1.0}
+    assert partial["pressure"]["process_memory_ratio"] is None
+
+
+def test_incomplete_snapshot_keeps_measured_fields_only():
+    from kernel_runtime.lease import KernelLease
+
+    lease = KernelLease.__new__(KernelLease)
+    lease._accept_repl_resource({
+        "schema": "variant1.kernel-resource-snapshot.v1",
+        "process": {"rss_bytes": None, "threads": 4, "cpu_user_s": 0, "cpu_system_s": -1},
+    })
+    assert lease._resource_snapshot["process"] == {"threads": 4, "cpu_user_s": 0.0}
+    assert status(100, lease._resource_snapshot["process"])["pressure"]["process_memory_ratio"] is None
+
+
 def test_live_sample_uses_owned_interpreter_and_excludes_foreign_children(monkeypatch):
     import psutil
     from kernel_runtime.resources import resource_status

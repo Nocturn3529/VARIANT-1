@@ -411,6 +411,8 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
             if (
                 not img_this
                 or observable_output
+                or session.interrupt
+                or getattr(exc, "model_output_observed", False)
                 or not looks_like_image_rejection(exc)
             ):
                 raise
@@ -420,6 +422,8 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                 rejected_route=str(getattr(h.router, "mode", "") or ""),
                 should_stop=lambda: session.interrupt,
             )
+            if not description or session.interrupt:
+                raise
             retry_messages = append_visual_description(msgs, description)
             try:
                 from observability import context_lineage
@@ -441,11 +445,17 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                 pass
             await h.emit_activity(
                 "vision:image_fallback",
-                status="ok" if description else "degraded",
+                status="ok",
                 reason="native_image_rejected",
-                description_available=bool(description),
+                description_available=True,
             )
-            return await _attempt(retry_messages, None)
+            from model_runtime.vision import reviewed_vision_route
+
+            if session.interrupt or not reviewed_vision_route(h.router):
+                raise
+            original = h.router.bound_model_route()
+            with h.router.bind_model_route(original, allow_recovery=False):
+                return await _attempt(retry_messages, None)
 
     chat = h.require_runtime().chat
 

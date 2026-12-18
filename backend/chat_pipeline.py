@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
-from chat_turn_plan import resolve_session_id, transcript_guard
+from chat_turn_plan import requests_resume, resolve_session_id, transcript_guard
 from llm_router import observe_usage
 from model_runtime.context import session_model_route, validate_local_model_route
 from chat_commands import is_direct_command
@@ -410,8 +410,7 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
     )
     from agent_engine.snapshot_utils import is_resume_request, is_terminal_commit_only_state
 
-    if source not in {"goal:submit", "goal:continue"}:
-        resume = bool(resume) or is_resume_request(str(text or ""))
+    resume = requests_resume(source, resume, str(text or ""), is_resume_request)
     ctx = current_run_context()
     if not (ctx and ctx.metadata.get("_server_bound_kind") == "chat"):
         chat_ctx = ports.session.make_run_context(
@@ -441,7 +440,9 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
             if not admission_id:
                 admission_id = await runtime_registry.reserve_run(
                     bound_sid,
-                    before_admit=None if resume else transcript_guard(ports.session),
+                    before_admit=transcript_guard(
+                        ports.session, resume=resume, registry=runtime_registry,
+                    ),
                     attachment_id=getattr(session, "attachment_id", ""),
                 ) or ""
                 if not admission_id:

@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING
 import uuid
 
 from automation import runner as automation_runner
-from automation.store import cancellation_epoch, execution_task_snapshot
+from automation.store import cancellation_epoch, execution_task_snapshot, require_worker_route
+from model_runtime.context import worker_model_route_allowed
 from work_fabric.jobs import JobExecutionContext, JobResult, UnknownJobEffect
 from work_fabric.models import JOB_STATES, JOB_TERMINAL_STATES, WorkConflict
 from work_fabric.scope import WorkScope
@@ -20,6 +21,11 @@ if TYPE_CHECKING:
 
 AUTOMATION_EXECUTION_JOB = "automation.execute.v1"
 AUTOMATION_CANCEL_BATCH_SIZE = 5000
+
+
+def _worker_available(manifest: dict) -> bool:
+    task = manifest.get("task")
+    return isinstance(task, dict) and worker_model_route_allowed(task.get("model_route"))
 
 
 @dataclass
@@ -36,7 +42,9 @@ class WorkflowService:
         if self._work is not None:
             raise RuntimeError("WorkflowService is already bound to Work Fabric")
         self._work = work
-        work.register_job_handler(AUTOMATION_EXECUTION_JOB, self._automation_job)
+        work.register_job_handler(
+            AUTOMATION_EXECUTION_JOB, self._automation_job, accepts_manifest=_worker_available,
+        )
         work.events.subscribe(self._automation_work_event)
 
     def _automation_work_event(self, event) -> None:
@@ -363,12 +371,17 @@ class WorkflowService:
         return cancelled
 
     def _task_with_model_route(self, task: dict) -> dict:
+        require_worker_route(task.get("model_route"))
         if task.get("model_route"):
             return task
         from model_runtime.context import normalize_model_route
         router = self.host.router
-        route = normalize_model_route(router, router.bound_model_route())
-        return {**task, "model_route": self.host.automations.pin_model_route(str(task.get("id") or ""), route)}
+        bound = router.bound_model_route()
+        require_worker_route(bound)
+        route = normalize_model_route(router, bound)
+        pinned = self.host.automations.pin_model_route(str(task.get("id") or ""), route)
+        require_worker_route(pinned)
+        return {**task, "model_route": pinned}
 
     @staticmethod
     def prior_incomplete_automation_run(run_id: str):

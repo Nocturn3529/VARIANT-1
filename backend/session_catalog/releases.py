@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import canonical_digest, canonical_json, sqlite_session_connection
 from tool_core import json_safe
 from .profiles import CHAT_GRAPH_REVISION
@@ -49,7 +50,7 @@ class CatalogReleases:
         mutation: Any,
         catalog_repository: Any,
     ) -> None:
-        self.path = os.path.abspath(database_path)
+        self.path = checked_database_path(os.path.abspath(database_path), create_parent=True)
         self.artifact_store = artifact_store
         self.mutation = mutation
         self.catalog_repository = catalog_repository
@@ -57,7 +58,7 @@ class CatalogReleases:
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_session_connection(self.path)
+        return sqlite_session_connection(checked_database_path(self.path))
 
     def _initialize(self) -> None:
         with self._lock, self._connect() as conn:

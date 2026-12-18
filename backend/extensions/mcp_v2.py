@@ -16,6 +16,7 @@ import sqlite3
 from typing import Any, Awaitable, Callable, Mapping
 
 import background_tasks
+from child_environment import filter_environment
 from core_invariants import canonical_json as _stable, request_fingerprint
 from capability_broker import current_capability_invocation
 
@@ -30,17 +31,23 @@ _SECRET_ENV_MARKERS = (
 )
 
 
+def _server_environment(values: Mapping[str, Any] | None) -> dict[str, str]:
+    if values is not None and not isinstance(values, Mapping):
+        raise McpV2Error("invalid MCP environment")
+    overrides = {str(key): str(value) for key, value in (values or {}).items()}
+    if len(filter_environment(overrides)) != len(overrides):
+        raise McpV2Error("invalid MCP environment name")
+    return overrides
+
+
 def child_environment(server_environment: Mapping[str, Any] | None) -> dict[str, str]:
     """Build the one inherited environment used by stdio MCP transports."""
 
     environment = {
-        key: value for key, value in os.environ.items()
+        key: value for key, value in filter_environment(os.environ).items()
         if not any(marker in key.upper() for marker in _SECRET_ENV_MARKERS)
     }
-    environment.update({
-        str(key): str(value)
-        for key, value in dict(server_environment or {}).items()
-    })
+    environment.update(_server_environment(server_environment))
     return environment
 
 
@@ -151,12 +158,16 @@ def preserve_content(result: Any) -> McpResult:
 
 
 def transport_spec(value: Mapping[str, Any]) -> dict[str, Any]:
+    if "credential_refs" in value:
+        raise McpV2Error("MCP credential references require the native host")
     spec = dict(value); transport = str(spec.get("transport") or "stdio").lower()
     aliases = {"http": "streamable_http", "streamable-http": "streamable_http", "legacy_sse": "sse"}
     transport = aliases.get(transport, transport)
     if transport not in {"stdio", "streamable_http", "sse"}: raise McpV2Error("unsupported MCP transport")
     if transport == "stdio":
         command = spec.get("command")
+        if spec.get("env") is not None:
+            spec["env"] = _server_environment(spec["env"])
         if not isinstance(command, list) or not command: raise McpV2Error("stdio command must be a non-empty argument array")
     elif not str(spec.get("url") or "").startswith(("http://", "https://")):
         raise McpV2Error("HTTP MCP transport requires an HTTP(S) URL")
@@ -461,6 +472,7 @@ class McpV2Service:
         if not identifier: raise McpV2Error("server_id is required")
         lock = self._server_locks.setdefault(identifier, asyncio.Lock())
         async with lock:
+            server = _Server(identifier, transport_spec(spec), self.max_concurrency)
             prior_owner = self._servers.get(identifier)
             if prior_owner is not None:
                 await self._close_server_owner(prior_owner)
@@ -468,7 +480,6 @@ class McpV2Service:
                 self._persist_server(prior_owner)
                 if self._servers.get(identifier) is prior_owner:
                     self._servers.pop(identifier, None)
-            server = _Server(identifier, transport_spec(spec), self.max_concurrency)
             if self.database_path:
                 with sqlite3.connect(self.database_path) as conn:
                     prior = conn.execute("SELECT generation FROM mcp_server_v2 WHERE server_id=?", (identifier,)).fetchone()

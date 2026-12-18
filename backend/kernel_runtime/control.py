@@ -52,8 +52,15 @@ async def interrupt(
     chat_id: str,
     *,
     intent: str = "stop",
+    expected_generation: int | None = None,
+    expected_execution_id: str | None = None,
 ) -> dict[str, Any]:
-    return await manager(host).interrupt(str(chat_id), intent=intent)
+    if expected_generation is None and expected_execution_id is None:
+        return await manager(host).interrupt(str(chat_id), intent=intent)
+    return await manager(host).interrupt(
+        str(chat_id), intent=intent, expected_generation=expected_generation,
+        expected_execution_id=expected_execution_id,
+    )
 
 
 async def restart(

@@ -6,7 +6,7 @@ here. ``LLMRouter.stream`` stays a thin mode-selection facade.
 
 from __future__ import annotations
 
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from reasoning_summaries import ReasoningBuffer, extract_readable_thought_parts, thoughts_enabled
 
 import asyncio
@@ -20,6 +20,7 @@ import time
 
 import httpx
 
+from model_runtime import recovery_authority
 from model_runtime.llama_server import LocalEngineError
 from model_providers import CredentialLease, ProviderRequestError, RETIRED_GOOGLE_OAUTH_PROVIDERS
 from model_runtime.message_graph import (
@@ -35,8 +36,11 @@ from model_runtime.request_manifest import (
     provider_response_identity,
 )
 from model_runtime.prompt_cache import apply_prompt_cache_identity
+from model_runtime.native_openai import ChatStream, pending_tools
 from model_runtime.openai_sse import OpenAIChatSSEDecoder
 from model_runtime.context import context_limit_tokens as _context_limit_tokens
+from model_runtime.context import LocalModelMismatch
+from model_runtime.desktop_provider import check_wire, desktop_options
 from model_runtime.request_policy import (
     effective_reasoning_budget,
     project_reasoning_policy,
@@ -512,6 +516,9 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
     b = (base or (profile.base_url if profile else "https://api.openai.com/v1")).rstrip("/")
     url = router._openai_url(b, "chat/completions", profile=profile)
     request_started = time.perf_counter()
+    pending = pending_tools(tool_call_sink)
+    if pending is not None:
+        tool_call_sink = pending
     decoder = OpenAIChatSSEDecoder()
     event_hooks = None
     try:
@@ -535,9 +542,11 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                 "mode": "cloud", "provider": label, "model": model,
             }),
         )
+        options = desktop_options(router, label, model, key, url, payload.get("model"))
         async with httpx.AsyncClient(
-                timeout=STREAM_TIMEOUT, trust_env=False, event_hooks=event_hooks) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                timeout=STREAM_TIMEOUT, trust_env=False, event_hooks=event_hooks, **options) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as resp, ChatStream(
+                    decoder, tool_call_sink, stream_diagnostics) as stream:
                 router._observe_cloud_response(label, model, resp)
                 if resp.status_code != 200:
                     body = await resp.aread()
@@ -548,13 +557,7 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                 got_content = False
                 reasoning = []
                 out_chars = 0
-                async for line in resp.aiter_lines():
-                    event = decoder.decode_line(line)
-                    if event is None:
-                        continue
-                    if event.done:
-                        break
-                    obj = event.payload or {}
+                async for obj, delta in stream.events(resp):
                     observe_provider_chunk(router, event_hooks.request_ref, obj)
                     stream_error = _provider_stream_error(label, obj)
                     if stream_error is not None:
@@ -562,17 +565,11 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                     response_identity.update(provider_response_identity(obj))
                     if isinstance(obj.get("usage"), dict):
                         usage = merge_reported_usage(usage, obj["usage"])
-                    choices = obj.get("choices") or []
-                    if not choices:
+                    if delta is None:
                         continue
-                    choice = choices[0]
-                    finish_reason = choice.get("finish_reason")
                     if stream_diagnostics is not None:
-                        stream_diagnostics.note_finish_reason(finish_reason)
-                    delta = choice.get("delta") or {}
-                    rc = next((value for value in (
-                        delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"),
-                    ) if isinstance(value, str) and value), "")
+                        stream_diagnostics.note_finish_reason(delta.get("finish_reason"))
+                    rc = delta["reasoning"]
                     if rc:
                         if reasoning_sink is None:
                             reasoning.append(rc)
@@ -629,13 +626,15 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
             inference_time_s=time.perf_counter() - request_started,
             manifest_ref=event_hooks.request_ref,
         )
+        if pending is not None:
+            pending.commit()
     except asyncio.CancelledError:
         decoder.end_reason = "cancelled"
         raise
     except GeneratorExit:
         decoder.end_reason = "closed"
         raise
-    except LocalEngineError:
+    except (LocalEngineError, LocalModelMismatch):
         if decoder.end_reason == "reading":
             decoder.end_reason = "provider_error"
         raise
@@ -892,15 +891,17 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
         and str(bound_route.get("mode") or "") == "cloud"
         and str(bound_route.get("provider") or "").strip()
     )
+    stamp = None
     if not route_is_bound:
-        providers.extend(
-            p for p in router.get_fallback_chain() if p not in providers
-        )
+        stamp, chain = recovery_authority.legacy_chain(router)
+        providers.extend(chain)
     failures = []
     retries_remaining = CLOUD_ROUTE_MAX_ATTEMPTS - 1
     retry_index = 0
     last_error: LocalEngineError | None = None
     for provider_index, provider in enumerate(providers):
+        legacy = stamp if provider_index else None
+        recovery_authority.recheck(router, legacy)
         request_budget = REQUEST_BUDGET.get()
         if request_budget is not None and len(providers) > 1:
             request_budget.begin_candidate(len(providers) - provider_index - 1)
@@ -940,15 +941,18 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
 
             try:
                 await ensure_proxy(model)
+                recovery_authority.recheck(router, legacy)
                 await router.prepare_nous_model(model)
             except HermesProxyError as exc:
                 failures.append(f"{provider}: {exc}")
                 continue
+        recovery_authority.recheck(router, legacy)
         oauth_fresh = await router.ensure_oauth_fresh(provider)
         if router.oauth_required_for_route(provider) and not oauth_fresh:
             failures.append(f"{provider}: OAuth refresh did not produce a usable token")
             last_error = ProviderRequestError(provider, failures[-1], status_code=401)
             continue
+        recovery_authority.recheck(router, legacy)
         leases = router._credential_leases(provider)
         if not leases:
             failures.append(f"{provider}: no usable credential")
@@ -989,6 +993,7 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
 
                 if stream_diagnostics is not None:
                     stream_diagnostics.note_model(provider, model)
+                recovery_authority.recheck(router, legacy)
                 try:
                     async with aclosing(call_cloud_once(
                             router, profile, lease, model, messages, sampling,
@@ -997,11 +1002,13 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                             tools=tools, tool_call_sink=buffered_tools,
                             stream_diagnostics=attempt_diagnostics,
                             prompt_cache_identity=prompt_cache_identity)) as owned_stream:
-                        async for token in owned_stream:
-                            if first_output_at is None and token:
-                                first_output_at = time.perf_counter()
-                            yielded = True
-                            yield token
+                        guard = recovery_authority.dispatch(router, legacy_stamp=legacy) if legacy else nullcontext()
+                        with guard:
+                            async for token in owned_stream:
+                                if first_output_at is None and token:
+                                    first_output_at = time.perf_counter()
+                                yielded = True
+                                yield token
                     if buffered_tools is not None:
                         buffered_tools.commit(tool_call_sink)
                     if reasoning_sink is not None:
@@ -1037,6 +1044,9 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                     raise
                 except GeneratorExit:
                     summary_status = "cancelled"
+                    raise
+                except LocalModelMismatch:
+                    await attempt_reasoning.finish("discarded")
                     raise
                 except LocalEngineError as exc:
                     await attempt_reasoning.finish("discarded")
@@ -1129,9 +1139,11 @@ async def call_cloud_once(router, profile, lease: CredentialLease, model: str,
                           tool_call_sink=None, stream_diagnostics=None,
                           prompt_cache_identity=None):
     """One provider/credential attempt; dispatches by api_style."""
+    provider = profile.name
     resolve = getattr(profile, "for_model", None)
     if callable(resolve):
         profile = resolve(model)
+    check_wire(provider, profile)
     if profile.name == "opencode-go" and lease.source == "oauth":
         base = router.provider_base_url(profile.name, lease, api_style=profile.api_style)
     else:

@@ -22,8 +22,23 @@ def _chat_id(msg) -> str:
     return chat_id
 
 
+def _before_start(srv, session, msg, chat_id: str) -> None:
+    from chat_goals import GoalValidationError
+
+    if (getattr(session, "viewed_session_id", chat_id) != chat_id
+            or msg.get("chat_id") not in (None, "", chat_id)):
+        raise GoalValidationError("Use the window that owns this chat.")
+    catalog = getattr(srv.require_runtime(), "catalog", None)
+    handoff = getattr(catalog, "needs_native_handoff", None)
+    if callable(handoff) and handoff(chat_id):
+        raise GoalValidationError("Review the Python tools for this chat before continuing.")
+
+
 def _version(msg) -> int | None:
     value = msg.get("expected_version")
+    if str(msg.get("action") or "").strip().lower() == "resume" and (type(value) is not int or value <= 0):
+        from chat_goals import GoalValidationError
+        raise GoalValidationError("Check the current goal before resuming.")
     if value is None or value == "":
         return None
     return int(value)
@@ -47,8 +62,10 @@ def register(on):
     @on("goal:submit")
     async def goal_submit(srv, websocket, session, msg):
         async def action():
+            chat_id = _chat_id(msg)
+            _before_start(srv, session, msg, chat_id)
             goal = await _goals(srv).submit(
-                _chat_id(msg), _request_id(msg), msg.get("objective"),
+                chat_id, _request_id(msg), msg.get("objective"),
                 replace=msg.get("replace") is True,
                 expected_goal_id=str(msg.get("expected_goal_id") or "") if msg.get("replace") is True else None)
             return {"goal": goal}
@@ -65,9 +82,13 @@ def register(on):
     @on("goal:control")
     async def goal_control(srv, websocket, session, msg):
         async def action():
+            chat_id, version = _chat_id(msg), _version(msg)
+            operation = str(msg.get("action") or "").strip().lower()
+            if operation in ("resume", "edit"):
+                _before_start(srv, session, msg, chat_id)
             goal = await _goals(srv).control(
-                _chat_id(msg), str(msg.get("goal_id") or ""), str(msg.get("action") or ""),
-                expected_version=_version(msg), objective=str(msg.get("objective") or ""))
+                chat_id, str(msg.get("goal_id") or ""), operation,
+                expected_version=version, objective=str(msg.get("objective") or ""))
             return {"goal": goal}
 
         await _respond(websocket, msg, "control", action)

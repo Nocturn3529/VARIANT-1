@@ -9,6 +9,7 @@ const optionKeys = ["cdp_url", "cloud_provider", "project_id", "headed", "execut
 const modes = ["embedded", "managed", "personal", "cdp", "cloud"];
 export type BrowserCatalog = Readonly<{
   default: {selection: BrowserSelection; revision: number};
+  externalConfirmationRequired?: boolean;
   options?: {modes: BrowserSelection["mode"][]; defaults: Record<string, unknown>; fields: BrowserField[]};
   browsers: readonly {id: string; label: string; profiles: readonly {id: string; label: string; directory_name: string}[]}[];
 }>;
@@ -95,19 +96,30 @@ export function setBrowserSettingsConnection(status: string): void {
   else if (focusedChatId) refreshBrowserChat(focusedChatId);
 }
 
-export function saveBrowserSelection(selection: BrowserSelection, expectedRevision: number, chatId?: string): boolean {
+export function saveBrowserSelection(selection: BrowserSelection, expectedRevision: number, chatId?: string, confirmed = false): boolean {
   const key = browserSelectionRequestKey(chatId);
-  const profile = store.getState().catalog?.browsers.find(item => item.id === selection.browser_id)?.profiles.find(item => item.id === selection.profile_id);
+  const state = store.getState();
+  const restricted = state.catalog?.externalConfirmationRequired;
+  const external = restricted && selection.mode !== "embedded";
+  if (restricted) {
+    if (chatId && (state.chats[chatId]?.revision !== expectedRevision || state.pending[`state:${chatId}`] || state.pending[`resolve:${chatId}`])) return false;
+    if (external && (!confirmed || !chatId || !state.catalog?.options?.modes.includes(selection.mode))) return false;
+  }
+  const profile = state.catalog?.browsers.find(item => item.id === selection.browser_id)?.profiles.find(item => item.id === selection.profile_id);
   if (selection.mode === "personal" && !profile) {
     store.setState({errors: {...store.getState().errors, [key]: "Choose an available browser and profile explicitly."}}); return false;
   }
   return request(key, "browser:selection:result", {type: "browser:selection:set", scope: chatId ? "chat" : "default",
-    ...(chatId ? {chat_id: chatId} : {}), selection, expected_revision: expectedRevision}, chatId);
+    ...(chatId ? {chat_id: chatId} : {}), ...(external ? {confirmed: true} : {}), selection, expected_revision: expectedRevision}, chatId);
 }
 
-export function resolveBrowserOperation(chatId: string, action: "retry" | "cancel"): boolean {
-  const chat = store.getState().chats[chatId];
-  if (!chat?.pending_operation_id || !chat.actions.includes(action)) return false;
+export function resolveBrowserOperation(chatId: string, action: "retry" | "cancel", operationId?: string): boolean {
+  const state = store.getState();
+  const chat = state.chats[chatId];
+  if (!chat?.pending_operation_id || !chat.actions.includes(action)
+    || (operationId !== undefined && operationId !== chat.pending_operation_id)
+    || state.pending[browserSelectionRequestKey(chatId)]
+    || (state.catalog?.externalConfirmationRequired && action === "retry" && state.pending[`state:${chatId}`])) return false;
   return request(`resolve:${chatId}`, "browser:resolve:result", {type: "browser:resolve", chat_id: chatId,
     operation_id: chat.pending_operation_id, action}, chatId, chat.pending_operation_id);
 }
@@ -149,7 +161,7 @@ export function ingestBrowserSettings(message: Record<string, unknown>): void {
       modes: rawOptions.modes.filter(mode => modes.includes(String(mode))) as BrowserSelection["mode"][], defaults: asRecord(rawOptions.defaults),
       fields: rawOptions.fields.filter(value => {const field = asRecord(value); return optionKeys.includes(String(field.key)) && ["string", "number", "boolean", "select"].includes(String(field.type)) && Array.isArray(field.modes);}) as BrowserField[],
     } : undefined;
-    store.setState({catalog: {browsers, options, default: prior && prior.revision > version ? prior : {selection: selected, revision: version}}});
+    store.setState({catalog: {browsers, options, externalConfirmationRequired: rawOptions.external_confirmation_required === true, default: prior && prior.revision > version ? prior : {selection: selected, revision: version}}});
     finish(entry[0]);
   } else if (type === "browser:state" && chatId) {
     if (!selection || revision < 0) { if (entry) finish(entry[0], "Browser readiness could not be read."); return; }
@@ -174,12 +186,20 @@ export function ingestBrowserSettings(message: Record<string, unknown>): void {
       if (!selection || revision < 0) { finish(entry[0], "The browser choice was not acknowledged correctly. Refresh to confirm it."); return; }
       const state = store.getState();
       if (chatId && state.chats[chatId] && revision >= state.chats[chatId].revision) {
-        store.setState({chats: {...state.chats, [chatId]: {...state.chats[chatId], selection, revision, selection_source: "chat"}}});
+        store.setState({chats: {...state.chats, [chatId]: {...state.chats[chatId], selection, revision, selection_source: "chat", actions: []}}});
       } else if (!chatId && state.catalog && revision >= state.catalog.default.revision) {
         store.setState({catalog: {...state.catalog, default: {selection, revision}}});
       }
     }
+    if (type === "browser:resolve:result") {
+      const {chats} = store.getState();
+      const chat = chats[chatId];
+      if (chat && chat.pending_operation_id === message.operation_id) {
+        store.setState({chats: {...chats, [chatId]: {...chat, actions: [], pending_operation_id: undefined}}});
+      }
+    }
     finish(entry[0]);
+    if (chatId && store.getState().pending[`state:${chatId}`]) finish(`state:${chatId}`);
     if (chatId) refreshBrowserChat(chatId);
     else if (type === "browser:selection:result" && focusedChatId) refreshBrowserChat(focusedChatId);
   }

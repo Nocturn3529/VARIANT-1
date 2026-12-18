@@ -9,6 +9,7 @@ import time
 from typing import Any, Iterable
 
 from agent_task import Task, TaskStatus
+from message_context_extents import checkpoint_user_text
 
 from .errors import DurableCheckpointUnavailable
 from .run_contract import validate_checkpoint_contract
@@ -59,7 +60,7 @@ def summarize_run_state_for_log(run_state: RunState | dict | None) -> dict:
     main = dict(state.get("main") or {}) if isinstance(state.get("main"), dict) else {}
     loop = dict(main.get("loop") or {}) if isinstance(main.get("loop"), dict) else {}
     msgs = state.get("messages") if isinstance(state.get("messages"), list) else []
-    goal = str(task.get("goal") or state.get("goal") or state.get("title") or "").strip()
+    goal = checkpoint_user_text(state) or ""
     step = state.get("step")
     if step is None:
         step = loop.get("step")
@@ -140,7 +141,7 @@ def run_state_resume_summary(run_state: RunState) -> dict:
     payload = {
         'session_id':str(state.get('chat_id') or (state.get('work_scope') or {}).get('chat_id') or ''),
         "task_id": str(task.get("task_id") or state.get("run_id") or ""),
-        "goal": str(task.get("goal") or state.get("goal") or state.get("title") or ""),
+        "goal": checkpoint_user_text(state) or "",
         "status": _normalize_status(task.get("status") or state.get("status") or TaskStatus.IN_PROGRESS.value),
         "updated_at": float(state.get("updated_at") or time.time()),
     }

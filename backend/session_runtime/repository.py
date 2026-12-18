@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import sqlite3
@@ -10,6 +11,7 @@ import time
 import uuid
 from typing import Any, Iterable, Iterator
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     canonical_json,
     sqlite_session_connection,
@@ -62,13 +64,12 @@ class SessionRuntimeRepository(RunSettlementHistory):
     """One authoritative repository; connections are short and thread-safe."""
 
     def __init__(self, path: str) -> None:
-        self.path = os.path.abspath(path)
+        self.path = checked_database_path(os.path.abspath(path), create_parent=True)
         self._lock = sqlite_writer_lock(self.path)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_session_connection(self.path)
+        return sqlite_session_connection(checked_database_path(self.path))
 
     @contextmanager
     def _transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
@@ -414,6 +415,28 @@ class SessionRuntimeRepository(RunSettlementHistory):
             ).fetchone()
         return self._runtime_from_row(row)
 
+    def native_usage_pending(self, chat_id: str) -> bool:
+        with self._lock, self._transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM astb_input_ticket t WHERE t.chat_id=? AND t.run_id<>'' "
+                "AND t.state IN ('running','preparing','selected','queued','resume_queued','parked','transcript_committing') "
+                "AND t.transcript_committed_at IS NOT NULL AND json_type(t.proof_json,'$.native_ledger') IS NOT NULL "
+                "AND NOT EXISTS(SELECT 1 FROM astb_budget_charge b WHERE b.chat_id=t.chat_id AND b.run_id=t.run_id) "
+                "LIMIT 1", (chat_id,),
+            ).fetchone():
+                return True
+            table = conn.execute(
+                "SELECT type FROM sqlite_schema WHERE name='native_child_budget' COLLATE NOCASE"
+            ).fetchone()
+            if table is None:
+                return False
+            if table[0] != "table":
+                raise RuntimeError("invalid native child usage ledger")
+            return bool(conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM native_child_budget WHERE parent_chat_id=? "
+                "AND state IN ('running','measured'))", (chat_id,)
+            ).fetchone()[0])
+
     def get_runtime(
         self, chat_id: str, *, connection: sqlite3.Connection | None = None,
     ) -> ChatRuntimeRecord | None:
@@ -596,20 +619,25 @@ class SessionRuntimeRepository(RunSettlementHistory):
         except sqlite3.IntegrityError:
             return False
 
-    def advance_kernel_generation(self, chat_id: str) -> ChatRuntimeRecord:
+    def advance_kernel_generation(self, chat_id: str, *, generation_floor: int = 0) -> ChatRuntimeRecord:
         """Atomically fence every prior kernel before a replacement boots."""
         now = time.time()
         with self._transaction(immediate=True) as conn:
             current = conn.execute(
-                "SELECT lifecycle_state FROM astb_chat_runtime WHERE chat_id=?",
+                "SELECT lifecycle_state, kernel_generation FROM astb_chat_runtime WHERE chat_id=?",
                 (chat_id,),
             ).fetchone()
             if current is None or current["lifecycle_state"] != "active":
                 raise RuntimeError(f"chat runtime is not active: {chat_id}")
+            if (type(generation_floor) is not int or generation_floor < 0
+                    or type(current["kernel_generation"]) is not int
+                    or current["kernel_generation"] < 0
+                    or max(current["kernel_generation"], generation_floor) >= (1 << 63) - 2):
+                raise RuntimeError("invalid or exhausted kernel generation")
             conn.execute(
-                "UPDATE astb_chat_runtime SET kernel_generation=kernel_generation+1, "
+                "UPDATE astb_chat_runtime SET kernel_generation=max(kernel_generation,?)+1, "
                 "updated_at=?, version=version+1 WHERE chat_id=?",
-                (now, chat_id),
+                (generation_floor, now, chat_id),
             )
             row = conn.execute(
                 "SELECT * FROM astb_chat_runtime WHERE chat_id=?", (chat_id,)
@@ -803,6 +831,47 @@ class SessionRuntimeRepository(RunSettlementHistory):
             raise SubmissionAlreadyRecorded(chat_id, ticket_id, conflict=(
                 ticket.chat_id != chat_id or ticket.submission_fingerprint != fingerprint))
 
+    def initial_submission_fingerprint(self, chat_id: str, run_id: str) -> str:
+        if not chat_id or not run_id:
+            return ""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT submission_fingerprint FROM astb_input_ticket "
+                "WHERE chat_id=? AND run_id=? AND delivery='initial' AND initial_admission_id<>'' "
+                "ORDER BY created_at, ticket_id LIMIT 2",
+                (chat_id, run_id),
+            ).fetchall()
+        if len(rows) > 1:
+            raise ValueError("Ambiguous initial submission")
+        return rows[0][0] if rows else ""
+
+    def native_reply_owner(self, chat_id: str) -> dict[str, Any] | None:
+        with self._transaction() as conn:
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_reply_checkpoint'"
+            ).fetchone():
+                return None
+            row = conn.execute(
+                "SELECT c.run_id,c.admission_id,c.payload_sha256,"
+                "CASE WHEN length(c.payload)<=12582912 THEN c.payload END "
+                "FROM native_reply_checkpoint c JOIN astb_chat_runtime r ON r.chat_id=c.chat_id "
+                "WHERE c.chat_id=? AND r.lifecycle_state='active' AND r.tombstoned_at IS NULL "
+                "AND NOT EXISTS(SELECT 1 FROM astb_run_settlement s WHERE s.chat_id=c.chat_id "
+                "AND s.run_id=c.run_id AND s.admission_id=c.admission_id)",
+                (chat_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        run, admission, digest, blob = row
+        if not isinstance(blob, bytes) or hashlib.sha256(blob).hexdigest() != digest:
+            raise ValueError("Invalid pending native reply")
+        saved = json.loads(blob)
+        if (not isinstance(saved, dict) or saved.get("run") != run or saved.get("admission") != admission
+                or not isinstance(saved.get("head"), dict) or saved["head"].get("session_id") != chat_id
+                or not all(isinstance(saved.get(k), str) and saved[k] for k in ("ticket", "root", "instance"))):
+            raise ValueError("Invalid pending native reply owner")
+        return {key: saved[key] for key in ("head", "run", "admission", "ticket", "root", "instance")}
+
     def admit_initial_ticket(self, chat_id: str, ticket_id: str, fingerprint: str, admission_id: str) -> None:
         now = time.time()
         with self._transaction(immediate=True) as conn:
@@ -889,6 +958,7 @@ class SessionRuntimeRepository(RunSettlementHistory):
         with self._transaction(immediate=True) as conn:
             row = conn.execute(
                 f"SELECT * FROM astb_input_ticket WHERE chat_id=? AND state='queued' "
+                "AND json_type(proof_json,'$.native_ledger') IS NULL "
                 f"AND delivery IN ({placeholders}) ORDER BY created_at, ticket_id LIMIT 1",  # noqa: S608
                 (chat_id, *choices),
             ).fetchone()
@@ -923,6 +993,8 @@ class SessionRuntimeRepository(RunSettlementHistory):
             ).fetchone()
             if row is None:
                 return None
+            if "native_ledger" in _json_dict(row["proof_json"]):
+                return self._ticket_from_row(row)
             if allowed and row["state"] not in allowed:
                 return self._ticket_from_row(row)
             committed = now if state in {"transcript_committing", "completed"} else row["transcript_committed_at"]
@@ -1182,11 +1254,51 @@ class SessionRuntimeRepository(RunSettlementHistory):
                 "session_id": chat_id, "revision": revision,
                 "items": [self._ticket_from_row(row).to_dict() for row in rows]}
 
+    @staticmethod
+    def _native_unclaimed(row: sqlite3.Row) -> bool:
+        proof = _json_dict(row["proof_json"])
+        return (
+            set(proof) == {"native_ledger", "queued_for"}
+            and all(isinstance(v, str) and v.strip() for v in proof.values())
+            and row["delivery"] in ("follow_up", "steer")
+            and not row["run_id"] and not row["initial_admission_id"]
+            and row["selected_at"] is None and row["transcript_committed_at"] is None
+            and row["completed_at"] is None
+            and not row["source"].strip().startswith(("peer:", "goal:"))
+            and not row["client_id"].strip().startswith("peer-message:")
+        )
+
+    @staticmethod
+    def _native_input_owner(conn: sqlite3.Connection, chat_id: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM astb_chat_runtime WHERE chat_id=? "
+            "AND lifecycle_state='active' AND COALESCE(tombstoned_at,0)=0 "
+            "AND deletion_saga_state='' AND continuation_state<>'owner_tombstoned' "
+            "AND creation_saga_state NOT GLOB 'worker:*' AND creation_saga_state NOT GLOB 'child:*' "
+            "AND action_surface='trusted-local.v1' AND trust_profile='trusted-local.v1'", (chat_id,),
+        ).fetchone() is not None
+
+    def park_native_inputs(self, chat_id: str) -> None:
+        with self._transaction(immediate=True) as conn:
+            if not self._native_input_owner(conn, chat_id):
+                return
+            rows = conn.execute(
+                "SELECT * FROM astb_input_ticket WHERE chat_id=? AND state IN ('queued','resume_queued') "
+                "AND json_type(proof_json,'$.native_ledger') IS NOT NULL", (chat_id,),
+            ).fetchall()
+            now = time.time()
+            conn.executemany(
+                "UPDATE astb_input_ticket SET state='parked',updated_at=?,"
+                "error='held_for_explicit_resume_after_process_restart' WHERE ticket_id=?",
+                ((now, row["ticket_id"]) for row in rows if self._native_unclaimed(row)),
+            )
+
     def park_tickets(self, chat_id: str, *, reason: str) -> list[InputTicket]:
         with self._transaction(immediate=True) as conn:
             rows = conn.execute(
                 "UPDATE astb_input_ticket SET state='parked',updated_at=?,error=? "
-                "WHERE chat_id=? AND state IN ('queued','resume_queued','selected','preparing') RETURNING *",
+                "WHERE chat_id=? AND state IN ('queued','resume_queued','selected','preparing') "
+                "AND json_type(proof_json,'$.native_ledger') IS NULL RETURNING *",
                 (time.time(), str(reason), chat_id),
             ).fetchall()
         return sorted((self._ticket_from_row(row) for row in rows), key=lambda t: (t.created_at,t.ticket_id))
@@ -1202,12 +1314,18 @@ class SessionRuntimeRepository(RunSettlementHistory):
                                (chat_id,ticket_id)).fetchone()
             if row is None:
                 raise LookupError("queue_ticket_not_found")
+            proof = _json_dict(row["proof_json"])
+            native = "native_ledger" in proof
+            if native and (row["state"] != "parked" or not self._native_unclaimed(row)
+                           or not self._native_input_owner(conn, chat_id)):
+                raise RuntimeError("ticket_not_available")
             if operation == "continue":
                 if row["state"] != "parked":
                     raise RuntimeError("ticket_not_parked")
                 conn.execute("UPDATE astb_input_ticket SET state='preparing',delivery='follow_up',"
-                             "run_id='',selected_at=?,updated_at=?,error='' WHERE ticket_id=?",
-                             (time.time(),time.time(),ticket_id))
+                             "run_id='',selected_at=?,updated_at=?,error='',proof_json=? WHERE ticket_id=?",
+                             (time.time(), time.time(), _json({"native_origin": proof}) if native else row["proof_json"],
+                              ticket_id))
             elif operation == "remove":
                 if row["state"] not in {"queued","resume_queued","parked"}:
                     raise RuntimeError("ticket_not_removable")

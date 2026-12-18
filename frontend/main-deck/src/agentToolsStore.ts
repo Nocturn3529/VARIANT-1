@@ -21,6 +21,7 @@ const store = createModuleStore<AgentToolsState>({
     variant1SearchCacheHit: false,
     variant1SearchError: "",
     variant1EngineHealth: {},
+    searxngReview: false,
     searxngBaseUrl: "http://127.0.0.1:8888",
     searxngAutostart: false,
     searxngManaged: true,
@@ -34,6 +35,14 @@ const store = createModuleStore<AgentToolsState>({
   },
 });
 
+type Listener = (message: Record<string, unknown> | null) => void;
+let searxng: Listener | null = null;
+
+export function listenSearxng(handler: Listener) {
+  searxng = handler;
+  return () => { if (searxng === handler) searxng = null; };
+}
+
 export function setAgentToolsContext(next: RuntimeContext) {
   store.setContext(next);
 }
@@ -41,7 +50,8 @@ export function setAgentToolsContext(next: RuntimeContext) {
 export function setAgentToolsConnection(status: string) {
   const open = status === "connected";
   if (store.getState().connected === open) return;
-  store.setConnected(open);
+  searxng?.(null);
+  store.setState({connected: open, searxngReview: false});
 }
 
 export function sendAgentTools(payload: WsCommand) {
@@ -66,6 +76,7 @@ export function ingestAgentTools(message: Record<string, unknown>) {
     return;
   }
   if (type === "tools") {
+    searxng?.(null);
     const web = (message.web_search || {}) as Record<string, unknown>;
     const searx = (web.searxng || {}) as Record<string, unknown>;
     const miy = (web.variant1 || {}) as Record<string, unknown>;
@@ -114,7 +125,7 @@ export function ingestAgentTools(message: Record<string, unknown>) {
     store.replaceState({
       ...state,
       connected: true,
-      webSearchProvider: (known.includes(prov as WebSearchProvider)
+      webSearchProvider: (prov === "disabled" || known.includes(prov as WebSearchProvider)
         ? prov
         : "variant1") as WebSearchProvider,
       webSearchProviders: providers,
@@ -127,6 +138,7 @@ export function ingestAgentTools(message: Record<string, unknown>) {
       variant1SearchCacheHit: !!miy.cache_hit,
       variant1SearchError: String(miy.last_error || ""),
       variant1EngineHealth: engineHealth,
+      searxngReview: typeof message.searxng_review === "boolean" ? message.searxng_review : state.searxngReview,
       searxngBaseUrl: String(searx.base_url || "http://127.0.0.1:8888"),
       searxngAutostart: !!searx.autostart,
       searxngManaged: searx.managed !== false,
@@ -139,26 +151,11 @@ export function ingestAgentTools(message: Record<string, unknown>) {
     });
     return;
   }
-  if (type === "searxng:status") {
-    store.replaceState({
-      ...state,
-      searxngReady: !!message.ready,
-      searxngOwned: !!message.owned,
-      searxngRunning: !!message.running,
-      searxngAutostart: typeof message.autostart === "boolean" ? message.autostart : state.searxngAutostart,
-      searxngManaged: message.managed !== false,
-      searxngDockerAvailable: !!message.docker_available,
-      searxngError: String(message.error || ""),
-      searxngRuntime: String(message.runtime || ""),
-      searxngBaseUrl: String(message.base_url || state.searxngBaseUrl),
-    });
-    return;
-  }
+  if (type === "searxng:status") searxng?.(message);
 }
 
 export function refreshAgentTools() {
   sendAgentTools({type: "tools:get"});
-  sendAgentTools({type: "searxng:status"});
 }
 
 export function useAgentToolsState() {

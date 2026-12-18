@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "variant1-desktop"
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "MIT"
+
+[features]
+bundled = []
+smoke = []
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ctrlc = { version = "3", features = ["termination"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+resvg = { version = "0.47", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+tempfile = "3"
+tungstenite = "0.30"
+ureq = { version = "3", default-features = false }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+variant1-workbench-files = { path = "../workbench-files" }
+zeroize = "1"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPanel", "NSResponder", "NSSavePanel", "NSSound", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSUserDefaults", "NSData", "NSDictionary", "NSError", "NSValue"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKNavigation", "WKFrameInfo", "WKFindConfiguration", "WKFindResult", "WKDownload", "WKDownloadDelegate", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration", "block2", "objc2-app-kit"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

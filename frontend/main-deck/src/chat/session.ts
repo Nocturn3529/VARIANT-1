@@ -1,3 +1,4 @@
+import {handoffStatus} from "./nativeHandoff";
 import {activateTerminalSession} from "../context/terminalStore";
 import {
   acceptIncomingSession,
@@ -45,6 +46,7 @@ function parseRuntime(value: unknown): ChatRuntimeState | null {
     : {};
   const actionSurface = String(row.action_surface || ACTION_SURFACE);
   const runtime: ChatRuntimeState = {
+    nativeHandoff: handoffStatus(row),
     inputQueue:parseInputQueueSnapshot(row.input_queue) || undefined,
     busy: typeof row.busy === "boolean" ? row.busy : undefined,
     activeAdmissionId: String(row.active_admission_id || ""),

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>app.variant1.desktop.native</string>
+  <key>CFBundleExecutable</key><string>variant1-desktop</string>
+  <key>CFBundleIconFile</key><string>icon.icns</string>
+  <key>CFBundleName</key><string>VARIANT-1 Native</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Record a voice note for your draft. You choose whether to send it to your transcription provider.</string>
+</dict></plist>

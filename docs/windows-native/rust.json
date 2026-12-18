@@ -1,0 +1,906 @@
+{
+  "baseline-rust-clippy": {
+    "code": 0,
+    "elapsed_s": 309.11,
+    "sha256": "afe580eb1370ffc1e6247e2b4b18c1969df114df9a83076fc263bd27993a60a5"
+  },
+  "baseline-rust-tests": {
+    "code": 101,
+    "elapsed_s": 1281.13,
+    "sha256": "062eaeecde89800c0f77f13649ce09fe81fdb8d4d6986ab8e9423ebb1d74e1b7",
+    "passed": 1326,
+    "failed": 57,
+    "ignored": {
+      "count": 78,
+      "by_reason": {
+        "subprocess fixture invoked by run_bounded": 1,
+        "local subprocess fixture": 1,
+        "child process for Windows integration tests": 1,
+        "requires the backend Python interpreter": 2,
+        "subprocess only": 1,
+        "needs the local CPython layout": 2,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the development Python virtual environment": 1,
+        "requires the Python backend environment": 2,
+        "requires the backend Python environment, with FTS5": 10,
+        "uses the desktop Node fixture": 1,
+        "requires backend Python": 2,
+        "requires the backend Python environment": 7,
+        "requires backend Python and croniter": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the backend Python environment with httpx": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "check subprocess in disposable repository": 1,
+        "subprocess for execution command tests": 1,
+        "requires the backend CPython environment": 2,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires backend Python virtual environment": 8,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "isolated subprocess for environment selectors": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "requires a packaged CPython worker": 3,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+      }
+    },
+    "failing_targets": [
+      {
+        "target": "windows",
+        "cases": [
+          "both_termination_and_drop_stop_descendants_after_launcher_exit",
+          "conpty_delivers_raw_interrupt_resizes_and_drains_to_eof"
+        ]
+      },
+      {
+        "target": "variant1_host",
+        "cases": [
+          "identity::tests::checked_recovery_revalidates_a_private_record_before_replacement",
+          "identity::tests::concurrent_publication_has_one_winner_even_with_a_stale_record",
+          "identity::tests::only_a_stale_record_can_be_replaced_and_foreign_edits_survive_shutdown"
+        ]
+      },
+      {
+        "target": "attachments",
+        "cases": [
+          "historical_labels_never_reload_a_file_or_reintroduce_data_on_replay"
+        ]
+      },
+      {
+        "target": "gateway_plugins",
+        "cases": [
+          "account_change_on_resume_preserves_prior_binding_and_history",
+          "deactivation_token_changes_and_disable_discard_late_poll_results",
+          "graceful_exit_retains_an_inflight_poll_receipt_without_forwarding",
+          "joined_gateway_stops_return_before_a_held_poll_completes",
+          "loss_or_foreign_receipt_does_not_replay_a_send_after_reboot",
+          "lost_poll_stays_unknown_when_worker_ledger_reopens",
+          "malformed_or_spoofed_batches_do_not_advance_or_route_a_prefix",
+          "real_plugin_delivers_once_rotates_key_and_resumes_cursor"
+        ]
+      },
+      {
+        "target": "session_checkpoint",
+        "cases": [
+          "cancelled_evidence_crosses_provider_boundaries_without_opaque_data_and_loses_invalid_lineage",
+          "compacted_history_is_bound_to_the_selected_endpoint_and_immutable_coverage",
+          "foreign_database_and_tombstoned_run_are_not_adopted_or_replaced",
+          "late_failure_rolls_back_both_rows_and_never_replaces_the_last_accepted_projection",
+          "losing_the_projection_after_snapshot_commit_preserves_the_original_transcript",
+          "normal_completion_uses_canonical_history_and_receipts_survive_further_turns",
+          "text_only_success_is_terminal_while_an_empty_cancellation_never_publishes_evidence"
+        ]
+      },
+      {
+        "target": "variant1_native_dev",
+        "cases": [
+          "tests::staging_requires_a_complete_worker_directory_and_a_new_destination"
+        ]
+      },
+      {
+        "target": "broker",
+        "cases": [
+          "review::patch_review_pins_a_complete_batch_and_keeps_diff_out_of_receipts"
+        ]
+      },
+      {
+        "target": "browser_legacy",
+        "cases": [
+          "invalid_recording_ownership_fails_only_for_the_affected_chat",
+          "mixed_recordings_are_scoped_to_the_matching_profile_and_session"
+        ]
+      },
+      {
+        "target": "catalog_controls",
+        "cases": [
+          "differential_python_rank_auto_mount_and_real_legacy_document"
+        ]
+      },
+      {
+        "target": "coding",
+        "cases": [
+          "linked_worktree_recovery_respects_a_live_process_and_consumes_existing_receipts",
+          "only_an_exact_reviewed_head_can_be_fast_forwarded",
+          "worktree_replay_and_reconciliation_preserve_uncommitted_or_owned_contents"
+        ]
+      },
+      {
+        "target": "connectors",
+        "cases": [
+          "control::direct_server_uses_exact_approval_and_chat_scoped_wire_and_receipts",
+          "control::lost_effect_stays_fenced_across_reopen_and_legacy_request_ids_are_reserved",
+          "control::native_subscriptions_restore_only_for_same_chat_and_config",
+          "control::operator_and_chat_kernel_share_only_the_admitted_direct_session",
+          "control::removing_live_server_revokes_pending_transport_without_duplicating_command"
+        ]
+      },
+      {
+        "target": "continuity",
+        "cases": [
+          "release_restart_and_reopen_restore_checkpoints_without_replaying_user_code"
+        ]
+      },
+      {
+        "target": "controls",
+        "cases": [
+          "monitor_tracks_scoped_resources_and_separates_late_background_output"
+        ]
+      },
+      {
+        "target": "execution_paths",
+        "cases": [
+          "installed_profiles_ignore_inherited_selectors_and_source_profiles_pin_them",
+          "unsafe_source_selectors_fail_without_silent_fallback"
+        ]
+      },
+      {
+        "target": "extensions",
+        "cases": [
+          "caller_drop_cancels_an_active_request_and_deadline_fences_a_write",
+          "concurrent_duplicates_return_one_durable_worker_result",
+          "lost_plugin_effect_reaches_the_kernel_and_replay_with_the_same_identity",
+          "lost_plugin_settlement_keeps_the_dispatch_fence_and_does_not_repeat",
+          "messaging_worker_masks_credentials_in_results_and_durable_operations",
+          "real_worker_correlates_large_responses_validates_and_replays_only_equal_requests",
+          "retired_chat_signals_each_owned_plugin_once_without_touching_peer_aliases",
+          "retirement_fences_blocked_plugin_admission_and_prepared_receipts",
+          "targeted_cancellation_preserves_peers_and_submit_aliases_until_settlement",
+          "websocket_cancel_checks_durable_surface_both_chat_ids_and_exact_pending_target",
+          "websocket_cancel_never_redirects_a_stale_operation_to_a_reused_alias",
+          "worker_loss_retries_reads_once_while_writes_are_fenced_across_restart"
+        ]
+      },
+      {
+        "target": "worker_assignment",
+        "cases": [
+          "listing_workers_never_claims_a_key_starts_a_kernel_or_mounts_a_category",
+          "review::inventory_and_operator_reviews_share_an_idle_worker_without_applying_changes",
+          "review::python_category_drift_requires_review_and_keeps_the_effective_mount",
+          "unassigned_child_select_and_prepare_deny_namespace_authority_without_writes",
+          "worker_prompt_requires_a_durable_admission_and_the_current_receipt",
+          "worker_prompt_retains_child_layout_and_omits_disabled_services"
+        ]
+      },
+      {
+        "target": "variant1_workbench_files",
+        "cases": [
+          "windows::disk::editor::tests::replaces_only_the_opened_version_and_refreshes_the_file_id"
+        ]
+      }
+    ]
+  },
+  "baseline-rust-files": {
+    "code": 101,
+    "elapsed_s": 38.83,
+    "sha256": "e11854977c80f48084dbcb6d260f2100e870fc6011e1ef6f4868548873e2d1b9",
+    "passed": 21,
+    "failed": 1,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "variant1_workbench_files",
+        "cases": [
+          "windows::disk::editor::tests::replaces_only_the_opened_version_and_refreshes_the_file_id"
+        ]
+      }
+    ]
+  },
+  "baseline-optin-host": {
+    "code": 101,
+    "elapsed_s": 200.2,
+    "sha256": "b6409fa877f6bd65e464d64d874c3f01b8e4809ebf0672ddc41eae6fd2787116",
+    "passed": 26,
+    "failed": 4,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "variant1_host",
+        "cases": [
+          "native::messaging::tests::imported_gateway_media_reaches_only_the_original_model_turn"
+        ]
+      },
+      {
+        "target": "attachments_python",
+        "cases": [
+          "compares_python_inputs_and_reads_real_history_without_trusting_ephemeral_payloads"
+        ]
+      },
+      {
+        "target": "credentials",
+        "cases": [
+          "python_pool_and_secretstore_interoperate_both_directions"
+        ]
+      },
+      {
+        "target": "model_local",
+        "cases": [
+          "inventory_projectors_and_download_hashes_match_python"
+        ]
+      }
+    ]
+  },
+  "baseline-optin-runtime": {
+    "code": 101,
+    "elapsed_s": 500.79,
+    "sha256": "dcea0d7da78d81bc4dc351ca63f6763be0919b0bf94714ca9e9888eb5e6d373a",
+    "passed": 26,
+    "failed": 5,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "browser_legacy",
+        "cases": [
+          "existing_python_profile_reopens_in_place_and_preserves_recordings"
+        ]
+      },
+      {
+        "target": "browser_managed",
+        "cases": [
+          "managed_profiles_actions_and_recordings_are_chat_scoped"
+        ]
+      },
+      {
+        "target": "execution_paths",
+        "cases": [
+          "python_and_rust_hosts_handoff_execution_and_worktree_state_without_replay"
+        ]
+      },
+      {
+        "target": "files",
+        "cases": [
+          "python_and_rust_compare_discovery_search_and_window_projections",
+          "rust_recovers_a_python_patch_interrupted_between_publications"
+        ]
+      }
+    ]
+  },
+  "baseline-optin-worker": {
+    "code": 101,
+    "elapsed_s": 22.62,
+    "sha256": "55ed566217b5c2d82285717f817598db183456bf53a1e31181486fc473bf4172",
+    "passed": 2,
+    "failed": 2,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "packaged_worker",
+        "cases": [
+          "packaged_fixture_offline_extension_install_and_invocation",
+          "packaged_fixture_real_repl_nested_tools_checkpoint_and_data"
+        ]
+      }
+    ]
+  },
+  "baseline-optin-context": {
+    "code": 0,
+    "elapsed_s": 7.58,
+    "sha256": "2198ca6bd9494971f45ddef2635859f9a2383f9284fd3a1655cbacf239076cc9",
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0
+  },
+  "baseline-desktop-clippy-default": {
+    "code": 0,
+    "elapsed_s": 262.03,
+    "sha256": "7de8655dfd110da2519d03b43e2f0316ed56b7f47012562694ca499169ab56c9"
+  },
+  "baseline-desktop-tests-default": {
+    "code": 101,
+    "elapsed_s": 298.55,
+    "sha256": "d79f948b7f146d23c5dee2e5a46fa7ebc780e66d5261fe804aad79cbeee8b778",
+    "passed": 705,
+    "failed": 2,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "variant1_desktop",
+        "cases": [
+          "ui::directory::tests::never_follows_a_replaced_selected_folder_or_links",
+          "workbench::windows_tests::saving_updates_only_this_listing_and_preserves_the_original_encoding"
+        ]
+      }
+    ]
+  },
+  "baseline-desktop-clippy-smoke": {
+    "code": 0,
+    "elapsed_s": 28.49,
+    "sha256": "70e281fa472f03f3dd3046af11e7accc92837d97562b96c7cc0692afc774df54"
+  },
+  "baseline-desktop-tests-smoke": {
+    "code": 101,
+    "elapsed_s": 57.74,
+    "sha256": "89dc27a981ab7f07845cb81a5f3741bc1506e9cf76710bba38040043f51b7c78",
+    "passed": 716,
+    "failed": 2,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "variant1_desktop",
+        "cases": [
+          "ui::directory::tests::never_follows_a_replaced_selected_folder_or_links",
+          "workbench::windows_tests::saving_updates_only_this_listing_and_preserves_the_original_encoding"
+        ]
+      }
+    ]
+  },
+  "baseline-desktop-clippy-bundled": {
+    "code": 0,
+    "elapsed_s": 18.1,
+    "sha256": "691526f193bc7e3057d280ff79f910a5cd56817a5b1fdd9122b57786092cc168"
+  },
+  "baseline-desktop-tests-bundled": {
+    "code": 101,
+    "elapsed_s": 43.69,
+    "sha256": "10d8fa5868cb0a8fcd2c87be131b84da679acac2171d1c1c82e435aa74677c87",
+    "passed": 683,
+    "failed": 2,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "variant1_desktop",
+        "cases": [
+          "ui::directory::tests::never_follows_a_replaced_selected_folder_or_links",
+          "workbench::windows_tests::saving_updates_only_this_listing_and_preserves_the_original_encoding"
+        ]
+      }
+    ]
+  },
+  "baseline-desktop-clippy-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 18.84,
+    "sha256": "d3c08ea9ab4f6fccbe0ddd9838f29beeb4343e830a9b2bdf9721dec475abb2b0"
+  },
+  "baseline-desktop-tests-bundled-smoke": {
+    "code": 101,
+    "elapsed_s": 52.43,
+    "sha256": "1c15aee7b9de4a8fd17f7b58064b4720a7020368c301f510ebe33ad42d3db2cd",
+    "passed": 694,
+    "failed": 2,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "variant1_desktop",
+        "cases": [
+          "ui::directory::tests::never_follows_a_replaced_selected_folder_or_links",
+          "workbench::windows_tests::saving_updates_only_this_listing_and_preserves_the_original_encoding"
+        ]
+      }
+    ]
+  },
+  "candidate-rust-clippy": {
+    "code": 0,
+    "elapsed_s": 353.88,
+    "sha256": "d0c3a461f70e2b0483d349d1603779380293ed98ea4ef2c14920910fe2e0f67f"
+  },
+  "candidate-rust-tests": {
+    "code": 101,
+    "elapsed_s": 1300.1,
+    "sha256": "7728c71092faffa6fad85d84100842ef2243d87b1beaf92aeb18de6d1a151fa2",
+    "passed": 1387,
+    "failed": 1,
+    "ignored": {
+      "count": 79,
+      "by_reason": {
+        "subprocess fixture invoked by run_bounded": 1,
+        "local subprocess fixture": 1,
+        "child process for Windows integration tests": 1,
+        "requires the backend Python interpreter": 2,
+        "subprocess only": 1,
+        "needs the local CPython layout": 2,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the development Python virtual environment": 1,
+        "requires the Python backend environment": 2,
+        "requires the backend Python environment, with FTS5": 10,
+        "uses the desktop Node fixture": 1,
+        "requires backend Python": 2,
+        "requires the backend Python environment": 7,
+        "requires backend Python and croniter": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the backend Python environment with httpx": 1,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "check subprocess in disposable repository": 1,
+        "subprocess for execution command tests": 1,
+        "requires the backend CPython environment": 2,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires backend Python virtual environment": 8,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "isolated subprocess for environment selectors": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "requires a packaged CPython worker": 3,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+      }
+    },
+    "failing_targets": [
+      {
+        "target": "mutation_broker",
+        "cases": [
+          "failed_candidate_after_successful_command_preserves_effect_without_replay"
+        ]
+      }
+    ]
+  },
+  "candidate-rust-files": {
+    "code": 0,
+    "elapsed_s": 11.94,
+    "sha256": "c56872ac18cc69683e4ae0f3b6ba1fc6d2d78aec89f4b61b1dae97f2d3f60434",
+    "passed": 26,
+    "failed": 0,
+    "ignored": 0
+  },
+  "candidate-desktop-clippy-default": {
+    "code": 0,
+    "elapsed_s": 44.44,
+    "sha256": "4803f6419a70bc7cc4d4b23f83e325706db4e74ce3f7ba7709c5e476af1f9a4b"
+  },
+  "candidate-desktop-tests-default": {
+    "code": 0,
+    "elapsed_s": 63.94,
+    "sha256": "4e2aa4b7a03b52c8ada28285f7463e0f72132d6abc5bd8febdfbb41309f73d8f",
+    "passed": 708,
+    "failed": 0,
+    "ignored": 0
+  },
+  "candidate-desktop-clippy-smoke": {
+    "code": 0,
+    "elapsed_s": 37.91,
+    "sha256": "736794079ad289d168bccbf42342d1f049d0d8ff66708d9d1659eeea6c384845"
+  },
+  "candidate-desktop-tests-smoke": {
+    "code": 0,
+    "elapsed_s": 72.41,
+    "sha256": "ba41da0be24b8dee4afb5eb5773a6dde2a413caf15598ebcf512add859c093b9",
+    "passed": 719,
+    "failed": 0,
+    "ignored": 0
+  },
+  "candidate-desktop-clippy-bundled": {
+    "code": 0,
+    "elapsed_s": 40.13,
+    "sha256": "d596f495f6584883a87012d51fa0c616db3279bf1c978aa08b1ecc999cedf62b"
+  },
+  "candidate-desktop-tests-bundled": {
+    "code": 0,
+    "elapsed_s": 60.63,
+    "sha256": "37518dcabdf245d6cfc94d70d957760e286c9b310af036222018281aed7ece9f",
+    "passed": 686,
+    "failed": 0,
+    "ignored": 0
+  },
+  "candidate-desktop-clippy-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 32.63,
+    "sha256": "fea385069afa4d6656d9ea5c0961cec8b3368ce881e32314064887dfa846b91f"
+  },
+  "candidate-desktop-tests-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 48.18,
+    "sha256": "031e70ef5875c45e2d82f5ef53a8fa4459223d2ed151f299860ca8dc17bb3878",
+    "passed": 697,
+    "failed": 0,
+    "ignored": 0
+  },
+  "candidate-optin-checks": {
+    "code": 101,
+    "elapsed_s": 831.32,
+    "sha256": "4d2fc2ce0d122797c8d19bdbb5c042cb90bd015d84a1ca849ad1f5cdb2667d27",
+    "passed": 64,
+    "failed": 4,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "model_local",
+        "cases": [
+          "inventory_projectors_and_download_hashes_match_python"
+        ]
+      },
+      {
+        "target": "browser_legacy",
+        "cases": [
+          "existing_python_profile_reopens_in_place_and_preserves_recordings"
+        ]
+      },
+      {
+        "target": "browser_managed",
+        "cases": [
+          "managed_downloads_stream_only_from_the_active_document",
+          "managed_profiles_actions_and_recordings_are_chat_scoped"
+        ]
+      }
+    ]
+  },
+  "release-rust-clippy": {
+    "code": 0,
+    "elapsed_s": 189.55,
+    "sha256": "b5fc0378686de30d19e97c17b85088f9df557b21164cba204a3e785bea82b87a"
+  },
+  "release-rust-tests": {
+    "code": 101,
+    "elapsed_s": 1310.0,
+    "sha256": "4a5cc930e196937b07b70760b9e09c9b4c62b19e78bf48f8236df397c806a286",
+    "passed": 1383,
+    "failed": 6,
+    "ignored": {
+      "count": 79,
+      "by_reason": {
+        "subprocess fixture invoked by run_bounded": 1,
+        "local subprocess fixture": 1,
+        "child process for Windows integration tests": 1,
+        "requires the backend Python interpreter": 2,
+        "subprocess only": 1,
+        "needs the local CPython layout": 2,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the development Python virtual environment": 1,
+        "requires the Python backend environment": 2,
+        "requires the backend Python environment, with FTS5": 10,
+        "uses the desktop Node fixture": 1,
+        "requires backend Python": 2,
+        "requires the backend Python environment": 7,
+        "requires backend Python and croniter": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the backend Python environment with httpx": 1,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "check subprocess in disposable repository": 1,
+        "subprocess for execution command tests": 1,
+        "requires the backend CPython environment": 2,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires backend Python virtual environment": 8,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "isolated subprocess for environment selectors": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "requires a packaged CPython worker": 3,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+      }
+    },
+    "failing_targets": [
+      {
+        "target": "variant1_host",
+        "cases": [
+          "models::local::hub::storage::withdraw::tests::restore_uncommitted_removal_before_reading_the_saved_model"
+        ]
+      },
+      {
+        "target": "variant1_host",
+        "cases": [
+          "native::catalog::tests::local::local_defaults_switches_and_restart_reuse_only_confirmed_inventory_paths"
+        ]
+      },
+      {
+        "target": "model_local",
+        "cases": [
+          "changing_a_live_secondary_shard_retires_the_process_and_blocks_stale_launch",
+          "only_current_scanned_files_are_selectable_and_explicit_denial_wins",
+          "owned_local_stream_switch_rollback_orphans_eject_and_shutdown",
+          "selection_requires_a_complete_single_copy_of_each_shard"
+        ]
+      }
+    ]
+  },
+  "release-rust-files": {
+    "code": 0,
+    "elapsed_s": 4.58,
+    "sha256": "b2530faf68c53c940fa7f060156d3986b4ffb85526df56f395e7b3bb5e37a26b",
+    "passed": 26,
+    "failed": 0,
+    "ignored": 0
+  },
+  "release-optin-checks": {
+    "code": 101,
+    "elapsed_s": 307.38,
+    "sha256": "f5b26c01dc9e852f1738b26ad7a1c070eae4305c24c4e0f22dafe4aaea8338b7",
+    "passed": 66,
+    "failed": 2,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "browser_managed",
+        "cases": [
+          "managed_downloads_stream_only_from_the_active_document"
+        ]
+      },
+      {
+        "target": "browser_shutdown",
+        "cases": [
+          "managed_browser_shutdown"
+        ]
+      }
+    ]
+  },
+  "release-desktop-clippy-default": {
+    "code": 0,
+    "elapsed_s": 60.04,
+    "sha256": "3afe7db64ed7e6188fcab535ee8ab2542b3524f9aa3473c4ad7d8b808938baa8"
+  },
+  "release-desktop-tests-default": {
+    "code": 0,
+    "elapsed_s": 82.21,
+    "sha256": "827eb2bd8bc96adf8320b0400c6c6af9221dc43b026862761b660dbd59bd19ef",
+    "passed": 708,
+    "failed": 0,
+    "ignored": 0
+  },
+  "release-desktop-clippy-smoke": {
+    "code": 0,
+    "elapsed_s": 43.75,
+    "sha256": "5db1dc4eeb2c1238d9d32554af2cf2533fa6a923aa7b4c37b35b8877bf03927f"
+  },
+  "release-desktop-tests-smoke": {
+    "code": 0,
+    "elapsed_s": 84.57,
+    "sha256": "bab4ef52c0634204bbba354a7396cc63cf7a6ca7d12209c053d7a5939b56d0aa",
+    "passed": 719,
+    "failed": 0,
+    "ignored": 0
+  },
+  "release-desktop-clippy-bundled": {
+    "code": 0,
+    "elapsed_s": 54.03,
+    "sha256": "2e14f6784bd8fd5ba4a8bda13be4956d3b9bb7300c4aee30fb048980f3628354"
+  },
+  "release-desktop-tests-bundled": {
+    "code": 0,
+    "elapsed_s": 76.76,
+    "sha256": "147ea707cff9a8472cc1555be4d6e9eb0aef7fb79b807d2fb04d22d302015dfd",
+    "passed": 686,
+    "failed": 0,
+    "ignored": 0
+  },
+  "release-desktop-clippy-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 49.15,
+    "sha256": "75b76b9e4e7b8c95a98a64ebefc99f073b27d790f5db55a30e24ddf0f391c356"
+  },
+  "release-desktop-tests-bundled-smoke": {
+    "code": 0,
+    "elapsed_s": 70.18,
+    "sha256": "839295babc195e351a8cf223a0749acaac233489c86ce77c399b7533423bb2c0",
+    "passed": 697,
+    "failed": 0,
+    "ignored": 0
+  },
+  "verify-rust-clippy": {
+    "code": 0,
+    "elapsed_s": 59.2,
+    "sha256": "83c566d0d5bc47c40814ab2cb22666e31bdb07d9cec27fe69275cfdd9872018c"
+  },
+  "verify-rust-tests": {
+    "code": 101,
+    "elapsed_s": 493.72,
+    "sha256": "5a41313b96d0241179c707668145197a33096932c76093545a1ee40cef527459",
+    "passed": 1388,
+    "failed": 1,
+    "ignored": {
+      "count": 79,
+      "by_reason": {
+        "subprocess fixture invoked by run_bounded": 1,
+        "local subprocess fixture": 1,
+        "child process for Windows integration tests": 1,
+        "requires the backend Python interpreter": 2,
+        "subprocess only": 1,
+        "needs the local CPython layout": 2,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the development Python virtual environment": 1,
+        "requires the Python backend environment": 2,
+        "requires the backend Python environment, with FTS5": 10,
+        "uses the desktop Node fixture": 1,
+        "requires backend Python": 2,
+        "requires the backend Python environment": 7,
+        "requires backend Python and croniter": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the backend Python environment with httpx": 1,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "check subprocess in disposable repository": 1,
+        "subprocess for execution command tests": 1,
+        "requires the backend CPython environment": 2,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires backend Python virtual environment": 8,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "isolated subprocess for environment selectors": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "requires a packaged CPython worker": 3,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+      }
+    },
+    "failing_targets": [
+      {
+        "target": "model_local",
+        "cases": [
+          "owned_local_stream_switch_rollback_orphans_eject_and_shutdown"
+        ]
+      }
+    ]
+  },
+  "verify-rust-files": {
+    "code": 0,
+    "elapsed_s": 3.21,
+    "sha256": "7a52df3d5a3d4dd97c49601c43ad34f76d5a821d9ee87e7efecb40404b616e07",
+    "passed": 26,
+    "failed": 0,
+    "ignored": 0
+  },
+  "model-retake-checks": {
+    "code": 0,
+    "elapsed_s": 185.78,
+    "sha256": "fb9f070c4848c1d0deefa1685e391e31ec60589f32a7d3c85c9fc72ef3e74b7c",
+    "passed": 170,
+    "failed": 0,
+    "ignored": 1
+  },
+  "verify-optin-checks": {
+    "code": 101,
+    "elapsed_s": 314.07,
+    "sha256": "1cc629353ca984ddac5ffe3fd6b0c98aed55187ebbee0f893420ff2ae979cccf",
+    "passed": 67,
+    "failed": 1,
+    "ignored": 0,
+    "failing_targets": [
+      {
+        "target": "browser_managed",
+        "cases": [
+          "managed_downloads_stream_only_from_the_active_document"
+        ]
+      }
+    ]
+  },
+  "final-rust-clippy": {
+    "code": 0,
+    "elapsed_s": 13.64,
+    "sha256": "1a4b104cdcf4a072eb680ccb30b21aacc856f0e9015f13d5d2a64cc8038d5dff"
+  },
+  "final-rust-tests": {
+    "code": 0,
+    "elapsed_s": 671.97,
+    "sha256": "28a1f629ae7ed5ff73b5d3294144c04b9dab8646c7ed38c8488c3ba266d145df",
+    "passed": 1389,
+    "failed": 0,
+    "ignored": {
+      "count": 79,
+      "by_reason": {
+        "subprocess fixture invoked by run_bounded": 1,
+        "local subprocess fixture": 1,
+        "child process for Windows integration tests": 1,
+        "requires the backend Python interpreter": 2,
+        "subprocess only": 1,
+        "needs the local CPython layout": 2,
+        "requires the backend Python environment with FTS5 and Pillow": 1,
+        "requires the development Python virtual environment": 1,
+        "requires the Python backend environment": 2,
+        "requires the backend Python environment, with FTS5": 10,
+        "uses the desktop Node fixture": 1,
+        "requires backend Python": 2,
+        "requires the backend Python environment": 7,
+        "requires backend Python and croniter": 1,
+        "checks one real 20-second heartbeat interval": 1,
+        "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+        "requires the backend Python environment with httpx": 1,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium": 1,
+        "explicit local Playwright driver checkout only": 1,
+        "isolated child used by Playwright transport tests": 1,
+        "private subprocess for terminal transport tests": 1,
+        "requires backend virtual environment and artifact readers": 1,
+        "requires backend virtual environment and artifact libraries": 2,
+        "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+        "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+        "requires backend CPython for real worker capture and restore": 1,
+        "check subprocess in disposable repository": 1,
+        "subprocess for execution command tests": 1,
+        "requires the backend CPython environment": 2,
+        "requires an explicitly supplied relocated frozen CPython worker": 1,
+        "requires backend Python virtual environment": 8,
+        "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+        "explicit Rust subprocess fixture for the service tests": 1,
+        "requires the backend Python environment for cross-language storage ownership": 1,
+        "isolated subprocess for environment selectors": 1,
+        "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+        "isolated subprocess for execution WebSocket tests": 1,
+        "requires a packaged CPython worker": 3,
+        "requires a packaged VARIANT-1 worker": 1,
+        "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+      }
+    }
+  },
+  "final-rust-files": {
+    "code": 0,
+    "elapsed_s": 3.37,
+    "sha256": "2b89c5243d4cad2c549ef3e85825056e58484d81f44e831f7252cda1baf4956f",
+    "passed": 26,
+    "failed": 0,
+    "ignored": 0
+  },
+  "final-optin-checks": {
+    "code": 0,
+    "elapsed_s": 281.18,
+    "sha256": "0bc5a1c36116569ac982c5ce279ed9d1e070eef950a94f4ea4003dda0f55e6d1",
+    "passed": 68,
+    "failed": 0,
+    "ignored": 0
+  }
+}

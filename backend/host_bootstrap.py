@@ -52,6 +52,13 @@ def bootstrap_app_host(
 ) -> AppHost:
     """Construct the process services; runtime installation is a separate step."""
     from desktop_fabric.tool import DesktopSurface
+    from execution_hosts.native import selected_library as selected_execution_library
+    from model_runtime.native_openai import selected_stream_library
+    from rust_host_services import selected_library
+
+    selected_library()
+    selected_execution_library()
+    selected_stream_library()
 
     root, data, config = resolve_data_dirs(
         app_root=app_root, data_dir=data_dir, config_dir=config_dir,

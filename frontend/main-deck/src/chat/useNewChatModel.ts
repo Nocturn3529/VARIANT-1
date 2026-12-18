@@ -10,7 +10,7 @@ export function useNewChatModel(connected: boolean) {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"save" | "verify" | null>(null);
-  const request = useRef<{id: string; choice: ModelRoute} | null>(null);
+  const request = useRef<{id: string; choice: ModelRoute; guarded: boolean} | null>(null);
 
   function finish(message: string) {
     request.current = null;
@@ -21,11 +21,18 @@ export function useNewChatModel(connected: boolean) {
 
   function choose(choice: ModelRoute) {
     if (!connected || request.current) return;
+    const context = getSessionContextState();
+    const guarded = choice.mode === "local" && context.localDefaultGuard === true;
+    if (guarded && (context.modelOptionsStatus !== "ready" || !choice.model || choice.model !== context.localModel)) {
+      finish("Refresh the model list and choose the current local model.");
+      return;
+    }
     const id = requestId("model");
-    request.current = {id, choice};
+    request.current = {id, choice, guarded};
     setPending("save");
     setError("");
     if (!send({type: "mode:set", scope: "default", mode: choice.mode, provider: choice.provider,
+      ...(guarded && {expected_local_model: choice.model}),
       ...(choice.mode === "cloud" && {model: choice.model}), request_id: id})) {
       finish("Could not save the default. Reconnect and try again.");
     }
@@ -33,10 +40,16 @@ export function useNewChatModel(connected: boolean) {
 
   useEffect(() => onDefaultModelResult(message => {
     if (!request.current) return;
-    const {id, choice} = request.current;
+    const {id, choice, guarded} = request.current;
     const verify = message.type === "config" && pending === "verify";
     if (!verify && (message.type !== "mode:ack" || message.request_id !== id)) return;
     const route = readModelRoute(verify ? {...message, model: message.mode === "cloud" ? message.cloud_model : ""} : message.route);
+    if (guarded && (verify || message.code === "local_model_changed" ||
+        (message.status === "applied" && (route?.mode !== "local" || route.model !== choice.model)))) {
+      finish(String(message.error || "Could not verify the selected local model. Check the updated list."));
+      requestModelOptions(getSessionContextState().sessionId);
+      return;
+    }
     if ((!verify && message.status !== "applied") || route?.mode !== choice.mode ||
         (choice.mode === "cloud" && (route.provider !== choice.provider || route.model !== choice.model))) {
       finish(String(message.error || "Could not confirm the default. Try again."));

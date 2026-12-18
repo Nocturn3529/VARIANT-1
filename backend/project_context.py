@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import os
 from typing import Any, Mapping
 
+from child_environment import expand_user_path
 from run_context import current_run_context
 
 
@@ -17,7 +18,7 @@ def _input_path(value: Any) -> str:
     text = str(value or "")
     if os.path.isabs(text):
         return text
-    return os.path.expandvars(os.path.expanduser(text.strip()))
+    return expand_user_path(text.strip())
 
 
 def _path(value: Any) -> str:
@@ -89,11 +90,10 @@ def stored_project_binding(value: Any) -> dict[str, str] | None:
     root = str(value.get("root") or "")
     if not root or not os.path.isabs(root):
         return None
-    canonical = os.path.realpath(os.path.abspath(root))
     name = str(value.get("name") or "")
     if not name:
-        name = os.path.basename(os.path.normpath(canonical)) or canonical
-    return {"root": canonical, "name": name}
+        name = os.path.basename(os.path.normpath(root)) or root
+    return {"root": root, "name": name}
 
 
 def _explicit_host_root() -> str:
@@ -150,10 +150,9 @@ def chat_project_context(host: Any, chat_id: str) -> ProjectContext:
     root = str((project or {}).get("root") or "")
     if project is None:
         return fallback
-    if root and os.path.isdir(root):
-        canonical = _path(root)
+    if root and os.path.isabs(root) and os.path.isdir(root) and _path(root) == root:
         return ProjectContext(
-            cwd=canonical, roots=(canonical,), environment={}, bound=True,
+            cwd=root, roots=(root,), environment={}, bound=True,
         )
     raise ProjectBindingError(
         "project_root_unavailable",

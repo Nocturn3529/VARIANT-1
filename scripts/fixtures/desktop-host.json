@@ -1,0 +1,60 @@
+{
+  "schema": "variant1.desktop-host-fixture.v1",
+  "watchdog": {
+    "completed": [
+      "[op] level=info source=kernel event=kernel:execution_result",
+      "[op] level=info source=model event=request_complete",
+      "[op] level=info source=tool event=tool:result",
+      "[op] level=info source=run event=task:done",
+      "[op] level=info source=capability event=broker:result",
+      "[op] level=info source=run event=run:settled"
+    ],
+    "insufficient": [
+      "[op] level=info source=kernel event=kernel:execution_start",
+      "[op] level=info source=model event=kernel:execution_result",
+      "[op] level=warn source=kernel event=kernel:execution_result",
+      "[op] level=info source=run event=run:settled_pending"
+    ]
+  },
+  "hydration": ["chat:sessions", "config:get", "model:list"],
+  "detached": {
+    "view_role": "detached_chat",
+    "forbidden": [
+      {"command": "browser:host:register", "error": "detached_chat_browser_host_forbidden"},
+      {"command": "chat:runtime:get", "error": "detached_chat_owner_mismatch"}
+    ]
+  },
+  "cells": {
+    "cold": "import os\nassert 'deck_state' not in globals()\ndeck_state = [owner]\nprint('deck', deck_state[0], len(deck_state), os.getpid(), sep='|')",
+    "warm": "deck_state.append('second')\nprint('deck', deck_state[0], len(deck_state), os.getpid(), sep='|')",
+    "command": [
+      "import hashlib",
+      "assert 'VARIANT1_RUST_EXECUTION_HOSTS' not in os.environ",
+      "result = await tools.run_command.async_(argv=['/usr/bin/printf', '%s', fixture_command], timeout=10)",
+      "assert result['exit_code'] == 0",
+      "print('deck', deck_state[0], len(deck_state), os.getpid(), hashlib.sha256(result['stdout'].encode()).hexdigest(), sep='|')"
+    ],
+    "readFirst": [
+      "import hashlib",
+      "assert 'VARIANT1_RUST_HOST_SERVICES' not in os.environ",
+      "first = tools.read_file(path=fixture_file, offset=1, limit=2)",
+      "assert type(first).__name__ == 'Variant1FileReadResult' and first.schema == 'variant1.file-read-result.v2'",
+      "assert (first.offset, first.end, first.total_lines, first.next_offset) == (1, 2, 4, 3)",
+      "assert first.complete_file is False and first.selected_sha256 == hashlib.sha256(first.text.encode()).hexdigest()",
+      "print('deck', deck_state[0], len(deck_state), os.getpid(), first.selected_sha256, sep='|')"
+    ],
+    "readNext": [
+      "last = tools.read_file(path=fixture_file, offset=first.next_offset, limit=2)",
+      "assert type(last) is type(first) and last.schema == first.schema and last.path == first.path",
+      "assert (last.offset, last.end, last.total_lines, last.next_offset) == (3, 4, 4, None)",
+      "assert last.complete_file is False and last.selected_sha256 == hashlib.sha256(last.text.encode()).hexdigest()",
+      "digest = hashlib.sha256((first.text + last.text).encode())",
+      "assert first.full_sha256 == first.source_sha256 == last.full_sha256 == last.source_sha256 == digest.hexdigest()",
+      "large = tools.read_file(path=fixture_large)",
+      "assert isinstance(large, str)",
+      "digest.update(large.encode())",
+      "print('deck', deck_state[0], len(deck_state), os.getpid(), digest.hexdigest(), sep='|')"
+    ],
+    "browser": "page = browser.navigate(fixture_url, kind='embedded')\nprint('deck', deck_state[0], len(deck_state), os.getpid(), page.text.strip(), sep='|')"
+  }
+}

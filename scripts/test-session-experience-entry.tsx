@@ -16,7 +16,7 @@ import {noteDisplayedSession} from "../frontend/main-deck/src/state/sessionStore
 import {applyRuntimeSnapshot} from "../frontend/main-deck/src/chat/session";
 import {getContextForSession, ingestSessionContext, requestSessionContext, setSessionContextConnection} from "../frontend/main-deck/src/sessionContextStore";
 import {setKernelInventoryContext, setKernelInventoryConnection, ingestKernelInventory,
-  getKernelInventory, refreshKernelInventory, releaseKernel} from "../frontend/main-deck/src/kernelInventoryStore";
+  getKernelInventory, kernelCommand, refreshKernelInventory, releaseKernel} from "../frontend/main-deck/src/kernelInventoryStore";
 
 export async function run() {
   const host = document.createElement("div"); document.body.append(host);
@@ -107,6 +107,39 @@ export async function run() {
     return [metric.querySelector(".deck-metric__value")!.textContent, metric.querySelector(".deck-metric__detail")!.textContent];
   };
   assert.equal(memoryMetric()[0], "Unknown", "unmeasured kernels do not total zero bytes");
+  const beforeRestart = getKernelInventory().items[0];
+  await act(async () => {assert.ok(kernelCommand(beforeRestart, "restart"));});
+  const restart = commands.find(command => command.type === "kernel:restart")!;
+  assert.equal(restart.generation, 1);
+  assert.equal(releaseKernel("A", 1), false, "restart already in progress");
+  const reply = {type: "kernel:accepted", schema: "variant1.kernel-command.v1", operation: "restart",
+    request_id: restart.request_id, chat_id: "A", result: {operation: "restart", runtime_chat_id: "A", status: "busy"}};
+  await act(async () => ingestKernelInventory({...reply, chat_id: "B"}));
+  assert.equal(getKernelInventory().actions.A.requestId, restart.request_id);
+  await act(async () => ingestKernelInventory(reply));
+  assert.match(getKernelInventory().error, /not confirmed/);
+  const cell = {execution_id: "cell-A", run_id: "run-A"};
+  await act(async () => ingestKernelInventory({type: "kernel:inventory:result", request_id: getKernelInventory().requestId,
+    items: [{...row, state: "busy", busy: true, current_cell: cell}]}));
+  assert.equal(kernelCommand(beforeRestart, "restart"), false);
+  const activeCell = getKernelInventory().items[0];
+  await act(async () => button("Interrupt").click());
+  const interrupt = commands.find(command => command.type === "kernel:interrupt")!;
+  assert.equal(interrupt.generation, 1);
+  assert.equal(interrupt.execution_id, "cell-A");
+  const interrupted = {...reply, request_id: interrupt.request_id, operation: "interrupt", result: {
+    runtime_chat_id: "A", operation: "interrupt", status: "requested", kernel_generation: 1, execution_ids: ["cell-A"]}};
+  await act(async () => ingestKernelInventory(interrupted));
+  assert.equal(getKernelInventory().error, "");
+  await act(async () => ingestKernelInventory({type: "kernel:inventory:result", request_id: getKernelInventory().requestId,
+    items: [{...row, state: "busy", busy: true, current_cell: {...cell, execution_id: "cell-B"}}]}));
+  assert.equal(kernelCommand(activeCell, "interrupt"), false, "the previous cell no longer owns this command");
+  await act(async () => button("Interrupt").click());
+  const secondInterrupt = commands.filter(command => command.type === "kernel:interrupt").at(-1)!;
+  assert.equal(secondInterrupt.execution_id, "cell-B");
+  await act(async () => ingestKernelInventory({...interrupted, request_id: secondInterrupt.request_id}));
+  assert.match(getKernelInventory().error, /not confirmed/);
+  await act(async () => ingestKernelInventory({type: "kernel:inventory:result", request_id: getKernelInventory().requestId, items: [row]}));
   assert.equal(releaseKernel("A", 2), false, "a confirmation for another generation cannot dispatch");
   await act(async () => button("Release session").click());
   assert.match(host.textContent || "", /background Python work/);

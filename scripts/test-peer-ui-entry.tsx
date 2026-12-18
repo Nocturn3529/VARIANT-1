@@ -107,6 +107,28 @@ export async function run() {
     assert.equal(getWorkbenchState().hidden["owned:terminal:chat-local"],false,"Show terminal reveals the chat-owned pane instead of only selecting a hidden terminal");
     await act(async()=>root.render(<GrokControl chatId="chat-a" terminalId=""/>));
     assert.ok(button("Grok"),"an inbox-only connection's empty terminal ID cannot match an empty terminal selection");
+    const inboxStart=sent.length;
+    await act(async()=>root.render(<GrokControl chatId="chat-inbox"/>));await click(button("Grok"));await act(wait);
+    await ack("peers:grok:status",{adapter:"grok-peer-bridge",bridge_only:true,published:true,available:false,installed:false,guarded_delivery:true,profile_id:"a".repeat(32),
+      items:[{binding_id:"session_abc",viewer_chat_id:"chat-inbox",peer_id:"grok:abc",session_id:"abc",status:"connected",delivery_mode:"inbox",review_id:"b".repeat(64),connection_epoch:9,revision:5,
+        preferred_delivery_mode:"agent_context_prompt",automatic_wake_available:false}]});
+    assert.deepEqual(sent.slice(inboxStart).map(item=>item.type),["peers:grok:status"]);
+    assert.match(document.querySelector(".grok-peer-binding")!.textContent!,/grok:abc/);
+    assert.ok(!button("Reconnect") && !button("Set up bridge") && !document.querySelector('[aria-label="Grok directory"]'));
+    assert.equal((document.querySelector('input[value="agent_context_prompt"]') as HTMLInputElement).disabled,true);
+    await click(document.querySelector('input[value="inbox"]')!);
+    assert.equal(last("peers:grok:delivery").expected_delivery_mode,"agent_context_prompt");
+    assert.equal(last("peers:grok:delivery").delivery_mode,"inbox");
+    const change=last("peers:grok:delivery");
+    assert.equal(change.expected_profile_id,"a".repeat(32));assert.equal(change.expected_review_id,"b".repeat(64));
+    assert.equal(change.expected_connection_epoch,9);assert.equal(change.expected_revision,5);
+    await ack("peers:grok:delivery",{viewer_chat_id:"chat-inbox",peer_id:"grok:abc",preferred_delivery_mode:"inbox",delivery_mode:"inbox",
+      automatic_wake_available:false,revision:7,connection_epoch:9,profile_id:"a".repeat(32),review_id:"b".repeat(64)});
+    await ack("peers:grok:status",{adapter:"grok-peer-bridge",bridge_only:true,published:false,items:[]});
+    assert.match(document.querySelector(".grok-peer-dialog")!.textContent!,/bridge is off/);
+    assert.equal(document.querySelectorAll(".grok-peer-binding").length,0);
+    assert.ok(!sent.slice(inboxStart).some(item=>item.type==="peers:grok:sessions"));
+    await click(document.querySelector('[aria-label="Close grok build"]')!);
     await act(async()=>root.render(<GrokControl chatId="chat-profile"/>));await click(button("Grok"));await act(wait);
     const setupCount=sent.filter(row=>row.type==="peers:grok:setup").length;
     await ack("peers:grok:status",{available:true,installed:true,adapter:"grok-peer-bridge",profile_id:"current-profile",installation_profile_id:"other-profile",items:[]});

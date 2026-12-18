@@ -1,0 +1,106 @@
+{
+  "repl": [
+    {
+      "name": "ready",
+      "accept": ["event"],
+      "line": "{\"generation\":7,\"id\":\"\",\"nonce\":\"fixture-7\",\"pid\":1001,\"protocol\":\"variant1.repl-protocol.v1\",\"python_version\":\"3.13.0\",\"runtime_profile_digest\":\"test\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"ready\"}\n"
+    },
+    {
+      "name": "execute",
+      "accept": ["request"],
+      "line": "{\"admission\":{\"chat_id\":\"chat-a\",\"execution_id\":\"cell.1\",\"generation\":7,\"outer_tool_call_id\":\"call-1\",\"schema\":\"variant1.kernel-execution-admission.v1\"},\"code\":\"import asyncio\\nawait asyncio.sleep(0)\\nprint('नमस्ते 🌏')\\n6 * 7\",\"id\":\"cell.1\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"execute\"}\n"
+    },
+    {
+      "name": "cell-output",
+      "accept": ["event"],
+      "line": "{\"id\":\"cell.1\",\"output_position\":1,\"schema\":\"variant1.repl-protocol.v1\",\"text\":\"नमस्ते 🌏\\n\",\"type\":\"stdout\"}\n"
+    },
+    {
+      "name": "cell-result",
+      "accept": ["event"],
+      "line": "{\"data\":{\"text/plain\":\"42\"},\"execution_count\":1,\"id\":\"cell.1\",\"metadata\":{},\"output_position\":2,\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"result\"}\n"
+    },
+    {
+      "name": "cell-complete",
+      "accept": ["event"],
+      "line": "{\"execution_count\":1,\"id\":\"cell.1\",\"schema\":\"variant1.repl-protocol.v1\",\"status\":\"ok\",\"type\":\"done\"}\n"
+    },
+    {
+      "name": "background-output",
+      "accept": ["event"],
+      "line": "{\"id\":\"\",\"output_position\":3,\"schema\":\"variant1.repl-protocol.v1\",\"text\":\"background\\n\",\"type\":\"stderr\"}\n"
+    },
+    {
+      "name": "snapshot",
+      "accept": ["request", "event"],
+      "line": "{\"id\":\"snapshot:1\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"resource_snapshot\"}\n"
+    },
+    {
+      "name": "interrupt",
+      "accept": ["request"],
+      "line": "{\"id\":\"interrupt-1\",\"schema\":\"variant1.repl-protocol.v1\",\"target_id\":\"cell.2\",\"type\":\"interrupt\"}\n"
+    },
+    {
+      "name": "interrupt-ack",
+      "accept": ["event"],
+      "line": "{\"id\":\"interrupt-1\",\"result\":{\"matched\":true,\"target_id\":\"cell.2\"},\"schema\":\"variant1.repl-protocol.v1\",\"status\":\"ok\",\"type\":\"done\"}\n"
+    },
+    {
+      "name": "cancelled",
+      "accept": ["event"],
+      "line": "{\"error\":{\"code\":\"kernel_cell_cancelled\",\"message\":\"Cell cancelled by the host.\",\"name\":\"CancelledError\"},\"execution_count\":2,\"id\":\"cell.2\",\"schema\":\"variant1.repl-protocol.v1\",\"status\":\"cancelled\",\"type\":\"done\"}\n"
+    },
+    {
+      "name": "shutdown",
+      "accept": ["request"],
+      "line": "{\"id\":\"stop_1\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"shutdown\"}\n"
+    },
+    {
+      "name": "unbound-request",
+      "accept": [],
+      "line": "{\"code\":\"42\",\"id\":\"\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"execute\"}\n"
+    },
+    {
+      "name": "unbound-terminal",
+      "accept": [],
+      "line": "{\"id\":\"\",\"schema\":\"variant1.repl-protocol.v1\",\"status\":\"ok\",\"type\":\"done\"}\n"
+    },
+    {
+      "name": "bound-ready",
+      "accept": [],
+      "line": "{\"id\":\"cell.1\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"ready\"}\n"
+    },
+    {
+      "name": "invalid-id",
+      "accept": [],
+      "line": "{\"id\":\"bad id\",\"schema\":\"variant1.repl-protocol.v1\",\"type\":\"list_names\"}\n"
+    },
+    {
+      "name": "unknown-revision",
+      "accept": [],
+      "line": "{\"id\":\"snapshot:1\",\"schema\":\"variant1.repl-protocol.v0\",\"type\":\"resource_snapshot\"}\n"
+    }
+  ],
+  "malformed_hex": {
+    "truncated-object-line": "7b226964223a2278227d",
+    "invalid-utf8": "7b226964223a22ff227d0a",
+    "nonfinite": "7b226e223a31653939397d0a",
+    "non-object": "5b5d0a"
+  },
+  "bridge": {
+    "key_utf8": "synthetic-bridge-key",
+    "nonce": "fixture-7",
+    "frames": [
+      {
+        "name": "handshake",
+        "prefix_hex": "0000010e",
+        "body_utf8": "{\"execution_id\":\"\",\"generation\":7,\"handshake\":\"variant1.kernel-handshake.v3\",\"mac\":\"c50a719212bef85fc582b1b1b76385384211404c210470c6a7e16ad2704d0ea1\",\"nonce\":\"fixture-7\",\"op\":\"handshake\",\"outer_tool_call_id\":\"\",\"request_id\":\"kreq_1\",\"schema\":\"variant1.kernel-bridge.v3\"}"
+      },
+      {
+        "name": "capability-reply",
+        "prefix_hex": "0000010f",
+        "body_utf8": "{\"generation\":7,\"mac\":\"92974bc70e3b7968c61a52bb7949aa3cc854e2c128306ed898a6559b1af45347\",\"nonce\":\"fixture-7\",\"ok\":true,\"receipt\":{\"status\":\"ok\"},\"request_id\":\"kreq_2\",\"result\":{\"text\":\"東京 🌏\\n\",\"values\":[null,false,1e-07,-0.0]},\"schema\":\"variant1.kernel-bridge.v3\"}"
+      }
+    ]
+  }
+}

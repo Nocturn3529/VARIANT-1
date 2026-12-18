@@ -1,9 +1,31 @@
 # Architecture
 
-VARIANT-1 is an AI workspace with an Electron interface, a Python backend,
-and separate persistent CPython workers for live chat runtimes. Preview packages
-target Windows x64, Linux x86_64, and Apple Silicon macOS. For instructions on
-running from source on Windows or Linux, see [Setup](SETUP.md).
+VARIANT-1 has two desktop launch paths. Both keep a persistent CPython
+interpreter for each live chat. See [source setup](SETUP.md) for prerequisites
+and [the host guide](NATIVE_HOST.md#choose-the-host) for the development selectors.
+
+## Desktop and host ownership
+
+The [migration and rollback guide](NATIVE_MIGRATION.md) lists the owner of
+each service, the Python worker roles and the checks for switching hosts.
+
+| Launch | Desktop | Service owner |
+| --- | --- | --- |
+| `npm start` with default settings | Electron and React | The Python server owns the chat loop and local services. |
+| Development with an explicit Rust listener in adapter mode | Existing desktop | Rust manages the listener, desktop identity and shutdown. One private Python service runs the chat loop. |
+| `npm start -- --native` or `cargo native` | Rust desktop in `rust/desktop` | The Rust host in `rust/host` owns sessions, routing, tool admission and background work. It uses `rust/runtime` for worker and capability management. |
+
+The native host starts chat kernels on demand. It does not start a Python
+server or forward a failed operation to the adapter. The desktop authenticates
+the host and checks its owner, instance, runtime and trial status before use.
+The selected host holds the profile writer locks. A second window attaches to
+that host with an authenticated, chat-scoped view.
+
+The native app uses a separate profile by default. To inspect existing data,
+stop the original writer, [verify a copy](NATIVE_HOST.md#check-a-copy-before-a-trial)
+and open it with background jobs paused. An explicit turn can still have
+external effects. After shutdown, [compare the saved history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial)
+before deciding which profile to keep.
 
 ## One model-facing execution path
 
@@ -152,6 +174,38 @@ portable capture/restoration and `worker_bridge` carries capability proxies.
 The separate `resources` module observes the interpreter and its owned process
 tree without changing their lifetime. Resource protocols describe the process
 and ownership interfaces used by that observer.
+
+The [optional Rust supervisor](VALIDATION.md#rust-kernel-supervisor) sits
+between a lease and its existing CPython command. The host still admits cells,
+reserves generations, owns the process group or Job Object, and records effects.
+The supervisor starts one interpreter and relays bounded REPL frames. The
+interpreter connects directly to the existing authenticated capability bridge.
+Disposable mutation workers use their original launch path.
+
+On the supervised path the host checks the launcher's identity and the
+interpreter's process membership before accepting readiness. Kernel status
+reports the interpreter as `pid` and the launcher as `supervisor_pid`. A write
+receipt confirms delivery to the interpreter's input pipe. Only the worker's
+terminal event establishes the cell outcome. A lost receipt after dispatch
+must never trigger automatic replay.
+
+The independent [Rust host services option](VALIDATION.md#rust-host-services)
+loads one shared library into the Python backend. The host still owns socket
+I/O, request admission, generation and caller checks, cancellation, tool
+dispatch and receipts. Rust authenticates incoming bridge frames and signs
+outgoing responses, including progress, errors and streamed parts. The
+CPython client and the model-facing tool API are unchanged. Closing a bridge
+signals active calls and drains connection handlers, including clients that
+have sent only part of a frame.
+
+For `read_file`, the host resolves the path and opens the file once. The
+native reader duplicates that open descriptor or Windows handle, scans in
+chunks, and preserves UTF-8 replacement, line endings and whole-line limits.
+It hashes the source and decoded text in one pass. The host compares device,
+inode, size and modification time on the open handle before and after the
+scan. A detected change rejects the result. Both paths share the display,
+typed window, complete text and scoped artifact projections. A failed native
+operation does not retry through Python.
 
 ## State lifetimes
 

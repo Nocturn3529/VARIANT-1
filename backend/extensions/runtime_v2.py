@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +32,6 @@ class ExtensionV2Runtime:
 
     async def start(self) -> dict[str, Any]:
         if not self.started:
-            await asyncio.to_thread(self.rescan)
             await self.workers.start()
             self.last_reconnect = await self.mcp.reconnect_all()
             self.started = True
@@ -133,7 +131,9 @@ class ExtensionV2Runtime:
             ],
         }
 
-    def plugins(self, query: str = "", *, limit: int = 500) -> list[dict[str, Any]]:
+    def plugins(
+        self, query: str = "", *, limit: int = 500, guarded_activation: bool = False,
+    ) -> list[dict[str, Any]]:
         """Return the compact Settings projection, including disabled packages."""
 
         output: list[dict[str, Any]] = []
@@ -173,9 +173,22 @@ class ExtensionV2Runtime:
                 "error": message,
                 "source_path": path,
             })
-        return output[:max(1, min(int(limit), 5000))]
+        rows = output[:max(1, min(int(limit), 5000))]
+        if guarded_activation:
+            self.packages.review_plugins(rows)
+        return rows
 
-    def set_enabled(self, package_id: str, enabled: bool) -> dict[str, Any]:
+    def set_enabled(
+        self, package_id: str, enabled: bool, *, reviewed: dict | None = None,
+    ) -> dict[str, Any]:
+        if reviewed is not None:
+            if type(enabled) is not bool or not isinstance(reviewed, dict):
+                raise ValueError("A reviewed plugin choice is required")
+            if enabled:
+                self.packages.activate(package_id, reviewed=reviewed)
+            else:
+                self.packages.deactivate(package_id, reviewed=reviewed)
+            return {"package_id": package_id, "active": enabled, "activation_review": reviewed}
         if enabled:
             detail = self.packages.activate(str(package_id))
             return {"package_id": str(package_id), "active": True, "detail": detail}
@@ -199,7 +212,7 @@ def create_extension_v2_runtime(
     worker_command_builder=None,
     plugin_sources=(),
 ) -> ExtensionV2Runtime:
-    root = Path(data_dir).resolve() / "extensions"
+    root = Path(data_dir).absolute() / "extensions"
     database = str(root / "extensions.sqlite3")
     packages = ExtensionPackageService(
         database, str(root), variant1_version=variant1_version,
@@ -209,11 +222,11 @@ def create_extension_v2_runtime(
     skills = SkillCatalogService(packages)
     mcp = McpV2Service(
         opener=mcp_opener, max_concurrency=mcp_max_concurrency,
-        deadline_s=mcp_deadline_s, database_path=database,
+        deadline_s=mcp_deadline_s, database_path=packages.path,
     )
     workers = PluginWorkerHost(
         packages,
-        database,
+        packages.path,
         maximum_concurrency=worker_max_concurrency,
         worker_concurrency=worker_process_concurrency,
         default_deadline_s=worker_deadline_s,

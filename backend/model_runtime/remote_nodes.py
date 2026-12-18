@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import httpx
 
 from model_runtime.platform_store import AtomicJsonStore
+from model_runtime.runtime_catalog import check_credential_name, check_destination_change
 
 
 def _base_url(value: str) -> str:
@@ -31,7 +32,10 @@ def _node_id(value: str = "") -> str:
 
 
 def node_request_headers(node: dict) -> dict:
+    if not node.get("enabled", True):
+        raise ValueError("remote inference node is disabled")
     env = str(node.get("api_key_env") or "")
+    check_credential_name(env)
     token = os.getenv(env, "").strip() if env else ""
     return {"Authorization": f"Bearer {token}"} if token else {}
 
@@ -68,7 +72,7 @@ class RemoteNodeManager:
         base = _base_url(str(value.get("base_url") or (existing or {}).get("base_url") or ""))
         if not base:
             raise ValueError("node inference URL is required")
-        management_raw = str(value.get("management_url") or (existing or {}).get("management_url") or base)
+        management_raw = str(value.get("management_url", (existing or {}).get("management_url")) or base)
         management = _base_url(management_raw)
         name = str(value.get("name") or (existing or {}).get("name") or urlparse(base).hostname or "Remote node").strip()[:100]
         row = {
@@ -76,19 +80,25 @@ class RemoteNodeManager:
             "name": name,
             "base_url": base,
             "management_url": management,
-            "api_key_env": str(value.get("api_key_env") or (existing or {}).get("api_key_env") or "").strip()[:120],
+            "api_key_env": str(value.get("api_key_env", (existing or {}).get("api_key_env")) or "").strip()[:120],
             "ssh_target": str(value.get("ssh_target") or (existing or {}).get("ssh_target") or "").strip()[:240],
             "model_directory": str(value.get("model_directory") or (existing or {}).get("model_directory") or "").strip()[:500],
             "enabled": bool(value.get("enabled", (existing or {}).get("enabled", True))),
             "created_at": float((existing or {}).get("created_at") or time.time()),
             "updated_at": time.time(),
         }
+        check_credential_name(row["api_key_env"])
         if existing:
+            prior = _base_url(existing.get("base_url"))
+            controller = _base_url(existing.get("management_url") or prior)
+            if (prior, controller) != (base, management):
+                check_destination_change(existing.get("api_key_env"), row["api_key_env"], value)
             candidate = [row if item.get("id") == row["id"] else item for item in self.nodes]
         else:
             candidate = [*self.nodes, row]
         self.store.save({"version": 1, "items": candidate})
         self.nodes = candidate
+        self.probes.pop(row["id"], None)
         self._event("info", f"Remote inference node saved: {name}", {"node_id": row["id"]})
         return row
 
@@ -104,9 +114,17 @@ class RemoteNodeManager:
         return changed
 
     async def probe(self, node_id: str) -> dict:
-        node = self.get(node_id)
-        if not node:
+        source = self.get(node_id)
+        if not source:
             raise ValueError("remote inference node not found")
+        node = dict(source)
+        headers = None
+
+        def current() -> bool:
+            return (self.get(node_id) is source and node == source
+                    and (headers is None or node_request_headers(node) == headers))
+
+        stale = {"node_id": node_id, "ready": False, "error": "Remote node changed during probe"}
         started = time.perf_counter()
         result = {
             "node_id": node_id,
@@ -123,9 +141,11 @@ class RemoteNodeManager:
             "checked_at": time.time(),
             "error": "",
         }
-        headers = node_request_headers(node)
         try:
+            headers = node_request_headers(node)
             async with httpx.AsyncClient(timeout=5.0, trust_env=False, headers=headers) as client:
+                if not current():
+                    return stale
                 models_response = await client.get(f"{node['base_url']}/v1/models")
                 models_response.raise_for_status()
                 models_body = models_response.json()
@@ -144,6 +164,8 @@ class RemoteNodeManager:
                     ("/runtime/targets", "runtime_targets", "runtime_targets"),
                     ("/recipes", "recipes", "recipes"),
                 ):
+                    if not current():
+                        return stale
                     try:
                         response = await client.get(f"{management}{path}")
                         if response.status_code != 200:
@@ -157,9 +179,13 @@ class RemoteNodeManager:
                     except Exception:
                         continue
         except Exception as exc:
+            if not current():
+                return stale
             result["ready"] = False
             result["error"] = str(exc)[:500]
             self._event("error", f"Remote node {node.get('name')} probe failed: {exc}", {"node_id": node_id})
+        if not current():
+            return stale
         result["latency_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
         result["capabilities"] = sorted(set(result["capabilities"]))
         self.probes[node_id] = result

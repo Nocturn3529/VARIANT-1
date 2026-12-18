@@ -9,6 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     request_fingerprint,
     sqlite_read_connection,
@@ -51,8 +52,7 @@ class IngressRecord:
 
 class MessagingIngressStore:
     def __init__(self, path: str) -> None:
-        self.path = os.path.abspath(path)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.path = checked_database_path(os.path.abspath(path), create_parent=True)
         self._write_lock = sqlite_writer_lock(self.path)
         with self._write_lock:
             conn = self._connect()
@@ -121,7 +121,7 @@ class MessagingIngressStore:
                 conn.close()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30.0)
+        conn = sqlite3.connect(checked_database_path(self.path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
@@ -411,6 +411,33 @@ class MessagingIngressStore:
                 (str(reason), time.time(), *self._identity(envelope)),
             )
 
+    @staticmethod
+    def _outbound_ownership(conn: sqlite3.Connection) -> str:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("BEGIN")
+        tables = dict(conn.execute(
+            "SELECT lower(name),type FROM pragma_table_list WHERE schema='main' "
+            "AND lower(name) IN ('messaging_native_ticket','messaging_native_delivery')"
+        ))
+        if not tables:
+            return "1"
+
+        def ticket(adapter: str, conversation: str, message: str) -> str:
+            return MessageEnvelope(adapter, message, conversation, "", "").ticket_id
+
+        conn.create_function("messaging_ticket", 3, ticket, deterministic=True)
+        checks = []
+        for table in ("messaging_native_ticket", "messaging_native_delivery"):
+            if table not in tables:
+                continue
+            if tables[table] != "table":
+                raise MessagingIngressConflict("messaging delivery ownership unavailable")
+            checks.append(
+                "messaging_ticket(o.adapter,o.conversation_id,o.message_id) "
+                f"NOT IN (SELECT ticket_id FROM main.{table})"
+            )
+        return " AND ".join(checks)
+
     def pending_outbound(
         self, *, adapter: str = "", limit: int = 200, ready_only: bool = False,
     ) -> list[tuple[MessageEnvelope, str]]:
@@ -424,6 +451,7 @@ class MessagingIngressStore:
             params.append(time.time())
         params.append(max(1, min(int(limit or 200), 1000)))
         with sqlite_read_connection(self._connect) as conn:
+            clauses.append(self._outbound_ownership(conn))
             rows = conn.execute(
                 "SELECT i.payload_json,o.reply FROM messaging_outbox o "
                 "JOIN messaging_ingress i USING(adapter,conversation_id,message_id) "
@@ -447,9 +475,11 @@ class MessagingIngressStore:
         self, envelope: MessageEnvelope, *, ready_only: bool = False,
     ) -> tuple[str, int]:
         with sqlite_read_connection(self._connect) as conn:
+            owner = self._outbound_ownership(conn)
             row = conn.execute(
-                "SELECT reply,confirmed_chars,available_at FROM messaging_outbox WHERE adapter=? "
-                "AND conversation_id=? AND message_id=? AND status='pending'",
+                "SELECT reply,confirmed_chars,available_at FROM messaging_outbox o WHERE o.adapter=? "
+                "AND o.conversation_id=? AND o.message_id=? AND o.status='pending' "
+                f"AND {owner}",
                 self._identity(envelope),
             ).fetchone()
         if row is None or (ready_only and row["available_at"] > time.time()):

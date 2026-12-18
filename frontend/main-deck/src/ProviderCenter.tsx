@@ -3,7 +3,6 @@ import {notifyToast} from "./state/toastStore";
 import {selectSettingsCategory} from "./state/appStore";
 import {
   beginOAuthFlow,
-  checkProviderConnection,
   clearCustomEndpointFeedback,
   cancelOAuthFlow,
   send,
@@ -24,6 +23,7 @@ import {Icon} from "./ui/Icon";
 import {Overlay} from "./ui/Overlay";
 import {BrailleSpinner} from "./motion/BrailleSpinner";
 import {activeEngineJob} from "./localEngine";
+import {useProviderCheck} from "./useProviderCheck";
 import {useSaveRecovery} from "./state/useSaveRecovery";
 
 
@@ -183,6 +183,7 @@ function ProviderAccountRow({
 
 export function ProviderAccounts() {
   const {config} = usePlatformState();
+  const {check, dialog} = useProviderCheck(notifyToast);
   const savedGoogleAccounts = [...retiredGoogleAccounts].filter(([id]) => config.oauth_by_provider?.[id]?.stored);
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -246,10 +247,6 @@ export function ProviderAccounts() {
     return "Not checked";
   }
 
-  function check(provider: ProviderInfo) {
-    if (!checkProviderConnection(provider.name)) notifyToast("Check already running or backend offline");
-  }
-
   return <section className="provider-simple-page">
     <header className="provider-section-heading">
       <div><span className="deck-instrument__eyebrow">ACCOUNTS</span><h3>Connect an account</h3></div>
@@ -301,6 +298,7 @@ export function ProviderAccounts() {
         {showAll ? "Collapse" : "Connect another provider"} <span aria-hidden="true">⌄</span>
       </button> : null}
     </div>
+    {dialog}
     <OAuthDialog providers={accountProviders}/>
   </section>;
 }
@@ -742,7 +740,7 @@ export function LocalRuntimePanel() {
           <span>{detailsOpen ? "Hide technical details" : "Technical details"}</span>
           {jobLogs.length ? <span className="provider-runtime__log-count">({jobLogs.length})</span> : null}
         </button>
-        <Button tone="quiet" onClick={() => send({type: "inference:install:cancel", id: activeJob.id})}>Cancel</Button>
+        <Button tone="quiet" onClick={() => send({type: "inference:install:cancel", request_id: crypto.randomUUID(), id: activeJob.id})}>Cancel</Button>
       </div>
       {detailsOpen && jobLogs.length ? <pre className="provider-runtime__log" aria-label="Engine install output"><code>{jobLogs.join("\n")}</code></pre> : null}
     </div> : known && supported ? <div className="provider-runtime__actions">
@@ -780,7 +778,7 @@ export function LocalRuntimePanel() {
         {backends.map(value => <option key={value} value={value}>{backendLabel(value)}</option>)}
       </select></label> : null}
       <Button tone="primary" onClick={() => send({
-        type: "inference:install",
+        type: "inference:install", request_id: crypto.randomUUID(),
         runtime_id: "llamacpp",
         target_id: "managed-binary:llamacpp",
         operation,

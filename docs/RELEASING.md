@@ -5,6 +5,10 @@ milestones. The source preview does not, by itself, establish that an installer
 is available or ready for use. This guide is for release builders; users running
 from source should follow [Setup](SETUP.md).
 
+This process packages the Electron desktop and Python server. For the
+separate Rust desktop, see [native migration and rollback](NATIVE_MIGRATION.md)
+and the [private staging instructions](NATIVE_HOST.md#stage-a-private-native-application-with-cargo).
+
 ## Prepare and validate a candidate
 
 1. Choose an exact source commit and a unique application version/tag.

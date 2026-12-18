@@ -37,7 +37,12 @@ export async function run() {
 
   let epoch = 0;
   guest.executeJavaScript = async code => { epoch = Number(/const epoch = (\d+)/.exec(code)?.[1]); return {elements: [{ref: `b${epoch}-1`}]}; };
-  await runWorkbenchBrowserCommand({action: "read", tab_id: "e01-a"});
+  const observed = await runWorkbenchBrowserCommand({action: "read", tab_id: "e01-a"});
+  assert.equal((observed.state as Record<string,unknown>).document_epoch,epoch);
+  assert.equal((observed.state as Record<string,unknown>).owner_chat_id,"");
+  assert.equal((observed.state as Record<string,unknown>).tab_id,"e01-a");
+  const announced = (await runWorkbenchBrowserCommand({action:"tabs", tab_id:"e01-a"})).tabs as Record<string,unknown>[];
+  assert.equal(announced.find(row => row.id === "e01-a")?.document_epoch,epoch);
   const point = deferred<unknown>(); guest.executeJavaScript = () => point.promise;
   const inputs: unknown[] = []; guest.sendInputEvent = event => { inputs.push(event); };
   const click = runWorkbenchBrowserCommand({action: "click", tab_id: "e01-a", target: `b${epoch}-1`});
@@ -45,6 +50,17 @@ export async function run() {
   await assert.rejects(click, /document changed/); assert.equal(inputs.length, 0, "stale coordinates never become native input");
   await assert.rejects(runWorkbenchBrowserCommand({action: "click", tab_id: "e01-a", target: `b${epoch}-1`}), /stale/);
 
+  const staleEpoch = epoch;
+  const refreshed = await runWorkbenchBrowserCommand({action:"state",tab_id:"e01-a"});
+  const replacement = (refreshed.state as {document_epoch:number}).document_epoch;
+  assert.ok(replacement > staleEpoch);
+  for (const action of ["keys","click","fill"]) {
+    await assert.rejects(runWorkbenchBrowserCommand({action, keys:"Enter", target:`b${replacement}-1`,
+      tab_id:"e01-a", document_epoch:staleEpoch}), /document changed/);
+  }
+  await assert.rejects(runWorkbenchBrowserCommand({action:"keys",keys:"Enter",tab_id:"e01-a",document_epoch:replacement}),/stale/);
+  await assert.rejects(runWorkbenchBrowserCommand({action:"read",tab_id:"e01-a",owner_chat_id:"other"}), /not in this chat/);
+  assert.equal(inputs.length,0);
   guest.getWebContentsId = () => 4;
   window.variant1Deck = {captureWorkbenchPreview: async () => ({ok:false, error:"UnknownVizError"})};
   await assert.rejects(runWorkbenchBrowserCommand({action: "screenshot", tab_id: "e01-a"}), error => (error as {code?: string}).code === "CAPTURE_FAILED");
@@ -53,6 +69,7 @@ export async function run() {
   const first: unknown[] = [], second: Array<any> = [], logs: string[] = [];
   const ctx = (sent: unknown[]) => ({send: (value: unknown) => { sent.push(value); return true; }, notify() {}, api: {log: (value: string) => logs.push(value)}});
   setBrowserHostContext(ctx(first)); setBrowserHostConnection("connected");
+  assert.deepEqual(first[0], {type:"browser:host:register",selection_recovery:true});
   const evaluation = deferred<unknown>(); guest.executeJavaScript = () => evaluation.promise;
   const old = ingestBrowserHost({type: "browser:host:command", id: "old", command: {action: "evaluate", tab_id: "e01-a", expression: "1"}});
   await pause(); setBrowserHostConnection("offline"); setBrowserHostContext(ctx(second)); setBrowserHostConnection("connected");

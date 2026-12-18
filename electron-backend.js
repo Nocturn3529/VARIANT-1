@@ -51,6 +51,8 @@ function backendIdentityMatches(record, health, expectedVersion = '') {
   return validPortRecord(record, expectedVersion)
     && !!health
     && health.status === 'ok'
+    && (record.host_runtime || 'python') === (health.host_runtime || 'python')
+    && (record.host_runtime !== 'rust' || health.ready !== false)
     && health.version === record.version
     && health.instance_id === record.instance_id;
 }
@@ -61,6 +63,7 @@ function backendSpawnEnv(
   uiPid,
   instanceId = '',
   playwrightBrowsersPath = '',
+  sourceRustHost = false,
 ) {
   const env = {
     ...(baseEnv || {}),
@@ -70,6 +73,10 @@ function backendSpawnEnv(
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   };
+  delete env.VARIANT1_RUST_HOST;
+  if (!sourceRustHost || env.VARIANT1_RUST_HOST_MODE !== 'native') {
+    delete env.VARIANT1_RUST_GOOGLE_OAUTH_CLIENT;
+  }
   if (instanceId) env.VARIANT1_BACKEND_INSTANCE_ID = String(instanceId);
   if (playwrightBrowsersPath) {
     env.PLAYWRIGHT_BROWSERS_PATH = String(playwrightBrowsersPath);
@@ -77,7 +84,7 @@ function backendSpawnEnv(
   return env;
 }
 
-function resolveBackendLaunch(appRoot, packagedResources, backendArgs) {
+function resolveBackendLaunch(appRoot, packagedResources, backendArgs, rustHost, rustMode) {
   if (packagedResources) {
     const exe = path.join(packagedResources, 'backend',
       process.platform === 'win32' ? 'Variant1Backend.exe' : 'Variant1Backend');
@@ -85,6 +92,16 @@ function resolveBackendLaunch(appRoot, packagedResources, backendArgs) {
       return { command: exe, args: backendArgs, label: 'bundled exe' };
     }
     throw new Error('Packaged backend executable is missing: ' + exe + '. Repair or reinstall VARIANT-1.');
+  }
+  const nativeHelper = rustMode === 'native' && ['--cleanup-searxng', '--workbench-file'].includes(backendArgs[0]);
+  if (rustHost !== undefined && (nativeHelper ||
+      ['--port-file', '--check-backend-owner', '--check-backend-group', '--engine-identity'].includes(backendArgs[0]))) {
+    if (!path.isAbsolute(rustHost) || !fs.statSync(rustHost, {throwIfNoEntry: false})?.isFile()) {
+      throw new Error('VARIANT1_RUST_HOST must be an absolute path to a host executable');
+    }
+    fs.accessSync(rustHost, fs.constants.X_OK);
+    const args = backendArgs[0] === '--port-file' ? [...backendArgs, '--app-root', appRoot] : backendArgs;
+    return {command: rustHost, args, label: 'development Rust host'};
   }
   const backendDir = path.join(appRoot, 'backend');
   const serverPy = path.join(backendDir, 'server.py');
@@ -153,6 +170,9 @@ function createBackendManager(deps) {
   } = deps;
   const expectedVersion = typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '';
   const resourcesPath = deps.resourcesPath || process.resourcesPath;
+  const rustHost = app.isPackaged ? undefined : process.env.VARIANT1_RUST_HOST;
+  const rustMode = process.env.VARIANT1_RUST_HOST_MODE;
+  const matchesRuntime = record => (record.host_runtime || 'python') === (rustHost === undefined ? 'python' : 'rust');
   const spawnProcess = typeof deps.spawnProcess === 'function' ? deps.spawnProcess : spawn;
   const runFile = deps.runFile || promisify(execFile);
   const setTimer = typeof deps.setTimer === 'function' ? deps.setTimer : setTimeout;
@@ -208,7 +228,7 @@ function createBackendManager(deps) {
     }
     if (backendStartPromise || backendProc || latestStatus.terminal) return null;
     const data = readPortFile();
-    if (!data) return null;
+    if (!data || !matchesRuntime(data)) return null;
     if (await previousOwner(data) !== 'reuse') return null;
     const ok = await pingHealth(data.port, timings.probeTimeoutMs, data);
     if (!ok) return null;
@@ -324,6 +344,7 @@ function createBackendManager(deps) {
       && Number(info.port) === Number(record.port)
       && String(info.token || '') === String(record.token || '')
       && String(info.version || '') === String(record.version || '')
+      && (info.host_runtime || 'python') === (record.host_runtime || 'python')
       && String(info.instance_id || '') === String(record.instance_id || '');
   }
 
@@ -351,8 +372,9 @@ function createBackendManager(deps) {
     }
   }
 
-  function resolveBackendCommand(args = ['--port-file', portFile]) {
-    return resolveBackendLaunch(appRoot, app.isPackaged ? resourcesPath : null, args);
+  function resolveBackendCommand(args = ['--port-file', portFile], owner) {
+    const selected = !owner || owner.host_runtime === 'rust' ? rustHost : undefined;
+    return resolveBackendLaunch(appRoot, app.isPackaged ? resourcesPath : null, args, selected, rustMode);
   }
 
   async function checkBackendProcess(record) {
@@ -361,7 +383,7 @@ function createBackendManager(deps) {
         !Number.isFinite(record.process_started_at) || record.process_started_at <= 0) return null;
     try {
       const {command, args} = resolveBackendCommand(['--check-backend-owner', String(pid),
-        String(record.process_started_at), record.instance_id, portFile]);
+        String(record.process_started_at), record.instance_id, portFile], record);
       const result = await runFile(command, args, {windowsHide: true, timeout: timings.forceKillTimeoutMs});
       const owner = JSON.parse(result.stdout);
       if (owner?.ui_pid === null && owner.ui_alive === null) return owner;
@@ -608,7 +630,11 @@ function createBackendManager(deps) {
         if (!validPortRecord(current) || !(current.pid > 1) || processIsAlive(current.pid)) return;
       }
       const {command, args} = resolveBackendCommand(['--cleanup-searxng', dataDir]);
-      await runFile(command, args, {windowsHide: true, timeout: 45000});
+      const options = {windowsHide: true, timeout: 45000};
+      if (command === rustHost && rustMode === 'native') {
+        options.env = {...process.env, VARIANT1_RUST_PACKAGED: '0'};
+      }
+      await runFile(command, args, options);
     } catch (error) {
       log('[backend] SearXNG cleanup could not be confirmed (code ' + (error.code || 'unknown') + ')');
     }
@@ -656,6 +682,7 @@ function createBackendManager(deps) {
       ui_pid: data.ui_pid,
       process_started_at: data.process_started_at,
       version: data.version,
+      host_runtime: data.host_runtime,
       instance_id: data.instance_id,
     };
     backendLastVerifiedAt = now();
@@ -741,6 +768,13 @@ function createBackendManager(deps) {
 
   async function startBackendOnce(controller) {
     const {signal} = controller;
+    if (rustHost !== undefined) {
+      try { resolveBackendCommand(); }
+      catch {
+        setBackendStatus('failed', 'Set VARIANT1_RUST_HOST to an absolute, executable development host path.', true);
+        return;
+      }
+    }
     if (ownedGroups.size && !await drainExitedGroups()) return scheduleRestart();
     if (backendStopping || signal.aborted) return;
     if (retirement) {
@@ -764,7 +798,11 @@ function createBackendManager(deps) {
         : 'A separately started backend owns this profile. Stop it and retry.', true);
       return;
     }
-    if (existing && (ownership === 'retire' || !validPortRecord(existing, expectedVersion))) {
+    if (existing && ownership === 'unverified' && !matchesRuntime(existing)) {
+      setBackendStatus('failed', 'Could not verify the previous host. Stop it before changing runtimes.', true);
+      return;
+    }
+    if (existing && (ownership === 'retire' || !validPortRecord(existing, expectedVersion) || !matchesRuntime(existing))) {
       log(ownership === 'retire' ? '[backend] retiring a previous desktop instance'
         : `[backend] retiring prior backend version ${existing.version} before starting ${expectedVersion}`);
       const stopped = await retireBackend(backendProc, existing, true);
@@ -850,6 +888,7 @@ function createBackendManager(deps) {
           process.pid,
           launchInstanceId,
           playwrightBrowsersPath,
+          !app.isPackaged && command === process.env.VARIANT1_RUST_HOST,
         ),
       });
       backendProc = child;
@@ -910,6 +949,7 @@ function createBackendManager(deps) {
       const readiness = (async () => {
         const data = await pollPortFile(
           timings.portFileTimeoutMs, launchInstanceId, signal);
+        if (!matchesRuntime(data)) throw new Error('The selected host runtime did not start');
         await healthCheck(data.port, timings.healthTimeoutMs, data, signal);
         return data;
       })();

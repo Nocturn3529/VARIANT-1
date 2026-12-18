@@ -10,6 +10,7 @@ backend/build/
 backend/dist/
 /dist/
 /out/
+/target/
 frontend/main-deck/dist/
 
 # Private local state and development evidence

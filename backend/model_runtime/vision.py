@@ -23,9 +23,31 @@ class VisionUnavailable(RuntimeError):
     pass
 
 
+def reviewed_vision_route(router) -> str:
+    from model_runtime.recovery_authority import allowed
+
+    current = getattr(router, "recovery_scope", None)
+    scope = current() if callable(current) else None
+    if scope is None or scope.router is not router or not scope.allow_recovery:
+        return ""
+    choices = scope.policy["auxiliary_routes"].get("vision") or []
+    active = router.bound_model_route() or {}
+    if (not choices or not active or not allowed(router, scope)
+            or scope.effective_identity != router.recovery_wire_identity(active)):
+        return ""
+    for choice in choices:
+        if (choice["mode"] == active.get("mode")
+                and router._kn(choice["provider"]) == active.get("provider")
+                and choice["model"] == active.get("model")):
+            return ""
+    return choices[0]["mode"]
+
+
 def available_vision_routes(router, *, exclude: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Return configured routes that can inspect pixels, active route first."""
-    excluded = {str(item or "").strip() for item in exclude}
+    if exclude:
+        reviewed = reviewed_vision_route(router)
+        return (reviewed,) if reviewed and exclude == (router.mode,) else ()
     cfg = router.cfg
     vcfg = cfg.get("vision", {}) or {}
     local_cfg = cfg.get("local", {}) or {}
@@ -41,9 +63,7 @@ def available_vision_routes(router, *, exclude: tuple[str, ...] = ()) -> tuple[s
     return tuple(
         route
         for route in ordered
-        if route not in excluded
-        and ((route == "local" and local_capable)
-             or (route == "cloud" and cloud_capable))
+        if (route == "local" and local_capable) or (route == "cloud" and cloud_capable)
     )
 
 
@@ -56,15 +76,18 @@ async def describe(router, image_bytes: bytes, prompt: str = VISION_PROMPT,
     that path prevents vision from becoming a subtly different cloud client.
     """
     b64 = base64.b64encode(image_bytes).decode("ascii")
-    cfg = router.cfg
-    vcfg = cfg.get("vision", {}) or {}
     requested_route = str(route or "auto").strip().lower()
-    if requested_route in {"local", "cloud"}:
+    reviewed = reviewed_vision_route(router)
+    if reviewed and requested_route in {reviewed, "auto"}:
+        selected_route = "auto"
+    elif requested_route in {"local", "cloud"}:
         routes = available_vision_routes(router)
         selected_route = requested_route if requested_route in routes else ""
     else:
         routes = available_vision_routes(router)
         selected_route = routes[0] if routes else ""
+        if router.mode == "local" and selected_route != "local":
+            selected_route = ""
     if not selected_route:
         raise VisionUnavailable(
             "No configured model route can inspect image pixels."
@@ -76,6 +99,7 @@ async def describe(router, image_bytes: bytes, prompt: str = VISION_PROMPT,
             [{"role": "system", "content": "You convert images into concise factual screen context."},
              {"role": "user", "content": prompt}],
             profile="vision",
+            require_complete=True,
             max_tokens=400,
             image_b64=b64,
             route=selected_route,

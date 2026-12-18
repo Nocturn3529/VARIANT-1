@@ -518,10 +518,11 @@ async function checkCatalog(host: Element, commands: Array<Record<string,unknown
   const go = {mode:"cloud",provider:"opencode-go",model:id};
   const defaults = {mode:"cloud",provider:"hermes",model:active};
   const goButton = '[data-provider="opencode-go"][data-model-option="kimi-k3.1-pro"]';
-  const respondWithCatalog = async (route = defaults) => {
+  const respondWithCatalog = async (route = defaults, guarded = false) => {
     const request = commands.filter(cmd => cmd.type === "model:options").at(-1)!;
     await act(async () => ingestSessionContext({type:"model:options",session_id:"A",request_id:request.request_id,
       default:route,default_source:route === defaults ? "fallback" : "configured",
+      local_default_guard:guarded,
       local_model:route.mode === "local" ? route.model : "/loaded.gguf",providers:[
         {id:"hermes",name:"Nous Portal",mode:"cloud",models:[{id:active,reasoning_efforts:["low","high"]},
           ...Array.from({length:350},(_,i)=>({id:"model-"+i}))]},
@@ -603,6 +604,7 @@ async function checkCatalog(host: Element, commands: Array<Record<string,unknown
   await click('[data-model-option="/loaded.gguf"]');
   const local = lastDefault();
   assert.equal(local.mode,"local");
+  assert.equal(local.expected_local_model,undefined);
   assert.equal(local.model,undefined,"a default never requests loading a different local file");
   await act(async()=>setSessionContextConnection("offline"));
   await act(async()=>setSessionContextConnection("connected"));
@@ -613,16 +615,29 @@ async function checkCatalog(host: Element, commands: Array<Record<string,unknown
   assert.equal(optionsCount(), beforeCheck+1);
   assert.equal(getContextForSession("A").newChatModel?.model,"","a mode alone cannot verify a filename");
   const localRoute = {mode:"local",provider:"local",model:"/other.gguf"};
-  await respondWithCatalog(localRoute);
+  await respondWithCatalog(localRoute,true);
   assert.equal(getContextForSession("A").newChatModel?.model,"/other.gguf");
   await click(".model-picker__default button");
   await click('[data-filter="provider:local:local"]');
   await click('[data-model-option="/other.gguf"]');
+  assert.equal(lastDefault().expected_local_model,"/other.gguf");
+  assert.equal(lastDefault().model,undefined);
   const changed = {...localRoute,model:"/loaded.gguf"};
   await act(async()=>platformMessage({type:"mode:ack",status:"applied",request_id:lastDefault().request_id,route:changed}));
-  assert.equal(getContextForSession("A").newChatModel?.model,"/loaded.gguf","the file changed during save");
+  assert.equal(getContextForSession("A").newChatModel?.model,"/other.gguf","a different file is not confirmation");
   assert.equal(optionsCount(), beforeCheck+2);
-  await respondWithCatalog(changed);
+  await respondWithCatalog(changed,true);
+  assert.equal(getContextForSession("A").newChatModel?.model,"/loaded.gguf");
+  await click('[data-model-option="/loaded.gguf"]');
+  const staleSave=lastDefault();
+  assert.equal(staleSave.expected_local_model,"/loaded.gguf");
+  await act(async()=>platformMessage({type:"mode:ack",status:"rejected",request_id:staleSave.request_id,code:"local_model_changed",error:"Refresh model list"}));
+  assert.equal(optionsCount(), beforeCheck+3);
+  assert.equal(lastDefault(),staleSave,"reloading must not retry the save");
+  await respondWithCatalog(changed,true);
+  await click('[data-model-option="/loaded.gguf"]');
+  await act(async()=>platformMessage({type:"mode:ack",status:"applied",request_id:lastDefault().request_id,route:changed}));
+  assert.equal(button(".model-picker__default").dataset.editing,"false");
   assert.equal(getContextForSession("A").model,active,"reconciling a lost ack keeps the existing chat pinned");
   await input(search(),"Go kimi");
   await click(".model-picker__options-trigger");

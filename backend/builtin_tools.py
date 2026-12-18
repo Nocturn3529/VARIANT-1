@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 import tools
 from core_invariants import cancellation_is_requested
 from tool_core import ProgrammaticArtifactPayload, ToolProjectionResult
+from file_read import read_snapshot
 from file_paths import effective_path as _canonical_effective_path
 from file_paths import is_reparse_or_link as _is_reparse_or_link
 from file_paths import normalize_path as _canonical_normalize_path
@@ -79,67 +80,13 @@ async def read_file(args):
                 f"not a file at this exact path: {path}. "
                 "read_file does not search subdirectories; use glob to find a filename."
             )
-        selected: list[str] = []
-        selected_bytes = 0
-        total_lines = 0
-        byte_limited = False
-        oversized_first_line = False
-        source_hasher = hashlib.sha256()
-        decoded_hasher = hashlib.sha256()
-        full_text: str | None = None
-
-        def identity(stat):
-            return (
-                int(getattr(stat, "st_dev", 0)), int(getattr(stat, "st_ino", 0)),
-                int(stat.st_size), int(getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9))),
+        with open(rp, "rb") as file:
+            snapshot = read_snapshot(
+                file, offset=offset, limit=limit, display_limit=MAX_READ_BYTES,
+                artifact_limit=MAX_COMPLETE_ARTIFACT_BYTES, complete=not explicit_window,
             )
-
-        with open(rp, "rb") as binary_handle:
-            before = identity(os.fstat(binary_handle.fileno()))
-            raw_size = before[2]
-            if raw_size <= MAX_COMPLETE_ARTIFACT_BYTES:
-                raw = binary_handle.read()
-                source_hasher.update(raw)
-                full_text = raw.decode("utf-8", errors="replace")
-                line_source = io.StringIO(full_text, newline="")
-            else:
-                if not explicit_window:
-                    raise tools.ToolError(
-                        f"complete read exceeds the {MAX_COMPLETE_ARTIFACT_BYTES}-byte artifact limit; use explicit offset/limit windows"
-                    )
-                for chunk in iter(lambda: binary_handle.read(1024 * 1024), b""):
-                    source_hasher.update(chunk)
-                binary_handle.seek(0)
-                line_source = io.TextIOWrapper(
-                    binary_handle, encoding="utf-8", errors="replace", newline=""
-                )
-            for line_number, line in enumerate(line_source, start=1):
-                total_lines = line_number
-                encoded = line.encode("utf-8", errors="replace")
-                decoded_hasher.update(encoded)
-                if line_number < offset or len(selected) >= limit or byte_limited:
-                    continue
-                line_bytes = len(encoded)
-                if selected_bytes + line_bytes > MAX_READ_BYTES:
-                    if not selected:
-                        prefix = line.encode("utf-8", errors="replace")[:MAX_READ_BYTES]
-                        line = prefix.decode("utf-8", errors="ignore")
-                        selected.append(line)
-                        selected_bytes = len(line.encode("utf-8"))
-                        oversized_first_line = True
-                    byte_limited = True
-                    continue
-                selected.append(line)
-                selected_bytes += line_bytes
-            if isinstance(line_source, io.TextIOWrapper):
-                line_source.detach()
-            after = identity(os.fstat(binary_handle.fileno()))
-            if before != after:
-                raise tools.ToolError(
-                    "file changed during read; retry from a fresh coherent snapshot",
-                    code="file_changed_during_read",
-                )
-
+        total_lines = snapshot.total_lines
+        selected_sha256 = hashlib.sha256(snapshot.selected).hexdigest()
         if total_lines == 0:
             if offset != 1:
                 raise tools.ToolError(
@@ -155,9 +102,9 @@ async def read_file(args):
                     "total_lines": 0,
                     "complete_file": True,
                     "next_offset": None,
-                    "selected_sha256": hashlib.sha256(b"").hexdigest(),
-                    "full_sha256": hashlib.sha256(b"").hexdigest(),
-                    "source_sha256": hashlib.sha256(b"").hexdigest(),
+                    "selected_sha256": selected_sha256,
+                    "full_sha256": selected_sha256,
+                    "source_sha256": selected_sha256,
                 }
                 if explicit_window else ""
             )
@@ -171,14 +118,14 @@ async def read_file(args):
                     "end": 0,
                     "total_lines": 0,
                     "selected_bytes": 0,
-                    "content_sha256": hashlib.sha256(b"").hexdigest(),
-                    "full_sha256": hashlib.sha256(b"").hexdigest(),
-                    "source_sha256": hashlib.sha256(b"").hexdigest(),
+                    "content_sha256": selected_sha256,
+                    "full_sha256": selected_sha256,
+                    "source_sha256": selected_sha256,
                     "display_bytes": 0,
-                    "display_sha256": hashlib.sha256(b"").hexdigest(),
+                    "display_sha256": selected_sha256,
                     "display_truncated": False,
                     "programmatic_bytes": 0,
-                    "programmatic_sha256": hashlib.sha256(b"").hexdigest(),
+                    "programmatic_sha256": selected_sha256,
                     "programmatic_complete": True,
                     "programmatic_scope": "explicit_window" if explicit_window else "complete_file",
                     "programmatic_file_complete": True,
@@ -192,20 +139,15 @@ async def read_file(args):
                 f"({total_lines} lines)"
             )
 
-        end = offset + len(selected) - 1
-        text = "".join(selected)
-        assert full_text is not None or explicit_window
-        if (
-            not explicit_window
-            and len(full_text.encode("utf-8", errors="replace")) > MAX_COMPLETE_ARTIFACT_BYTES
-        ):
-            raise tools.ToolError(
-                "decoded complete text exceeds the artifact limit after UTF-8 replacement; use explicit offset/limit windows",
-                code="decoded_complete_read_exceeds_artifact_limit",
-            )
+        end = offset + snapshot.selected_lines - 1
+        text = snapshot.selected.decode()
+        selected_bytes = len(snapshot.selected)
+        byte_limited = snapshot.byte_limited
+        full_programmatic = snapshot.full
+        assert full_programmatic is not None or explicit_window
         header = f"{rp} (lines {offset}-{end} of {total_lines})"
         notices = []
-        if oversized_first_line:
+        if snapshot.oversized_first_line:
             notices.append(
                 f"[Line {offset} exceeded the {MAX_READ_BYTES}-byte output ceiling; "
                 "the displayed line prefix is truncated. Use grep to locate focused "
@@ -230,14 +172,13 @@ async def read_file(args):
                 "total_lines": total_lines,
                 "complete_file": complete_file,
                 "next_offset": None if end >= total_lines else end + 1,
-                "selected_sha256": hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest(),
-                "full_sha256": decoded_hasher.hexdigest(),
-                "source_sha256": source_hasher.hexdigest(),
+                "selected_sha256": selected_sha256,
+                "full_sha256": snapshot.full_sha256,
+                "source_sha256": snapshot.source_sha256,
             }
-        elif len(full_text.encode("utf-8", errors="replace")) <= MAX_COMPLETE_PROGRAMMATIC_BYTES:
-            programmatic_value = full_text
+        elif len(full_programmatic) <= MAX_COMPLETE_PROGRAMMATIC_BYTES:
+            programmatic_value = full_programmatic.decode()
         else:
-            full_programmatic = full_text.encode("utf-8", errors="replace")
             programmatic_value = ProgrammaticArtifactPayload(
                 data=full_programmatic,
                 media_type="text/plain; charset=utf-8",
@@ -251,19 +192,13 @@ async def read_file(args):
                     "total_lines": total_lines,
                     "complete_file": True,
                     "next_offset": None,
-                    "selected_sha256": decoded_hasher.hexdigest(),
-                    "full_sha256": decoded_hasher.hexdigest(),
-                    "source_sha256": source_hasher.hexdigest(),
+                    "selected_sha256": snapshot.full_sha256,
+                    "full_sha256": snapshot.full_sha256,
+                    "source_sha256": snapshot.source_sha256,
                 },
             )
-        programmatic_bytes = (
-            len(text.encode("utf-8", errors="replace"))
-            if explicit_window else len(full_text.encode("utf-8", errors="replace"))
-        )
-        programmatic_sha256 = (
-            hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
-            if explicit_window else decoded_hasher.hexdigest()
-        )
+        programmatic_bytes = selected_bytes if explicit_window else len(full_programmatic)
+        programmatic_sha256 = selected_sha256 if explicit_window else snapshot.full_sha256
         display_truncated = bool(end < total_lines or byte_limited)
         return ToolProjectionResult(
             body,
@@ -275,13 +210,11 @@ async def read_file(args):
                 "end": end,
                 "total_lines": total_lines,
                 "selected_bytes": selected_bytes,
-                "content_sha256": hashlib.sha256(
-                    text.encode("utf-8", errors="replace")
-                ).hexdigest(),
-                "full_sha256": decoded_hasher.hexdigest(),
-                "source_sha256": source_hasher.hexdigest(),
+                "content_sha256": selected_sha256,
+                "full_sha256": snapshot.full_sha256,
+                "source_sha256": snapshot.source_sha256,
                 "display_bytes": selected_bytes,
-                "display_sha256": hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest(),
+                "display_sha256": selected_sha256,
                 "display_truncated": display_truncated,
                 "programmatic_bytes": programmatic_bytes,
                 "programmatic_sha256": programmatic_sha256,

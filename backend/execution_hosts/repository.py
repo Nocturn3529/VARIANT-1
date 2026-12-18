@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import math
 import os
 import sqlite3
+import sys
 import time
 import uuid
 from typing import Any, Iterator, Mapping
@@ -66,6 +68,49 @@ def _load_object(value: str | None, field: str) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ExecutionValidationError(f"persisted {field} must be an object")
     return result
+
+
+def _unresolved_tree(recovery: Mapping[str, Any], health: Mapping[str, Any]) -> bool:
+    count = health.get("owned_descendant_count")
+    return (
+        recovery.get("cleanup_error") is not None
+        or recovery.get("dispatch_unconfirmed") is True
+        or health.get("tree_liveness_error") is not None
+        or (
+            (health.get("leader_alive") is False or "owned_descendant_count" in health)
+            and (type(count) is not int or count != 0)
+        )
+    )
+
+
+def _same_birth(started_at: float, observed: float) -> bool:
+    return started_at > 0 and observed > 0 and abs(observed - started_at) < 0.000001
+
+
+def _pid_identity(pid: int, started_at: float, observation: Any) -> str:
+    if pid <= 1 or not isinstance(observation, Mapping):
+        return "unverified"
+    seen = observation.get("pid", pid)
+    if type(seen) is not int or seen != pid:
+        return "unverified"
+    exists = observation.get("exists")
+    matches = observation.get("identity_matches")
+    birth = observation.get("observed_started_at")
+    error = observation.get("probe_error")
+    if (exists is False and matches is False and birth is None
+            and error in (None, "NotFound", "NoSuchProcess")):
+        return "gone"
+    if (exists is not True or error is not None or type(matches) is not bool
+            or not math.isfinite(started_at) or started_at <= 0):
+        return "unverified"
+    if "observed_started_at" in observation:
+        if type(birth) not in (int, float) or not (0 < birth <= sys.float_info.max):
+            return "unverified"
+        if _same_birth(started_at, birth) != matches:
+            return "unverified"
+    if not matches:
+        return "gone"
+    return "matched" if "pid" in observation and pid != os.getpid() else "unverified"
 
 
 class ExecutionRepository:
@@ -609,54 +654,38 @@ class ExecutionRepository:
         clean = str(worktree_id or "").strip()
         if not clean:
             return False
-        terminal_states = sorted(ACTIVE_TERMINAL_STATES)
-        process_states = sorted(ACTIVE_PROCESS_STATES)
+        ambiguous = []
         with self._read() as conn:
-            terminal = conn.execute(
-                f"""SELECT 1 FROM execution_terminal
-                    WHERE state IN ({','.join('?' for _ in terminal_states)})
-                      AND COALESCE(json_extract(scope_json, '$.worktree_id'),'')=?
-                    LIMIT 1""",
-                (*terminal_states, clean),
-            ).fetchone()
-            if terminal is not None:
-                return True
-            process = conn.execute(
-                f"""SELECT 1 FROM execution_process
-                    WHERE state IN ({','.join('?' for _ in process_states)})
-                      AND COALESCE(json_extract(scope_json, '$.worktree_id'),'')=?
-                    LIMIT 1""",
-                (*process_states, clean),
-            ).fetchone()
-            if process is not None:
-                return True
-            ambiguous = [
-                (int(row["pid"] or 0), float(row["pid_started_at"] or 0.0))
-                for row in conn.execute(
-                    "SELECT pid, pid_started_at FROM execution_terminal "
-                    "WHERE state='unknown_effect' "
-                    "AND COALESCE(json_extract(scope_json, '$.worktree_id'),'')=? "
-                    "AND COALESCE(json_extract(recovery_json, '$.status'),'')="
-                    "'pid_alive_unattached'",
-                    (clean,),
-                ).fetchall()
-            ]
-            ambiguous.extend(
-                (int(row["pid"] or 0), float(row["pid_started_at"] or 0.0))
-                for row in conn.execute(
-                    "SELECT pid, pid_started_at FROM execution_process "
-                    "WHERE state='unknown_effect' "
-                    "AND COALESCE(json_extract(scope_json, '$.worktree_id'),'')=? "
-                    "AND COALESCE(json_extract(recovery_json, '$.status'),'')="
-                    "'pid_alive_unattached'",
-                    (clean,),
-                ).fetchall()
-            )
-        for pid, started_at in ambiguous:
-            observation = _probe_pid(pid, started_at)
-            if observation.get("exists") and observation.get("identity_matches"):
-                return True
-        return False
+            for kind, active in (("terminal", ACTIVE_TERMINAL_STATES),
+                                 ("process", ACTIVE_PROCESS_STATES)):
+                table, _ = self._entity_table(kind)
+                health_field = "health_json" if kind == "process" else "'{}'"
+                states = (*sorted(active), "unknown_effect")
+                rows = conn.execute(
+                    f"""SELECT state, pid, pid_started_at, recovery_json, {health_field} AS health_json
+                        FROM {table} WHERE state IN ({','.join('?' for _ in states)})
+                        AND json_extract(scope_json, '$.worktree_id')=?""",
+                    (*states, clean),
+                )
+                for row in rows:
+                    if row["state"] != "unknown_effect":
+                        return True
+                    recovery = _load_object(row["recovery_json"], f"{kind}.recovery")
+                    health = _load_object(row["health_json"], f"{kind}.health")
+                    if _unresolved_tree(recovery, health):
+                        return True
+                    if (recovery.get("status") == "pid_terminated_on_reconcile"
+                            and recovery.get("terminated") is True):
+                        continue
+                    pid, started_at = int(row["pid"]), float(row["pid_started_at"])
+                    if pid <= 1:
+                        return True
+                    if _pid_identity(pid, started_at, recovery.get("process_observation")) != "gone":
+                        ambiguous.append((pid, started_at))
+        return any(
+            _pid_identity(pid, birth, _probe_pid(pid, birth)) != "gone"
+            for pid, birth in ambiguous
+        )
 
     def live_ids_for_chat(self, chat_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         clean = str(chat_id or "").strip()
@@ -1136,7 +1165,7 @@ class ExecutionRepository:
         pid_probe: Any | None = None,
         pid_terminator: Any | None = None,
     ) -> dict[str, list[str]]:
-        """Fence records owned by a previous Python backend instance.
+        """Fence records owned by a previous backend instance.
 
         PID observation is disclosure only: pipe/ConPTY handles cannot be
         reconstructed from a PID, so even a matching live PID is never claimed
@@ -1145,6 +1174,44 @@ class ExecutionRepository:
         result = {"terminals": [], "processes": []}
         probe = pid_probe or _probe_pid
         terminate = pid_terminator or _terminate_pid_tree
+
+        def recover(record: TerminalRecord | ProcessRecord) -> dict[str, Any]:
+            health = record.health if isinstance(record, ProcessRecord) else {}
+            recovery = dict(record.recovery)
+            if record.state in {"starting", "restarting"}:
+                recovery["dispatch_unconfirmed"] = True
+            observation = probe(record.pid, record.pid_started_at)
+            identity = _pid_identity(record.pid, record.pid_started_at, observation)
+            unresolved = _unresolved_tree(recovery, health)
+            terminated = bool(
+                not unresolved and health.get("leader_alive") is not False
+                and identity == "matched" and terminate(record.pid, record.pid_started_at)
+            )
+            if terminated:
+                status = "pid_terminated_on_reconcile"
+            elif unresolved or identity == "unverified":
+                status = "ownership_unconfirmed"
+            elif identity == "matched":
+                status = "pid_alive_unattached"
+            else:
+                status = "pid_not_observed"
+            recovery.update(
+                status=status, process_observation=observation, terminated=terminated,
+                survives_backend_restart=False, controllable=False,
+            )
+            if isinstance(record, ProcessRecord):
+                recovery["automatic_restart_suppressed"] = True
+                recovery["reason"] = (
+                    "The prior backend owned the process pipes. Automatic restart "
+                    "was suppressed because the previous process may still be alive."
+                )
+            else:
+                recovery["reason"] = (
+                    "The prior backend owned this terminal's OS handles. "
+                    "A PID alone cannot reconstruct its PTY or streams."
+                )
+            return recovery
+
         with self._read() as conn:
             terminal_rows = conn.execute(
                 "SELECT * FROM execution_terminal WHERE state IN ("
@@ -1160,52 +1227,17 @@ class ExecutionRepository:
             ).fetchall()
         for row in terminal_rows:
             terminal = self._terminal_from_row(row)
-            observation = probe(terminal.pid, terminal.pid_started_at)
-            terminated = bool(
-                observation.get("identity_matches")
-                and terminate(terminal.pid, terminal.pid_started_at)
-            )
-            recovery = {
-                "status": "pid_terminated_on_reconcile" if terminated
-                else "pid_alive_unattached" if observation.get("identity_matches")
-                else "pid_not_observed",
-                "process_observation": observation,
-                "terminated": terminated,
-                "survives_backend_restart": False,
-                "controllable": False,
-                "reason": (
-                    "the Python backend owned this terminal's OS handles; "
-                    "a PID alone cannot reconstruct its PTY or streams"
-                ),
-            }
             self.transition_terminal(
-                terminal.terminal_id, "unknown_effect", recovery=recovery,
+                terminal.terminal_id, "unknown_effect",
+                exit_code=terminal.exit_code, recovery=recover(terminal),
                 event_type="terminal.recovery_unavailable",
             )
             result["terminals"].append(terminal.terminal_id)
         for row in process_rows:
             process = self._process_from_row(row)
-            observation = probe(process.pid, process.pid_started_at)
-            terminated = bool(
-                observation.get("identity_matches")
-                and terminate(process.pid, process.pid_started_at)
-            )
-            recovery = {
-                "status": "pid_terminated_on_reconcile" if terminated
-                else "pid_alive_unattached" if observation.get("identity_matches")
-                else "pid_not_observed",
-                "process_observation": observation,
-                "terminated": terminated,
-                "survives_backend_restart": False,
-                "controllable": False,
-                "automatic_restart_suppressed": True,
-                "reason": (
-                    "the prior Python backend owned the process pipes; restart is "
-                    "not attempted because the previous effect may still be alive"
-                ),
-            }
             self.transition_process(
-                process.process_id, "unknown_effect", recovery=recovery,
+                process.process_id, "unknown_effect",
+                exit_code=process.exit_code, recovery=recover(process),
                 event_type="process.recovery_unavailable",
             )
             result["processes"].append(process.process_id)
@@ -1213,13 +1245,13 @@ class ExecutionRepository:
 
 
 def _probe_pid(pid: int, started_at: float) -> dict[str, Any]:
-    if int(pid or 0) <= 0:
+    if int(pid or 0) <= 1:
         return {"pid": int(pid or 0), "exists": False, "identity_matches": False}
     try:
         import psutil
         process = psutil.Process(int(pid))
         observed = float(process.create_time())
-        matches = not started_at or abs(observed - float(started_at)) < 1.0
+        matches = _same_birth(started_at, observed)
         return {
             "pid": int(pid), "exists": bool(process.is_running()),
             "observed_started_at": observed, "identity_matches": bool(matches),
@@ -1227,20 +1259,21 @@ def _probe_pid(pid: int, started_at: float) -> dict[str, Any]:
     except Exception as exc:
         return {
             "pid": int(pid), "exists": False, "identity_matches": False,
-            "probe_error": type(exc).__name__,
+            "probe_error": "NotFound" if type(exc).__name__ == "NoSuchProcess" else type(exc).__name__,
         }
 
 
 def _terminate_pid_tree(pid: int, started_at: float) -> bool:
     """Terminate only the exact prior process identity, including descendants."""
 
-    if int(pid or 0) <= 0 or float(started_at or 0.0) <= 0:
+    if (pid <= 1 or pid == os.getpid()
+            or not math.isfinite(started_at) or started_at <= 0):
         return False
     try:
         import psutil
 
         parent = psutil.Process(int(pid))
-        if abs(float(parent.create_time()) - float(started_at)) >= 1.0:
+        if not _same_birth(started_at, float(parent.create_time())):
             return False
         processes = [*parent.children(recursive=True), parent]
         for process in reversed(processes):

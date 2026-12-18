@@ -7,6 +7,10 @@ import time
 
 def account_snapshot(router, provider: str) -> dict:
     cached = getattr(router, "_provider_account_checks", {}).get(provider)
+    if provider == "lmstudio" and cached and cached.get("state") == "ready":
+        from . import lmstudio
+        if lmstudio.saved(router) and not lmstudio.ready(router):
+            cached = None
     if cached and time.time() - cached["checked_at"] < 300:
         return dict(cached)
     oauth = router.oauth_status(provider)
@@ -19,7 +23,18 @@ def account_snapshot(router, provider: str) -> dict:
     return {"state": state, "checked_at": 0, "detail": "Check the connection to verify current access."}
 
 
-async def check_account(router, provider: str) -> dict:
+async def check_account(router, provider: str, *, review=None) -> dict:
+    revision = None
+    if provider == "lmstudio":
+        from . import lmstudio
+        if lmstudio.saved(router) or (review and ("use_saved_key" in review or "expected_revision" in review)):
+            try:
+                revision = lmstudio.approved_revision(review)
+                if type(revision) is not int or revision != router.credential_pools.revision(provider):
+                    raise ValueError
+            except ValueError:
+                return {"state": "unchecked", "checked_at": 0, "detail": "Review the saved LM Studio key in Accounts."}
+            invalidate_account(router, provider)
     generation = getattr(router, "_provider_account_generations", {}).get(provider, 0)
     def save(state, detail):
         if getattr(router, "_provider_account_generations", {}).get(provider, 0) != generation:
@@ -27,7 +42,9 @@ async def check_account(router, provider: str) -> dict:
         return _save(router, provider, state, detail)
     try:
         async with asyncio.timeout(35):
-            if provider == "hermes":
+            if revision is not None:
+                await lmstudio.authorize(router, revision)
+            elif provider == "hermes":
                 from .hermes_proxy import available_models
                 await available_models()
             elif provider == "ollama":
@@ -57,6 +74,9 @@ async def check_account(router, provider: str) -> dict:
 
 
 def invalidate_account(router, provider: str) -> None:
+    if provider == "lmstudio":
+        from .lmstudio import revoke
+        revoke(router)
     getattr(router, "_provider_account_checks", {}).pop(provider, None)
     if not hasattr(router, "_provider_account_generations"):
         router._provider_account_generations = {}

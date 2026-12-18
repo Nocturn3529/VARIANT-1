@@ -10,7 +10,12 @@ import math
 import os
 import time
 from contextlib import suppress
-from typing import Any
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from execution_hosts.storage_ownership import (
+    check_database, check_storage_directory, check_storage_file, lock_storage_file,
+)
 
 from .contracts import KernelUnavailable
 
@@ -52,20 +57,20 @@ class KernelStorageOwnership:
     def __init__(self, root: str, ledger_path: str, instance_id: str, *, restrict):
         self.identity = process_identity(instance_id)
         self.prior_instances: set[str] = set()
-        self._streams = []
-        paths = sorted({os.path.realpath(os.path.abspath(path)) + ".owner.lock"
-                        for path in (root, ledger_path)})
+        self._streams: dict[BinaryIO, Path] = {}
         try:
-            for path in paths:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                stream = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "r+b", buffering=0)
-                try:
-                    self._lock(stream)
-                except OSError as exc:
-                    stream.close()
-                    raise KernelUnavailable("Kernel storage is already owned or inaccessible: " + path) from exc
-                self._streams.append(stream)
-                restrict(path)
+            scratch = Path(root).absolute()
+            if os.path.lexists(scratch):
+                scratch = check_storage_directory(scratch, create=False)
+            ledger = check_database(Path(ledger_path).absolute())
+            locks = {
+                check_storage_file(Path(str(entry) + ".owner.lock"), create_parent=True)[0]
+                for entry in (scratch, ledger)
+            }
+            for path in sorted(locks):
+                stream = os.fdopen(lock_storage_file(path), "r+b", buffering=0)
+                self._streams[stream] = path
+                restrict(str(path))
                 stream.seek(1)
                 prior_raw = stream.read(8192)
                 try:
@@ -76,24 +81,31 @@ class KernelStorageOwnership:
                         and prior.get("instance_id") and (prior.get("state") == "released"
                         or owner_state(prior) == "dead")):
                     self.prior_instances.add(str(prior["instance_id"]))
-                self._write(stream, {**self.identity, "state": "owned", "acquired_at": time.time()})
+                self._write(path, stream, {**self.identity, "state": "owned", "acquired_at": time.time()})
+            self.scratch = check_storage_directory(scratch)
+            self._scratch_identity = self.scratch.stat()
             _LIVE_OWNERS.add(self)
+        except (OSError, ValueError) as exc:
+            self.close()
+            raise KernelUnavailable("Kernel storage is already owned or inaccessible") from exc
         except BaseException:
             self.close()
             raise
 
-    @staticmethod
-    def _lock(stream) -> None:
-        stream.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    def checked_scratch(self) -> Path:
+        try:
+            root = check_storage_directory(self.scratch, create=False)
+            if not os.path.samestat(root.stat(), self._scratch_identity):
+                raise ValueError("scratch changed")
+            return root
+        except (OSError, ValueError) as exc:
+            raise KernelUnavailable("Kernel storage changed or is inaccessible") from exc
 
     @staticmethod
-    def _write(stream, document: dict) -> None:
+    def _write(path: Path, stream, document: dict) -> None:
+        _, info = check_storage_file(path)
+        if info is None or not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("Kernel storage lock changed")
         stream.seek(0)
         payload = b"\0" + json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         written = stream.write(payload)
@@ -103,9 +115,9 @@ class KernelStorageOwnership:
         os.fsync(stream.fileno())
 
     def close(self) -> None:
-        for stream in reversed(self._streams):
+        for stream, path in reversed(self._streams.items()):
             with suppress(Exception):
-                self._write(stream, {**self.identity, "state": "released", "released_at": time.time()})
+                self._write(path, stream, {**self.identity, "state": "released", "released_at": time.time()})
             stream.close()
         self._streams.clear()
         _LIVE_OWNERS.discard(self)

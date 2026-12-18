@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import prompt_builder
+from message_context_extents import CURRENT_CONTEXT_END, CURRENT_CONTEXT_START
 import tool_discovery
 from chat_context_lineage import ChatContextEvidence, build_chat_context_receipt
 from chat_setup_stage import PreparedChatTurn
@@ -110,14 +111,7 @@ def append_current_context(
         )
     if not parts:
         return text
-    suffix = (
-        "Harness context for this turn (use only when relevant; the current "
-        "user request takes precedence):\n\n"
-        "<variant1_current_context>\n"
-        + "\n\n".join(parts)
-        + "\n</variant1_current_context>"
-    )
-    return str(text or "").rstrip() + "\n\n---\n" + suffix
+    return str(text or "").rstrip() + CURRENT_CONTEXT_START + "\n\n".join(parts) + CURRENT_CONTEXT_END
 
 
 def project_chat_prompt(

@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "rust/kernel-supervisor",
+    "rust/host-services",
+    "rust/execution-hosts",
+    "rust/host",
+    "rust/runtime",
+    "rust/desktop-control",
+    "rust/workbench-files",
+    "rust/dev-launcher",
+]
+resolver = "2"

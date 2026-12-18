@@ -24,6 +24,7 @@ from .models import JOB_TERMINAL_STATES, LeaseLost
 
 _LOG = logging.getLogger(__name__)
 JobHandler = Callable[[JobExecutionContext], Any]
+ManifestFilter = Callable[[dict[str, Any]], bool]
 ConcurrencyLimit = int | Callable[[], int]
 
 
@@ -51,6 +52,7 @@ class WorkScheduler:
         self.lease_ttl_s = max(6.0, float(lease_ttl_s))
         self._handlers: dict[str, JobHandler] = {}
         self._handler_limits: dict[str, ConcurrencyLimit] = {}
+        self._manifest_filters: dict[str, ManifestFilter] = {}
         for kind, handler in dict(handlers or {}).items():
             self.register(kind, handler)
         self._loop_task: asyncio.Task | None = None
@@ -74,13 +76,20 @@ class WorkScheduler:
         handler: JobHandler,
         *,
         max_concurrency: ConcurrencyLimit | None = None,
+        accepts_manifest: ManifestFilter | None = None,
     ) -> None:
         clean_kind = str(kind or "").strip()
         if not clean_kind:
             raise ValueError("job handler kind is required")
         if not callable(handler):
             raise TypeError("job handler must be callable")
+        if accepts_manifest is not None and not callable(accepts_manifest):
+            raise TypeError("job manifest filter must be callable")
         self._handlers[clean_kind] = handler
+        if accepts_manifest is None:
+            self._manifest_filters.pop(clean_kind, None)
+        else:
+            self._manifest_filters[clean_kind] = accepts_manifest
         if max_concurrency is None:
             self._handler_limits.pop(clean_kind, None)
         else:
@@ -89,6 +98,7 @@ class WorkScheduler:
     def unregister(self, kind: str) -> None:
         clean_kind = str(kind)
         self._handlers.pop(clean_kind, None)
+        self._manifest_filters.pop(clean_kind, None)
         self._handler_limits.pop(clean_kind, None)
 
     def _eligible_kinds(self) -> tuple[str, ...]:
@@ -386,6 +396,7 @@ class WorkScheduler:
                 self.worker_id,
                 kinds=eligible_kinds,
                 exclude_job_ids=tuple(self._active),
+                manifest_filters=self._manifest_filters.copy(),
                 lease_ttl_s=self.lease_ttl_s,
             )
             if leased is None:

@@ -26,9 +26,6 @@ def _web_search_status(h) -> dict:
         mgr = getattr(h, "searxng", None)
         if mgr is not None:
             try:
-                searx = (h.tools_cfg.web_search or {}).get("searxng") or {}
-                if isinstance(searx, dict):
-                    mgr.configure(searx)
                 runtime = mgr.public_status()
             except Exception:
                 runtime = None
@@ -97,6 +94,7 @@ def tools_state(h) -> dict:
     ]
     skills = h.require_runtime().extensions.skills
     return {"type": "tools", "items": items,
+            "searxng_review": getattr(h, "searxng", None) is not None,
             "web_search": _web_search_status(h),
             "skills": skills.list()}
 

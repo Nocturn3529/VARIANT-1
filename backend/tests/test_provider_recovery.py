@@ -26,9 +26,9 @@ BACKUP = {"mode":"cloud", "provider":"openrouter", "model":"backup"}
 
 
 def router(tmp_path, monkeypatch, **policy):
-    cfg = with_test_support({"mode":"cloud", "cloud":{"provider":"openai", "openai_model":"primary"},
-        "provider_recovery":{"enabled":True, "max_wait_seconds":0, "fallback_routes":[BACKUP], **policy}})
-    result = LLMRouter(cfg, str(tmp_path), data_dir=str(tmp_path))
+    cfg = with_test_support({"mode":"cloud", "cloud":{"provider":"openai", "openai_model":"primary"}})
+    result = LLMRouter(cfg, str(tmp_path), data_dir=str(tmp_path), config_path=str(tmp_path / "routing.json"))
+    result.configure_provider_recovery({"enabled":True, "max_wait_seconds":0, "fallback_routes":[BACKUP], **policy})
     result._credential_leases = lambda provider: [CredentialLease(provider,"one","Test","synthetic",source="environment")]
     async def fresh(_provider): return True
     monkeypatch.setattr(result, "ensure_oauth_fresh", fresh)
@@ -573,7 +573,7 @@ async def test_effective_route_promotion_is_visible_to_owning_node_task(tmp_path
 @pytest.mark.asyncio
 async def test_legacy_unbound_chain_reserves_attempts_for_its_configured_backup(tmp_path, monkeypatch):
     result = router(tmp_path, monkeypatch, enabled=False)
-    result.cfg["cloud"]["fallback_chain"] = ["anthropic"]
+    result.set_fallback_chain(["anthropic"])
     calls = []
     async def no_wait(seconds):
         pass

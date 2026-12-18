@@ -65,7 +65,7 @@ def test_unique_commit_count_disambiguates_revisions_in_long_worktree_root(tmp_p
 
 def _run(root: Path, *arguments: str) -> str:
     completed = subprocess.run(
-        ["git", "-C", str(root), *arguments],
+        ["git", "-c", "core.longpaths=true", "-C", str(root), *arguments],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

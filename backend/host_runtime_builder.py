@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 from typing import TYPE_CHECKING
 
@@ -34,10 +35,19 @@ def install_host_runtime(
     host: "AppHost",
 ) -> HostRuntime:
     """Build, install, and activate the complete service graph exactly once."""
+    with ExitStack() as startup:
+        runtime = _install_host_runtime(host, startup)
+        startup.pop_all()
+        return runtime
+
+
+def _install_host_runtime(host: "AppHost", startup: ExitStack) -> HostRuntime:
     from work_fabric.service import build_work_runtime
     from chat_sessions import build_chat_sessions
     from execution_hosts import create_execution_runtime
-    from coding import create_coding_runtime
+    from execution_hosts.repository import default_execution_path
+    from execution_hosts.storage_ownership import StorageOwnership
+    from coding import create_coding_runtime, default_coding_path, default_managed_root
     from chat_goals import create_chat_goal_service
     from artifacts import create_artifact_runtime
     from browser_fabric import create_browser_fabric, install_browser_fabric
@@ -124,12 +134,23 @@ def install_host_runtime(
         runtime_owner = astb.session_runtimes.runtime(chat_id)
         return runtime_owner is not None and runtime_owner.deleted
 
-    execution = create_execution_runtime(
-        data_dir=data_root,
-        artifact_store=astb.session_artifacts,
-        backend_instance_id=host.instance_id,
-        chat_is_retired=execution_chat_retired,
+    storage = StorageOwnership(
+        default_execution_path(data_dir=data_root),
+        default_coding_path(data_dir=data_root),
+        default_managed_root(data_dir=data_root),
     )
+    try:
+        execution = create_execution_runtime(
+            path=storage.execution,
+            storage_owner=storage,
+            artifact_store=astb.session_artifacts,
+            backend_instance_id=host.instance_id,
+            chat_is_retired=execution_chat_retired,
+        )
+    except BaseException:
+        storage.close()
+        raise
+    startup.callback(execution.shutdown)
     astb.session_runtimes.bind_chat_deletion_fence(execution.fence_chat_starts)
     astb.session_runtimes.register_chat_cleanup(execution.delete_chat)
 
@@ -137,7 +158,7 @@ def install_host_runtime(
         return execution.worktree_has_live_owner(worktree_id)
 
     coding = create_coding_runtime(
-        data_dir=data_root,
+        path=storage.coding, managed_root=storage.managed_root,
         artifact_store=astb.session_artifacts,
         process_owned=worktree_process_owned,
         process_service=execution.processes,

@@ -17,8 +17,9 @@ import httpx
 import uuid
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from child_environment import expand_user_path, filter_environment
 from core_invariants import cancellation_is_requested
-from .local import StructuredChildProcess, inherited_environment, spawn_terminal
+from .local import ProcessRuntime, inherited_environment, spawn_process, spawn_terminal
 from .models import (
     ACTIVE_TERMINAL_STATES,
     BoundedProcessResult,
@@ -35,6 +36,7 @@ from .models import (
 )
 from .profiles import ExecutionProfileRegistry
 from .input_queue import InputQueue
+from .storage_ownership import StorageOwnership
 
 
 def _signal_receipt(runtime, name: str, *, transport: str) -> dict[str, Any]:
@@ -180,7 +182,7 @@ def _drain_output(repository, kind, identity, runtime):
 def _cwd(value: str) -> str:
     raw = str(value or "")
     if not os.path.isabs(raw):
-        raw = os.path.expandvars(os.path.expanduser(raw.strip()))
+        raw = expand_user_path(raw.strip())
     if not raw:
         raise ExecutionValidationError("cwd is required; execution never rebinds implicitly")
     resolved = os.path.realpath(os.path.abspath(raw))
@@ -240,7 +242,7 @@ class TerminalService:
         workdir = _cwd(cwd)
         resolved = self.profiles.resolve(
             profile, argv=argv, environment=environment)
-        environment_delta = dict(resolved.environment)
+        environment_delta = filter_environment(resolved.environment)
         env = inherited_environment(environment_delta)
         initial_bytes = initial_input.encode("utf-8")
         if len(initial_bytes) > 1024 * 1024:
@@ -574,7 +576,7 @@ class ProcessService:
         self.repository = repository
         self.backend_instance_id = str(backend_instance_id)
         self.terminals = terminals
-        self._live: dict[str, StructuredChildProcess] = {}
+        self._live: dict[str, ProcessRuntime] = {}
         self._watchers: dict[str, threading.Thread] = {}
         self._registered: dict[str, threading.Event] = {}
         self._stop_requested: set[str] = set()
@@ -618,8 +620,9 @@ class ProcessService:
             )
         recipe = ProcessRecipe(
             argv=argv, cwd=workdir,
-            environment={str(key): str(value)
-                         for key, value in dict(environment or {}).items()},
+            environment=filter_environment({
+                str(key): str(value) for key, value in dict(environment or {}).items()
+            }),
             environment_profile_id=str(environment_profile_id or ""),
             shell=bool(shell), restart=str(restart or "never"),
             max_attempts=int(max_attempts), restart_delay_s=float(restart_delay_s),
@@ -703,7 +706,7 @@ class ProcessService:
 
     def _spawn_runtime(
         self, process_id: str, recipe: ProcessRecipe, registered: threading.Event,
-    ) -> StructuredChildProcess:
+    ) -> ProcessRuntime:
         def on_output(stream: str, payload: bytes) -> None:
             if not registered.wait(timeout=5):
                 return
@@ -718,13 +721,13 @@ class ProcessService:
                 except Exception:
                     pass
 
-        return StructuredChildProcess(
+        return spawn_process(
             recipe.argv, cwd=recipe.cwd,
             env=inherited_environment(recipe.environment), shell=recipe.shell,
             on_output=on_output,
         )
 
-    def _start_watcher(self, process_id: str, runtime: StructuredChildProcess) -> None:
+    def _start_watcher(self, process_id: str, runtime: ProcessRuntime) -> None:
         watcher = threading.Thread(
             target=self._watch_process, args=(process_id, runtime),
             name=f"variant1-process-watch-{process_id}", daemon=True,
@@ -733,7 +736,7 @@ class ProcessService:
             self._watchers[process_id] = watcher
         watcher.start()
 
-    def _watch_process(self, process_id: str, runtime: StructuredChildProcess) -> None:
+    def _watch_process(self, process_id: str, runtime: ProcessRuntime) -> None:
         try:
             code = runtime.wait(timeout=None)
         except Exception:
@@ -846,7 +849,7 @@ class ProcessService:
             pending.done.set()
 
     def _wait_owned_descendants(
-        self, process_id: str, runtime: StructuredChildProcess, code: int | None,
+        self, process_id: str, runtime: ProcessRuntime, code: int | None,
     ) -> None:
         """Keep launcher handoffs owned and stoppable until their group is empty."""
         previous = None
@@ -1243,6 +1246,8 @@ class ExecutionRuntime:
     backend_instance_id: str
     recovery_report: dict[str, list[str]]
     owns_artifact_store: bool = False
+    storage_owner: StorageOwnership | None = field(default=None, repr=False)
+    _shutdown_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     @staticmethod
     async def _settle_thread_call(name: str, function, /, *args, _cancel_event=None, **kwargs):
@@ -1437,8 +1442,15 @@ class ExecutionRuntime:
             return len(terminal_ids) + len(process_ids)
 
     def shutdown(self) -> None:
-        self.processes.shutdown(terminate_live=True)
-        self.terminals.shutdown(terminate_live=True)
+        with self._shutdown_lock:
+            self.processes.shutdown(terminate_live=True)
+            self.terminals.shutdown(terminate_live=True)
+            if self.storage_owner is not None:
+                for service in (self.processes, self.terminals):
+                    with service._lock:
+                        if service._live or service._pending or service._watchers:
+                            raise ExecutionUnavailable("Execution owners are still shutting down")
+                self.storage_owner.close()
 
 
 def create_execution_runtime(
@@ -1450,6 +1462,7 @@ def create_execution_runtime(
     profiles: ExecutionProfileRegistry | None = None,
     backend_instance_id: str = "",
     reconcile: bool = True,
+    storage_owner: StorageOwnership | None = None,
     chat_is_retired: Callable[[str], bool] | None = None,
 ) -> ExecutionRuntime:
     """Build the backend-owned execution runtime without host side effects.
@@ -1458,6 +1471,8 @@ def create_execution_runtime(
     truthfully advertises ``backend_restart_survival=False``.  Reconciliation
     fences stale handles as ``unknown_effect`` instead of relaunching recipes.
     """
+    if storage_owner is not None and path != storage_owner.execution:
+        raise ValueError("Execution database does not match host ownership")
     owns_artifacts = artifact_store is None
     if artifact_store is None:
         from artifacts import ContentAddressedArtifactStore
@@ -1477,7 +1492,9 @@ def create_execution_runtime(
     )
     instance_id = str(backend_instance_id or f"backend_{uuid.uuid4().hex}")
     recovery = (
-        repository.reconcile_stale_backends(instance_id)
+        repository.reconcile_stale_backends(
+            instance_id, pid_terminator=(lambda *_: False) if storage_owner is not None else None,
+        )
         if reconcile else {"terminals": [], "processes": []}
     )
     terminals = TerminalService(
@@ -1489,7 +1506,7 @@ def create_execution_runtime(
     return ExecutionRuntime(
         repository=repository, terminals=terminals, processes=processes,
         backend_instance_id=instance_id, recovery_report=recovery,
-        owns_artifact_store=owns_artifacts,
+        owns_artifact_store=owns_artifacts, storage_owner=storage_owner,
     )
 
 

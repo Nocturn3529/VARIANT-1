@@ -8,21 +8,20 @@ import pytest
 
 import llm_router_config
 from llm_router import LLMRouter
-from model_providers import credentials
 from test_provider_center_backend import _router
 import ws_config
 
 
 ENDPOINT = {
-    "name": "Fixture", "base_url": "http://localhost:9911/v1", "model": "fixture",
+    "name": "Fixture", "base_url": "http://127.0.0.1:9911/v1", "model": "fixture",
     "context_length": 8192,
 }
 
 
 @pytest.mark.parametrize("operation", ["save", "activate", "remove", "replace_key"])
 async def test_endpoint_failure_rolls_back_and_stays_rolled_back(tmp_path, monkeypatch, operation):
-    monkeypatch.setattr(credentials.secretstore, "encrypt", lambda value: "fixture:" + value)
-    monkeypatch.setattr(credentials.secretstore, "decrypt", lambda value: value.removeprefix("fixture:"))
+    monkeypatch.setenv("VARIANT1_SECRETSTORE_KEY", str(tmp_path / "key"))
+    monkeypatch.delenv("VARIANT1_SECRETSTORE_DISABLED", raising=False)
     router, path = _router(tmp_path)
     router.commit_default_model_route("local")
     endpoint_id = "custom-fixture"

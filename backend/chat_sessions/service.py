@@ -721,6 +721,9 @@ class ChatSessionService:
         if row["route"] is None:
             return {}
         raw = json.loads(row["route"])
+        if isinstance(raw, Mapping) and "_local_attachment_v1" in raw:
+            from model_runtime.context import LocalAttachmentUnavailable
+            raise LocalAttachmentUnavailable()
         mode = str(raw.get("mode") or "").strip().lower() if isinstance(raw, Mapping) else ""
         if mode not in {"local", "cloud"} or any(
             key in raw and not isinstance(raw[key], str) for key in ("provider", "model")
@@ -742,10 +745,15 @@ class ChatSessionService:
     def set_model_route(self, sid: str, route: dict | None) -> bool:
         raw = route if isinstance(route, dict) else {}
         mode = str(raw.get("mode") or "").strip().lower()
-        if mode not in {"local", "cloud"}:
+        if mode not in {"local", "cloud"} or "_local_attachment_v1" in raw:
             return False
 
         def change(state: dict[str, Any]) -> bool:
+            previous = state.get("model_route")
+            if isinstance(previous, Mapping) and "_local_attachment_v1" in previous:
+                from model_runtime.context import explicit_attachment_replacement
+                if not explicit_attachment_replacement(raw):
+                    return False
             model = str(raw.get("model") or "").strip()
             state["model_route"] = {
                 "mode": mode,
@@ -1310,6 +1318,49 @@ class ChatSessionService:
                 raise ConversationNotFound("appended conversation disappeared")
             return final_conversation, final_branch, True
 
+    def has_later_turn(self, sid: str, run_id: str, updated_at: float) -> bool:
+        with self.repository._read() as conn:
+            return conn.execute(
+                "SELECT 1 " + _SESSION_OWNER_JOIN +
+                " JOIN conversation_node n ON n.node_id=b.head_node_id AND n.conversation_id=b.conversation_id "
+                "JOIN conversation_turn t ON t.turn_id=n.turn_id AND t.branch_id=b.branch_id "
+                "AND t.conversation_id=b.conversation_id "
+                "WHERE b.runtime_chat_id=? AND " + _LIVE_SESSION_OWNER +
+                " AND n.created_at>? AND t.run_id<>'' AND t.run_id<>?",
+                (sid, updated_at, run_id),
+            ).fetchone() is not None
+
+    def contains_finished_turn(self, sid: str, run_id: str, question: str, answer: str) -> bool:
+        if not all(isinstance(value, str) and value for value in (sid, run_id, question, answer)):
+            return False
+        with self.repository._read() as conn:
+            rows = conn.execute(
+                "SELECT b.conversation_id,b.head_node_id,t.user_node_id,t.assistant_node_id,"
+                "u.content_json AS question,a.content_json AS answer "
+                + _SESSION_OWNER_JOIN +
+                " JOIN conversation_turn t ON t.branch_id=b.branch_id AND t.conversation_id=c.conversation_id "
+                "JOIN conversation_node u ON u.node_id=t.user_node_id AND u.turn_id=t.turn_id "
+                "JOIN conversation_node a ON a.node_id=t.assistant_node_id AND a.turn_id=t.turn_id "
+                "JOIN conversation_edge e ON e.from_node_id=u.node_id AND e.to_node_id=a.node_id "
+                "WHERE b.runtime_chat_id=? AND t.run_id=? AND " + _LIVE_SESSION_OWNER +
+                " AND t.status='completed' AND u.role='user' AND a.role='assistant' "
+                "AND u.conversation_id=c.conversation_id AND a.conversation_id=c.conversation_id "
+                "AND e.conversation_id=c.conversation_id AND u.content_text=? AND a.content_text=? "
+                "AND json_extract(u.metadata_json,'$.transcript_id')=t.run_id "
+                "AND length(json_extract(u.metadata_json,'$.ticket_id')) BETWEEN 1 AND 96 "
+                "AND json_extract(a.metadata_json,'$.run_chat_id')=b.runtime_chat_id "
+                "AND json_extract(a.metadata_json,'$.run_id')=t.run_id LIMIT 2",
+                (sid, run_id, question, answer),
+            ).fetchall()
+            if len(rows) != 1:
+                return False
+            row = rows[0]
+            if json.loads(row["question"]) != question or json.loads(row["answer"]) != answer:
+                return False
+            nodes = history_order(conn, row["conversation_id"], row["head_node_id"])
+            return any(pair == (row["user_node_id"], row["assistant_node_id"])
+                       for pair in zip(nodes, nodes[1:]))
+
     def has_message_ticket(self, sid: str, ticket_id: str) -> bool:
         target = str(ticket_id or "").strip()
         if not target:
@@ -1557,11 +1608,12 @@ class ChatSessionService:
             return dict(row)
 
     def search(
-        self, query: str, *, limit: int = 8, max_sessions: int = 200,
+        self, query: str, *, limit: int = 8, max_sessions: int = 200, pinned_chat_id: str | None = None,
     ) -> list[dict[str, Any]]:
         if not str(query or "").strip():
             return []
-        hits = self.repository.search(str(query), limit=max(1, int(limit)), resolve_peer=self._peer_display)
+        hits = self.repository.search(str(query), limit=max(1, int(limit)), resolve_peer=self._peer_display,
+                                      pinned_chat_id=pinned_chat_id)
         return [{"session_id": hit.session_id, "branch_id": hit.branch_id, "title": hit.title,
                  "ts": hit.created_at, "role": hit.role, "snippet": hit.preview, "score": hit.score,
                  "kind": "message" if hit.node_id else "title", **({"node_id": hit.node_id} if hit.node_id else {})}

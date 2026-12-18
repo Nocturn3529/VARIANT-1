@@ -21,6 +21,7 @@ import httpx
 
 from service_credentials import configured as credential_configured
 from service_credentials import secret as credential_secret
+from web_search.selection import reviewed_access, reviewed_key
 
 Row = tuple[str, str, str]
 
@@ -79,6 +80,8 @@ def provider_name(cfg: dict) -> str:
     if not isinstance(cfg, dict):
         raise TypeError("web search configuration is required")
     raw = str(cfg.get("provider") or _DEFAULT_PROVIDER).strip().lower()
+    if cfg.get("enabled") is False or raw in {"disabled", "none"}:
+        return "disabled"
     name = _ALIASES.get(raw, raw)
     return name if name in _KNOWN else _DEFAULT_PROVIDER
 
@@ -134,11 +137,19 @@ def public_status(cfg: dict, *, runtime: dict | None = None, router=None) -> dic
         provider_id = str(definition["id"])
         env_vars = tuple(definition.get("env_vars") or ())
         shared = str(definition.get("shared_provider") or "")
-        has_credential = bool(str(_block(cfg, provider_id).get("api_key") or "").strip()) or credential_configured(
-            router, "web", provider_id, env_vars=env_vars, shared_provider=shared)
-        available = bool(definition.get("keyless") or has_credential)
-        if provider_id == "searxng":
-            available = bool(out_searx.get("ready") or out_searx.get("base_url"))
+        if provider_id == name and "native_choice" in cfg:
+            try:
+                access = reviewed_access(cfg, provider_id)
+            except RuntimeError:
+                access = ""
+            has_credential = access == "saved" and credential_configured(router, "web", provider_id)
+            available = access == "anonymous" or has_credential
+        else:
+            has_credential = bool(str(_block(cfg, provider_id).get("api_key") or "").strip()) or credential_configured(
+                router, "web", provider_id, env_vars=env_vars, shared_provider=shared)
+            available = bool(definition.get("keyless") or has_credential)
+            if provider_id == "searxng":
+                available = bool(out_searx.get("ready") or out_searx.get("base_url"))
         rows.append({
             **{key: copy.deepcopy(value) for key, value in definition.items()
                if key != "env_vars"},
@@ -170,6 +181,8 @@ def _clip(value: str, limit: int = 400) -> str:
 
 
 async def _api_key(cfg: dict, provider: str, router=None) -> str:
+    if access := reviewed_access(cfg, provider):
+        return await reviewed_key(router, provider, access)
     definition = _BY_ID[provider]
     legacy = str(_block(cfg, provider).get("api_key") or "").strip()
     if legacy:
@@ -200,10 +213,12 @@ def _json_rows(items: Any, n: int) -> list[Row]:
 async def _post_json(url: str, *, payload: dict, headers: dict | None = None,
                      timeout: float = 45.0) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             response = await client.post(url, json=payload, headers=headers or {})
     except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
         raise RuntimeError(f"request failed ({type(exc).__name__})") from exc
+    if 300 <= response.status_code < 400:
+        raise RuntimeError(f"Search provider returned HTTP {response.status_code}")
     if response.status_code >= 400:
         detail = _clip(response.text, 300)
         raise RuntimeError(f"HTTP {response.status_code}" + (f": {detail}" if detail else ""))
@@ -225,6 +240,11 @@ async def search(query: str, n: int = 5, *, cfg: dict, router=None) -> list[Row]
         raise TypeError("web search configuration is required")
     name = provider_name(cfg)
     _LAST_SEARCH_METADATA.set({"provider": name, "result_count": 0})
+    if name == "disabled":
+        raise RuntimeError("Web search is disabled. Choose a provider in Settings to enable it.")
+    if "native_choice" in cfg:
+        cfg = copy.deepcopy(cfg)
+        reviewed_access(cfg, name)
     dispatch = {"variant1": _variant1, "searxng": _searxng,
                 "brave-free": _brave, "tavily": _tavily, "ddgs": _ddg,
                 "exa": _exa, "firecrawl": _firecrawl, "keenable": _keenable,
@@ -260,7 +280,7 @@ async def _searxng(query: str, n: int, cfg: dict, _router=None) -> list[Row]:
     if str(block.get("engines") or "").strip():
         params["engines"] = str(block["engines"])
     try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=25, follow_redirects="native_choice" not in cfg, trust_env=False) as client:
             response = await client.get(f"{base}/search", params=params, headers=_headers())
     except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
         raise RuntimeError(f"SearXNG is unreachable ({type(exc).__name__})") from exc
@@ -281,7 +301,7 @@ async def _brave(query: str, n: int, cfg: dict, router=None) -> list[Row]:
     if not key:
         raise RuntimeError("Brave Search needs an API key")
     try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=25, follow_redirects=False, trust_env=False) as client:
             response = await client.get("https://api.search.brave.com/res/v1/web/search",
                 params={"q": query, "count": n},
                 headers={**_headers(), "X-Subscription-Token": key})
@@ -346,13 +366,13 @@ async def _mcp_call(url: str, tool: str, arguments: dict) -> str:
     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                "params": {"name": tool, "arguments": arguments}}
     try:
-        async with httpx.AsyncClient(timeout=35, follow_redirects=True, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=35, follow_redirects=False, trust_env=False) as client:
             response = await client.post(url, json=payload,
                 headers={"Accept": "application/json, text/event-stream",
                          "User-Agent": "variant-1"})
     except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
         raise RuntimeError(f"keyless MCP request failed ({type(exc).__name__})") from exc
-    if response.status_code >= 400:
+    if response.status_code >= 300:
         raise RuntimeError(f"keyless MCP returned HTTP {response.status_code}")
     return _parse_mcp_text(response.text)
 
@@ -486,10 +506,15 @@ async def _xai(query: str, n: int, cfg: dict, router=None) -> list[Row]:
     from service_credentials import ServiceCredential, resolve
     default_base = "https://api.x.ai/v1"
     legacy = str(_block(cfg, "xai").get("api_key") or "").strip()
-    credential = ServiceCredential(legacy, default_base, "legacy") if legacy else await resolve(
-        router, "web", "xai", default_base_url=default_base, shared_provider="xai",
-        env_vars=tuple(_BY_ID["xai"].get("env_vars") or ()),
-    )
+    if "native_choice" in cfg:
+        credential = ServiceCredential(await _api_key(cfg, "xai", router), default_base, "service")
+    elif legacy:
+        credential = ServiceCredential(legacy, default_base, "legacy")
+    else:
+        credential = await resolve(
+            router, "web", "xai", default_base_url=default_base, shared_provider="xai",
+            env_vars=tuple(_BY_ID["xai"].get("env_vars") or ()),
+        )
     key, base = credential.secret, credential.base_url
     if not key:
         raise RuntimeError("xAI Web Search needs a connected xAI account or API key")

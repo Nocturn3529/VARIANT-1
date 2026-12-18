@@ -27,6 +27,21 @@ def _service(tmp_path) -> WorkService:
     return WorkService.open(str(tmp_path / "work.sqlite3"), worker_id="test-worker")
 
 
+def test_retired_chat_rejects_admission_and_pending_leases_after_reopen(tmp_path):
+    service = _service(tmp_path)
+    older = service.jobs.create("demo", scope={"chat_id": "retired"}, priority=10)
+    current = service.jobs.create("demo", scope={"chat_id": "current"})
+    with sqlite3.connect(service.repository.path) as db:
+        db.execute("INSERT INTO work_retired_chat VALUES(?,?)", ("retired", time.time()))
+    restarted = _service(tmp_path)
+    with pytest.raises(WorkConflict, match="chat retired"):
+        restarted.jobs.create("demo", scope={"chat_id": "retired"})
+    leased = restarted.repository.lease_next_job("worker")
+    assert leased is not None and leased.job_id == current.job_id
+    assert restarted.repository.lease_next_job("worker") is None
+    assert restarted.jobs.require(older.job_id) == older
+
+
 def test_event_and_outbox_commit_together_and_replay_idempotently(tmp_path):
     service = _service(tmp_path)
     scope = WorkScope(chat_id="chat-1", workspace_id="workspace-1")

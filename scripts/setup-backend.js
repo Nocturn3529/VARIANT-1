@@ -62,6 +62,9 @@ try {
   setupPhase = 'Python dependencies';
   run(venvPy, ['-m', 'pip', 'install', '-r', depsFile]);
 
+  setupPhase = 'Python data runtime verification';
+  run(venvPy, ['-I', '-B', path.join('scripts', 'verify-backend-data.py')]);
+
   try {
     fs.mkdirSync(playwrightBrowsersDir, {recursive: true});
     run(venvPy, ['-m', 'playwright', 'install', 'chromium'], {

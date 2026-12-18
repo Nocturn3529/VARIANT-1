@@ -45,6 +45,9 @@ def register(on):
             updates.setdefault("searxng", {})["managed"] = bool(msg.get("searxng_managed"))
         if updates:
             try:
+                manager = getattr(srv, "searxng", None)
+                if manager is not None:
+                    manager.check_edit(updates.get("searxng"))
                 srv.tools_cfg.set_web_search_config(updates)
             except Exception as exc:
                 await _config_error(websocket, msg, "web_search.set", exc)
@@ -93,65 +96,7 @@ def register(on):
             "operation": "web_search.credential.clear"})
         await srv.hub.broadcast(srv.require_runtime().tool_settings.state())
 
-    @on("searxng:start")
-    async def _searxng_start(srv, websocket, session, msg):
-        """Manual Start button — run managed SearXNG even when autostart is off."""
-        mgr = getattr(srv, "searxng", None)
-        if mgr is None:
-            await websocket.send_json({
-                "type": "searxng:status", "ready": False,
-                "running": False, "owned": False,
-                "error": "SearXNG manager is unavailable.",
-            })
-            return
-        searx = (srv.tools_cfg.web_search or {}).get("searxng") or {}
-        if isinstance(searx, dict):
-            await mgr.reconfigure(searx)
-        try:
-            await mgr.start(force=True)
-            await srv.hub.broadcast(srv.require_runtime().tool_settings.state())
-            await websocket.send_json({
-                "type": "searxng:status", **mgr.public_status(),
-            })
-        except Exception as e:
-            mgr.last_error = str(e)
-            await srv.hub.broadcast(srv.require_runtime().tool_settings.state())
-            await websocket.send_json({
-                "type": "searxng:status", **mgr.public_status(),
-            })
-
-    @on("searxng:stop")
-    async def _searxng_stop(srv, websocket, session, msg):
-        """Manual Stop uses the same verified ownership as backend shutdown."""
-        mgr = getattr(srv, "searxng", None)
-        if mgr is None:
-            await websocket.send_json({
-                "type": "searxng:status", "ready": False,
-                "running": False, "owned": False,
-                "error": "SearXNG manager is unavailable.",
-            })
-            return
-        try:
-            await mgr.stop(force=True)
-            await srv.hub.broadcast(srv.require_runtime().tool_settings.state())
-            await websocket.send_json({
-                "type": "searxng:status", **mgr.public_status(),
-            })
-        except Exception as e:
-            mgr.last_error = str(e)
-            await websocket.send_json({
-                "type": "searxng:status", **mgr.public_status(),
-            })
-
-    @on("searxng:status")
-    async def _searxng_status(srv, websocket, session, msg):
-        mgr = getattr(srv, "searxng", None)
-        if mgr is None:
-            await websocket.send_json({
-                "type": "searxng:status",
-                "ready": False, "error": "manager not loaded",
-            })
-            return
-        await mgr.probe()
-        await websocket.send_json({"type": "searxng:status", **mgr.public_status()})
-
+    @on("searxng:status", "searxng:start", "searxng:stop")
+    async def _searxng_control(srv, websocket, session, msg):
+        from web_search.controls import respond
+        await respond(srv, websocket, session, msg)

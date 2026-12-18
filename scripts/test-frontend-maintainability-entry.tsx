@@ -11,7 +11,7 @@ import * as automation from "../frontend/main-deck/src/automationStore";
 import {VoiceSettings} from "../frontend/main-deck/src/VoiceSettings";
 import {setGeneralConnection,setGeneralContext, ingestGeneral} from "../frontend/main-deck/src/generalStore";
 import {CustomEndpointsPanel,LocalRuntimePanel} from "../frontend/main-deck/src/ProviderCenter";
-import {setContext, setPlatformConnection, ingest} from "../frontend/main-deck/src/store";
+import {setContext, setPlatformConnection, ingest, send as platformSend} from "../frontend/main-deck/src/store";
 import {MessagingSettings} from "../frontend/main-deck/src/MessagingSettings";
 import {AgentToolsSettings} from "../frontend/main-deck/src/AgentToolsSettings";
 import {ingestAgentTools,setAgentToolsConnection,setAgentToolsContext} from "../frontend/main-deck/src/agentToolsStore";
@@ -291,6 +291,16 @@ async function testInterruptedForms() {
   assert.equal(button(card,"Save").disabled,false);assert.match(card.textContent!,/submitted key could not be verified/);
   assert.equal(sent.slice(before).some(row=>row.type!=="config:get"),false);
 
+  const beforeDisabled=sent.length;
+  await act(async()=>{
+    ingestAgentTools({type:"tools",web_search:{provider:"disabled",providers:[
+      {id:"variant1",name:"VARIANT-1 Search",auth:"none",available:true,active:false}]}});
+    root.render(<AgentToolsSettings/>);
+  });
+  assert.match(host.textContent!,/Web search is off/);
+  assert.doesNotMatch(host.textContent!,/Active search provider/);
+  assert.equal(button(host,"Use for search").disabled,false);
+  assert.equal(sent.length,beforeDisabled);
   const search=()=>ingestAgentTools({type:"tools",web_search:{provider:"tavily",providers:[
     {id:"tavily",name:"Tavily",auth:"api_key",configured:true}]}});
   await act(async()=>{search();root.render(<AgentToolsSettings/>);});
@@ -314,13 +324,39 @@ async function testInterruptedForms() {
   assert.equal(webKey.value,"fixture-search");assert.equal(button(host,"Save").disabled,false);
   assert.deepEqual(sent.slice(before).map(row=>row.type),["tools:get"],"a missing receipt on an open socket only refreshes");
 
-  await act(async()=>ingestAgentTools({type:"tools",web_search:{provider:"searxng",providers:[{id:"searxng",name:"SearXNG"}]}}));
-  await act(async()=>ingestAgentTools({type:"searxng:status",ready:true,managed:false,owned:false,runtime:"docker"}));
+  const base="http://127.0.0.1:9888";
+  const engine=(managed:boolean)=>ingestAgentTools({type:"tools",searxng_review:true,
+    web_search:{provider:"searxng",providers:[{id:"searxng",name:"SearXNG",active:true,available:true,auth:"endpoint"}],
+      searxng:{base_url:base,ready:true,managed,running:managed,owned:managed,
+        docker_available:true,runtime:managed?"podman.exe":"docker"}}});
+  before=sent.length;
+  await act(async()=>engine(false));
   assert.match(host.textContent!,/Reachable · External endpoint/);
   assert.equal(button(host,"Stop").disabled,true);
   await act(async()=>ingestAgentTools({type:"searxng:status",ready:true,running:true,managed:true,owned:true,runtime:"podman.exe"}));
+  assert.match(host.textContent!,/Reachable · External endpoint/);
+  assert.equal(button(host,"Stop").disabled,true,"unsolicited status cannot authorize a stop");
+  await act(async()=>engine(true));
   assert.match(host.textContent!,/Running · Managed by VARIANT-1 · Podman/);
   assert.equal(button(host,"Stop").disabled,false);
+  assert.equal(sent.length,before);
+  await click(host,"Stop");
+  const request=sent[before];
+  assert.ok(request.request_id);
+  assert.deepEqual(sent.slice(before),[{type:"searxng:status",review:"stop",expected_base_url:base,
+    request_id:request.request_id}]);
+  const stopReview={type:"searxng:status",operation:"review",action:"stop",ok:true,base_url:base,ready:true,
+    managed:true,running:true,owned:true,docker_available:true,runtime:"podman",container_name:"search",
+    docker_image:"local/search:dev",review_id:"e".repeat(64),expires_in_ms:120000,allowed_actions:["stop"]};
+  await act(async()=>ingestAgentTools({...stopReview,request_id:"wrong"}));
+  assert.doesNotMatch(document.body.textContent!,/Stop SearXNG\?/);
+  await act(async()=>ingestAgentTools({...stopReview,request_id:request.request_id}));
+  assert.match(document.body.textContent!,/Stop SearXNG\?/);
+  await click(document.body,"Cancel");
+  assert.equal(sent.length,before+2);
+  assert.deepEqual(sent[before+1],{type:"searxng:stop",approved:false,review_id:stopReview.review_id,
+    request_id:sent[before+1].request_id,expected_base_url:base});
+  assert.ok(sent[before+1].request_id && sent[before+1].request_id!==request.request_id);
 
   await act(async()=>{ingest({type:"config",custom_endpoints:[]});root.render(<CustomEndpointsPanel/>);});
   await change(field(host,"Name"),"Example");await change(field(host,"Endpoint URL"),"https://example.test/v1");
@@ -332,9 +368,63 @@ async function testInterruptedForms() {
   assert.match(host.textContent!,/matching endpoint settings/);assert.equal(field(host,"API Key").value,"fixture-endpoint");
   assert.equal(button(host,"Save").disabled,false);assert.deepEqual(sent.slice(before).map(row=>row.type),["cloud:custom-endpoints:list"]);
 
-  const adapter={id:"example",display_name:"Example",config:{},values:{},runtime_available:true,configured_fields:[],
+  const adapter={id:"example",display_name:"Example",
+    config:{enabled:true,allow_all:true,allowed_users:["removed-elsewhere"],allowed_conversations:["old-room"],prefix:"stale"},
+    values:{},runtime_available:true,configured_fields:[],
     fields:["one","two"].map(key=>({key,label:key,secret:true}))};
   await act(async()=>{ingest({type:"messaging:gateway",enabled:true,adapters:[adapter],pairing:{pending:[],approved:[]}});root.render(<MessagingSettings/>);});
+  const acceptAnyone=host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Accept anyone"]')!;
+  assert.equal(acceptAnyone.getAttribute("aria-checked"),"true");
+  before=sent.length;
+  await act(async()=>acceptAnyone.click());
+  assert.deepEqual(sent.slice(before),[{type:"messaging:set",adapter:adapter.id,config:{allow_all:false}}],
+    "a stale window must not restore a revoked sender or replace unrelated settings");
+  const sender={platform:"example",user_id:"fixture-user",user_name:"Test user",request_id:"pair-1"};
+  const pending={type:"messaging:gateway",enabled:true,adapters:[adapter],pairing_deny_supported:true,config_error:"",
+    pairing:{pending:[sender],approved:[]}};
+  const deny=()=>[...host.querySelectorAll("button")].find(node=>node.textContent==="Deny");
+  await act(async()=>{setPlatformConnection("offline");setPlatformConnection("connected");ingest(pending);});
+  assert.equal(deny(),undefined,"a broadcast alone does not authorize a decision on a new connection");
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...pending,pairing_deny_supported:false});});
+  assert.equal(deny(),undefined);
+  await act(async()=>ingest({...pending,config_error:undefined}));
+  assert.equal(deny(),undefined);
+  window.history.replaceState(null,"","/?detached_chat=detached");
+  await act(async()=>{platformSend({type:"messaging:get"});ingest(pending);});
+  assert.equal(deny(),undefined);
+  window.history.replaceState(null,"","/");
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...pending,config_error:"missing"});});
+  assert.equal(deny(),undefined);
+  await act(async()=>ingest(pending));
+  before=sent.length;
+  await click(host,"Deny");
+  assert.deepEqual(sent.slice(before),[{type:"messaging:pairing:deny",platform:"example",user_id:"fixture-user",request_id:"pair-1"}]);
+  assert.match(host.textContent!,/fixture-user/);
+  assert.equal(button(host,"Approve").disabled,true);
+  await act(async()=>{setPlatformConnection("offline");setPlatformConnection("connected");});
+  assert.equal(sent.length,before+1,"a lost pairing receipt never repeats a decision");
+  assert.equal(deny(),undefined);
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...pending,pairing:{pending:[{...sender,request_id:"pair-2"}],approved:[]}});});
+  await click(host,"Approve");
+  assert.deepEqual(sent.at(-1),{type:"messaging:pairing:approve",platform:"example",user_id:"fixture-user",request_id:"pair-2"});
+  await act(async()=>ingest({...pending,pairing:{pending:[],approved:[sender]}}));
+  await click(host,"Revoke");
+  assert.deepEqual(sent.at(-1),{type:"messaging:pairing:revoke",platform:"example",user_id:"fixture-user"});
+  const review = {...pending,pairing_guard_required:true,pairing_guard:"e".repeat(64)};
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...review,client_request_id:"old"});});
+  assert.equal(deny(),undefined);
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...review,client_request_id:sent.at(-1)!.client_request_id});});
+  const reviewedAt = sent.at(-1)!.client_request_id;
+  await click(host,"Deny");
+  const decision = sent.at(-1)!;
+  assert.notEqual(decision.client_request_id,reviewedAt);
+  assert.match(String(decision.client_request_id),/^[0-9a-f-]{36}$/);
+  assert.deepEqual(decision,{type:"messaging:pairing:deny",platform:"example",user_id:"fixture-user",request_id:"pair-1",
+    client_request_id:decision.client_request_id,confirmed:true,expected_pairing_guard:review.pairing_guard});
+  await act(async()=>ingest({...review,pairing_guard:undefined}));
+  assert.equal(deny(),undefined);
+  await act(async()=>ingest({...pending,pairing:{pending:[],approved:[]}}));
+  assert.doesNotMatch(host.textContent!,/fixture-user/);
   await change(field(host,"one"),"fixture-one");await change(field(host,"two"),"fixture-two");
   await act(async()=>setPlatformConnection("offline"));before=sent.length;
   await click(host,"Save changes");assert.equal(sent.length,before);assert.match(host.textContent!,/Reconnect to save/);

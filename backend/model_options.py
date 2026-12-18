@@ -13,7 +13,7 @@ import os
 import time
 from typing import Any
 
-from model_runtime.context import reasoning_options, session_model_route
+from model_runtime.context import LocalAttachmentUnavailable, reasoning_options, session_model_route
 from model_runtime.new_chat import local_default_model, new_chat_default
 
 
@@ -137,6 +137,7 @@ async def _provider_row(
     *,
     refresh: bool,
     semaphore: asyncio.Semaphore,
+    allow_discovery: bool = True,
 ) -> dict | None:
     name = _text(info.get("name"), 80)
     display = _text(info.get("display_name"), 120) or name
@@ -152,10 +153,10 @@ async def _provider_row(
     discovery = "seed"
     warning = ""
 
-    if cached_fresh and not refresh:
+    if cached_fresh and (not refresh or not allow_discovery):
         discovered = _unique_models(cached.get("models") or (), exact=name == "hermes")
         discovery = "cache"
-    else:
+    elif allow_discovery:
         try:
             async with semaphore:
                 values = await asyncio.wait_for(
@@ -295,6 +296,13 @@ def _local_provider(host: Any, current: dict) -> dict | None:
     }
 
 
+def _picker_route(sessions, sid, router):
+    try:
+        return session_model_route(sessions, sid, router)
+    except LocalAttachmentUnavailable as exc:
+        return {"mode": "local", "provider": "local", "model": "", "unavailable_reason": exc.user_message}
+
+
 async def model_options(
     host: Any,
     session_id: str,
@@ -307,7 +315,7 @@ async def model_options(
     sessions = host.require_runtime().sessions
     if not sid or not sessions.has_session(sid):
         raise ValueError("unknown chat session")
-    current = session_model_route(sessions, sid, host.router)
+    current = _picker_route(sessions, sid, host.router)
     candidates = [
         info for info in host.router.list_provider_info()
         if _configured_provider(host, info, current)
@@ -320,6 +328,7 @@ async def model_options(
             current,
             refresh=refresh,
             semaphore=semaphore,
+            allow_discovery="unavailable_reason" not in current,
         )
         for info in candidates
     ))
@@ -350,7 +359,7 @@ async def model_options(
         "schema": "variant1.model-options.v1",
         "request_id": _text(request_id, 160),
         "session_id": sid,
-        "current": session_model_route(sessions, sid, host.router),
+        "current": _picker_route(sessions, sid, host.router),
         "default": default,
         "default_source": source,
         "local_model": local_default_model(host.router),
