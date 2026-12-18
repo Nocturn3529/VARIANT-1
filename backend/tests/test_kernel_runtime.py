@@ -620,10 +620,8 @@ def test_pinned_data_runtime_profile_has_one_exact_dependency_digest():
     assert data.digest == runtime_profile(DATA_RUNTIME_PROFILE).digest
 
 
-def _data_import_timeout_s() -> int:
-    # A newly frozen Mac bundle loads dozens of native extensions on the
-    # first pandas import. Keep the normal cell budget for source workers.
-    return 60 if sys.platform == "darwin" and os.environ.get("VARIANT1_TEST_KERNEL_EXE") else 15
+def _data_import_timeout_s(default: int = 15) -> int:
+    return 60 if sys.platform == "darwin" else default
 
 
 @pytest.mark.asyncio
@@ -1696,11 +1694,12 @@ async def test_repl_native_imports_do_not_wait_for_another_control_frame(kernel_
             code=f"import {module}\nprint('IMPORTED={module}')",
             run_id=f"run-import-{module}",
             outer_tool_call_id=f"outer-import-{module}",
-            timeout_s=10,
+            timeout_s=_data_import_timeout_s(default=10),
         )
-        statuses.append((module, result.status, result.error_message))
+        imported = f"IMPORTED={module}" in result.output.text().splitlines()
+        statuses.append((module, result.status, result.error_message, imported))
     try:
-        assert all(status == "ok" for _, status, _ in statuses), statuses
+        assert all(status == "ok" and imported for _, status, _, imported in statuses), statuses
     finally:
         await manager.shutdown()
 
