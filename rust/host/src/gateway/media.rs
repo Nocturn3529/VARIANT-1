@@ -21,6 +21,18 @@ fn same_path(expected: &std::path::Path, supplied: &str) -> bool {
     let Some(expected) = expected.to_str() else {
         return false;
     };
+    #[cfg(windows)]
+    if let Some(local) = expected.strip_prefix(r"\\?\") {
+        if local == supplied
+            && matches!(std::path::Path::new(local).components().next(),
+                Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+            && std::path::Path::new(local)
+                .canonicalize()
+                .is_ok_and(|path| path.as_os_str() == expected)
+        {
+            return true;
+        }
+    }
     if expected == supplied {
         return true;
     }

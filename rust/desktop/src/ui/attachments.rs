@@ -126,11 +126,14 @@ impl Picker {
         self.loading = None;
         let chat = deck.chats.get_mut(&deck.active).unwrap();
         if let Err(message) = result.and_then(|files| {
-            if files.is_empty() {
-                Ok(())
-            } else {
-                chat.files.add(files)
+            if !files.is_empty() {
+                chat.files.add(files)?;
+                #[cfg(any(target_os = "linux", windows, test))]
+                if chat.notice == directory::FILE_REFUSED {
+                    chat.notice.clear();
+                }
             }
+            Ok(())
         }) {
             chat.notice = message.into();
         }
@@ -509,13 +512,7 @@ mod tests {
 
     #[test]
     fn delayed_picker_results_cannot_land_after_a_switch_or_reconnect() {
-        let mut deck = Deck::default();
-        deck.recovery.native = true;
-        deck.online(1);
-        deck.ingest(
-            json!({"type":"chat:sessions","active_id":"a","items":[{"id":"a"},{"id":"b"}]}),
-        );
-        deck.ingest(json!({"type":"chat:session","inline_attachments":true,"session":{"id":"a","messages":[],"runtime":{"active_run_id":""}}}));
+        let mut deck = attachment_deck();
         let switch = |deck: &mut Deck, id: &str| {
             let req = deck.navigate(Some(id)).unwrap();
             deck.ingest(json!({"type":"chat:session","navigation":{"request_id":req["request_id"],"effective_id":id},"inline_attachments":true,"session":{"id":id,"messages":[],"runtime":{"active_run_id":""}}}));
@@ -543,5 +540,37 @@ mod tests {
                 switch(&mut deck, "a");
             }
         }
+    }
+
+    fn attachment_deck() -> Deck {
+        let mut deck = Deck::default();
+        deck.recovery.native = true;
+        deck.online(1);
+        deck.ingest(
+            json!({"type":"chat:sessions","active_id":"a","items":[{"id":"a"},{"id":"b"}]}),
+        );
+        deck.ingest(json!({"type":"chat:session","inline_attachments":true,"session":{"id":"a","messages":[],"runtime":{"active_run_id":""}}}));
+        deck
+    }
+
+    #[test]
+    fn a_retry_clears_only_the_stale_selection_notice_after_files_are_added() {
+        let mut deck = attachment_deck();
+        let mut picker = Picker::default();
+        let mut finish = |deck: &mut Deck, result: Selected| {
+            assert!(picker.begin(deck).unwrap().send(result).is_ok());
+            picker.poll(deck);
+        };
+        finish(&mut deck, Err(directory::FILE_REFUSED));
+        assert_eq!(deck.chats["a"].notice, directory::FILE_REFUSED);
+        finish(&mut deck, Ok(vec![]));
+        assert_eq!(deck.chats["a"].notice, directory::FILE_REFUSED);
+        let file = |name| File::from_bytes(name, b"fixture".to_vec()).unwrap();
+        finish(&mut deck, Ok(vec![file("one.txt")]));
+        assert!(deck.chats["a"].notice.is_empty());
+        deck.chats.get_mut("a").unwrap().notice = "Another operation failed".into();
+        finish(&mut deck, Ok(vec![file("two.txt")]));
+        assert_eq!(deck.chats["a"].notice, "Another operation failed");
+        assert_eq!(deck.chats["a"].files.items().len(), 2);
     }
 }

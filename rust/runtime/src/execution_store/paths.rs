@@ -62,6 +62,11 @@ fn file_id(file: &File) -> Result<FileId> {
 
 #[cfg(windows)]
 fn file_id(file: &File) -> Result<FileId> {
+    linked_file_id(file)?.context("expected a private regular storage file")
+}
+
+#[cfg(windows)]
+fn linked_file_id(file: &File) -> Result<Option<FileId>> {
     use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
     let metadata = file.metadata()?;
@@ -70,13 +75,13 @@ fn file_id(file: &File) -> Result<FileId> {
         return Err(io::Error::last_os_error().into());
     }
     ensure!(
-        metadata.is_file() && metadata.file_attributes() & 0x400 == 0 && info.nNumberOfLinks == 1,
+        metadata.is_file() && metadata.file_attributes() & 0x400 == 0 && info.nNumberOfLinks <= 1,
         "expected a private regular storage file"
     );
-    Ok(FileId(
+    Ok((info.nNumberOfLinks == 1).then_some(FileId(
         info.dwVolumeSerialNumber.into(),
         (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    ))
+    )))
 }
 
 pub(crate) fn require_private(file: &File) -> Result<()> {
@@ -93,16 +98,45 @@ fn identity(path: &Path) -> Result<Option<FileId>> {
     return Ok(Some(metadata_id(&metadata)?));
     #[cfg(windows)]
     {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::fs::MetadataExt;
         ensure!(
             metadata.is_file() && metadata.file_attributes() & 0x400 == 0,
             "unsafe storage file"
         );
-        let file = File::options()
-            .read(true)
-            .custom_flags(0x0020_0000)
-            .open(path)?;
+        let file = open_storage_file(path)?;
         Ok(Some(file_id(&file)?))
+    }
+}
+
+#[cfg(windows)]
+fn open_storage_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn sidecar_present(path: &Path, opened: io::Result<File>) -> Result<bool> {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    match opened {
+        Ok(file) => {
+            if linked_file_id(&file)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => (),
+        Err(e) => return Err(e.into()),
+    }
+    // SQLite can unlink a WAL or SHM while we open it. Validate the current name,
+    // including any replacement, before accepting a disappearing sidecar.
+    match open_storage_file(path) {
+        Ok(file) => Ok(linked_file_id(&file)?.is_some()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -117,8 +151,12 @@ const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 fn check_files(path: &Path) -> Result<Option<FileId>> {
     let id = identity(path)?;
     for suffix in SIDECARS {
-        let sidecar = identity(&suffixed(path, suffix))?;
-        ensure!(sidecar.is_none() || id.is_some(), "orphaned SQLite sidecar");
+        let name = suffixed(path, suffix);
+        #[cfg(unix)]
+        let present = identity(&name)?.is_some();
+        #[cfg(windows)]
+        let present = sidecar_present(&name, open_storage_file(&name))?;
+        ensure!(!present || id.is_some(), "orphaned SQLite sidecar");
     }
     Ok(id)
 }
@@ -270,4 +308,32 @@ pub(super) fn default_execution(data: &Path) -> Result<Selection> {
         coding: None,
         _owners: vec![owner],
     })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn only_sidecars_can_disappear_while_open_for_validation() -> Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    let pending_delete = || Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("catalog.sqlite3-wal");
+    std::fs::write(&path, b"old")?;
+    assert!(sidecar_present(&path, open_storage_file(&path))?);
+    let old = open_storage_file(&path)?;
+    std::fs::remove_file(&path)?;
+    assert!(file_id(&old).is_err());
+    assert!(!sidecar_present(&path, Ok(old))?);
+    assert!(!sidecar_present(&path, open_storage_file(&path))?);
+    assert!(!sidecar_present(&path, pending_delete())?);
+    std::fs::write(&path, b"next")?;
+    let replaced = open_storage_file(&path)?;
+    std::fs::remove_file(&path)?;
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"new")?;
+    std::fs::hard_link(&other, &path)?;
+    assert!(sidecar_present(&path, open_storage_file(&path)).is_err());
+    assert!(sidecar_present(&path, Ok(replaced)).is_err());
+    assert!(sidecar_present(&path, pending_delete()).is_err());
+    assert!(sidecar_present(&path, Err(io::ErrorKind::PermissionDenied.into())).is_err());
+    Ok(())
 }

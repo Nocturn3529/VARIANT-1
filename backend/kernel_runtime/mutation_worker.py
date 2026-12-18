@@ -361,7 +361,7 @@ def _protocol_writer() -> Any:
 
 
 def main() -> int:
-    protocol_in = sys.stdin
+    protocol_in = sys.stdin.buffer
     protocol_out = _protocol_writer()
     try:
         _wait_for_gate()

@@ -11,6 +11,9 @@ mod fake {
 async fn local_defaults_switches_and_restart_reuse_only_confirmed_inventory_paths() {
     let fixture = Fixture::new();
     let root = fixture.0.path().canonicalize().unwrap();
+    #[cfg(windows)]
+    let models = fixture.0.path().join("models").join("user");
+    #[cfg(not(windows))]
     let models = root.join("models/user");
     fs::create_dir_all(&models).unwrap();
     let a = models.join("alpha.gguf");

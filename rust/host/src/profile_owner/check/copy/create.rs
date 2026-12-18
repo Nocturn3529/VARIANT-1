@@ -1,5 +1,5 @@
 use super::super::{present, Check, Directory};
-use super::{open, scan, verify, Inventory, Scope, Stamp};
+use super::{scan, verify, Inventory, Reader, Scope, Stamp};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 const FORMAT: &str = "variant1.profile-copy.v1";
 
-fn write_tree(root: &Path, staging: &Path, files: &Inventory) -> Result<()> {
+fn write_tree(source_reader: &Reader<'_>, staging: &Path, files: &Inventory) -> Result<()> {
     let mut buffer = Zeroizing::new(vec![0u8; 128 * 1024]);
     for (relative, stamp) in files {
         if relative.as_os_str().is_empty() {
@@ -27,7 +27,7 @@ fn write_tree(root: &Path, staging: &Path, files: &Inventory) -> Result<()> {
             dir.child(name, true)?;
             continue;
         }
-        let mut source = open(root, relative, stamp)?;
+        let mut source = source_reader.open(relative, stamp)?;
         let mut output = Stage::new(&dir)?;
         let mut remaining = stamp.size;
         while remaining != 0 {
@@ -79,11 +79,11 @@ fn create(check: &mut Check, profile: &Path, destination: &Path) -> Result<Value
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let staging = builder.tempdir_in(&parent)?;
-    write_tree(&source, staging.path(), &first)?;
+    write_tree(&Reader::new(&source, check)?, staging.path(), &first)?;
     check.step = "copy_unverified";
     let mut other = Check::default();
     other.run(staging.path(), None)?;
-    report["verified_copy"] = verify(&source, staging.path(), check.scope)?;
+    report["verified_copy"] = verify(&source, staging.path(), check, &other)?;
     other.recheck()?;
     drop(other);
     check.step = "profile_changed";

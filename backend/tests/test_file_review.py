@@ -115,6 +115,10 @@ def test_unchanged_or_non_git_tool_has_no_review_sidecar(tmp_path: Path):
     ) is None
 
 
+# Discovery shares one deadline across multiple git.exe launches.
+_OBSERVATION_TIMEOUT_S = 10.0
+
+
 def test_passive_review_never_adopts_a_repository_above_the_admitted_root(
     tmp_path: Path,
 ):
@@ -127,13 +131,13 @@ def test_passive_review_never_adopts_a_repository_above_the_admitted_root(
         str(nested),
         scope=scope,
         admitted_root=str(nested),
-        timeout_s=2.0,
+        timeout_s=_OBSERVATION_TIMEOUT_S,
     ) is None
     assert runtime.begin_review_observation(
         str(root),
         scope=scope,
         admitted_root=str(root),
-        timeout_s=2.0,
+        timeout_s=_OBSERVATION_TIMEOUT_S,
     ) is not None
 
 
@@ -144,7 +148,7 @@ def test_detailed_review_observation_returns_reusable_next_baseline(tmp_path: Pa
         str(root),
         scope=scope,
         admitted_root=str(root),
-        timeout_s=2.0,
+        timeout_s=_OBSERVATION_TIMEOUT_S,
     )
     assert token is not None
 
@@ -153,7 +157,7 @@ def test_detailed_review_observation_returns_reusable_next_baseline(tmp_path: Pa
         token,
         tool="ipython",
         arguments={"code": "write app.py"},
-        timeout_s=2.0,
+        timeout_s=_OBSERVATION_TIMEOUT_S,
     )
     assert first["review"] is not None
     assert first["token"]["status_fingerprint"] != token["status_fingerprint"]
@@ -162,7 +166,7 @@ def test_detailed_review_observation_returns_reusable_next_baseline(tmp_path: Pa
         first["token"],
         tool="ipython",
         arguments={"code": "read app.py"},
-        timeout_s=2.0,
+        timeout_s=_OBSERVATION_TIMEOUT_S,
     )
     assert second["review"] is None
     assert second["token"] == first["token"]

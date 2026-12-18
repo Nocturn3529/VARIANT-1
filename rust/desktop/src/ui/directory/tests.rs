@@ -136,7 +136,12 @@ fn never_follows_a_replaced_selected_folder_or_links() {
     fs::create_dir(&old).unwrap();
     assert!(disk::inspect(&path(&old), Some(*expected)).is_err());
     assert!(disk::verify(&path(&old), listing.node).is_err());
-    assert!(disk::inspect(&path(&root.join("../")), None).is_err());
+    let parent = format!(
+        "{}{sep}..{sep}",
+        path(&root),
+        sep = std::path::MAIN_SEPARATOR
+    );
+    assert!(disk::inspect(&parent, None).is_err());
     #[cfg(unix)]
     {
         let link = root.join("shortcut");

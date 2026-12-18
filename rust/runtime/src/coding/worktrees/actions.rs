@@ -78,7 +78,7 @@ impl CodingRuntime {
             let registered = git
                 .worktrees(&root)?
                 .iter()
-                .any(|v| Path::new(text(v, "root")) == target);
+                .any(|v| registered_path(v, &target));
             if registered || exists(&target)? {
                 let record = self
                     .reconcile_inner(repo)?
@@ -117,7 +117,7 @@ impl CodingRuntime {
             };
             if let Some(previous) = rows(db, WORKTREE, [&id])?.pop() {
                 ensure!(
-                    previous["scope"] == tree_owner && required(&previous, "root")? == path(&target)? && matches!(text(&previous, "state"), "orphaned" | "creating"),
+                    previous["scope"] == tree_owner && registered_path(&previous, &target) && matches!(text(&previous, "state"), "orphaned" | "creating"),
                     "invalid previous worktree reservation"
                 );
                 let item = transition(db, &previous, "creating", &json!({}), "")?;
@@ -153,7 +153,7 @@ impl CodingRuntime {
             } else {
                 cmd.extend(["-b", &branch])
             }
-            cmd.extend(["--", path(&target)?, &oid]);
+            cmd.extend(["--", git::git_path(&target)?, &oid]);
             git.checked(&root, &cmd, true)?;
             let actual = self.verified_tree(&reserved)?;
             ensure!(
@@ -184,7 +184,7 @@ impl CodingRuntime {
         if let Err(error) = &execute {
             let uncertain = exists(&target).unwrap_or(true)
                 || git.worktrees(&root).map_or(true, |items| {
-                    items.iter().any(|v| Path::new(text(v, "root")) == target)
+                    items.iter().any(|v| registered_path(v, &target))
                 });
             self.write(|db| {
                 transition(db, &reserved, "orphaned", &json!({}), &error.to_string())?;
@@ -327,9 +327,11 @@ impl CodingRuntime {
                     && !self.0.execution.store().has_live_worktree_owner(id)?,
                 "worktree ownership or head changed"
             );
-            self.0
-                .git
-                .checked(&root, &["worktree", "remove", "--", path(&target)?], true)?;
+            self.0.git.checked(
+                &root,
+                &["worktree", "remove", "--", git::git_path(&target)?],
+                true,
+            )?;
             ensure!(!exists(&target)?, "worktree still exists after Git removal");
             self.write(|db| {
                 let updated = transition(db, &retiring, "retired", &json!({}), "")?;

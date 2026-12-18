@@ -30,7 +30,21 @@ async fn work<T: Send + 'static>(
 
 impl CellRequest {
     pub(super) fn capsule_context(&self, config: &KernelConfig) -> Result<CapsuleContext> {
+        self.context_for_workspace(config, self.workspace()?)
+    }
+
+    fn legacy_review_context(&self, config: &KernelConfig) -> Result<CapsuleContext> {
         let workspace = self.workspace()?;
+        #[cfg(windows)]
+        let workspace = python_workspace(workspace)?;
+        self.context_for_workspace(config, workspace)
+    }
+
+    fn context_for_workspace(
+        &self,
+        config: &KernelConfig,
+        workspace: Value,
+    ) -> Result<CapsuleContext> {
         let profile = super::worker::profile(&config.profile)?;
         let environment_digest = match self.namespace["session"]["environment_digest"]
             .as_str()
@@ -56,6 +70,31 @@ impl CellRequest {
             )?,
         })
     }
+}
+
+#[cfg(windows)]
+fn python_workspace(mut workspace: Value) -> Result<Value> {
+    for root in workspace["workspace_roots"]
+        .as_array_mut()
+        .context("invalid workspace roots")?
+    {
+        let original = root.as_str().context("invalid workspace root")?;
+        let Some(tail) = original.strip_prefix(r"\\?\") else {
+            continue;
+        };
+        let ordinary = match tail.strip_prefix(r"UNC\") {
+            Some(unc) => format!(r"\\{unc}"),
+            None if matches!(tail.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()) => {
+                tail.to_owned()
+            }
+            None => continue,
+        };
+        // The Python checkpoint uses abspath. Only translate a path that round-trips exactly.
+        if std::fs::canonicalize(&ordinary).is_ok_and(|p| p.as_os_str() == original) {
+            *root = Value::String(ordinary);
+        }
+    }
+    Ok(workspace)
 }
 
 pub(super) struct Approval {
@@ -154,7 +193,11 @@ impl Worker {
             Restore::Explicit(require) => {
                 store.prepare_restore(&ctx, &reference, &registry, require)
             }
-            Restore::Reviewed(_, approval) => {
+            Restore::Reviewed(seal, approval) => {
+                ctx.workspace_digest = seal["workspace_digest"]
+                    .as_str()
+                    .context("checkpoint_review_stale")?
+                    .to_owned();
                 let plan = store.prepare_restore(&ctx, &reference, &registry, true)?;
                 store.require_current_cursor(&plan)?;
                 ensure!((approval.current)(), "checkpoint_review_stale");

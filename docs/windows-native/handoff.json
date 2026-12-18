@@ -1,0 +1,1007 @@
+{
+  "handoff-winrel2-01": {
+    "receipt_sha256": "4a9fdaaba133d6eceb248144d40e19015e8e2a3190f4ec7114c73cc83c1a4572",
+    "report": {
+      "schema": "variant1.native-handoff.v1",
+      "staged": {
+        "arch": "x86_64",
+        "desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+        "desktop_verified": true,
+        "host_sha256": "3395cee543258f889cfcf23dc812cc5b89bf16ff57d1cacb44da0aa99af270f4",
+        "managed_browser_sha256": "f069a9096b71b1187a8d80658f30dfb0a35aa855c08a28ebb7ea5d5c0604988c",
+        "platform": "windows",
+        "resources": 8,
+        "runtime_sha256": "e4422ef7cb9601ba4f4d69de3a7e8f3ba473dec513818a91c2f743baf72f393c",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "310a00dc3409db1d5c183a90b9fa7a737f0a0414430349510b46af6043b314b8",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+      },
+      "runs": [
+        {
+          "layout": "source",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        },
+        {
+          "layout": "relocated",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        }
+      ],
+      "desktop_check": "conflicting_profiles_refused",
+      "previous_native": {
+        "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+        "runs": [
+          {
+            "layout": "source",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 4,
+            "cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          },
+          {
+            "layout": "relocated",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 4,
+            "cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          }
+        ]
+      },
+      "previous_packaged": {
+        "tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+        "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+        "worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+        "runs": [
+          {
+            "layout": "source",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 5,
+            "cell_executions": 1,
+            "rollback_cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          },
+          {
+            "layout": "relocated",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 5,
+            "cell_executions": 1,
+            "rollback_cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          }
+        ]
+      },
+      "desktop_starts": [
+        {
+          "profile": "regular",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "regular",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "created",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "retained",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ]
+    }
+  },
+  "handoff-winrel4-01": {
+    "receipt_sha256": "defd57db1a753679e16245465432fc1270d3eb203d02e9947aa22833c93c1051",
+    "report": {
+      "schema": "variant1.native-handoff.v1",
+      "staged": {
+        "arch": "x86_64",
+        "desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+        "desktop_verified": true,
+        "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+        "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+        "platform": "windows",
+        "resources": 8,
+        "runtime_sha256": "e4422ef7cb9601ba4f4d69de3a7e8f3ba473dec513818a91c2f743baf72f393c",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "6c3b4130203b7c5151833a483dbe24ee2072549c2d406567d45f30b8cd4190d1",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+      },
+      "runs": [
+        {
+          "layout": "source",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        },
+        {
+          "layout": "relocated",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        }
+      ],
+      "desktop_check": "conflicting_profiles_refused",
+      "previous_native": {
+        "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+        "runs": [
+          {
+            "layout": "source",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 4,
+            "cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          },
+          {
+            "layout": "relocated",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 4,
+            "cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          }
+        ]
+      },
+      "previous_packaged": {
+        "tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+        "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+        "worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+        "runs": [
+          {
+            "layout": "source",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 5,
+            "cell_executions": 1,
+            "rollback_cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          },
+          {
+            "layout": "relocated",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 5,
+            "cell_executions": 1,
+            "rollback_cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          }
+        ]
+      },
+      "desktop_starts": [
+        {
+          "profile": "regular",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "regular",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "created",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "retained",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ]
+    }
+  },
+  "install-pin-02": {
+    "receipt_sha256": "558aa8f4dba2b49cc00efc754442f95570056b7613d1501ed31cbb9a263715bf",
+    "archive_bytes": 161741747,
+    "archive_sha256": "8cabd063ed461128ce4490cbbc41af1e1f9e9a1a8014b9467ec6d50fb23e24d6",
+    "checks": {
+      "cancel_before_replacement": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "candidate_retained": "744672d74a311f9a10944d5c472bd6977796ea5c6763bcf3444333440db26751",
+      "clean_install": "744672d74a311f9a10944d5c472bd6977796ea5c6763bcf3444333440db26751",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "occupied_target": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "previous_ready": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "prior_retained": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "replacement": "744672d74a311f9a10944d5c472bd6977796ea5c6763bcf3444333440db26751",
+      "rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "data": null,
+    "format": "private-zip",
+    "gui": false,
+    "platform": "windows-x86_64",
+    "same_version": false,
+    "schema": "variant1.windows-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false,
+    "previous": {
+      "version": "0.1.1-preview.3.winlab.1",
+      "tree_sha256": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "host_sha256": "901016d0ce29e1c5e22ddd8a71e1620959092bba590b13d91640392ad8f06c60",
+      "worker_sha256": "fd4f0d8e6b15de76606d476668bd5ac55eeef2b35aa75288fe21daf03ccc4d62"
+    },
+    "candidate": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "744672d74a311f9a10944d5c472bd6977796ea5c6763bcf3444333440db26751",
+      "host_sha256": "41f0d77052460735bde253ceddcfc4d8bfb4f5bbfad87deea7f008b3e129a691",
+      "worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d"
+    }
+  },
+  "install-winrel1-02": {
+    "receipt_sha256": "bb6837b61fbd9caf8c998cf29d524d27cccba419454bd63c3f03fc3b3f364856",
+    "archive_bytes": 161775068,
+    "archive_sha256": "a60bc7eacd240cb9f0a503ec6fa2a9800d69384da74ec70bdd45051f8130d4c7",
+    "checks": {
+      "cancel_before_replacement": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "candidate_retained": "f9f2bdbbbd9d3bee33bdc66672af74430ad1faa5e47ac979b459fce1da1c1133",
+      "clean_install": "f9f2bdbbbd9d3bee33bdc66672af74430ad1faa5e47ac979b459fce1da1c1133",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "occupied_target": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "previous_ready": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "prior_retained": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "replacement": "f9f2bdbbbd9d3bee33bdc66672af74430ad1faa5e47ac979b459fce1da1c1133",
+      "rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-zip",
+    "gui": false,
+    "platform": "windows-x86_64",
+    "profile_inspector_sha256": "a249038686d37e56a10f5c89a1004ebc4b6b240b27e17c304a8095fac41fb92d",
+    "same_version": false,
+    "schema": "variant1.windows-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false,
+    "previous": {
+      "version": "0.1.1-preview.3.winlab.1",
+      "tree_sha256": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "host_sha256": "901016d0ce29e1c5e22ddd8a71e1620959092bba590b13d91640392ad8f06c60",
+      "worker_sha256": "fd4f0d8e6b15de76606d476668bd5ac55eeef2b35aa75288fe21daf03ccc4d62"
+    },
+    "candidate": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "f9f2bdbbbd9d3bee33bdc66672af74430ad1faa5e47ac979b459fce1da1c1133",
+      "host_sha256": "a249038686d37e56a10f5c89a1004ebc4b6b240b27e17c304a8095fac41fb92d",
+      "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+    }
+  },
+  "install-winrel2-prior": {
+    "receipt_sha256": "4b21bef941ad8fcb06603b6fbecd350fe70487fdf46b60bdb9ad0bae9e9cb2f5",
+    "archive_bytes": 161772201,
+    "archive_sha256": "dfd8b6c06925bb33cb1e5d7f648195a12c1d2a33c36234839f13bcd7ed5e66c4",
+    "checks": {
+      "cancel_before_replacement": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "candidate_retained": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "clean_install": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "occupied_target": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "previous_ready": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "prior_retained": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "replacement": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "rollback": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-zip",
+    "gui": false,
+    "platform": "windows-x86_64",
+    "profile_inspector_sha256": "3395cee543258f889cfcf23dc812cc5b89bf16ff57d1cacb44da0aa99af270f4",
+    "same_version": true,
+    "schema": "variant1.windows-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false,
+    "previous": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d"
+    },
+    "candidate": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "host_sha256": "3395cee543258f889cfcf23dc812cc5b89bf16ff57d1cacb44da0aa99af270f4",
+      "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+    }
+  },
+  "install-winrel2-version": {
+    "receipt_sha256": "2016129d87ed70fdb7c5a17449d475798a07261b4cb04f15f553672da0274390",
+    "archive_bytes": 161772201,
+    "archive_sha256": "dfd8b6c06925bb33cb1e5d7f648195a12c1d2a33c36234839f13bcd7ed5e66c4",
+    "checks": {
+      "cancel_before_replacement": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "candidate_retained": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "clean_install": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "occupied_target": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "previous_ready": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "prior_retained": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "replacement": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-zip",
+    "gui": false,
+    "platform": "windows-x86_64",
+    "profile_inspector_sha256": "3395cee543258f889cfcf23dc812cc5b89bf16ff57d1cacb44da0aa99af270f4",
+    "same_version": false,
+    "schema": "variant1.windows-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false,
+    "previous": {
+      "version": "0.1.1-preview.3.winlab.1",
+      "tree_sha256": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "host_sha256": "901016d0ce29e1c5e22ddd8a71e1620959092bba590b13d91640392ad8f06c60",
+      "worker_sha256": "fd4f0d8e6b15de76606d476668bd5ac55eeef2b35aa75288fe21daf03ccc4d62"
+    },
+    "candidate": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "5dd1280c2ac8e29d323cf887a8e2b3611fb8ea1b99f7d8c603b38a86145d2d3c",
+      "host_sha256": "3395cee543258f889cfcf23dc812cc5b89bf16ff57d1cacb44da0aa99af270f4",
+      "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+    }
+  },
+  "install-winrel4-prior": {
+    "receipt_sha256": "18798758841ef355697f76f8ed86a0c0e6ebcb7eadaa2f107cb6398d7988bb22",
+    "archive_bytes": 161753661,
+    "archive_sha256": "043d54b451a684032763dfd3756d3a1a982636c1baab20f1a4058c606d5d7f5e",
+    "checks": {
+      "cancel_before_replacement": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "candidate_retained": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "clean_install": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "occupied_target": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "previous_ready": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "prior_retained": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "replacement": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "rollback": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-zip",
+    "gui": false,
+    "platform": "windows-x86_64",
+    "profile_inspector_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "same_version": true,
+    "schema": "variant1.windows-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false,
+    "previous": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d"
+    },
+    "candidate": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+      "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+    }
+  },
+  "install-winrel4-version": {
+    "receipt_sha256": "b6c5bcd2bafd2b4a74eb21b61081478b3123d0fc7ededc6deea5c7eb6d7400af",
+    "archive_bytes": 161753661,
+    "archive_sha256": "043d54b451a684032763dfd3756d3a1a982636c1baab20f1a4058c606d5d7f5e",
+    "checks": {
+      "cancel_before_replacement": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "candidate_retained": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "clean_install": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "occupied_target": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "previous_ready": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "prior_retained": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "replacement": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-zip",
+    "gui": false,
+    "platform": "windows-x86_64",
+    "profile_inspector_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "same_version": false,
+    "schema": "variant1.windows-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false,
+    "previous": {
+      "version": "0.1.1-preview.3.winlab.1",
+      "tree_sha256": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+      "host_sha256": "901016d0ce29e1c5e22ddd8a71e1620959092bba590b13d91640392ad8f06c60",
+      "worker_sha256": "fd4f0d8e6b15de76606d476668bd5ac55eeef2b35aa75288fe21daf03ccc4d62"
+    },
+    "candidate": {
+      "version": "0.1.1-preview.4",
+      "tree_sha256": "453a19e9a8eb082bf08aebb1c86b14c2fcef92765acd703f0b8183d42aa3aa63",
+      "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+      "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+    }
+  },
+  "startup-probe03": {
+    "receipt_sha256": "4dec05aedf87e62ce304a20c48d3cdcd08d25f37345c42e825b812bedcbeb776",
+    "launches": [
+      {
+        "profile": "regular",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "forwarded": true
+      },
+      {
+        "profile": "regular",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "forwarded": true
+      },
+      {
+        "profile": "trial",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "forwarded": true
+      },
+      {
+        "profile": "trial",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "forwarded": true
+      },
+      {
+        "profile": "default",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "forwarded": true
+      },
+      {
+        "profile": "default",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "forwarded": true
+      }
+    ]
+  },
+  "paired-winrel2": {
+    "target": "windows-x86_64",
+    "version": "0.1.1-preview.4",
+    "runs": 76,
+    "captures": 332,
+    "sha256": "85907bb67cff82aa82126fcc822d2a15a90e68a3c0fde7c3942b282a389fa9db",
+    "handoff": {
+      "sha256": "4a9fdaaba133d6eceb248144d40e19015e8e2a3190f4ec7114c73cc83c1a4572",
+      "production_desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+      "previous_host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "previous_tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "previous_worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+      "managed_browser_sha256": "f069a9096b71b1187a8d80658f30dfb0a35aa855c08a28ebb7ea5d5c0604988c",
+      "production_starts": 6,
+      "second_launches": 6
+    }
+  },
+  "paired-winrel4": {
+    "target": "windows-x86_64",
+    "version": "0.1.1-preview.4",
+    "runs": 76,
+    "captures": 332,
+    "sha256": "ded166c9c05086825b5651d98d1319cd7f9f77e744935dbbaed846d0318d4809",
+    "handoff": {
+      "sha256": "defd57db1a753679e16245465432fc1270d3eb203d02e9947aa22833c93c1051",
+      "production_desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+      "previous_host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "previous_tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "previous_worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "production_starts": 6,
+      "second_launches": 6
+    }
+  },
+  "browser_integrity": {
+    "host": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "worker": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9",
+    "files_before": 1973,
+    "before": "8779b2a7604b7a3c3f891169ee818251cd1a9fb03959dc9656dedb101182a8dc",
+    "depth": 109,
+    "test": true,
+    "visits": 2,
+    "calls": 4,
+    "files_after": 1973,
+    "after": "8779b2a7604b7a3c3f891169ee818251cd1a9fb03959dc9656dedb101182a8dc",
+    "debug_logs": [],
+    "changed": [],
+    "profile_lengths": [
+      205
+    ],
+    "cache_index_lengths": [
+      247
+    ]
+  },
+  "serial-browser-before": {
+    "arch": "x86_64",
+    "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+    "desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+    "desktop_verified": true,
+    "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+    "platform": "windows",
+    "resources": 8,
+    "runtime_sha256": "e4422ef7cb9601ba4f4d69de3a7e8f3ba473dec513818a91c2f743baf72f393c",
+    "schema": "variant1.installation-verification.v1",
+    "status": "ok",
+    "tree_sha256": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "version": "0.1.1-preview.4",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+  },
+  "serial-browser-after": {
+    "reason": "managed_browser_unverified",
+    "schema": "variant1.installation-verification.v1",
+    "status": "blocked"
+  },
+  "clean-browser-before": {
+    "arch": "x86_64",
+    "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+    "desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+    "desktop_verified": true,
+    "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+    "platform": "windows",
+    "resources": 8,
+    "runtime_sha256": "e4422ef7cb9601ba4f4d69de3a7e8f3ba473dec513818a91c2f743baf72f393c",
+    "schema": "variant1.installation-verification.v1",
+    "status": "ok",
+    "tree_sha256": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "version": "0.1.1-preview.4",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+  },
+  "clean-browser-after": {
+    "arch": "x86_64",
+    "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+    "desktop_sha256": "b025b43cff40b00889d23d3eb5b40b59aeffafcd2a19e8a066c5249a634e1376",
+    "desktop_verified": true,
+    "host_sha256": "7946fb3111c93acaa978be689ae9d2dcb91f0822140173f4af8f4c34ad465609",
+    "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+    "platform": "windows",
+    "resources": 8,
+    "runtime_sha256": "e4422ef7cb9601ba4f4d69de3a7e8f3ba473dec513818a91c2f743baf72f393c",
+    "schema": "variant1.installation-verification.v1",
+    "status": "ok",
+    "tree_sha256": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "version": "0.1.1-preview.4",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "worker_sha256": "346429148cdcb5579f9735475c410f08d0330cd5f0f915cbc21bdae3b9d790a9"
+  },
+  "unexpected_chromium_log": {
+    "name": "debug.log",
+    "reason": "GPU command buffer transient error",
+    "bytes": 153,
+    "sha256": "1bdea4928070c45399ebda10669aace5e53a7b7daa3ce9f7ed6c8d62c9d70aa6"
+  },
+  "temporary_write_protection": {
+    "original": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "protected": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "launch-1": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "launch-2": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "restored": "03260d7215666f43389b3aee800b0c1f9b3f8deb3b3f88e27fce5ce41e7a43b7",
+    "verification": {
+      "same_sddl": false,
+      "writable": true,
+      "deny": 0,
+      "same_inherited_permissions": true,
+      "explicit": 0
+    },
+    "application_write_denied": true
+  },
+  "installed_legacy_executable": {
+    "unchanged": true,
+    "version": "0.1.1.0",
+    "sha256": "d783727982a9fad9a69f04ed4a8940623ab425398b53e95b96af9523f0ecc60b"
+  }
+}

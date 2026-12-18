@@ -116,6 +116,24 @@ pub(super) fn slot(managed: &Path, repo: &str, id: &str) -> Result<PathBuf> {
     Ok(managed.join(repo).join(id))
 }
 
+fn registered_path(row: &Value, target: &Path) -> bool {
+    let registered = Path::new(text(row, "root"));
+    #[cfg(windows)]
+    {
+        if registered == target {
+            return true;
+        }
+        if let (Ok(a), Ok(b)) = (git::git_path(registered), git::git_path(target)) {
+            return Path::new(a) == Path::new(b);
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        registered == target
+    }
+}
+
 impl CodingRuntime {
     fn target(&self, repo: &str, id: &str) -> Result<PathBuf> {
         slot(&self.0.managed, repo, id)
@@ -167,7 +185,7 @@ impl CodingRuntime {
             .git
             .worktrees(&main)?
             .into_iter()
-            .find(|v| Path::new(text(v, "root")) == root)
+            .find(|v| registered_path(v, &root))
             .context("Git does not register the managed worktree")?;
         ensure!(actual["bare"] != true, "invalid managed worktree");
         let common = root
@@ -210,10 +228,7 @@ impl CodingRuntime {
                 let Some(target) = target else {
                     return Ok(("retired", json!({})));
                 };
-                if !observed
-                    .iter()
-                    .any(|v| Path::new(text(v, "root")) == target)
-                {
+                if !observed.iter().any(|v| registered_path(v, &target)) {
                     if previous == "retiring" && !exists(&target)? {
                         return Ok(("retired", json!({})));
                     }

@@ -243,7 +243,8 @@ fn nonblocking_pipe_backpressure_does_not_prevent_termination() {
         }
     });
     process.terminate(true).unwrap();
-    assert_ne!(until(|| process.try_wait().unwrap()), 0);
+    assert_ne!(process.try_wait().unwrap().unwrap(), 0);
+    assert_eq!(process.active_process_count().unwrap(), 0);
     process.close_input().unwrap();
 }
 
@@ -252,7 +253,6 @@ fn both_termination_and_drop_stop_descendants_after_launcher_exit() {
     for explicit in [true, false] {
         let process = Process::spawn(spec("launch", Transport::Pipe)).unwrap();
         assert_eq!(until(|| process.try_wait().unwrap()), 0);
-        until(|| (process.active_process_count().unwrap() == 1).then_some(()));
         let stdout = output(&process, Stream::Stdout, Some(" ready"));
         let pid = stdout
             .split_once("descendant=")
@@ -263,19 +263,33 @@ fn both_termination_and_drop_stop_descendants_after_launcher_exit() {
             .unwrap()
             .parse()
             .unwrap();
-        assert_eq!(process.active_process_ids().unwrap(), [pid]);
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        assert!(!handle.is_null());
-        let descendant = unsafe { OwnedHandle::from_raw_handle(handle) };
-        let wait = |millis| unsafe { WaitForSingleObject(descendant.as_raw_handle(), millis) };
-        assert_eq!(wait(0), WAIT_TIMEOUT);
+        // A Windows console host can remain in the same job as the descendant.
+        let members = process.active_process_ids().unwrap();
+        assert!(members.contains(&pid));
+        assert!(!members.contains(&process.pid()));
+        let handles: Vec<_> = members
+            .iter()
+            .map(|&member| {
+                let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, member) };
+                assert!(!handle.is_null());
+                unsafe { OwnedHandle::from_raw_handle(handle) }
+            })
+            .collect();
+        for handle in &handles {
+            assert_eq!(
+                unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+                WAIT_TIMEOUT
+            );
+        }
         if explicit {
             process.terminate(true).unwrap();
-            assert_eq!(wait(5000), WAIT_OBJECT_0);
-            until(|| (process.active_process_count().unwrap() == 0).then_some(()));
+            assert_eq!(process.active_process_count().unwrap(), 0);
         }
         drop(process);
-        assert_eq!(wait(5000), WAIT_OBJECT_0);
+        for handle in handles {
+            let wait = unsafe { WaitForSingleObject(handle.as_raw_handle(), 5000) };
+            assert_eq!(wait, WAIT_OBJECT_0);
+        }
     }
 }
 

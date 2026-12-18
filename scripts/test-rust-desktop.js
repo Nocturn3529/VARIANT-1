@@ -63,6 +63,7 @@ const {values} = parseArgs({
     'reply-recovery': {type: 'boolean'},
     'reply-confirmation': {type: 'boolean'},
     changes: {type: 'boolean'},
+    'linked-worktree': {type: 'boolean'},
     docking: {type: 'boolean'},
     'chat-windows': {type: 'boolean'},
     'chat-actions': {type: 'boolean'},
@@ -1496,6 +1497,9 @@ if sys.argv[2] == '1':
 }
 
 async function main() {
+  const linkedWorktree = !!values['linked-worktree'];
+  assert.ok(!linkedWorktree || (process.platform === 'win32' && values.changes),
+    'Use --linked-worktree with --changes on Windows');
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
     path.isAbsolute(binary) && (await exists(binary)),
@@ -1533,17 +1537,20 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
+  const windowsChanges = process.platform === 'win32' && values.changes;
   const fileImages = values.files ? ['files.png', 'conflict.png'] : [];
+  if (windowsChanges) fileImages.push('staged.png');
+  if (process.platform === 'win32' && values.attachments) fileImages.push('paste-draft.png');
   const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
   const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'chat-actions', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
-    else if (values.files) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
+    else if (values.files || windowsChanges) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
     else if (values.changes || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
     else if (!setup && !existingServer && !values['chat-windows'] && !values['chat-actions'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
-      ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
+      ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures', 'linked-worktree'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
   }
   if (tabImage) values.browser = true;
@@ -1691,7 +1698,10 @@ async function main() {
       if (tabImage) env.VARIANT1_NATIVE_TAB_IMAGE = '1';
     }
     await fs.mkdir(out, {recursive: true});
-    const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out) : null;
+    if (windowsChanges) {
+      await fs.mkdir(path.join(home, 'AppData', 'Local'), {recursive: true});
+    }
+    const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out, linkedWorktree) : null;
     if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
     if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
     if (values.dictation) env.VARIANT1_NATIVE_DICTATION = '1';
@@ -2326,6 +2336,7 @@ async function main() {
         replyRecovery: !!values['reply-recovery'],
         replyConfirmation,
         changes: !!values.changes,
+        ...(checkChanges?.reference ? {gitReference: checkChanges.reference} : {}),
         docking: !!values.docking,
         chatWindows: !!values['chat-windows'],
         chatActions: !!values['chat-actions'],

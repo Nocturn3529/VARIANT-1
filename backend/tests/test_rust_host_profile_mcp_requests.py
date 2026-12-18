@@ -50,8 +50,10 @@ def test_prior_calls_and_generation_survive_upgrade_and_trial(saved, provider):
         assert report["stores"]["mcp_requests"] == expected
         assert report["warnings"].count("uncertain_effects") == 1
     assert "mcp_requests" in report["verified_upgrades"]
-    with running(trial, mode="native-trial") as host, host.ws() as ws:
-        assert native_session(ws)
+    with running(trial, mode="native-trial") as host:
+        with host.ws() as ws:
+            assert native_session(ws)
+        host.shutdown()
     assert _records(path) == prior == _records(trial / path.relative_to(root))
     assert check(trial, upgrade=True)["stores"]["mcp_requests"] == expected
     assert not provider.calls

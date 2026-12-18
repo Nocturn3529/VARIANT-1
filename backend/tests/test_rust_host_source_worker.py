@@ -91,6 +91,33 @@ def source(tmp_path, *, minimal=False, interpreter=True):
     return root
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length paths")
+def test_source_probe_matches_extended_backend_to_the_exact_environment(tmp_path):
+    backend = hosts.ROOT / "backend"
+    probe = (hosts.ROOT / "rust/dev-launcher/src/worker.py").read_text(encoding="utf-8")
+    python = backend / ".venv/Scripts/python.exe"
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH") if key in os.environ}
+    for key in ("HOME", "USERPROFILE", "TMP", "TEMP", "MPLCONFIGDIR"):
+        env[key] = str(tmp_path)
+    env["MPLBACKEND"] = "Agg"
+
+    def check(directory):
+        path = str(directory.resolve(strict=True))
+        if not path.startswith("\\\\?\\"):
+            path = "\\\\?\\" + path
+        return subprocess.run(
+            [python, "-I", "-B", "-c", probe, path, "--check"],
+            cwd=tmp_path, env=env, capture_output=True, timeout=60,
+        )
+
+    healthy = check(backend)
+    assert healthy.returncode == 0 and healthy.stdout.strip() == b"variant1.repl-protocol.v1"
+    foreign = source(tmp_path) / "backend"
+    assert not (backend / ".venv").samefile(foreign / ".venv")
+    rejected = check(foreign)
+    assert rejected.returncode == 1 and not rejected.stdout
+
+
 @pytest.mark.skipif(os.name == "nt", reason="The minimal worker fixture uses Unix links")
 def test_explicit_source_check_imports_the_pinned_data_packages(tmp_path):
     backend = source(tmp_path, minimal=True) / "backend"
@@ -213,8 +240,8 @@ from pathlib import Path
 assert sys.stdin.buffer.readline()
 assert sys.argv[1:] == ["--host-adapter"]
 directory = Path(__file__).resolve().parent
-assert Path(sys.prefix).resolve() == (directory / ".venv").resolve()
-assert Path(sys.path[0]).resolve() == directory
+assert Path(sys.prefix).samefile(directory / ".venv")
+assert Path(sys.path[0]).samefile(directory)
 assert not {"PYTHONHOME", "PYTHONPATH", "PYTHONSAFEPATH",
             "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"}.intersection(os.environ)
 (directory / "checked").write_bytes(b"ok")

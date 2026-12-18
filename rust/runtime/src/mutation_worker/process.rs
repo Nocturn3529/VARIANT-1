@@ -243,11 +243,24 @@ fn retire_tree(process: &Process) -> io::Result<()> {
     Ok(())
 }
 
+fn retry_workspace_remove(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.kind() == ErrorKind::PermissionDenied
+            || error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == ErrorKind::PermissionDenied
+    }
+}
+
 fn remove_workspace(directory: ScratchDirectory) -> io::Result<()> {
     let mut result = directory.remove();
     for attempt in 0..15 {
         match result {
-            Err(ref e) if e.kind() == ErrorKind::PermissionDenied => {
+            Err(ref e) if retry_workspace_remove(e) => {
                 thread::sleep(Duration::from_millis(if attempt == 0 { 250 } else { 500 }));
                 result = directory.remove()
             }

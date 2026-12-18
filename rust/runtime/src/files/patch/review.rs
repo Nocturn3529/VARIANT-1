@@ -32,7 +32,7 @@ fn safe_text(text: &str, path: bool) -> bool {
     true
 }
 
-fn identity(dir: &Directory) -> Result<(u64, u64)> {
+fn identity(dir: &Directory) -> Result<(u64, u128)> {
     #[cfg(unix)]
     {
         let id = signature(&dir.fd)?;
@@ -50,10 +50,7 @@ fn identity(dir: &Directory) -> Result<(u64, u64)> {
             info.dwFileAttributes & 0x410 == 0x10,
             "patch parent is not a plain directory"
         );
-        Ok((
-            info.dwVolumeSerialNumber.into(),
-            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-        ))
+        crate::files::disk::stat_identity(&handle)
     }
 }
 
@@ -71,7 +68,7 @@ fn single_link(file: &File) -> Result<bool> {
 
 pub(super) struct Guard {
     parent: Directory,
-    id: (u64, u64),
+    id: (u64, u128),
     before: Option<String>,
     source: Option<File>,
     pub(super) operations: Vec<&'static str>,
@@ -189,7 +186,7 @@ impl Target {
 
 pub(crate) struct PreparedPatch {
     cwd: PathBuf,
-    project: (u64, u64),
+    project: (u64, u128),
     auth: PatchAuthorization,
     targets: Vec<Target>,
     reply: Value,

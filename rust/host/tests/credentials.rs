@@ -505,6 +505,10 @@ fn python(root: &Path, script: &str, input: &str) -> Vec<u8> {
     let mut child = Command::new(interpreter)
         .current_dir(root)
         .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| {
+            name.eq_ignore_ascii_case(std::ffi::OsStr::new("SystemRoot"))
+                || name.eq_ignore_ascii_case(std::ffi::OsStr::new("WINDIR"))
+        }))
         .env("HOME", root)
         .env("USERPROFILE", root)
         .env("VARIANT1_SECRETSTORE_KEY", root.join("test.key"))

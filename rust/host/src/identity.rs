@@ -293,6 +293,16 @@ impl Owner {
                     && (previous.is_none() || unchanged(&guard, &existing)?),
                 "backend record changed during launch"
             );
+            #[cfg(windows)]
+            {
+                let (published, temporary) = file.keep()?;
+                if let Err(error) = fs::rename(&temporary, &path) {
+                    let _ = fs::remove_file(&temporary);
+                    return Err(error.into());
+                }
+                published
+            }
+            #[cfg(unix)]
             file.persist(&path)?
         } else {
             ensure!(previous.is_none(), "previous desktop record disappeared");

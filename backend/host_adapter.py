@@ -63,6 +63,27 @@ def bootstrap() -> tuple[int, dict]:
         raise RuntimeError("Invalid native host bootstrap") from None
 
 
+def websocket_protocol():
+    from uvicorn.protocols.websockets import auto
+
+    protocol = auto.AutoWebSocketsProtocol
+    if protocol is None or protocol is not getattr(auto, "WebSocketsSansIOProtocol", None):
+        return protocol
+
+    from websockets.protocol import State
+
+    class AdapterWebSocket(protocol):
+        def shutdown(self):
+            # A close frame may already be queued while Uvicorn still tracks the connection.
+            if self.handshake_complete and self.conn.state is State.CLOSING:
+                self.stop_keepalive()
+                self.transport.close()
+                return
+            super().shutdown()
+
+    return AdapterWebSocket
+
+
 def serve(startup, *, app, host, runtime, bind_socket, publish_bridge) -> int:
     import httpx
     import uvicorn
@@ -121,7 +142,7 @@ def serve(startup, *, app, host, runtime, bind_socket, publish_bridge) -> int:
         options = uvicorn.Config(
             private_app, host="127.0.0.1", port=port, proxy_headers=False,
             log_level="warning", access_log=False, timeout_graceful_shutdown=3,
-            ws_per_message_deflate=False,
+            ws=websocket_protocol(), ws_per_message_deflate=False,
         )
         service = uvicorn.Server(options)
         runtime["server"] = service

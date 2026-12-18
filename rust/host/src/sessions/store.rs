@@ -244,6 +244,10 @@ impl SessionStore {
         let paths = SessionReader::from_profile(profile);
         let conversations = crate::storage::writer_path(profile, &paths.conversations)?;
         let snapshots = crate::storage::checkpoint_location(profile)?;
+        let canonical_profile = profile.canonicalize()?;
+        #[cfg(windows)]
+        let snapshots =
+            canonical_profile.join(snapshots.strip_prefix(std::path::absolute(profile)?)?);
         let db = schema::open(&conversations).context("cannot own conversation store")?;
         let fts = has_fts(&db)?;
         Ok(Self {
@@ -251,7 +255,7 @@ impl SessionStore {
                 db,
                 active: String::new(),
             })),
-            profile: profile.canonicalize()?,
+            profile: canonical_profile,
             conversations,
             peers: paths.peers,
             snapshots,

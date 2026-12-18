@@ -2123,7 +2123,6 @@ class KernelLease:
             raise ExceptionGroup("kernel resource cleanup failed", failures)
         self._admissions.clear()
         self._cell_cancellations.clear()
-        self._external_interrupts.clear()
         if self._owns_scratch():
             for path in (self.gate_file, self.descriptor_file):
                 with suppress(OSError):

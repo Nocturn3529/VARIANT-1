@@ -1,5 +1,6 @@
 from pathlib import Path
 from runpy import run_path
+import sys
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
@@ -12,6 +13,8 @@ analysis = Analysis(
     ["kernel_runtime/native_worker.py"],
     pathex=[".", "extensions"],
     datas=metadata + collect_data_files("pip"),
+    # Windows distlib discovers bundled launcher stubs via a filesystem loader.
+    module_collection_mode={"pip._vendor.distlib": "pyc"} if sys.platform == "win32" else {},
     hiddenimports=[
         "kernel_runtime.speech_worker", "edge_tts",
         "worker_entry", "source_manifest", "kernel_runtime.repl_protocol",

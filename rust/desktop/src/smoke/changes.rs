@@ -5,6 +5,8 @@ impl Smoke {
     pub(super) fn changes(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
         let root = self.fixture_root().join("Review 東京");
         assert_eq!(root.canonicalize().unwrap(), root);
+        #[cfg(windows)]
+        let root = super::files_windows::local_project(root);
         if self.assign_project(app, root.clone()) {
             return true;
         }
@@ -41,7 +43,10 @@ impl Smoke {
                 assert_eq!(list.branch(), "field-notes");
                 assert_eq!(list.rows.len(), 3);
                 assert_eq!(list.rows[0].path, "Guide 東京.md");
-                assert_eq!(list.rows[1].path, ":new.txt");
+                let untracked = if cfg!(windows) { "new.txt" } else { ":new.txt" };
+                assert_eq!(list.rows[1].path, untracked);
+                assert_eq!(list.rows[1].status, "New");
+                assert_eq!(list.rows[2].path, "Guide 東京.md");
                 assert_eq!(list.rows[2].side, Side::Staged);
                 if self.step == 32 {
                     "Hide changes"
@@ -67,24 +72,30 @@ impl Smoke {
                 assert_eq!(p.file.side, Side::Staged);
                 assert!(p.lines.contains(&"-Original note.".into()));
                 assert!(p.lines.contains(&"+Ready for review.".into()));
+                if cfg!(windows) {
+                    self.snapshot(ctx, "staged");
+                }
+                ""
+            }
+            (13, 7) if !cfg!(windows) || self.output.join("staged.png").exists() => {
                 app.change(Some(&self.second));
                 ""
             }
-            (13, 7) if app.deck.active == self.second && !active => {
+            (13, 8) if app.deck.active == self.second && !active => {
                 assert!(view.list.is_none() && patch.is_none());
                 "Refresh changes"
             }
-            (13, 8) if active && app.deck.active == self.second && view.list.is_some() => {
+            (13, 9) if active && app.deck.active == self.second && view.list.is_some() => {
                 "Changed path 1"
             }
-            (13, 9) if patch.is_some() => {
+            (13, 10) if patch.is_some() => {
                 let p = patch.unwrap();
                 assert_eq!(p.lines, ["+Notebook • Δelta"]);
                 app.change(Some(&self.first));
                 ""
             }
-            (13, 10) if first && !active && patch.is_none() => "Hide changes",
-            (13, 11) | (32, 2) if !view.open => return false,
+            (13, 11) if first && !active && patch.is_none() => "Hide changes",
+            (13, 12) | (32, 2) if !view.open => return false,
             _ => return true,
         };
         if !hit.is_empty() {

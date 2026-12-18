@@ -69,9 +69,19 @@ class Host:
 
     def ready(self):
         deadline = time.monotonic() + 45
+        read_error = None
         while time.monotonic() < deadline and self.proc.poll() is None:
-            if self.record.is_file():
-                self.info = json.loads(self.record.read_bytes())
+            try:
+                raw = self.record.read_bytes() if self.record.is_file() else None
+            except (PermissionError, FileNotFoundError) as exc:
+                if os.name != "nt":
+                    raise
+                # The Windows host can still hold the newly published record.
+                read_error = exc
+                raw = None
+            if raw is not None:
+                read_error = None
+                self.info = json.loads(raw)
                 self.base = f"127.0.0.1:{self.info['port']}"
                 self.auth = {"Authorization": "Bearer " + self.info["token"]}
                 try:
@@ -81,6 +91,8 @@ class Host:
                 except httpx.TransportError:
                     pass
             time.sleep(.05)
+        if read_error is not None:
+            raise read_error
         pytest.fail(self.log.read_text(errors="replace")[-1800:])
 
     def call(self, method, path, **kw):
@@ -141,7 +153,12 @@ def frame(sock, kind, **match):
 
 def adapter_child(process):
     args = process.cmdline()
-    return len(args) >= 2 and args[-1] == "--host-adapter" and Path(args[-2]).resolve() == ROOT / "backend/server.py"
+    if len(args) < 2 or args[-1] != "--host-adapter":
+        return False
+    try:
+        return Path(args[-2]).samefile(ROOT / "backend/server.py")
+    except OSError:
+        return False
 
 
 def check_venv_chain(owner, launcher, server):
@@ -239,6 +256,10 @@ def test_same_port_file_never_starts_another_runtime_or_deletes_replacement(tmp_
         assert host.record.read_bytes() == before
         replaced = tmp_path / "replacement"
         replaced.write_text('{"pid":2}')
+        if os.name == "nt":
+            # MoveFileEx cannot replace the record while the host holds it open.
+            previous = host.record.rename(tmp_path / "previous")
+            assert previous.read_bytes() == before
         replaced.replace(host.record)
         host.shutdown()
         assert host.record.read_text() == '{"pid":2}'
@@ -381,6 +402,30 @@ def finish(ws, sid, ticket):
     assert token["token"] == reply["text"]
     frame(ws, "run:settled", run_id=start["run_id"])
     return reply["text"]
+
+
+def test_source_adapter_handles_unicode_profile_with_redirected_legacy_stdio(tmp_path, monkeypatch):
+    profile = tmp_path / "profile Ω"
+    profile.mkdir()
+    base_env = environment
+
+    def legacy_env(path, owner):
+        return {**base_env(path, owner), "PYTHONUTF8": "0", "PYTHONIOENCODING": "ascii"}
+
+    monkeypatch.setattr(sys.modules[__name__], "environment", legacy_env)
+    with loopback_provider(profile) as local, running(profile, mode="adapter") as host:
+        with host.ws() as ws:
+            frame(ws, "hello")
+            ws.send('{"type":"chat:sessions"}')
+            sid = frame(ws, "chat:sessions")["active_id"]
+            submit(ws, sid, "unicode", "test Ω")
+            run = frame(ws, "start", ticket_id="unicode")["run_id"]
+            done = frame(ws, "done", run_id=run, durable=True)
+            assert done.get("status") == "ok" and done["text"] == "Answer from test-A"
+            frame(ws, "run:settled", run_id=run)
+            assert len(local.calls) == 1
+        host.shutdown()
+        assert "UnicodeEncodeError" not in host.log.read_text(encoding="utf-8", errors="replace")
 
 
 def test_native_host_no_adapter_and_durable_isolation(tmp_path, provider):
@@ -1182,7 +1227,7 @@ def test_native_installed_connector_effect_is_idempotent_and_exits(tmp_path, pro
     }))
     (src / "server.py").write_text(r"""
 import json, os, sys
-for line in sys.stdin:
+for line in sys.stdin.buffer:
     req = json.loads(line)
     method = req["method"]
     if "id" not in req:
@@ -1216,7 +1261,7 @@ print(reply["content"][0]["text"])
             result = worker_reply(provider)
             assert result["status"] == "ok", result["text"]
             assert result["text"].strip() == "test-Δ"
-            pid, value = marker.read_text().split()
+            pid, value = marker.read_text(encoding="utf-8").split()
             process = psutil.Process(int(pid))
             assert value == "test-Δ"
             assert host.proc.pid in [p.pid for p in process.parents()]
@@ -1227,7 +1272,7 @@ print(repeat["content"][0]["text"])
             submit(ws, sid, "repeat", "same receipt")
             finish(ws, sid, "repeat")
             assert worker_reply(provider)["text"].strip() == "test-Δ"
-            assert len(marker.read_text().splitlines()) == 1
+            assert len(marker.read_text(encoding="utf-8").splitlines()) == 1
         host.shutdown()
         assert not process.is_running()
 

@@ -166,9 +166,9 @@ impl File {
         let base = &row["base"];
         let before = size(base, action != "create")?;
         let after = size(&row["result"], action != "delete")?;
-        for key in ["device", "inode", "mtime_ns"] {
-            base[key].as_str()?.parse::<i128>().ok()?;
-        }
+        base["device"].as_str()?.parse::<u64>().ok()?;
+        base["inode"].as_str()?.parse::<u128>().ok()?;
+        base["mtime_ns"].as_str()?.parse::<i128>().ok()?;
         u32::try_from(base["mode"].as_u64()?).ok()?;
         let mut exists = base["exists"].as_bool()?;
         let mut operations = Vec::new();

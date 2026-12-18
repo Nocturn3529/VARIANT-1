@@ -67,9 +67,10 @@ Desktop control**. For development tests, see the
 ## Rust desktop and host
 
 The native app is an explicit choice for one launch. Source and relocated
-desktop tests run on Apple Silicon macOS. The Windows and Linux builds have
-cross-compilation checks. Their graphical sessions still need testing on those
-platforms.
+desktop tests have run on Apple Silicon macOS, Windows x64 and Linux x64. The
+[Windows report](WINDOWS_NATIVE_QUALIFICATION.md) and
+[Linux report](LINUX_NATIVE_QUALIFICATION.md) identify the tested builds,
+remaining limitations and manual rollback procedures.
 
 ### Set up only the Rust app
 

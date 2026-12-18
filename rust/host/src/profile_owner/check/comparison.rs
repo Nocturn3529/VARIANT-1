@@ -71,7 +71,7 @@ impl Check {
                 report["trial_profile"] = comparison;
             } else {
                 self.step = "copy_unverified";
-                report["verified_copy"] = copy::verify(root, path, self.scope)?;
+                report["verified_copy"] = copy::verify(root, path, self, &other)?;
             }
             self.step = "profile_changed";
             self.recheck()?;

@@ -115,11 +115,11 @@ def test_native_lists_only_recordings_of_the_requested_owner(tmp_path):
 
     async def seed():
         try:
-            for sid in [chat, "someone-else"]:
+            for sid, name in [(chat, "owner.webm"), ("someone-else", "foreign.webm")]:
                 session = await open_chat(fabric, sid)
                 root = Path(fabric.store.get_profile(session.profile_id).user_data_dir) / "recordings" / session.session_id
                 root.mkdir(parents=True, exist_ok=True)
-                (root / f"{sid}.webm").write_bytes(b"123")
+                (root / name).write_bytes(b"123")
                 (root / "untitled.tmp").write_bytes(b"abcd")
                 try:
                     (root / "other.webm").symlink_to(root / "untitled.tmp")
@@ -132,7 +132,7 @@ def test_native_lists_only_recordings_of_the_requested_owner(tmp_path):
         assert native_session(ws) == chat
         request(ws, "files", "recordings:get", chat_id=chat)
         listed = frame(ws, "browser:recordings", request_id="files")
-        assert [(f["name"], f["bytes"], f["complete"]) for f in listed["items"]] == [(f"{chat}.webm", 3, True)]
+        assert [(f["name"], f["bytes"], f["complete"]) for f in listed["items"]] == [("owner.webm", 3, True)]
         request(ws, "other", "recordings:get", chat_id="someone-else")
         assert "items" not in frame(ws, "browser:recordings", request_id="other")
 

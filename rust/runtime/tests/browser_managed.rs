@@ -452,7 +452,30 @@ async fn managed_profiles_actions_and_recordings_are_chat_scoped() -> Result<()>
         std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
             .context("Explicit local driver required")?,
     );
-    exercise(&app, false).await
+    exercise(&app, false).await?;
+    #[cfg(windows)]
+    {
+        let temp = tempfile::tempdir()?;
+        let profile = temp.path().join("depth".repeat(22));
+        let rt = runtime(&app, &profile)?;
+        let result = rt
+            .execute(
+                command("a", json!({"action":"new_page","url":"about:blank"})),
+                choice(),
+                Cancellation::default(),
+            )
+            .await;
+        rt.shutdown().await?;
+        assert_eq!(result?["code"], "PROFILE_UNAVAILABLE");
+        let active = profile.join("data/browser/profiles/chromium");
+        let mut scopes = std::fs::read_dir(active)?;
+        let scope = scopes
+            .next()
+            .context("Missing the bound Windows profile")??;
+        assert!(scopes.next().is_none());
+        assert!(!scope.path().join("Default").try_exists()?);
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -501,10 +524,14 @@ async fn managed_downloads_stream_only_from_the_active_document() -> Result<()> 
     let rt = runtime(Path::new(&app), dir.path())?;
     let store = variant1_runtime::artifacts::ArtifactStore::open(dir.path().join("output"))?;
     let url = page(BODY).await?;
+    let mut selection = choice();
+    if cfg!(windows) {
+        selection["click_timeout_s"] = selection["command_timeout_s"].clone();
+    }
     let invoke = |body| {
         rt.execute_tool(
             command("chat", body),
-            choice(),
+            selection.clone(),
             json!({"chat_id":"chat"}),
             Cancellation::default(),
         )

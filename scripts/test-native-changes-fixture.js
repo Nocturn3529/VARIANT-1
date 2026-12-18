@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {deflateSync} = require('node:zlib');
+const {execFileSync} = require('node:child_process');
 
 function hash(data) {
   return createHash('sha1').update(data).digest();
@@ -30,7 +31,61 @@ async function signature(root) {
   }));
 }
 
-module.exports = async function changesFixture(out) {
+async function windowsChanges(out, linked) {
+  const root = path.join(out, 'Review 東京');
+  const main = linked ? path.join(out, 'Parent repository') : root;
+  const git = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'mingw64', 'bin', 'git.exe');
+  const env = {
+    SystemRoot: process.env.SystemRoot, PATH: path.dirname(git), TEMP: out, TMP: out, HOME: out,
+    GIT_CONFIG_NOSYSTEM:'1', GIT_ATTR_NOSYSTEM:'1', GIT_OPTIONAL_LOCKS:'0', GIT_TERMINAL_PROMPT:'0',
+    GIT_CONFIG_GLOBAL: path.join(out,'no-global-config'), GIT_ALLOW_PROTOCOL:'',
+  };
+  const run = (cwd, ...args) => execFileSync(git, [
+    '-c', 'core.hooksPath=' + path.join(out, 'empty-hooks'), '-c', 'core.autocrlf=false',
+    '-c', 'user.name=Review fixture', '-c', 'user.email=review@example.invalid', ...args,
+  ], {cwd, env, encoding:'utf8', windowsHide:true, timeout:10000});
+  await fs.mkdir(main);
+  run(main, 'init', '--quiet', '--initial-branch', linked ? 'main' : 'field-notes');
+  const name = 'Guide 東京.md';
+  const crlf = 'First line\r\nSecond line\r\n';
+  await fs.writeFile(path.join(main, '.gitattributes'), 'unchanged.txt text eol=crlf\n');
+  await fs.writeFile(path.join(main, 'unchanged.txt'), crlf);
+  await fs.writeFile(path.join(main, name), '# Field guide\n\nOriginal note.\n');
+  run(main, 'add', '.');
+  run(main, 'commit', '--quiet', '-m', 'Field guide');
+  if (linked) run(main, 'worktree', 'add', '--quiet', '-b', 'field-notes', root);
+  await fs.writeFile(path.join(root, name), '# Field guide\n\nReady for review.\n');
+  run(root, 'add', '--', name);
+  await fs.writeFile(path.join(root, name), '# Field guide\n\nUpdated with an example.\n');
+  await fs.writeFile(path.join(root, 'new.txt'), 'Notebook • Δelta\n', {flag:'wx'});
+  assert.equal(await fs.readFile(path.join(root, 'unchanged.txt'), 'utf8'), crlf);
+  assert.equal(run(root, 'show', ':unchanged.txt'), crlf.replaceAll('\r\n', '\n'));
+  const status = run(root, 'status', '--porcelain=v1', '-z').split('\0').filter(Boolean);
+  assert.deepEqual(status, ['MM ' + name, '?? new.txt']);
+  const diff = (...args) => run(root, 'diff', '--no-ext-diff', '--no-textconv', ...args, '--', name)
+    .split(/\r?\n/).filter(line => /^[-+][^+-]/.test(line));
+  const staged = diff('--cached'), working = diff();
+  assert.deepEqual(staged, ['-Original note.', '+Ready for review.']);
+  assert.deepEqual(working, ['-Ready for review.', '+Updated with an example.']);
+  const index = path.resolve(root, run(root, 'rev-parse', '--git-path', 'index').trim());
+  const indexHash = createHash('sha256').update(await fs.readFile(index)).digest('hex');
+  const roots = linked ? [main, root] : [root];
+  const inventory = () => Promise.all(roots.map(signature));
+  const before = await inventory();
+  const verify = async () => {
+    assert.deepEqual(await inventory(), before, 'Review must preserve the repository, index and worktree');
+  };
+  verify.reference = {version:run(root, '--version').trim(), linked, status, staged, working, indexHash,
+    crlf:'CRLF on disk, LF in the index, clean in Git and absent from the three review rows'};
+  return verify;
+}
+
+module.exports = async function changesFixture(out, linked = false) {
+  if (process.platform === 'win32') {
+    const directory = await fs.realpath(out);
+    assert.ok(path.basename(path.resolve(directory, '../..')).startsWith('variant1-e2e-'));
+    return windowsChanges(directory, linked);
+  }
   const project = path.join(out, 'Review 東京');
   await fs.mkdir(project);
   const root = await fs.realpath(project);

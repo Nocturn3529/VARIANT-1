@@ -52,7 +52,7 @@ impl Server {
             return Ok(None);
         }
         let source=STDIO.replace("elif method==\"tools/list\":","elif method=='ping': result={}\n    elif method==\"tools/list\":")
-            .replace("elif method in (\"resources/subscribe\",\"resources/unsubscribe\"):result={}","elif method in ('resources/subscribe','resources/unsubscribe'):\n        with (root/'subscriptions').open('a') as out: out.write(method+'\\n')\n        if (root/'drop-subscription').exists(): sys.exit(2)\n        if (root/'reject-subscription').exists():\n            print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-32601,'message':'unsupported'}}))\n            continue\n        result={}");
+            .replace("elif method in (\"resources/subscribe\",\"resources/unsubscribe\"):result={}","elif method in ('resources/subscribe','resources/unsubscribe'):\n        with (root/'subscriptions').open('a',newline='') as out: out.write(method+'\\n')\n        if (root/'drop-subscription').exists(): sys.exit(2)\n        if (root/'reject-subscription').exists():\n            print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-32601,'message':'unsupported'}}))\n            continue\n        result={}");
         let script = root.path().join("fixture.py");
         fs::write(&script, source)?;
         let spec = json!({"transport":"stdio","command":[python,"-I","-u",script],

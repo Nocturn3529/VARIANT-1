@@ -226,7 +226,7 @@ async fn release_restart_and_reopen_restore_checkpoints_without_replaying_user_c
     };
     let manager = fixture.open()?;
     enable(&manager, "a")?;
-    let seed=format!("{SEED}\nwith open('effects.txt','a',encoding='utf-8') as output:\n    output.write('seed\\n')");
+    let seed=format!("{SEED}\nwith open('effects.txt','a',encoding='utf-8',newline='') as output:\n    output.write('seed\\n')");
     fixture.run(&manager, "a", "seed", &seed).await?;
     let release = manager.release_idle("a", 1).await?;
     assert_eq!(release["status"], "closed", "{release}");

@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod linux_xattr;
+
 #[cfg(unix)]
 use super::name;
 use super::{directory, error, missing, open, signature, Directory, Signature};
@@ -34,6 +37,69 @@ pub(super) fn identity(
         return Err(io::Error::last_os_error().into());
     }
     Ok(info)
+}
+
+#[cfg(windows)]
+fn file_id(info: &windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO) -> (u64, u128) {
+    (
+        info.VolumeSerialNumber,
+        u128::from_le_bytes(info.FileId.Identifier),
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn stat_identity(file: &File) -> Result<(u64, u128)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+    let mut id = FILE_ID_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    } != 0
+    {
+        return Ok(file_id(&id));
+    }
+    legacy_identity(file)
+}
+
+#[cfg(windows)]
+fn legacy_identity(file: &File) -> Result<(u64, u128)> {
+    let info = identity(file)?;
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+    ))
+}
+
+pub(super) fn publication_matches(
+    path: &Path,
+    published: Signature,
+    current: Signature,
+) -> Result<bool> {
+    if current == published {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    if current.0
+        && current.4 == published.4
+        && current.4 <= u128::from(u64::MAX)
+        && u32::try_from(published.3).is_ok()
+    {
+        let source = open(path)?;
+        if signature(&source)? == current {
+            let mut legacy = current;
+            (legacy.3, legacy.4) = legacy_identity(&source)?;
+            return Ok(legacy == published);
+        }
+    }
+    #[cfg(unix)]
+    let _ = path;
+    Ok(false)
 }
 
 pub(super) fn inspect(path: &Path) -> Result<(Signature, String)> {
@@ -108,6 +174,8 @@ fn preserve(source: &File, destination: &File) -> Result<()> {
             libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
         )
     })?;
+    #[cfg(target_os = "linux")]
+    linux_xattr::preserve(source, destination)?;
     Ok(())
 }
 
@@ -283,4 +351,54 @@ pub(super) fn remove(path: &Path, expected: &str) -> Result<()> {
     #[cfg(windows)]
     unlink(path, expected, before)?;
     sync(&dir)
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO;
+
+    #[test]
+    fn synthetic_file_ids_with_the_same_low_half_remain_distinct() -> Result<()> {
+        let low = u128::from(u64::MAX);
+        let a = low | (1 << 64);
+        let b = low | (1 << 127);
+        let signature = |id: u128| {
+            let mut info = FILE_ID_INFO {
+                VolumeSerialNumber: 42,
+                ..Default::default()
+            };
+            info.FileId.Identifier = id.to_le_bytes();
+            let (volume, number) = file_id(&info);
+            assert_eq!((volume, number), (42, id));
+            Signature(true, 3, 5, volume, number, 0o100666)
+        };
+        let unused = Path::new("not-needed-for-distinct-file-ids");
+        assert!(!publication_matches(unused, signature(a), signature(b))?);
+        assert!(!publication_matches(unused, signature(low), signature(b))?);
+        assert!(publication_matches(unused, signature(b), signature(b))?);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_volume_must_be_verified_on_the_unchanged_open_file() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("file");
+        fs::write(&path, b"original")?;
+        let file = open(&path)?;
+        let current = signature(&file)?;
+        let mut legacy = current;
+        (legacy.3, legacy.4) = legacy_identity(&file)?;
+        assert_eq!(
+            publication_matches(&path, legacy, current)?,
+            current.4 == legacy.4
+        );
+        let mut different = legacy;
+        different.3 ^= 1;
+        assert!(!publication_matches(&path, different, current)?);
+        drop(file);
+        fs::write(&path, b"changed")?;
+        assert!(!publication_matches(&path, legacy, inspect(&path)?.0)?);
+        Ok(())
+    }
 }

@@ -30,6 +30,8 @@ def environment(home, profile):
                 "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                 "TEMP", "TMP", "TMPDIR"):
         env[key] = str(home)
+    if sys.platform == "win32":
+        env.update(PROGRAMDATA=str(home), ALLUSERSPROFILE=str(home))
     if profile is not None:
         env["VARIANT1_NATIVE_DATA_DIR"] = str(profile)
     return env
@@ -70,6 +72,18 @@ def connected(owner, port):
     )
 
 
+def check_idle_children(host):
+    children = host.children(recursive=True)
+    if os.name == "nt" and children:
+        assert len(children) == 1, "Unexpected processes under the idle native host"
+        console = children[0]
+        assert console.ppid() == host.pid
+        assert Path(console.exe()).samefile(Path(os.environ["SYSTEMROOT"]) / "System32/conhost.exe")
+    else:
+        assert not children
+    return children
+
+
 def ready(ui, port_file, binary, version, trial):
     owner = psutil.Process(ui.pid)
     deadline = time.monotonic() + 60
@@ -96,8 +110,7 @@ def ready(ui, port_file, binary, version, trial):
                 time.sleep(.3)
                 if connected(owner, data["port"]):
                     assert record(port_file, ui.pid, version) == data
-                    assert not host.children()
-                    return host, data
+                    return host, data, check_idle_children(host)
             time.sleep(.1)
     raise AssertionError("desktop did not connect to its ready host")
 
@@ -191,9 +204,11 @@ def run(home, profile, launcher, host_path, version, trial, abrupt, second_launc
     cwd, env = launch_context(home, profile, implicit)
     ui = subprocess.Popen(args, cwd=cwd, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    descendants = []
     try:
         windows_owner = psutil.Process(ui.pid) if os.name == "nt" and not abrupt else None
-        host, data = ready(ui, port_file, host_path, version, trial)
+        host, data, children = ready(ui, port_file, host_path, version, trial)
+        descendants = [host, *children]
         assert ui.poll() is None
         if second_launch:
             check_second_launch(home, profile, launcher, ui, host, data, version, trial, implicit=implicit)
@@ -209,12 +224,17 @@ def run(home, profile, launcher, host_path, version, trial, abrupt, second_launc
             assert ui.wait(timeout=20) == 0
     finally:
         if ui.poll() is None:
+            if not descendants:
+                try:
+                    descendants = psutil.Process(ui.pid).children(recursive=True)
+                except psutil.NoSuchProcess:
+                    pass
             ui.kill()
             ui.wait(timeout=10)
-    deadline = time.monotonic() + 20
-    while host.is_running() or os.path.lexists(port_file):
-        assert time.monotonic() < deadline, "host or connection record outlived its desktop"
-        time.sleep(.1)
+        deadline = time.monotonic() + 20
+        while any(process.is_running() for process in descendants) or os.path.lexists(port_file):
+            assert time.monotonic() < deadline, "host, helper or connection record outlived its desktop"
+            time.sleep(.1)
     return data["instance_id"], data["token"]
 
 

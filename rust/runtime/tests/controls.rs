@@ -333,8 +333,12 @@ import os, time, threading, subprocess, sys
 ledger_value = 'large'*25000
 sub = subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
 def late():
-    time.sleep(0.12)
-    print("late-background-marker")
+    until = time.monotonic() + 30
+    while time.monotonic() < until:
+        if os.path.isfile("release-background"):
+            print("late-background-marker")
+            return
+        time.sleep(0.01)
 threading.Thread(target=late,daemon=True).start()
 os.write(1,b'raw-unattributed\n')
 print("active")
@@ -344,10 +348,21 @@ print("active")
     let namespace =
         json!({"capabilities":[],"work_scope":{"workspace_revision":8},"workspace_root_ids":roots});
     cell.namespace = namespace.clone();
+    let mut warm = request(root.path(), "warm", 1, "pass");
+    warm.namespace = namespace.clone();
+    manager
+        .execute(warm, reject(), token.clone(), progress.clone())
+        .await?;
+    let baseline = manager.status("demo")?;
+    let idle_count = baseline["resources"]["tree"]["processes"].as_u64().unwrap();
+    assert!(idle_count > 0);
+    #[cfg(unix)]
+    assert_eq!(idle_count, 1);
     let first = manager
         .execute(cell, reject(), token.clone(), progress.clone())
         .await?;
     assert_eq!(first.text, "active");
+    std::fs::write(root.path().join("release-background"), [])?;
     let rows = manager.live_inventory()?;
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
@@ -396,7 +411,7 @@ print("active")
         (rss.min(limit) as f64 / limit as f64 * 1e6).round() / 1e6
     );
     assert!(info["tree"]["rss_bytes"].as_u64().unwrap() >= rss);
-    assert!(info["tree"]["processes"].as_u64().unwrap() >= 2);
+    assert!(info["tree"]["processes"].as_u64().unwrap() > idle_count);
     assert_eq!(info["output"]["execution_id"], "resource");
     assert!(
         info["namespace"]["contributors"]
@@ -435,8 +450,11 @@ print("active")
             > 0
     );
     let status = manager.status("demo")?;
-    assert_eq!(status["namespace_sync"]["skipped"], 2);
-    assert_eq!(status["resources"]["tree"]["processes"], 1);
+    assert_eq!(
+        status["namespace_sync"]["skipped"],
+        baseline["namespace_sync"]["skipped"].as_u64().unwrap() + 2
+    );
+    assert_eq!(status["resources"]["tree"]["processes"], idle_count);
     assert_eq!(status["resources"]["limits"], info["limits"]);
     assert_eq!(
         manager.release_idle("demo", first.generation).await?["status"],

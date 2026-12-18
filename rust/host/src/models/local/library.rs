@@ -260,8 +260,22 @@ impl Entry {
 
 impl Library {
     pub fn new(settings: &Value, data_dir: &Path) -> Result<Self> {
+        let root = data_dir.canonicalize()?;
+        #[cfg(windows)]
+        let root = match root.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+            Some(local)
+                if matches!(Path::new(local).components().next(),
+                    Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+                    && Path::new(local)
+                        .canonicalize()
+                        .is_ok_and(|full| full == root) =>
+            {
+                PathBuf::from(local)
+            }
+            _ => root,
+        };
         Ok(Self {
-            root: data_dir.canonicalize()?.join("models/user"),
+            root: root.join("models").join("user"),
             rules: rules(settings)?,
         })
     }

@@ -2007,7 +2007,7 @@ async def test_concurrent_same_chat_cells_share_one_serialized_lease(kernel_stac
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not os.environ.get("VARIANT1_TEST_KERNEL_EXE"),
-    reason="requires the separately frozen Variant1Kernel executable",
+    reason="requires a separately frozen CPython worker",
 )
 async def test_frozen_worker_has_no_system_python_dependency(kernel_stack):
     manager, runtimes, _ = kernel_stack
@@ -2017,7 +2017,8 @@ async def test_frozen_worker_has_no_system_python_dependency(kernel_stack):
         code=(
             "import os, shutil, sys\n"
             "print('PYTHON=' + str(shutil.which('python') or 'NONE'))\n"
-            "print('EXECUTABLE=' + os.path.basename(sys.executable))\n"
+            "print('EXECUTABLE=' + sys.executable)\n"
+            "print('FROZEN=' + str(bool(getattr(sys, 'frozen', False))))\n"
             "print('VENV=' + str(os.environ.get('VIRTUAL_ENV') or 'NONE'))\n"
             "print('PATH0=' + os.environ.get('PATH', '').split(os.pathsep)[0])"
         ),
@@ -2026,22 +2027,14 @@ async def test_frozen_worker_has_no_system_python_dependency(kernel_stack):
     )
     try:
         assert result.ok, result.to_dict()
-        text = result.output.text()
-        assert "VENV=NONE" in text
+        values = dict(line.split("=", 1) for line in result.output.text().splitlines() if "=" in line)
+        worker = os.path.abspath(os.environ["VARIANT1_TEST_KERNEL_EXE"])
+        assert values["FROZEN"] == "True"
+        assert values["VENV"] == "NONE"
+        assert os.path.samefile(values["EXECUTABLE"], worker)
+        assert os.path.samefile(values["PATH0"], os.path.dirname(worker))
         if os.name == "nt":
-            # Packaged Windows workers get a rewritten PATH with no ambient Python.
-            assert "PYTHON=NONE" in text
-            assert "EXECUTABLE=Variant1Kernel.exe" in text
-        else:
-            # POSIX keeps the inherited PATH behind the worker directory
-            # (kernel_runtime/lease.py), so an ambient python may be found;
-            # the worker itself must still be the frozen executable.
-            values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-            worker_dir = os.path.dirname(
-                os.path.abspath(os.environ["VARIANT1_TEST_KERNEL_EXE"])
-            )
-            assert values["EXECUTABLE"] == "Variant1Kernel"
-            assert os.path.realpath(values["PATH0"]) == os.path.realpath(worker_dir)
+            assert values["PYTHON"] == "NONE"
     finally:
         await manager.shutdown()
 
@@ -2265,6 +2258,16 @@ async def test_steer_caught_interrupt_waits_for_safe_boundary_without_replacemen
 async def test_interrupt_escalates_to_job_kill_and_fences_generation(
     kernel_stack, tmp_path,
 ):
+    await _exercise_hard_interrupt(kernel_stack, tmp_path, "host")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["stop", "steer_then_stop"])
+async def test_hard_stop_preserves_the_terminal_initiator(kernel_stack, tmp_path, intent):
+    await _exercise_hard_interrupt(kernel_stack, tmp_path, intent)
+
+
+async def _exercise_hard_interrupt(kernel_stack, tmp_path, intent):
     manager, runtimes, _ = kernel_stack
     runtimes.ensure_runtime("chat-hard", is_new=True)
     cancelled = asyncio.Event()
@@ -2275,7 +2278,8 @@ async def test_interrupt_escalates_to_job_kill_and_fences_generation(
             "import signal, time\n"
             "from pathlib import Path\n"
             "signal.signal(signal.SIGINT, lambda *_args: None)\n"
-            f"Path({str(ready)!r}).write_text('ready', encoding='utf-8')\n"
+            f"with Path({str(ready)!r}).open('a', encoding='utf-8') as effect:\n"
+            "    effect.write('ready')\n"
             "while True:\n"
             "    time.sleep(0.1)\n"
         ),
@@ -2284,11 +2288,30 @@ async def test_interrupt_escalates_to_job_kill_and_fences_generation(
         cancellation=cancelled,
     ))
     for _ in range(400):
-        if ready.exists():
+        if ready.exists() and ready.stat().st_size:
             break
         await asyncio.sleep(0.01)
-    assert ready.exists()
-    cancelled.set()
+    assert ready.read_text(encoding="utf-8") == "ready"
+    if intent == "host":
+        cancelled.set()
+    else:
+        if intent == "steer_then_stop":
+            waiting = asyncio.Event()
+            emit = manager.emit
+
+            def observe(event, **fields):
+                emit(event, **fields)
+                if event == "kernel:steer_waiting_safe_boundary":
+                    waiting.set()
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(manager, "emit", observe)
+                steer = await manager.interrupt("chat-hard", intent="steer")
+                assert steer["status"] == "requested"
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+                assert not task.done()
+        stop = await manager.interrupt("chat-hard", intent="stop")
+        assert stop["status"] == "requested"
     result = await asyncio.wait_for(task, timeout=8)
     follow = await manager.execute(
         chat_id="chat-hard",
@@ -2302,6 +2325,10 @@ async def test_interrupt_escalates_to_job_kill_and_fences_generation(
         assert follow.ok
         assert follow.generation == result.generation + 1
         assert "new-generation" in follow.output.text()
+        assert ready.read_text(encoding="utf-8") == "ready"
+        assert result.error_code == "kernel_cell_cancelled"
+        expected = "the host" if intent == "host" else "Stop"
+        assert expected in result.error_message
     finally:
         await manager.shutdown()
 
@@ -2313,26 +2340,33 @@ async def test_late_output_cannot_cross_into_next_cell(kernel_stack):
     first = await manager.execute(
         chat_id="chat-late",
         code=(
-            "import threading, time\n"
+            "import threading\n"
+            "release_old = threading.Event()\n"
             "def late():\n"
-            "    time.sleep(0.4)\n"
+            "    release_old.wait()\n"
             "    print('LATE-OLD')\n"
-            "threading.Thread(target=late, daemon=True).start()\n"
+            "old_thread = threading.Thread(target=late, daemon=True)\n"
+            "old_thread.start()\n"
             "print('first-cell')\n"
         ),
         run_id="run-late-1",
         outer_tool_call_id="outer-late-1",
     )
-    await asyncio.sleep(0.7)
     second = await manager.execute(
         chat_id="chat-late",
-        code="print('second-cell')",
+        code=(
+            "release_old.set()\n"
+            "old_thread.join(timeout=10)\n"
+            "assert not old_thread.is_alive()\n"
+            "print('second-cell')"
+        ),
         run_id="run-late-2",
         outer_tool_call_id="outer-late-2",
     )
     try:
         assert first.ok and second.ok
         assert "first-cell" in first.output.text()
+        assert "LATE-OLD" not in first.output.text()
         assert "second-cell" in second.output.text()
         assert "LATE-OLD" not in second.output.text()
         assert second.output.stale_events >= 1

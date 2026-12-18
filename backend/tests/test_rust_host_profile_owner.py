@@ -18,6 +18,7 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host execu
 def command(profile, mode, record):
     env = environment(profile, os.getpid())
     if mode == "python":
+        env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         args = [sys.executable, str(ROOT / "backend/server.py")]
     else:
         args = [BINARY, "--app-root", str(ROOT)]
@@ -58,6 +59,17 @@ def direct(profile):
             time.sleep(.05)
         else:
             pytest.fail("Python host never published its connection record")
+        with httpx.Client(trust_env=False, timeout=2) as client:
+            while time.monotonic() < deadline and proc.poll() is None:
+                try:
+                    response = client.get(f"http://127.0.0.1:{data['port']}/health")
+                    if response.status_code == 200 and response.json().get("instance_id") == data["instance_id"]:
+                        break
+                except httpx.TransportError:
+                    pass
+                time.sleep(.05)
+            else:
+                pytest.fail("Python host never became ready on /health")
         yield proc
         with httpx.Client(trust_env=False, timeout=5) as client:
             response = client.post(f"http://127.0.0.1:{data['port']}/shutdown",
@@ -180,7 +192,7 @@ sys.stdin.readline()
     with subprocess.Popen([sys.executable, "-IB", "-c", source, str(ROOT / "backend"), str(tmp_path)],
                           cwd=tmp_path, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
-            assert child.stdout.readline() == b"locked\n"
+            assert child.stdout.readline() == b"locked" + os.linesep.encode("ascii")
             for mode in ("native", "adapter", "python"):
                 refused(tmp_path, mode)
         finally:

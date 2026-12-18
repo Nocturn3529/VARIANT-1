@@ -229,7 +229,9 @@ impl Wal {
                 continue;
             }
             let (current, digest) = inspect(&item.path)?;
-            if current != published || digest != item.published_sha256 {
+            if digest != item.published_sha256
+                || !super::disk::publication_matches(&item.path, published, current)?
+            {
                 continue;
             }
             if !item.original_exists {
@@ -435,10 +437,10 @@ impl Journal {
     fn publish_all(
         &self,
         wal: &mut Wal,
-        targets: &[Target],
+        targets: &mut [Target],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
-        for (op, target) in wal.operations.iter_mut().zip(targets) {
+        for (op, target) in wal.operations.iter_mut().zip(targets.iter()) {
             check_cancelled(cancelled)?;
             target.check_review_parent()?;
             if let Some(content) = target.content.as_deref() {
@@ -463,12 +465,12 @@ impl Journal {
                 );
             }
         }
-        for target in targets {
+        for target in targets.iter() {
             target.check("staging")?;
         }
         wal.state = "committing".into();
         self.write(wal)?;
-        for (index, (op, target)) in wal.operations.iter().zip(targets).enumerate() {
+        for (index, (op, target)) in wal.operations.iter().zip(targets.iter_mut()).enumerate() {
             check_cancelled(cancelled)?;
             target.check("committing")?;
             if !op.candidate.as_os_str().is_empty() {
@@ -477,9 +479,15 @@ impl Journal {
                     Some(signature) == op.published_signature && digest == op.published_sha256,
                     "patch candidate changed"
                 );
-                publish(&op.candidate, &op.path, op.original_exists)?;
+                #[cfg(windows)]
+                target.release_review_handle();
+                publish(&op.candidate, &op.path, op.original_exists)
+                    .context("Could not publish the patch candidate")?;
             } else if !op.deleted.as_os_str().is_empty() {
-                publish(&op.path, &op.deleted, false)?;
+                #[cfg(windows)]
+                target.release_review_handle();
+                publish(&op.path, &op.deleted, false)
+                    .context("Could not stage the file for deletion")?;
             }
             wal.applied_count = index + 1;
             self.write(wal)?;
@@ -493,7 +501,7 @@ impl Journal {
         &self,
         cwd: &Path,
         operation: &Value,
-        targets: Vec<Target>,
+        mut targets: Vec<Target>,
         reply: Value,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
@@ -501,7 +509,7 @@ impl Journal {
         let path = self.root.path.join(format!("{}.json", wal.transaction_id));
         self.write(&wal)?;
         self.receipt(&wal)?;
-        if let Err(cause) = self.publish_all(&mut wal, &targets, cancelled) {
+        if let Err(cause) = self.publish_all(&mut wal, &mut targets, cancelled) {
             self.recover_one(&path).map_err(|_| {
                 error(
                     "unknown_effect",
@@ -521,6 +529,55 @@ impl Journal {
         })?;
         Ok(wal.reply)
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn recovery_keeps_a_replacement_with_the_same_low_file_id_and_digest() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("published");
+    fs::write(&path, b"same contents")?;
+    let (current, digest) = inspect(&path)?;
+    let mut different = current;
+    different.4 ^= 1 << 127;
+    let mut wal = Wal {
+        operations: vec![Entry {
+            path: path.clone(),
+            candidate: temp.path().join("moved"),
+            published_signature: Some(different),
+            published_sha256: digest,
+            ..Entry::default()
+        }],
+        ..Wal::default()
+    };
+    let saved = serde_json::to_vec(&wal)?;
+    serde_json::from_slice::<Wal>(&saved)?.restore()?;
+    assert_eq!(fs::read(&path)?, b"same contents");
+    wal.operations[0].published_signature = Some(current);
+    wal.restore()?;
+    assert!(!path.try_exists()?);
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_journal_uses_exact_decimal_file_ids_for_legacy_and_wide_entries() -> Result<()> {
+    for id in [42, u128::from(u64::MAX), u128::MAX] {
+        let row =
+            format!(r#"{{"operations":[{{"published_signature":[true,3,5,7,{id},33206]}}]}}"#);
+        let wal: Wal = serde_json::from_reader(row.as_bytes())?;
+        let original = Signature(true, 3, 5, 7, id, 33206);
+        assert_eq!(wal.operations[0].published_signature, Some(original));
+        let encoded = serde_json::to_vec(&wal)?;
+        let document: Value = serde_json::from_slice(&encoded)?;
+        assert_eq!(
+            document["operations"][0]["published_signature"][4].to_string(),
+            id.to_string()
+        );
+        let reopened: Wal = serde_json::from_reader(encoded.as_slice())?;
+        assert_eq!(reopened.operations[0].published_signature, Some(original));
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

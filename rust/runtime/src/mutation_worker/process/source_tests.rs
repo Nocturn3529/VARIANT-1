@@ -2,6 +2,31 @@ use super::*;
 use std::fs;
 use variant1_execution_hosts::bounded::{run_bounded, Limits};
 
+#[cfg(windows)]
+#[test]
+fn scratch_cleanup_handles_a_transient_windows_sharing_violation() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir()?;
+    let client = MutationWorkerClient::packaged(&std::env::current_exe()?, root.path())?;
+    let scratch = client.root.mutation()?;
+    let path = scratch.path().to_owned();
+    let file = path.join("late-close");
+    fs::write(&file, b"fixture")?;
+    let handle = fs::File::options().read(true).share_mode(0).open(&file)?;
+    let locked = fs::remove_file(&file).unwrap_err();
+    assert_eq!(locked.raw_os_error(), Some(32));
+    assert!(retry_workspace_remove(&locked));
+    assert!(!retry_workspace_remove(&io::Error::from_raw_os_error(87)));
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(handle);
+    });
+    remove_workspace(scratch)?;
+    release.join().unwrap();
+    assert!(!path.exists());
+    Ok(())
+}
+
 const OVERRIDES: &[&str] = &[
     "PYTHONHOME",
     "PYTHONPATH",

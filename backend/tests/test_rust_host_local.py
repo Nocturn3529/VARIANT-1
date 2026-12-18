@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import time
@@ -146,7 +147,9 @@ def test_owned_download_history_recovery_and_guarded_deletion(tmp_path, simulato
         assert {"search", "files", "download", "cancel", "delete"} <= set(state["supported_actions"])
         record, = (row for row in state["installed"] if row["managed_download"])
         assert record["source"] == read_manifest(install, identity)
-        assert record["mmproj"] == str((install / files[-1]).resolve())
+        projector = Path(record["mmproj"])
+        assert projector == (install / files[-1]).resolve(strict=True)
+        assert projector.samefile(install / files[-1])
         original = next(row for row in state["installed"] if row["path"] == paths["first"])
         local(ws, "delete", "manual", model_id=original["id"], ok=False)
         local(ws, "files", "unsafe", repo="../unsafe", ok=False)

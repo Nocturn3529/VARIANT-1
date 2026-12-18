@@ -246,7 +246,7 @@ impl Stage {
         Ok(Self(
             tempfile::Builder::new()
                 .prefix(".variant1-artifact-")
-                .tempfile_in(&dir.path)?,
+                .tempfile_in(dir.path.canonicalize()?)?,
         ))
     }
 
@@ -257,7 +257,7 @@ impl Stage {
     pub fn publish(self, dir: &Directory, name: &OsStr, overwrite: bool) -> Result<()> {
         check_name(name)?;
         self.0.as_file().sync_all()?;
-        let target = dir.path.join(name);
+        let target = dir.path.canonicalize()?.join(name);
         if overwrite {
             self.0.persist(target)?;
         } else {

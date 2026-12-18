@@ -134,7 +134,7 @@ impl KernelManager {
 
     pub fn checkpoint_review(&self, target: &KernelTarget, reference: &str) -> Result<Value> {
         target.0.control_binding()?;
-        let mut ctx = target.0.capsule_context(&self.0.config)?;
+        let mut ctx = target.0.legacy_review_context(&self.0.config)?;
         let ledger = self.ledger()?;
         ledger.check_open(&ctx.chat_id)?;
         ledger
@@ -327,7 +327,11 @@ impl KernelManager {
                 reference
             };
             if fresh {
-                let mut ctx = req.capsule_context(&manager.0.config)?;
+                let mut ctx = if matches!(&mode, Restore::Reviewed(..)) {
+                    req.legacy_review_context(&manager.0.config)?
+                } else {
+                    req.capsule_context(&manager.0.config)?
+                };
                 if let Restore::Fork(source, _) = &mode {
                     ctx.chat_id = source.clone();
                 }
@@ -375,6 +379,23 @@ impl KernelManager {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[cfg(windows)]
+    #[test]
+    fn python_checkpoint_review_preserves_the_exact_workspace() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("Project 東京");
+        std::fs::create_dir(&root)?;
+        let extended = root.canonicalize()?;
+        let plain = extended.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        let missing = extended.join("unresolved");
+        let workspace = json!({"workspace_roots":[extended, missing, plain]});
+        assert_eq!(
+            python_workspace(workspace)?["workspace_roots"],
+            json!([plain, missing, plain])
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn withdrawn_review_during_capacity_wait_preserves_the_generation() -> Result<()> {

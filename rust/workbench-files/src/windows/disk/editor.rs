@@ -1,4 +1,4 @@
-use super::super::version::Version;
+use super::super::version::{Permissions, Version};
 use super::{
     allowed, changed, invalid, metadata, node, open, open_shared, parts, read_checked, text,
     verify_path, Folder, Location, Node, BYTE_LIMIT,
@@ -12,8 +12,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Security::{
-        GetKernelObjectSecurity, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION,
+        ConvertToAutoInheritPrivateObjectSecurity, DestroyPrivateObjectSecurity,
+        GetKernelObjectSecurity, GetSecurityDescriptorLength, DACL_SECURITY_INFORMATION,
+        GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     },
     Storage::FileSystem::*,
 };
@@ -21,7 +22,7 @@ use windows_sys::Win32::{
 #[cfg(test)]
 mod tests;
 
-fn security(file: &File) -> io::Result<Vec<u8>> {
+fn descriptor(file: &File) -> io::Result<Vec<u32>> {
     let mut descriptor = vec![0u32; 32768];
     let size = std::mem::size_of_val(descriptor.as_slice()) as u32;
     let mut used = 0;
@@ -39,11 +40,51 @@ fn security(file: &File) -> io::Result<Vec<u8>> {
     {
         return Err(io::Error::other("Could not check the file permissions."));
     }
-    Ok(descriptor
-        .into_iter()
-        .flat_map(u32::to_ne_bytes)
-        .take(used as usize)
-        .collect())
+    descriptor.truncate((used as usize).div_ceil(size_of::<u32>()));
+    descriptor.shrink_to_fit();
+    Ok(descriptor)
+}
+
+fn security(dir: &Folder, file: &File) -> io::Result<Permissions> {
+    let raw = descriptor(file)?;
+    // ReplaceFileW may mark previously implicit inherited entries. Compare the
+    // OS conversion under the pinned parent, keeping the exact original for edits.
+    let inherited = (|| {
+        let (parent, id) = open(&dir.path, true, READ_CONTROL).ok()?;
+        if id != dir.location.parent {
+            return None;
+        }
+        let parent = descriptor(&parent).ok()?;
+        let mapping = GENERIC_MAPPING {
+            GenericRead: FILE_GENERIC_READ,
+            GenericWrite: FILE_GENERIC_WRITE,
+            GenericExecute: FILE_GENERIC_EXECUTE,
+            GenericAll: FILE_ALL_ACCESS,
+        };
+        let mut result = ptr::null_mut();
+        // The input descriptors are aligned buffers from GetKernelObjectSecurity.
+        // Windows allocates the self-relative result and owns its release routine.
+        unsafe {
+            if ConvertToAutoInheritPrivateObjectSecurity(
+                parent.as_ptr().cast_mut().cast(),
+                raw.as_ptr().cast_mut().cast(),
+                &mut result,
+                ptr::null(),
+                false,
+                &mapping,
+            ) == 0
+                || result.is_null()
+            {
+                return None;
+            }
+            let size = GetSecurityDescriptorLength(result) as usize;
+            let bytes =
+                (size > 0).then(|| std::slice::from_raw_parts(result.cast::<u8>(), size).to_vec());
+            DestroyPrivateObjectSecurity(&result);
+            bytes
+        }
+    })();
+    Ok(Permissions { raw, inherited })
 }
 
 fn target(root: &Path, relative: &Path, expected: Location) -> io::Result<(Folder, PathBuf)> {
@@ -72,7 +113,7 @@ fn snapshot(dir: &Folder, path: &Path, mut file: &File, id: Node) -> io::Result<
         created: meta.created()?,
         modified: meta.modified()?,
         attributes: info.dwFileAttributes,
-        security: security(file)?,
+        security: security(dir, file)?,
         content: content.into(),
     })
 }
@@ -131,7 +172,7 @@ fn stage(dir: &Folder, path: &Path, before: &Version, bytes: &[u8]) -> io::Resul
         if !allowed(info.dwFileAttributes, false)
             || info.nNumberOfLinks != 1
             || info.dwFileAttributes & FILE_ATTRIBUTE_ENCRYPTED != 0
-            || security(&file)? != before.security
+            || !security(dir, &file)?.same_access(&before.security)
         {
             return Err(io::Error::other(
                 "The editor cannot preserve these file permissions.",
@@ -140,7 +181,7 @@ fn stage(dir: &Folder, path: &Path, before: &Version, bytes: &[u8]) -> io::Resul
         file.write_all(bytes)?;
         file.sync_all()?;
         let staged = snapshot(dir, path, &file, id)?;
-        if staged.content.as_ref() != bytes || staged.security != before.security {
+        if staged.content.as_ref() != bytes || !staged.security.same_access(&before.security) {
             return Err(changed());
         }
         Ok(id)

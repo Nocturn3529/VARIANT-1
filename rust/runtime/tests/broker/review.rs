@@ -79,11 +79,15 @@ print(out)
     assert_eq!(preview["run_id"], "r1");
     assert_eq!(preview["kernel_generation"], 1);
     assert_eq!(preview["complete"], true);
-    assert_eq!(preview["cwd"], json!(f.cwd.canonicalize()?));
+    #[cfg(windows)]
+    let cwd = std::path::absolute(&f.cwd)?;
+    #[cfg(not(windows))]
+    let cwd = f.cwd.canonicalize()?;
+    assert_eq!(preview["cwd"], json!(cwd));
     assert_eq!(preview["origin"]["cell_execution_id"], "approved");
     assert_eq!(preview["files"].as_array().unwrap().len(), 3);
     let row = &preview["files"][0];
-    assert_eq!(row["path"], json!(f.cwd.canonicalize()?.join("a.txt")));
+    assert_eq!(row["path"], json!(cwd.join("a.txt")));
     assert_eq!(row["action"], "replace");
     assert_eq!(row["operations"], json!(["replace", "replace"]));
     assert_eq!(row["base"]["sha256"], digest("before\r\n秘密\n".as_bytes()));

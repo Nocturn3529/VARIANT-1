@@ -64,6 +64,10 @@ def test_python_reads_and_preserves_native_foundry_selection(tmp_path, settings,
 
 
 def test_python_unbound_key_requires_explicit_native_replacement(tmp_path, settings, selected, monkeypatch):
+    if os.name == "nt":
+        # DPAPI writes no key file. Provision the native marker before Python adds the unbound fixture.
+        with running(tmp_path, mode="native") as host:
+            host.shutdown()
     with python_router(monkeypatch, settings, selected) as router:
         router.set_provider_options("azure", {"base_url": BASE})
         old = router.replace_cloud_credential("azure-ai-foundry", FIRST)

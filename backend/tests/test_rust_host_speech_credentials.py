@@ -207,9 +207,16 @@ def test_other_window_changes_transfer_and_key_rotation_invalidate_the_review(tm
         changed = trusted.read_bytes()
         submit(ws, decision, "different")
         fresh = read(ws, sid)
-        options.write_bytes(base64.urlsafe_b64encode(os.urandom(32)))
+        if os.name == "nt":
+            # Windows uses current-user DPAPI, so replace the test credential through the other window.
+            submit(other, read(other, sid), "rotate", key="replacement-speech-credential", ok=True)
+            rotated = trusted.read_bytes()
+            assert rotated != changed
+        else:
+            options.write_bytes(base64.urlsafe_b64encode(os.urandom(32)))
+            rotated = changed
         submit(ws, fresh, "rotated")
-        assert trusted.read_bytes() == changed
+        assert trusted.read_bytes() == rotated
         host.shutdown()
 
 

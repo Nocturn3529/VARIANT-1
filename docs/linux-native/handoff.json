@@ -1,0 +1,791 @@
+{
+  "handoff-baseline-py": {
+    "commit": "c50ba9d",
+    "status": "failed_baseline_race",
+    "combined_verify_ran": false,
+    "attempts": [
+      {
+        "attempt": 1,
+        "exit_code": 1,
+        "elapsed_s": 145.72,
+        "failed_at": "backend/tests/test_rust_host_release_handoff.py:199 -> python_chat:41",
+        "error": "ConnectionRefusedError: [Errno 111] Connection refused",
+        "production_desktop_starts_passed_before_failure": true
+      },
+      {
+        "attempt": 2,
+        "exit_code": 1,
+        "elapsed_s": 139.82,
+        "failed_at": "backend/tests/test_rust_host_release_handoff.py:184 -> python_chat:41",
+        "error": "ConnectionRefusedError: [Errno 111] Connection refused",
+        "production_desktop_starts_passed_before_failure": true
+      }
+    ],
+    "root_cause": {
+      "classification": "real_startup_race",
+      "locations": [
+        "backend/server.py:256-264 (_bind_server_socket calls bind() without listen())",
+        "backend/tests/test_rust_host_profile_owner.py:40-62 (direct() yields as soon as python.json appears without verifying TCP/HTTP /health readiness)",
+        "backend/tests/test_rust_host_release_handoff.py:41 (websockets.sync.client.connect open_timeout does not retry ECONNREFUSED)"
+      ],
+      "summary": "Uvicorn writes python.json during ASGI lifespan startup before calling listen() on the pre-bound socket. On Linux, connecting to a bind()-only socket immediately returns ECONNREFUSED. In diagnostic testing, 2 of 6 direct() starts hit 1 ECONNREFUSED (65.5ms and 71.9ms until /health returned 200); the other 4 took 21.1-45.3ms.",
+      "proposed_minimal_fix": "Call sock.listen() in _bind_server_socket() (or publish port_file after listen) AND/OR poll GET /health for HTTP 200 (or retry ECONNREFUSED) in test_rust_host_profile_owner.py:direct() before yielding.",
+      "applied": false
+    },
+    "diagnostic_verification": {
+      "note": "In-memory /health wait in direct() with ZERO tracked file edits; confirms no second bug exists.",
+      "production_desktop_starts_elapsed_s": 40.28,
+      "desktop_starts": [
+        {
+          "profile": "regular",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "regular",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "created",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "retained",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ],
+      "handoff_runs": [
+        {
+          "layout": "source",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        },
+        {
+          "layout": "relocated",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        }
+      ],
+      "health_wait_telemetry": [
+        {
+          "port": 39969,
+          "refused_before_health": 0,
+          "wait_ms": 40.5
+        },
+        {
+          "port": 42119,
+          "refused_before_health": 0,
+          "wait_ms": 21.1
+        },
+        {
+          "port": 42765,
+          "refused_before_health": 1,
+          "wait_ms": 71.9
+        },
+        {
+          "port": 43067,
+          "refused_before_health": 0,
+          "wait_ms": 45.3
+        },
+        {
+          "port": 38787,
+          "refused_before_health": 1,
+          "wait_ms": 65.5
+        },
+        {
+          "port": 35443,
+          "refused_before_health": 0,
+          "wait_ms": 27.4
+        }
+      ]
+    }
+  },
+  "handoff-linrel1-01": {
+    "receipt_sha256": "2e263144d15ab54c7afaf6d65580591c642fe2393a593d0d5a64fa82c127612f",
+    "elapsed_s": 279.32,
+    "summary": {
+      "two_way_handoff_runs": 6,
+      "production_starts": 6,
+      "second_launches": 6,
+      "desktop_check": "conflicting_profiles_refused"
+    },
+    "report": {
+      "schema": "variant1.native-handoff.v1",
+      "staged": {
+        "arch": "x86_64",
+        "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+        "desktop_verified": true,
+        "host_sha256": "124d50c1f2dc02b3f0ce8e92066d9d28669523568b12d6fcbe40c2a11872cf18",
+        "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "7275502130d54906d517fe4e5dc65a6c3eec5c06cd89148deb8154c1b38fa0a8",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "runs": [
+        {
+          "layout": "source",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        },
+        {
+          "layout": "relocated",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        }
+      ],
+      "desktop_check": "conflicting_profiles_refused",
+      "previous_native": {
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "runs": [
+          {
+            "layout": "source",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 4,
+            "cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          },
+          {
+            "layout": "relocated",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 4,
+            "cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          }
+        ]
+      },
+      "previous_packaged": {
+        "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d",
+        "runs": [
+          {
+            "layout": "source",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 5,
+            "cell_executions": 1,
+            "rollback_cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          },
+          {
+            "layout": "relocated",
+            "turns": 3,
+            "messages": 6,
+            "provider_calls": 5,
+            "cell_executions": 1,
+            "rollback_cell_executions": 1,
+            "rejected_duplicates": 5,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            },
+            "original_unchanged": true
+          }
+        ]
+      },
+      "desktop_starts": [
+        {
+          "profile": "regular",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "regular",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "created",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "retained",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ]
+    }
+  },
+  "install-baseline-prior": {
+    "receipt_sha256": "1cec33e337fe11d4bb87388af71a9ee1354373e3cd7deff064b668b6da26a140",
+    "script_sha256": "b10846b1f572a9720c88ec2d9466a0c4b0c1935f7a4fc2384c57cdf8c421dae3",
+    "archive_bytes": 216340167,
+    "archive_sha256": "3a46d4929db241543a55db69b0d3dc7453fc67ea476e0f15aefdc200122d2927",
+    "candidate": {
+      "arch": "x86_64",
+      "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "desktop_verified": true,
+      "host_sha256": "e24cca3fdd09ea228a4b8047162ce021d6bbac900346cc64cbd6e3071f5500c1",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "checks": {
+      "cancel_before_prepare": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "cancel_before_replacement": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "candidate_retained": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "clean_install": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "occupied_target": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "previous_ready": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "prior_retained": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "replacement": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "rollback": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "contents": {
+      "entries": 778,
+      "expanded_bytes": 523770630
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-tar-gz",
+    "gui": false,
+    "platform": "linux-x86_64",
+    "previous": {
+      "arch": "x86_64",
+      "desktop_sha256": "24a9c5ce5077088c24269ccf066888f668e6208cb79e3f1670fa0a0c26586202",
+      "desktop_verified": true,
+      "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "17e3f83723dc3f33a7e9d56da1c95768c5dddc179e9765db0453a2345347a8d1",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+      "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+    },
+    "profile_inspector_sha256": "e24cca3fdd09ea228a4b8047162ce021d6bbac900346cc64cbd6e3071f5500c1",
+    "same_version": true,
+    "schema": "variant1.linux-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false
+  },
+  "install-baseline-synth": {
+    "receipt_sha256": "f37befdf8ae8bdb92bf60d549535252f3244ccf9cdfafdca0c93626fb0663f8b",
+    "script_sha256": "b10846b1f572a9720c88ec2d9466a0c4b0c1935f7a4fc2384c57cdf8c421dae3",
+    "archive_bytes": 216340167,
+    "archive_sha256": "09972f2089c4bab5153e83de8bfd7e77864a1dd46235b08098c8480a0724334b",
+    "candidate": {
+      "arch": "x86_64",
+      "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "desktop_verified": true,
+      "host_sha256": "e24cca3fdd09ea228a4b8047162ce021d6bbac900346cc64cbd6e3071f5500c1",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "checks": {
+      "cancel_before_prepare": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "cancel_before_replacement": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "candidate_retained": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "clean_install": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "occupied_target": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "previous_ready": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "prior_retained": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "replacement": "db29c650a0ac958b4ec5fbec4eae6971c2cff75e807fe698f88c575055c8b369",
+      "rollback": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "contents": {
+      "entries": 778,
+      "expanded_bytes": 523770630
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-tar-gz",
+    "gui": false,
+    "platform": "linux-x86_64",
+    "previous": {
+      "arch": "x86_64",
+      "desktop_sha256": "6255bdfb052ec025f8162e598cec232724975fd84a311546ea4f12330f22fe10",
+      "desktop_verified": true,
+      "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "ff1b6bb2dd957d91fd6940fedab20becc5b473fad51b745aaba0c3c4855617a1",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "version": "0.1.1-preview.3.linuxlab.1",
+      "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+      "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+    },
+    "profile_inspector_sha256": "e24cca3fdd09ea228a4b8047162ce021d6bbac900346cc64cbd6e3071f5500c1",
+    "same_version": false,
+    "schema": "variant1.linux-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false
+  },
+  "install-linrel1-prior": {
+    "receipt_sha256": "814fb08abf2cd3562caea5f06ce02a44f299e5cf68d1db87fd7861dac5e51404",
+    "script_sha256": "00193fc3058da54c2d756046eea61413cb7ac0325cda08e0d7c5bf369050861d",
+    "archive_bytes": 216333285,
+    "archive_sha256": "4a7e495cc85c6ddc15cc7589a16a8a66efafdaf2a5aba0bed4ad41870eb012ea",
+    "candidate": {
+      "arch": "x86_64",
+      "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "desktop_verified": true,
+      "host_sha256": "124d50c1f2dc02b3f0ce8e92066d9d28669523568b12d6fcbe40c2a11872cf18",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "checks": {
+      "cancel_before_prepare": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "cancel_before_replacement": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "candidate_retained": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "clean_install": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "occupied_target": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "previous_ready": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "prior_retained": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "replacement": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "rollback": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "contents": {
+      "entries": 778,
+      "expanded_bytes": 523763646
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-tar-gz",
+    "gui": false,
+    "platform": "linux-x86_64",
+    "previous": {
+      "arch": "x86_64",
+      "desktop_sha256": "24a9c5ce5077088c24269ccf066888f668e6208cb79e3f1670fa0a0c26586202",
+      "desktop_verified": true,
+      "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "17e3f83723dc3f33a7e9d56da1c95768c5dddc179e9765db0453a2345347a8d1",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+      "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+    },
+    "profile_inspector_sha256": "124d50c1f2dc02b3f0ce8e92066d9d28669523568b12d6fcbe40c2a11872cf18",
+    "same_version": true,
+    "schema": "variant1.linux-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false
+  },
+  "install-linrel1-synth": {
+    "receipt_sha256": "6836dbb6ca26195d0a890d40a13a16425bcf93a1ce704f6318bdbb18b6563dcc",
+    "script_sha256": "00193fc3058da54c2d756046eea61413cb7ac0325cda08e0d7c5bf369050861d",
+    "archive_bytes": 216333285,
+    "archive_sha256": "ed4223bdc898e812fb317fc9b1fe79c2aa80e07a24c19abceb3d62e5b9398513",
+    "candidate": {
+      "arch": "x86_64",
+      "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "desktop_verified": true,
+      "host_sha256": "124d50c1f2dc02b3f0ce8e92066d9d28669523568b12d6fcbe40c2a11872cf18",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "checks": {
+      "cancel_before_prepare": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "cancel_before_replacement": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "candidate_retained": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "clean_install": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "damaged": "refused_before_extraction",
+      "incomplete_tree": "installation_unavailable",
+      "interrupted_before_promotion": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "occupied_target": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "previous_ready": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "prior_retained": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "replacement": "e86fae9969851e1d883e52ff7a9024fbb86174fed08889d7ecb474536f3637c2",
+      "rollback": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "truncated": "refused_before_extraction",
+      "wrong_digest": "refused_before_extraction",
+      "wrong_record": "installation_unavailable"
+    },
+    "contents": {
+      "entries": 778,
+      "expanded_bytes": 523763646
+    },
+    "data": {
+      "backup_unchanged": true,
+      "cell_executions": 1,
+      "layout": "relocated",
+      "messages": 6,
+      "original_unchanged": true,
+      "provider_calls": 5,
+      "rejected_duplicates": 5,
+      "retained_artifacts": {
+        "grants": 5,
+        "objects": 5,
+        "retired_scopes": 0,
+        "semantic_grants": 5
+      },
+      "rollback_cell_executions": 1,
+      "turns": 3,
+      "verified_receipts": {
+        "budget_charges": 2,
+        "budget_events": 2,
+        "run_settlements": 2,
+        "tool_admissions": 1,
+        "tool_outcomes": 1
+      }
+    },
+    "format": "private-tar-gz",
+    "gui": false,
+    "platform": "linux-x86_64",
+    "previous": {
+      "arch": "x86_64",
+      "desktop_sha256": "6255bdfb052ec025f8162e598cec232724975fd84a311546ea4f12330f22fe10",
+      "desktop_verified": true,
+      "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+      "platform": "linux",
+      "resources": 8,
+      "runtime_sha256": "ff1b6bb2dd957d91fd6940fedab20becc5b473fad51b745aaba0c3c4855617a1",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+      "version": "0.1.1-preview.3.linuxlab.1",
+      "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+      "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+    },
+    "profile_inspector_sha256": "124d50c1f2dc02b3f0ce8e92066d9d28669523568b12d6fcbe40c2a11872cf18",
+    "same_version": false,
+    "schema": "variant1.linux-manual-install.v1",
+    "scratch_removed": true,
+    "source_apps_unchanged": true,
+    "update_feed": false
+  },
+  "browser_integrity": {
+    "baseline_optin": {
+      "verdict": "intact_zero_mutations",
+      "staged_optin_copy_manifest_diff_bytes": 0,
+      "checkout_playwright_browsers_manifest_diff_bytes": 0,
+      "pre_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c",
+      "post_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c"
+    },
+    "linrel1_optin": {
+      "verdict": "intact_zero_mutations",
+      "staged_optin_linrel1_manifest_diff_bytes": 0,
+      "pre_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c",
+      "post_tree_sha256": "c29297a77a93182d2d6a49e90150bd5b36af3f072274fd87c6a7ef865d14808c"
+    }
+  }
+}

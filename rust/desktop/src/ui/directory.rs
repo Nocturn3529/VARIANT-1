@@ -12,6 +12,7 @@ use std::{
 
 mod disk;
 mod files;
+pub(super) use files::REFUSED as FILE_REFUSED;
 #[cfg(test)]
 mod tests;
 

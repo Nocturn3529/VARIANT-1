@@ -66,7 +66,7 @@ for line in sys.stdin:
     elif method=="tools/call":
         assert not pending
         text=args["arguments"].get("text","")
-        with (root/"effects").open("a") as out:out.write(text+"\n")
+        with (root/"effects").open("a",newline="") as out:out.write(text+"\n")
         if text=="disappear":sys.exit(3)
         if text=="block":continue
         result={"content":[{"text":text},{"data":"QQ==","mime_type":"image/png"}],
@@ -78,7 +78,7 @@ for line in sys.stdin:
             continue
         result={"messages":[{"role":"user","content":{"text":args["arguments"]["who"]}}]}
     elif method=="resources/read":
-        with (root/"reads").open("a") as out:out.write(args["uri"]+"\n")
+        with (root/"reads").open("a",newline="") as out:out.write(args["uri"]+"\n")
         result={"contents":[{"uri":args["uri"],"text":"content"}]}
     elif method in ("resources/subscribe","resources/unsubscribe"):result={}
     elif method=="notifications/cancelled":continue

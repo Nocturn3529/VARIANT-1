@@ -77,6 +77,8 @@ impl Adapter {
             .arg("-u")
             .arg(root.join("backend/server.py"))
             .arg("--host-adapter")
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .env("VARIANT1_BACKEND_INSTANCE_ID", instance)
             .env_remove("VARIANT1_RUST_HOST")
             .env_remove("VARIANT1_RUST_HOST_MODE")

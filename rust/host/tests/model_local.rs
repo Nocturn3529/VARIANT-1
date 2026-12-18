@@ -34,7 +34,8 @@ impl Fixture {
         let path = self.root.join("models/user").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"simulated fixture").unwrap();
-        path.to_str().unwrap().to_owned()
+        let text = path.to_str().unwrap();
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_owned()
     }
 
     fn settings(&self, model: &str) -> Value {
@@ -536,6 +537,23 @@ print(json.dumps(items))
     );
     let expected: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
     let engine = fixture.engine("");
+    #[cfg(windows)]
+    {
+        let normalized = |mut rows: Vec<Value>| {
+            for row in &mut rows {
+                for field in ["path", "mmproj"] {
+                    let value = row[field].as_str().unwrap();
+                    row[field] = Value::String(value.replace('/', "\\"));
+                }
+            }
+            rows
+        };
+        assert_eq!(
+            normalized(engine.installed().unwrap()),
+            normalized(expected.clone())
+        );
+    }
+    #[cfg(not(windows))]
     assert_eq!(engine.installed().unwrap(), expected);
     let previous = expected
         .iter()

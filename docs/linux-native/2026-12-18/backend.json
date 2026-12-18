@@ -1,0 +1,349 @@
+{
+  "date": "2026-12-18",
+  "git_identities": {
+    "common_ancestor": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+    "linux_branch_code_head_before_docs": "328262ead5eace5da9d99edecaebacc2c079f608",
+    "linux_branch_code_tree_before_docs": "fc5c08e67a1e0abf5b6ded88a1a57e0882a57425",
+    "linux_branch_items_1_to_4_commit": "f9b1502",
+    "linux_branch_merge_pr32_commit": "27b67314927d942f60dcc59a23ffffc7f47bfb5d",
+    "pr31_head": "e7f3bcfef73ddce258bed2372abfa50e30808dab",
+    "pr31_tree": "9d3e586ae922ae650a6fcc0cde254635ab8dbbd0",
+    "pr32_base_tested": "b69c3262da4af845138afd08e2ce5ef36729a62b",
+    "pr32_earlier_base": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+    "previously_reviewed_linux_head": "57b97af700c6b81a6a9b93252dc26b5bfbb63ef1",
+    "private_combined_exported_blobs": 3126,
+    "private_combined_tree": "b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a"
+  },
+  "historical_full_expanded_linrel1_reference": {
+    "collected": 7592,
+    "commit_base": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+    "failed": 0,
+    "ledger": "../backend.json",
+    "passed": 7527,
+    "skipped": 65
+  },
+  "phase4b_branch_328262e": {
+    "expanded_18_modules": {
+      "collected": 214,
+      "exit_code": 0,
+      "failed": 0,
+      "failures": [],
+      "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "junit_sha256": "a51551196d20f52e5fa3811d6a9acbceaddd3fb0724960667b51d22795081559",
+      "log_sha256": "47b268e9d094e7faee04f23e82dfd57a1439abc907d90900514f33f77b467571",
+      "model_stream_sha256": "a0440397cd982882e30681eddd006e123656366c95078038c1b1458a7ad2bdf2",
+      "passed": 207,
+      "per_module": {
+        "test_file_review": {
+          "failed": 0,
+          "passed": 6,
+          "skipped": 0
+        },
+        "test_host_adapter_parent": {
+          "failed": 0,
+          "passed": 30,
+          "skipped": 0
+        },
+        "test_native_external_browser": {
+          "failed": 0,
+          "passed": 8,
+          "skipped": 0
+        },
+        "test_native_handoff_options": {
+          "failed": 0,
+          "passed": 13,
+          "skipped": 0
+        },
+        "test_native_linux_install": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        },
+        "test_native_worker_bundle": {
+          "failed": 0,
+          "passed": 25,
+          "skipped": 0
+        },
+        "test_native_worker_freeze": {
+          "failed": 0,
+          "passed": 4,
+          "skipped": 1
+        },
+        "test_production_desktop": {
+          "failed": 0,
+          "passed": 34,
+          "skipped": 1
+        },
+        "test_rust_host_browser_settings": {
+          "failed": 0,
+          "passed": 6,
+          "skipped": 0
+        },
+        "test_rust_host_coding": {
+          "failed": 0,
+          "passed": 5,
+          "skipped": 0
+        },
+        "test_rust_host_copy_destination": {
+          "failed": 0,
+          "passed": 18,
+          "skipped": 4
+        },
+        "test_rust_host_managed_browser": {
+          "failed": 0,
+          "passed": 1,
+          "skipped": 0
+        },
+        "test_rust_host_packaged": {
+          "failed": 0,
+          "passed": 5,
+          "skipped": 0
+        },
+        "test_rust_host_patch": {
+          "failed": 0,
+          "passed": 8,
+          "skipped": 0
+        },
+        "test_rust_host_profile_owner": {
+          "failed": 0,
+          "passed": 12,
+          "skipped": 0
+        },
+        "test_rust_host_release_handoff": {
+          "failed": 0,
+          "passed": 1,
+          "skipped": 0
+        },
+        "test_rust_host_source_worker": {
+          "failed": 0,
+          "passed": 25,
+          "skipped": 1
+        },
+        "test_server_socket": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        }
+      },
+      "pytest_seconds": 190.953,
+      "skip_reasons": {
+        "The actual spec only transforms macOS workers": 1,
+        "Windows console host identity": 1,
+        "Windows extended-length paths": 1,
+        "Windows profile layout": 1,
+        "case-insensitive profile names": 3
+      },
+      "skipped": 7,
+      "wall_seconds": 192.502
+    },
+    "standard": {
+      "collected": 57,
+      "exit_code": 0,
+      "failed": 0,
+      "junit_sha256": "41902e1465079264dce353b04b967889aa659fd5142bec0a6fc265b7627f12ea",
+      "log_sha256": "9dde2c1b9b177c9cb4c6e262a9b39f406911ec4bcdef26434a337dac79c0a1c0",
+      "passed": 55,
+      "per_module": {
+        "test_host_adapter_parent": {
+          "failed": 0,
+          "passed": 30,
+          "skipped": 0
+        },
+        "test_native_external_browser": {
+          "failed": 0,
+          "passed": 6,
+          "skipped": 2
+        },
+        "test_native_handoff_options": {
+          "failed": 0,
+          "passed": 13,
+          "skipped": 0
+        },
+        "test_native_linux_install": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        },
+        "test_server_socket": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        }
+      },
+      "pytest_seconds": 11.127,
+      "skipped": 2,
+      "wall_seconds": 12.483
+    }
+  },
+  "phase4c_combined_b6aa4d4c": {
+    "expanded_18_modules": {
+      "collected": 214,
+      "exit_code": 0,
+      "failed": 0,
+      "failures": [],
+      "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "junit_sha256": "993d02cee4bc196db1bcfb2a116aca2f1d8d5fa5494036edc0d8f703a11094a4",
+      "log_sha256": "fa52ad7ae83827edbc2a802378e719ee2e68b356ca27bd41776748c3cd824415",
+      "model_stream_sha256": "a0440397cd982882e30681eddd006e123656366c95078038c1b1458a7ad2bdf2",
+      "passed": 207,
+      "per_module": {
+        "test_file_review": {
+          "failed": 0,
+          "passed": 6,
+          "skipped": 0
+        },
+        "test_host_adapter_parent": {
+          "failed": 0,
+          "passed": 30,
+          "skipped": 0
+        },
+        "test_native_external_browser": {
+          "failed": 0,
+          "passed": 8,
+          "skipped": 0
+        },
+        "test_native_handoff_options": {
+          "failed": 0,
+          "passed": 13,
+          "skipped": 0
+        },
+        "test_native_linux_install": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        },
+        "test_native_worker_bundle": {
+          "failed": 0,
+          "passed": 25,
+          "skipped": 0
+        },
+        "test_native_worker_freeze": {
+          "failed": 0,
+          "passed": 4,
+          "skipped": 1
+        },
+        "test_production_desktop": {
+          "failed": 0,
+          "passed": 34,
+          "skipped": 1
+        },
+        "test_rust_host_browser_settings": {
+          "failed": 0,
+          "passed": 6,
+          "skipped": 0
+        },
+        "test_rust_host_coding": {
+          "failed": 0,
+          "passed": 5,
+          "skipped": 0
+        },
+        "test_rust_host_copy_destination": {
+          "failed": 0,
+          "passed": 18,
+          "skipped": 4
+        },
+        "test_rust_host_managed_browser": {
+          "failed": 0,
+          "passed": 1,
+          "skipped": 0
+        },
+        "test_rust_host_packaged": {
+          "failed": 0,
+          "passed": 5,
+          "skipped": 0
+        },
+        "test_rust_host_patch": {
+          "failed": 0,
+          "passed": 8,
+          "skipped": 0
+        },
+        "test_rust_host_profile_owner": {
+          "failed": 0,
+          "passed": 12,
+          "skipped": 0
+        },
+        "test_rust_host_release_handoff": {
+          "failed": 0,
+          "passed": 1,
+          "skipped": 0
+        },
+        "test_rust_host_source_worker": {
+          "failed": 0,
+          "passed": 25,
+          "skipped": 1
+        },
+        "test_server_socket": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        }
+      },
+      "pytest_seconds": 184.031,
+      "skip_reasons": {
+        "The actual spec only transforms macOS workers": 1,
+        "Windows console host identity": 1,
+        "Windows extended-length paths": 1,
+        "Windows profile layout": 1,
+        "case-insensitive profile names": 3
+      },
+      "skipped": 7,
+      "tree": "b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a",
+      "wall_seconds": 185.435,
+      "worker_manifest_sha256": "381692ec759f2527e028e19a21c10fbeb39789c8150475198dc9016b0cba1bcf",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "playwright_integrity": {
+      "combined_snapshot_manifest_sha256": "5e8f436f573228d8db599b1d4410fe0b4c70e1cac7e584e3f4e69f272d203be4",
+      "combined_snapshot_unchanged": true,
+      "files": 599,
+      "main_checkout_manifest_sha256": "5e8f436f573228d8db599b1d4410fe0b4c70e1cac7e584e3f4e69f272d203be4",
+      "main_checkout_unchanged": true
+    },
+    "rebuilt_frozen_worker_identity_test": {
+      "failed": 0,
+      "passed": 1,
+      "test": "backend/tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency"
+    },
+    "standard": {
+      "collected": 57,
+      "exit_code": 0,
+      "failed": 0,
+      "junit_sha256": "7379969ec4b80fd0bd5803efdcc4705d5e258c508ec5094514858c93925c3504",
+      "log_sha256": "973a199d0bf6fa4c69bcc4f5b5afb916c579da2fc193e162c26a26ad55b2b311",
+      "passed": 55,
+      "per_module": {
+        "test_host_adapter_parent": {
+          "failed": 0,
+          "passed": 30,
+          "skipped": 0
+        },
+        "test_native_external_browser": {
+          "failed": 0,
+          "passed": 6,
+          "skipped": 2
+        },
+        "test_native_handoff_options": {
+          "failed": 0,
+          "passed": 13,
+          "skipped": 0
+        },
+        "test_native_linux_install": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        },
+        "test_server_socket": {
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0
+        }
+      },
+      "pytest_seconds": 10.566,
+      "skipped": 2,
+      "tree": "b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a",
+      "wall_seconds": 11.739
+    }
+  },
+  "platform": "linux-x86_64",
+  "schema": "variant1.linux-followup-backend.v1"
+}

@@ -112,8 +112,67 @@ def checked_worker(ws, provider, package):
     return worker
 
 
-def rehearse(home, package=None, *, previous_host=None, previous_package=None):
+def rehearse_interrupted_install(home, package, inspector, interrupt_and_restore):
+    binary = package / "bin" / ("variant1-host" + SUFFIX)
+    assert inspector.is_file() and not inspector.is_relative_to(package)
+    profile = desktop(home / "Installed profile")
+    backup = home / "Before interruption"
+    marker = home / "one-time-effect"
+    prompt = "Before interrupted update"
+    with loopback_provider(home) as provider:
+        shutil.copytree(home / "config", profile / "config")
+        with previous_chat(profile, binary, package) as (ws, session):
+            sid = session["id"]
+            check_chat(session, sid, [])
+            provider.tool = cell(marker, sid, True)
+            turn(ws, sid, "before", prompt)
+            provider.tool = None
+            worker = checked_worker(ws, provider, package)
+        assert not worker.is_running() and marker.read_bytes() == b"x"
+        assert len(provider.calls) == 2
+        saved = ContentAddressedArtifactStore(str(profile / "data/astb/artifacts")).put_bytes(
+            b"retained before interruption", scope="chat:" + sid, kind="attachment", media_type="text/plain"
+        )
+        copied = selected(inspector, profile, "copy", backup)
+        original, untouched = snapshot(profile), snapshot(backup)
+        interrupt_and_restore()
+        assert snapshot(profile) == original
+        verified = selected(inspector, profile, "check", "--verify-copy", backup,
+                            "--verify-upgrade", "--verify-artifacts")
+        assert verified["verified_copy"] == copied["verified_copy"]
+        with previous_chat(profile, binary, package) as (ws, session):
+            check_chat(session, sid, [prompt])
+            assert len(session["messages"]) == 2
+            rejected = reject_duplicates(ws, sid, "before")
+            assert not inventory(ws)
+        assert len(provider.calls) == 2 and marker.read_bytes() == b"x"
+        report = selected(inspector, backup, "check", "--verify-history", profile,
+                          "--verify-upgrade", "--verify-artifacts")
+        assert report["verified_history"]["extended_branches"] == 0
+        receipts = report["verified_receipts"]
+        assert receipts == {
+            "run_settlements": 1, "budget_events": 1, "budget_charges": 1,
+            "tool_admissions": 1, "tool_outcomes": 1,
+        }
+        artifacts = report["verified_artifacts"]
+        assert artifacts["status"] == "retained"
+        assert artifacts["retained"]["objects"] >= 1 and artifacts["retained"]["grants"] >= 1
+        assert report["trial_profile"]["artifact_integrity"]["bytes"] >= saved.bytes
+        assert snapshot(backup) == untouched
+        return {
+            "reopened_previous": True, "messages": len(session["messages"]),
+            "provider_calls": len(provider.calls), "cell_executions": marker.stat().st_size,
+            "rejected_duplicates": rejected, "verified_receipts": receipts,
+            "retained_artifacts": artifacts["retained"], "backup_unchanged": True,
+        }
+
+
+def rehearse(home, package=None, *, previous_host=None, previous_package=None,
+             install_candidate=None, restore_previous=None):
     assert not previous_package or previous_host == previous_package / "bin" / ("variant1-host" + SUFFIX)
+    assert (install_candidate is None) == (restore_previous is None)
+    if install_candidate is not None:
+        assert package is not None and package == previous_package
 
     def previous(profile):
         if previous_host is None:
@@ -138,6 +197,8 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None):
             b"handoff fixture", scope="chat:" + sid, kind="attachment", media_type="text/plain"
         )
         original = snapshot(source)
+        if install_candidate is not None:
+            install_candidate()
         assert selected(binary, source, "check", "--verify-upgrade", "--verify-artifacts")["host_locks_verified"]
         copied = selected(binary, source, "copy", trial)
         assert not (trial / "Preferences").exists()
@@ -169,6 +230,12 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None):
         baseline = selected(binary, trial, "copy", prior)
         compared = selected(binary, trial, "check", "--verify-copy", prior, "--verify-upgrade", "--verify-artifacts")
         assert baseline["verified_copy"] == compared["verified_copy"]
+        saved_backup = snapshot(prior)
+        if restore_previous is not None:
+            binary = restore_previous()
+            assert binary.is_file() and not binary.is_relative_to(previous_package)
+            recovered = selected(binary, trial, "check", "--verify-copy", prior, "--verify-upgrade", "--verify-artifacts")
+            assert recovered["verified_copy"] == baseline["verified_copy"]
         with previous(trial) as (ws, session):
             check_chat(session, sid, prompts)
             if previous_host is not None:
@@ -202,6 +269,7 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None):
             assert report["trial_profile"]["artifact_integrity"]["bytes"] >= saved.bytes
             assert saved.sha256 not in json.dumps(report)
         assert snapshot(source) == original
+        assert snapshot(prior) == saved_backup
         assert len(provider.calls) == 4 + int(bool(previous_package)) and effect.read_bytes() == b"x"
         if previous_package:
             assert returned.read_bytes() == b"x"
@@ -213,6 +281,8 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None):
             **({"rollback_cell_executions": returned.stat().st_size} if previous_package else {}),
             "rejected_duplicates": rejections, "verified_receipts": rollback["verified_receipts"],
             "original_unchanged": True,
+            **({"backup_unchanged": True, "retained_artifacts": rollback["verified_artifacts"]["retained"]}
+               if install_candidate is not None else {}),
         }
 
 

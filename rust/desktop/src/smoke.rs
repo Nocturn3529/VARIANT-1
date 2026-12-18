@@ -3,7 +3,7 @@ pub(crate) mod accounts;
 mod attachments;
 #[cfg(target_os = "macos")]
 mod browser_settings;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod changes;
 mod chat_actions;
 mod commands;
@@ -956,7 +956,7 @@ impl Smoke {
         if env::var("VARIANT1_NATIVE_DOCK").as_deref() == Ok("1") && self.docking(app, ctx) {
             return;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if env::var("VARIANT1_NATIVE_CHANGES").as_deref() == Ok("1") && self.changes(app, ctx) {
             return;
         }

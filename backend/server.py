@@ -260,6 +260,7 @@ def _bind_server_socket(port: int = 0) -> socket.socket:
         else:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((BACKEND_HOST, port))
+        sock.listen(2048)
         sock.set_inheritable(True)
         return sock
     except Exception:

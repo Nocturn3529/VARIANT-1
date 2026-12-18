@@ -249,7 +249,9 @@ function exercise(options, report, desktop, bundled) {
     if (abrupt) args.push('--abrupt');
     const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
     if (scenario === 'local-models') {
-      for (const key of ['RUSTC', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN']) {
+      const compiler = ['RUSTC', 'CARGO_HOME', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN'];
+      if (process.platform === 'win32') compiler.push('LIB');
+      for (const key of compiler) {
         if (process.env[key]) env[key] = process.env[key];
       }
     }
@@ -268,8 +270,18 @@ function exercise(options, report, desktop, bundled) {
   }
 }
 
+function managedBrowserArgs(options) {
+  const source = options['managed-browser-from'];
+  if (source !== undefined) {
+    assert.ok(options['managed-browser'], 'Use --managed-browser-from with --managed-browser');
+    assert.ok(path.isAbsolute(source), 'Supply an absolute path for --managed-browser-from');
+  }
+  return options['managed-browser'] ? ['--managed-browser-from', source ?? root] : [];
+}
+
 function run(options) {
   if (options['verify-artifacts']) assert.ok(options['compare-profiles'], 'Use --verify-artifacts with --compare-profiles');
+  const browserArgs = managedBrowserArgs(options);
   const {out, host, worker, bundled, source} = options;
   for (const key of [...inputs, 'out']) {
     assert.ok(options[key] && path.isAbsolute(options[key]), 'Supply an absolute path for --' + key);
@@ -286,7 +298,7 @@ function run(options) {
   try {
     const staged = invoke(host, [
       '--stage-installation', '--desktop', bundled, '--worker', worker, '--out', before,
-      ...(options['managed-browser'] ? ['--managed-browser-from', root] : []),
+      ...browserArgs,
     ], environment());
     assert.equal(staged.schema, 'variant1.installation-stage.v1');
     assert.equal(staged.status, 'staged');
@@ -331,10 +343,11 @@ if (require.main === module) {
   const options = Object.fromEntries([...inputs, 'out'].map(key => [key, {type: 'string'}]));
   options.settings = {type: 'boolean'};
   options['managed-browser'] = {type: 'boolean'};
+  options['managed-browser-from'] = {type: 'string'};
   options['project-files'] = {type: 'boolean'};
   options['compare-profiles'] = {type: 'boolean'};
   options['verify-artifacts'] = {type: 'boolean'};
   run(parseArgs({options}).values);
 }
 
-module.exports = {decode, requested, run, runPlan, screenshots, verifyRun};
+module.exports = {decode, managedBrowserArgs, requested, run, runPlan, screenshots, verifyRun};

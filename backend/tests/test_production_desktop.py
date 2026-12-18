@@ -2,13 +2,37 @@
 
 from contextlib import closing
 import json
+import os
 import sqlite3
+import sys
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
-from tests.production_desktop import connected, environment, matches, record
+from tests.production_desktop import check_idle_children, connected, environment, matches, record
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows console host identity")
+def test_idle_desktop_accepts_only_its_own_system_console(tmp_path, monkeypatch):
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    system = tmp_path / "System32/conhost.exe"
+    system.parent.mkdir()
+    system.touch()
+    other = tmp_path / "conhost.exe"
+    other.touch()
+    console = SimpleNamespace(ppid=lambda: 11, exe=lambda: str(system))
+    children = [console]
+    host = SimpleNamespace(pid=11, children=lambda *, recursive: children)
+    assert check_idle_children(host) == [console]
+    for unexpected in (
+        [SimpleNamespace(ppid=lambda: 11, exe=lambda: str(other))],
+        [SimpleNamespace(ppid=lambda: 12, exe=lambda: str(system))],
+        [console, SimpleNamespace(ppid=lambda: 11, exe=lambda: str(other))],
+    ):
+        children[:] = unexpected
+        with pytest.raises(AssertionError):
+            check_idle_children(host)
 
 
 def test_desktop_launch_environment_is_fresh_and_never_inherits_host_or_credentials(tmp_path, monkeypatch):
@@ -43,6 +67,8 @@ def test_implicit_launch_preserves_a_fresh_chat_and_both_old_profiles(tmp_path, 
         conn.execute("CREATE TABLE conversation_branch(branch_id TEXT,runtime_chat_id TEXT)")
         conn.execute("INSERT INTO conversation_branch VALUES('b', 'chat')")
     assert desktop.check_default(home) == ("b", "chat")
+    if sys.platform == "win32":
+        assert env["PROGRAMDATA"] == env["ALLUSERSPROFILE"] == str(home)
     for file in list(home.rglob("sentinel")) + [directory / "unexpected"]:
         file.write_text("changed")
         with pytest.raises(AssertionError):
@@ -235,7 +261,7 @@ def test_disposable_windows_profiles_each_require_one_clean_exit(tmp_path, monke
         ui.code = 0
 
     def ready(ui, _record, _binary, _version, _trial):
-        return SimpleNamespace(is_running=lambda: False), {"instance_id": ui.pid, "token": ui.pid}
+        return SimpleNamespace(is_running=lambda: False), {"instance_id": ui.pid, "token": ui.pid}, []
 
     monkeypatch.setattr(desktop, "os", SimpleNamespace(name="nt", path=desktop.os.path))
     monkeypatch.setattr(desktop, "psutil", SimpleNamespace(Process=lambda pid: SimpleNamespace(pid=pid)))

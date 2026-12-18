@@ -1,0 +1,1215 @@
+{
+  "date": "2026-12-18",
+  "git_identities": {
+    "common_ancestor": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+    "linux_branch_code_head_before_docs": "328262ead5eace5da9d99edecaebacc2c079f608",
+    "linux_branch_code_tree_before_docs": "fc5c08e67a1e0abf5b6ded88a1a57e0882a57425",
+    "linux_branch_items_1_to_4_commit": "f9b1502",
+    "linux_branch_merge_pr32_commit": "27b67314927d942f60dcc59a23ffffc7f47bfb5d",
+    "pr31_head": "e7f3bcfef73ddce258bed2372abfa50e30808dab",
+    "pr31_tree": "9d3e586ae922ae650a6fcc0cde254635ab8dbbd0",
+    "pr32_base_tested": "b69c3262da4af845138afd08e2ce5ef36729a62b",
+    "pr32_earlier_base": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+    "previously_reviewed_linux_head": "57b97af700c6b81a6a9b93252dc26b5bfbb63ef1",
+    "private_combined_exported_blobs": 3126,
+    "private_combined_tree": "b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a"
+  },
+  "historical_pre_fix_differing_archive_hashes": {
+    "baseline_prior_archive_sha256": "3a46d4929db241543a55db69b0d3dc7453fc67ea476e0f15aefdc200122d2927",
+    "baseline_synth_archive_sha256": "09972f2089c4bab5153e83de8bfd7e77864a1dd46235b08098c8480a0724334b",
+    "cause": "tarfile.open(..., 'x:gz') previously embedded current wall-clock gzip MTIME and archive filename",
+    "linrel1_prior_archive_sha256": "4a7e495cc85c6ddc15cc7589a16a8a66efafdaf2a5aba0bed4ad41870eb012ea",
+    "linrel1_synth_archive_sha256": "ed4223bdc898e812fb317fc9b1fe79c2aa80e07a24c19abceb3d62e5b9398513",
+    "preserved_in": "../handoff.json"
+  },
+  "phase4b_branch_328262e": {
+    "deterministic_archive_sha256_equal_across_prior_and_synth": true,
+    "handoff_6way": {
+      "desktop_check": "conflicting_profiles_refused",
+      "desktop_starts": [
+        {
+          "connected": true,
+          "exit": "abrupt",
+          "host_released": true,
+          "launch": 1,
+          "profile": "regular",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "connected": true,
+          "exit": "quit",
+          "host_released": true,
+          "launch": 2,
+          "profile": "regular",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "connected": true,
+          "exit": "abrupt",
+          "host_released": true,
+          "launch": 1,
+          "profile": "trial",
+          "scheduler_running": false,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "connected": true,
+          "exit": "quit",
+          "host_released": true,
+          "launch": 2,
+          "profile": "trial",
+          "scheduler_running": false,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "chat": "created",
+          "connected": true,
+          "exit": "abrupt",
+          "host_released": true,
+          "launch": 1,
+          "previous_profiles_unchanged": true,
+          "profile": "default",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "chat": "retained",
+          "connected": true,
+          "exit": "quit",
+          "host_released": true,
+          "launch": 2,
+          "previous_profiles_unchanged": true,
+          "profile": "default",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ],
+      "previous_native": {
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "runs": [
+          {
+            "cell_executions": 1,
+            "layout": "source",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 4,
+            "rejected_duplicates": 5,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          },
+          {
+            "cell_executions": 1,
+            "layout": "relocated",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 4,
+            "rejected_duplicates": 5,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          }
+        ]
+      },
+      "previous_packaged": {
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "runs": [
+          {
+            "cell_executions": 1,
+            "layout": "source",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 5,
+            "rejected_duplicates": 5,
+            "rollback_cell_executions": 1,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          },
+          {
+            "cell_executions": 1,
+            "layout": "relocated",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 5,
+            "rejected_duplicates": 5,
+            "rollback_cell_executions": 1,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          }
+        ],
+        "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+      },
+      "runs": [
+        {
+          "cell_executions": 1,
+          "layout": "source",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 4,
+          "rejected_duplicates": 5,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        {
+          "cell_executions": 1,
+          "layout": "relocated",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 4,
+          "rejected_duplicates": 5,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        }
+      ],
+      "schema": "variant1.native-handoff.v1",
+      "staged": {
+        "arch": "x86_64",
+        "desktop_sha256": "1606f4c3aa2bb061841fdbde62164b19cd93323f1036fd00a9b00397a208d657",
+        "desktop_verified": true,
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "b32699a7953baa7fee2e5cafa4b3c8888fc27f1563171400ab961246f4313f95",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      }
+    },
+    "handoff_6way_report_sha256": "02ad6c20c82c88a8d389bbbabe72e843126bd37245491e738a45149e4c7cf821",
+    "manual_archive_prior": {
+      "archive_bytes": 216331519,
+      "archive_sha256": "f92e998f62947ff561833b66a8ea36fc9186c8d0252cdbde8730e3de0023aa89",
+      "cancellation_populated": {
+        "artifact_bytes": 14,
+        "chat_intact": true,
+        "extra_provider_calls": 0,
+        "live_app_unchanged": true,
+        "messages": 2,
+        "profile_unchanged_after_cancel_before_prepare": true,
+        "profile_unchanged_after_cancel_before_replacement": true,
+        "provider_calls": 1,
+        "rejected_duplicates": 1,
+        "turns": 1
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "desktop_sha256": "1606f4c3aa2bb061841fdbde62164b19cd93323f1036fd00a9b00397a208d657",
+        "desktop_verified": true,
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "checks": {
+        "cancel_before_prepare": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "cancel_before_replacement": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "candidate_retained": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "clean_install": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "damaged": "refused_before_extraction",
+        "incomplete_tree": "installation_unavailable",
+        "interrupted_before_promotion": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "occupied_target": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "previous_ready": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "prior_retained": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "replacement": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "rollback": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "truncated": "refused_before_extraction",
+        "wrong_digest": "refused_before_extraction",
+        "wrong_record": "installation_unavailable"
+      },
+      "clean_rollback": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "contents": {
+        "entries": 778,
+        "expanded_bytes": 523823398
+      },
+      "data": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "format": "private-tar-gz",
+      "gui": false,
+      "installed_updater": false,
+      "interrupted_promotion": {
+        "candidate_retained": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "messages": 2,
+          "provider_calls": 2,
+          "rejected_duplicates": 1,
+          "reopened_previous": true,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "verified_receipts": {
+            "budget_charges": 1,
+            "budget_events": 1,
+            "run_settlements": 1,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36"
+      },
+      "interrupted_return": {
+        "candidate_retained": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "layout": "relocated",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 5,
+          "rejected_duplicates": 5,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "rollback_cell_executions": 1,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "prior_retained": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "profiles_unchanged_after_interrupt": true,
+        "replacement": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f"
+      },
+      "manual_folder_replacement": true,
+      "platform": "linux-x86_64",
+      "previous": {
+        "arch": "x86_64",
+        "desktop_sha256": "24a9c5ce5077088c24269ccf066888f668e6208cb79e3f1670fa0a0c26586202",
+        "desktop_verified": true,
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "17e3f83723dc3f33a7e9d56da1c95768c5dddc179e9765db0453a2345347a8d1",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+      },
+      "profile_inspector_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "same_version": true,
+      "schema": "variant1.linux-manual-install.v1",
+      "scratch_removed": true,
+      "source_apps_unchanged": true,
+      "update_feed": false
+    },
+    "manual_archive_prior_report_sha256": "9033902bae0f649603b3c2f2e0c4df841460304dfdba07d0efeb062c34021be5",
+    "manual_archive_synth": {
+      "archive_bytes": 216331519,
+      "archive_sha256": "f92e998f62947ff561833b66a8ea36fc9186c8d0252cdbde8730e3de0023aa89",
+      "cancellation_populated": {
+        "artifact_bytes": 14,
+        "chat_intact": true,
+        "extra_provider_calls": 0,
+        "live_app_unchanged": true,
+        "messages": 2,
+        "profile_unchanged_after_cancel_before_prepare": true,
+        "profile_unchanged_after_cancel_before_replacement": true,
+        "provider_calls": 1,
+        "rejected_duplicates": 1,
+        "turns": 1
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "desktop_sha256": "1606f4c3aa2bb061841fdbde62164b19cd93323f1036fd00a9b00397a208d657",
+        "desktop_verified": true,
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "checks": {
+        "cancel_before_prepare": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "cancel_before_replacement": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "candidate_retained": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "clean_install": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "damaged": "refused_before_extraction",
+        "incomplete_tree": "installation_unavailable",
+        "interrupted_before_promotion": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "occupied_target": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "previous_ready": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "prior_retained": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "replacement": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "rollback": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "truncated": "refused_before_extraction",
+        "wrong_digest": "refused_before_extraction",
+        "wrong_record": "installation_unavailable"
+      },
+      "clean_rollback": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "contents": {
+        "entries": 778,
+        "expanded_bytes": 523823398
+      },
+      "data": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "format": "private-tar-gz",
+      "gui": false,
+      "installed_updater": false,
+      "interrupted_promotion": {
+        "candidate_retained": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "messages": 2,
+          "provider_calls": 2,
+          "rejected_duplicates": 1,
+          "reopened_previous": true,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "verified_receipts": {
+            "budget_charges": 1,
+            "budget_events": 1,
+            "run_settlements": 1,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17"
+      },
+      "interrupted_return": {
+        "candidate_retained": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "layout": "relocated",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 5,
+          "rejected_duplicates": 5,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "rollback_cell_executions": 1,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "prior_retained": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "profiles_unchanged_after_interrupt": true,
+        "replacement": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f"
+      },
+      "manual_folder_replacement": true,
+      "platform": "linux-x86_64",
+      "previous": {
+        "arch": "x86_64",
+        "desktop_sha256": "6255bdfb052ec025f8162e598cec232724975fd84a311546ea4f12330f22fe10",
+        "desktop_verified": true,
+        "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "ff1b6bb2dd957d91fd6940fedab20becc5b473fad51b745aaba0c3c4855617a1",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "version": "0.1.1-preview.3.linuxlab.1",
+        "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+      },
+      "profile_inspector_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "same_version": false,
+      "schema": "variant1.linux-manual-install.v1",
+      "scratch_removed": true,
+      "source_apps_unchanged": true,
+      "update_feed": false
+    },
+    "manual_archive_synth_report_sha256": "f7fdcd7e5b9fa748ef5db57d4cf5093e91f6cc60262ca233ee7460e082969505"
+  },
+  "phase4c_combined_b6aa4d4c": {
+    "deterministic_archive_sha256_equal_across_prior_and_synth": true,
+    "handoff_6way": {
+      "desktop_check": "conflicting_profiles_refused",
+      "desktop_starts": [
+        {
+          "connected": true,
+          "exit": "abrupt",
+          "host_released": true,
+          "launch": 1,
+          "profile": "regular",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "connected": true,
+          "exit": "quit",
+          "host_released": true,
+          "launch": 2,
+          "profile": "regular",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "connected": true,
+          "exit": "abrupt",
+          "host_released": true,
+          "launch": 1,
+          "profile": "trial",
+          "scheduler_running": false,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "connected": true,
+          "exit": "quit",
+          "host_released": true,
+          "launch": 2,
+          "profile": "trial",
+          "scheduler_running": false,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "chat": "created",
+          "connected": true,
+          "exit": "abrupt",
+          "host_released": true,
+          "launch": 1,
+          "previous_profiles_unchanged": true,
+          "profile": "default",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "chat": "retained",
+          "connected": true,
+          "exit": "quit",
+          "host_released": true,
+          "launch": 2,
+          "previous_profiles_unchanged": true,
+          "profile": "default",
+          "scheduler_running": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ],
+      "previous_native": {
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "runs": [
+          {
+            "cell_executions": 1,
+            "layout": "source",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 4,
+            "rejected_duplicates": 5,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          },
+          {
+            "cell_executions": 1,
+            "layout": "relocated",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 4,
+            "rejected_duplicates": 5,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          }
+        ]
+      },
+      "previous_packaged": {
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "runs": [
+          {
+            "cell_executions": 1,
+            "layout": "source",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 5,
+            "rejected_duplicates": 5,
+            "rollback_cell_executions": 1,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          },
+          {
+            "cell_executions": 1,
+            "layout": "relocated",
+            "messages": 6,
+            "original_unchanged": true,
+            "provider_calls": 5,
+            "rejected_duplicates": 5,
+            "rollback_cell_executions": 1,
+            "turns": 3,
+            "verified_receipts": {
+              "budget_charges": 2,
+              "budget_events": 2,
+              "run_settlements": 2,
+              "tool_admissions": 1,
+              "tool_outcomes": 1
+            }
+          }
+        ],
+        "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+      },
+      "runs": [
+        {
+          "cell_executions": 1,
+          "layout": "source",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 4,
+          "rejected_duplicates": 5,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        {
+          "cell_executions": 1,
+          "layout": "relocated",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 4,
+          "rejected_duplicates": 5,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        }
+      ],
+      "schema": "variant1.native-handoff.v1",
+      "staged": {
+        "arch": "x86_64",
+        "desktop_sha256": "48286c15999626c053a4f0798e7f1309f33bd31b127886e279ab722e3337ff6a",
+        "desktop_verified": true,
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "70da12d920fd9e48c1d0535f1d0a878dbad27f4dbd8000d39e019351129b978b",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "4b76e9c7676a3511e7829378e2a81d9a17f62343366cd3911fdedb31c28d9ccf",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      }
+    },
+    "handoff_6way_report_sha256": "7a8b81bad643ee04e239114f9d7e5736eaffc7f2cf74441c7f1bf4b0978f2761",
+    "manual_archive_prior": {
+      "archive_bytes": 216734884,
+      "archive_sha256": "0eb752f8513db4956193fd727f56b9634122916dd5b7c4085c4b69072bd90a6e",
+      "cancellation_populated": {
+        "artifact_bytes": 14,
+        "chat_intact": true,
+        "extra_provider_calls": 0,
+        "live_app_unchanged": true,
+        "messages": 2,
+        "profile_unchanged_after_cancel_before_prepare": true,
+        "profile_unchanged_after_cancel_before_replacement": true,
+        "provider_calls": 1,
+        "rejected_duplicates": 1,
+        "turns": 1
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "desktop_sha256": "48286c15999626c053a4f0798e7f1309f33bd31b127886e279ab722e3337ff6a",
+        "desktop_verified": true,
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "70da12d920fd9e48c1d0535f1d0a878dbad27f4dbd8000d39e019351129b978b",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "checks": {
+        "cancel_before_prepare": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "cancel_before_replacement": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "candidate_retained": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "clean_install": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "damaged": "refused_before_extraction",
+        "incomplete_tree": "installation_unavailable",
+        "interrupted_before_promotion": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "occupied_target": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "previous_ready": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "prior_retained": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "replacement": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "rollback": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "truncated": "refused_before_extraction",
+        "wrong_digest": "refused_before_extraction",
+        "wrong_record": "installation_unavailable"
+      },
+      "clean_rollback": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "contents": {
+        "entries": 778,
+        "expanded_bytes": 524812590
+      },
+      "data": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "format": "private-tar-gz",
+      "gui": false,
+      "installed_updater": false,
+      "interrupted_promotion": {
+        "candidate_retained": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "messages": 2,
+          "provider_calls": 2,
+          "rejected_duplicates": 1,
+          "reopened_previous": true,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "verified_receipts": {
+            "budget_charges": 1,
+            "budget_events": 1,
+            "run_settlements": 1,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36"
+      },
+      "interrupted_return": {
+        "candidate_retained": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "layout": "relocated",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 5,
+          "rejected_duplicates": 5,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "rollback_cell_executions": 1,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "prior_retained": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "profiles_unchanged_after_interrupt": true,
+        "replacement": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e"
+      },
+      "manual_folder_replacement": true,
+      "platform": "linux-x86_64",
+      "previous": {
+        "arch": "x86_64",
+        "desktop_sha256": "24a9c5ce5077088c24269ccf066888f668e6208cb79e3f1670fa0a0c26586202",
+        "desktop_verified": true,
+        "host_sha256": "85d03cb57f62228555fe780bfa20997dd30308e12658da45f0808076dc806562",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "17e3f83723dc3f33a7e9d56da1c95768c5dddc179e9765db0453a2345347a8d1",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "47a43f7bc3cd9a098663334ef6fc496eddcd57ca838141651b7798e216ebcb36",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+      },
+      "profile_inspector_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "same_version": true,
+      "schema": "variant1.linux-manual-install.v1",
+      "scratch_removed": true,
+      "source_apps_unchanged": true,
+      "update_feed": false
+    },
+    "manual_archive_prior_report_sha256": "d7eae4bc11e5ca7fc849602cd7ecdf90ac6a410e2fd6de1ca864afd12fa0e112",
+    "manual_archive_synth": {
+      "archive_bytes": 216734884,
+      "archive_sha256": "0eb752f8513db4956193fd727f56b9634122916dd5b7c4085c4b69072bd90a6e",
+      "cancellation_populated": {
+        "artifact_bytes": 14,
+        "chat_intact": true,
+        "extra_provider_calls": 0,
+        "live_app_unchanged": true,
+        "messages": 2,
+        "profile_unchanged_after_cancel_before_prepare": true,
+        "profile_unchanged_after_cancel_before_replacement": true,
+        "provider_calls": 1,
+        "rejected_duplicates": 1,
+        "turns": 1
+      },
+      "candidate": {
+        "arch": "x86_64",
+        "desktop_sha256": "48286c15999626c053a4f0798e7f1309f33bd31b127886e279ab722e3337ff6a",
+        "desktop_verified": true,
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "70da12d920fd9e48c1d0535f1d0a878dbad27f4dbd8000d39e019351129b978b",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "checks": {
+        "cancel_before_prepare": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "cancel_before_replacement": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "candidate_retained": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "clean_install": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "damaged": "refused_before_extraction",
+        "incomplete_tree": "installation_unavailable",
+        "interrupted_before_promotion": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "occupied_target": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "previous_ready": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "prior_retained": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "replacement": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "rollback": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "truncated": "refused_before_extraction",
+        "wrong_digest": "refused_before_extraction",
+        "wrong_record": "installation_unavailable"
+      },
+      "clean_rollback": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "contents": {
+        "entries": 778,
+        "expanded_bytes": 524812590
+      },
+      "data": {
+        "backup_unchanged": true,
+        "cell_executions": 1,
+        "layout": "relocated",
+        "messages": 6,
+        "original_unchanged": true,
+        "provider_calls": 5,
+        "rejected_duplicates": 5,
+        "retained_artifacts": {
+          "grants": 5,
+          "objects": 5,
+          "retired_scopes": 0,
+          "semantic_grants": 5
+        },
+        "rollback_cell_executions": 1,
+        "turns": 3,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        }
+      },
+      "format": "private-tar-gz",
+      "gui": false,
+      "installed_updater": false,
+      "interrupted_promotion": {
+        "candidate_retained": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "messages": 2,
+          "provider_calls": 2,
+          "rejected_duplicates": 1,
+          "reopened_previous": true,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "verified_receipts": {
+            "budget_charges": 1,
+            "budget_events": 1,
+            "run_settlements": 1,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17"
+      },
+      "interrupted_return": {
+        "candidate_retained": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+        "handoff": {
+          "backup_unchanged": true,
+          "cell_executions": 1,
+          "layout": "relocated",
+          "messages": 6,
+          "original_unchanged": true,
+          "provider_calls": 5,
+          "rejected_duplicates": 5,
+          "retained_artifacts": {
+            "grants": 5,
+            "objects": 5,
+            "retired_scopes": 0,
+            "semantic_grants": 5
+          },
+          "rollback_cell_executions": 1,
+          "turns": 3,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          }
+        },
+        "interrupted_exit_code": 23,
+        "live_absent_after_interrupt": true,
+        "operator_recovery": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "prior_retained": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "profiles_unchanged_after_interrupt": true,
+        "replacement": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e"
+      },
+      "manual_folder_replacement": true,
+      "platform": "linux-x86_64",
+      "previous": {
+        "arch": "x86_64",
+        "desktop_sha256": "6255bdfb052ec025f8162e598cec232724975fd84a311546ea4f12330f22fe10",
+        "desktop_verified": true,
+        "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "ff1b6bb2dd957d91fd6940fedab20becc5b473fad51b745aaba0c3c4855617a1",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "version": "0.1.1-preview.3.linuxlab.1",
+        "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+        "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+      },
+      "profile_inspector_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "same_version": false,
+      "schema": "variant1.linux-manual-install.v1",
+      "scratch_removed": true,
+      "source_apps_unchanged": true,
+      "update_feed": false
+    },
+    "manual_archive_synth_report_sha256": "ce4d92fda6707af9db7631f4e6eb08e4aeea1b7f7d9fe4becc4d75a3ec61fd07"
+  },
+  "platform": "linux-x86_64",
+  "schema": "variant1.linux-followup-handoff.v1"
+}
