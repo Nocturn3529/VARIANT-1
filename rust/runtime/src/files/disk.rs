@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod linux_xattr;
+
 #[cfg(unix)]
 use super::name;
 use super::{directory, error, missing, open, signature, Directory, Signature};
@@ -171,6 +174,8 @@ fn preserve(source: &File, destination: &File) -> Result<()> {
             libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
         )
     })?;
+    #[cfg(target_os = "linux")]
+    linux_xattr::preserve(source, destination)?;
     Ok(())
 }
 

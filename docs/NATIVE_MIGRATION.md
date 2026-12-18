@@ -76,10 +76,11 @@ Run these checks separately on Apple Silicon macOS, x64 Windows and x64 Linux.
 A cross-build checks compilation. A desktop result requires a graphical
 session on the target.
 
-The [Windows x64 qualification report](WINDOWS_NATIVE_QUALIFICATION.md)
-records the source revision, local builds, failed attempts and reruns. Its
-manual replacement rehearsal covers verified folders. Windows setup and
-automatic update delivery still need separate release tests.
+The [Windows x64 qualification report](WINDOWS_NATIVE_QUALIFICATION.md) and the
+[Linux x64 qualification report](LINUX_NATIVE_QUALIFICATION.md) record the
+source revisions, local builds, failed attempts and reruns. Their manual
+replacement rehearsals cover verified folders and PAX `.tar.gz` archives. Native
+installers and automatic update delivery still need separate release tests.
 
 1. [Build and relocate the worker](NATIVE_WORKER.md#check-a-relocated-build).
    Check that the app still launches after the installation moves.

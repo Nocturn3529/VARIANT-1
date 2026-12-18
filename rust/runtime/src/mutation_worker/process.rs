@@ -244,15 +244,16 @@ fn retire_tree(process: &Process) -> io::Result<()> {
 }
 
 fn retry_workspace_remove(error: &io::Error) -> bool {
-    if error.kind() == ErrorKind::PermissionDenied {
-        return true;
-    }
     #[cfg(windows)]
-    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
     {
-        return true;
+        error.kind() == ErrorKind::PermissionDenied
+            || error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        error.kind() == ErrorKind::PermissionDenied
+    }
 }
 
 fn remove_workspace(directory: ScratchDirectory) -> io::Result<()> {

@@ -1,0 +1,286 @@
+{
+  "branch_328262e_merged_pr32_b69c326": {
+    "desktop_bundled_sha256": "1606f4c3aa2bb061841fdbde62164b19cd93323f1036fd00a9b00397a208d657",
+    "desktop_bundled_smoke_sha256": "2706fd5f2cbc6a9da1886ba61e8f4241e1e05367617575bad1cf267ae2a943ac",
+    "desktop_default_sha256": "f85cd23eda79ba8532d4b1f8751c56efac19da186d18bd78197e00fd71e5c683",
+    "desktop_smoke_sha256": "3025a3f033d20e37057c87a282d5aee6809fcc7974ff92cba10bf347fb476a29",
+    "full_stage_tree_sha256": "53a3bdc1bb994b7ae4ee8d0f1945a0db9609e3baece1e68ee01e82875623e647",
+    "lean_stage_tree_sha256": "10cde910fc375b081ea21f91ba4a106f4317da401914139aa1774b7065cdf80f",
+    "libvariant1_host_so_sha256": "a0440397cd982882e30681eddd006e123656366c95078038c1b1458a7ad2bdf2",
+    "scripts_test_native_linux_install_sha256": "1ad9d57a4efdfd074c5b5a1a637e03cb892163eb52f45722e19cd049bccf3ac0",
+    "variant1_host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+  },
+  "date": "2026-12-18",
+  "git_identities": {
+    "common_ancestor": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+    "linux_branch_code_head_before_docs": "328262ead5eace5da9d99edecaebacc2c079f608",
+    "linux_branch_code_tree_before_docs": "fc5c08e67a1e0abf5b6ded88a1a57e0882a57425",
+    "linux_branch_items_1_to_4_commit": "f9b1502",
+    "linux_branch_merge_pr32_commit": "27b67314927d942f60dcc59a23ffffc7f47bfb5d",
+    "pr31_head": "e7f3bcfef73ddce258bed2372abfa50e30808dab",
+    "pr31_tree": "9d3e586ae922ae650a6fcc0cde254635ab8dbbd0",
+    "pr32_base_tested": "b69c3262da4af845138afd08e2ce5ef36729a62b",
+    "pr32_earlier_base": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+    "previously_reviewed_linux_head": "57b97af700c6b81a6a9b93252dc26b5bfbb63ef1",
+    "private_combined_exported_blobs": 3126,
+    "private_combined_tree": "b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a"
+  },
+  "linrel2_pre_merge": {
+    "algorithm": "SHA-256",
+    "base_commit": "c50ba9d",
+    "candidate_linrel2_lean": {
+      "app_dir": "<lab>/prior-builds/candidate-linrel2-app",
+      "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+      "record_path": "<lab>/prior-builds/candidate-linrel2-stage.json",
+      "record_sha256": "743c81e8d82c2dc835460bfdc2d9090cfaaea597e0606fc00e699bd2bcfa3659",
+      "stage_record": {
+        "arch": "x86_64",
+        "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+        "desktop_verified": true,
+        "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "ab49ea1c66d91c51ff1f330abda0453f2630cd6dbdecf802713861e6c48390fc",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "tree_sha256": "ab49ea1c66d91c51ff1f330abda0453f2630cd6dbdecf802713861e6c48390fc",
+      "verify_log_sha256": "c2bb5963381437581a5956dfe97ac817431df758fc8d134e4120aa429aa347b9",
+      "verify_record": {
+        "arch": "x86_64",
+        "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+        "desktop_verified": true,
+        "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-verification.v1",
+        "status": "ok",
+        "tree_sha256": "ab49ea1c66d91c51ff1f330abda0453f2630cd6dbdecf802713861e6c48390fc",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "verify_status": "ok",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "desktop_bundled_unchanged": {
+      "sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "size_bytes": 37649600
+    },
+    "distinctness_checks": {
+      "candidate_linrel2_tree_ne_linrel1_tree": true,
+      "candidate_linrel2_tree_ne_prior_tree": true,
+      "linrel2_host_ne_linrel1_host": true,
+      "linrel2_host_ne_prior_host": true
+    },
+    "external_inspector_host": {
+      "sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+      "size_bytes": 95726144
+    },
+    "frozen_worker_unchanged": {
+      "executable": {
+        "sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+        "size_bytes": 22499320
+      },
+      "logs": {
+        "pip_freeze_sha256": "f3232f726ffbbbbb4293b7ca11d7bd0801bd972e85135d634b5ad858a6a9889d",
+        "pip_install_sha256": "5e4c1bdcd5f548e4dc75f15a10cd5aa6aa3d84dddf2d92395f22beaf8157a73d",
+        "pyinstaller_sha256": "e26f7a166f2573451b7b7cadd15443a4b49247c4a476cbfe56d14bb51975937d"
+      },
+      "manifest_file": {
+        "content": {
+          "arch": "x86_64",
+          "bytes": 367913154,
+          "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+          "entries": 760,
+          "executable_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+          "platform": "linux",
+          "profiles": [
+            "core.v1",
+            "data.v1"
+          ],
+          "protocol": "variant1.repl-protocol.v1",
+          "python": "3.13.15",
+          "roles": [
+            "repl",
+            "mutation",
+            "extension",
+            "install",
+            "speech"
+          ],
+          "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+          "schema": "variant1.worker-bundle.v1",
+          "version": "0.1.1-preview.4"
+        },
+        "sha256": "4477a32198de14a9adfc4b7df36475cb9d8088d5cd4e98cfa098be11d764a56b"
+      },
+      "python_version": "3.13.15",
+      "staging_dir": "<lab>/worker-stage",
+      "venv_python": "<lab>/worker-stage/env/bin/python"
+    },
+    "label": "linrel2",
+    "linrel2_rust_binaries": {
+      "libvariant1_execution_hosts.so": {
+        "changed_from_baseline": false,
+        "changed_from_linrel1": false,
+        "release_path": "<checkout>/target/release/libvariant1_execution_hosts.so",
+        "sha256": "10e63b6ab85694372886885834e24bc21c5f3bf9aad8c6f0e5d738c83df77f94",
+        "size_bytes": 751792,
+        "snapshot_path": "<lab>/bins/linrel2-release/libvariant1_execution_hosts.so"
+      },
+      "libvariant1_host.so": {
+        "changed_from_baseline": true,
+        "changed_from_linrel1": true,
+        "release_path": "<checkout>/target/release/libvariant1_host.so",
+        "sha256": "5d4dfd5ba49160a3ee28f5a0e50e2f42a02601720499477c95277430027538a7",
+        "size_bytes": 5744896,
+        "snapshot_path": "<lab>/bins/linrel2-release/libvariant1_host.so"
+      },
+      "libvariant1_host_services.so": {
+        "changed_from_baseline": false,
+        "changed_from_linrel1": false,
+        "release_path": "<checkout>/target/release/libvariant1_host_services.so",
+        "sha256": "30b0ce4317053e0bdff319d861bd479d9dd43786eb6af6edbfeb7cffff53bd3e",
+        "size_bytes": 763392,
+        "snapshot_path": "<lab>/bins/linrel2-release/libvariant1_host_services.so"
+      },
+      "variant1-host": {
+        "changed_from_baseline": true,
+        "changed_from_linrel1": true,
+        "release_path": "<checkout>/target/release/variant1-host",
+        "sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+        "size_bytes": 95726144,
+        "snapshot_path": "<lab>/bins/linrel2-release/variant1-host"
+      },
+      "variant1-kernel-supervisor": {
+        "changed_from_baseline": false,
+        "changed_from_linrel1": false,
+        "release_path": "<checkout>/target/release/variant1-kernel-supervisor",
+        "sha256": "05dbb32635029a595121cd4c79d64c970c6b09a198910df8e54f79e81713e375",
+        "size_bytes": 831376,
+        "snapshot_path": "<lab>/bins/linrel2-release/variant1-kernel-supervisor"
+      },
+      "variant1-native-dev": {
+        "changed_from_baseline": false,
+        "changed_from_linrel1": false,
+        "release_path": "<checkout>/target/release/variant1-native-dev",
+        "sha256": "696958b26e4e494fd9fc239939857bec62468ed1524b1ff81a8b083c41dead2e",
+        "size_bytes": 873912,
+        "snapshot_path": "<lab>/bins/linrel2-release/variant1-native-dev"
+      }
+    },
+    "recorded_at": "2026-12-17T20:27Z",
+    "recorded_by": "rust-builder",
+    "staged_linrel2_full": {
+      "app_dir": "<lab>/staged-linrel2-full",
+      "check_log_sha256": "a768a0bb9d77bdacadc47867ea5af6b13dab568146bcc44d7b39a63f987f93fd",
+      "check_record": {
+        "arch": "x86_64",
+        "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+        "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+        "desktop_verified": true,
+        "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+        "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-check.v1",
+        "status": "ok",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "check_status": "ok",
+      "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+      "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+      "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+      "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+      "record_path": "<lab>/staged-linrel2-full.json",
+      "record_sha256": "e4920a83476ea3b7ee497dfcab20119df57d15f1fd2cac838b2b2d71233d7d77",
+      "stage_record": {
+        "arch": "x86_64",
+        "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+        "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+        "desktop_verified": true,
+        "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+        "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "6c1f755e7505e0fb893482b894852699c346f41593c19df9a38c95e4dcd13237",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "tree_sha256": "6c1f755e7505e0fb893482b894852699c346f41593c19df9a38c95e4dcd13237",
+      "verify_log_sha256": "9732f3473fbf67df85e6f5a5b03cfde40f84e8ffb251a37b9e84b205edd45c8b",
+      "verify_record": {
+        "arch": "x86_64",
+        "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+        "desktop_sha256": "4a2e2fcfe461fcd20955064b2e433a414df25945f398ed6e9a0c50def7e4380a",
+        "desktop_verified": true,
+        "host_sha256": "f6552108443ccadda9f402a16464074465245cb02638135359dbd70b6b00faab",
+        "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+        "platform": "linux",
+        "resources": 8,
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.installation-verification.v1",
+        "status": "ok",
+        "tree_sha256": "6c1f755e7505e0fb893482b894852699c346f41593c19df9a38c95e4dcd13237",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+      },
+      "verify_status": "ok",
+      "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "target": "x86_64-unknown-linux-gnu"
+  },
+  "platform": "linux-x86_64",
+  "private_combined_b6aa4d4c": {
+    "desktop_b5059e3": {
+      "bundled_sha256": "48286c15999626c053a4f0798e7f1309f33bd31b127886e279ab722e3337ff6a",
+      "bundled_smoke_sha256": "820bac5883fa155ae289de4d9549facccca9610445ef9efe5efc882ae0793610",
+      "default_sha256": "64be5f353229c3f4c391b16caffbbbdcfe13ebbb65e7453f8132dcf291cb9622",
+      "smoke_sha256": "1382928901e851f6f351c847f6843230ce60c42f9ec4e2c3d8cd87a0502ce2a3"
+    },
+    "host_and_libs": {
+      "libvariant1_execution_hosts_so_sha256": "10e63b6ab85694372886885834e24bc21c5f3bf9aad8c6f0e5d738c83df77f94",
+      "libvariant1_host_services_so_sha256": "30b0ce4317053e0bdff319d861bd479d9dd43786eb6af6edbfeb7cffff53bd3e",
+      "libvariant1_host_so_sha256": "a0440397cd982882e30681eddd006e123656366c95078038c1b1458a7ad2bdf2",
+      "variant1_host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "variant1_kernel_supervisor_sha256": "05dbb32635029a595121cd4c79d64c970c6b09a198910df8e54f79e81713e375",
+      "variant1_native_dev_sha256": "572014b5827ee27a3dc7b855a5d0d8aa6959f68556d65ddb1fb921929d561d58"
+    },
+    "staged": {
+      "cua_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+      "full_tree_sha256": "4ab79eefd0fef9ec0e0bd02bcf5eeb929f4d3d5eb5911ec530dc786fe74ab762",
+      "handoff_staged_tree_sha256": "4b76e9c7676a3511e7829378e2a81d9a17f62343366cd3911fdedb31c28d9ccf",
+      "lean_tree_sha256": "31600c3a7d5218c52c51f0764833280437b2ddb61fdc7fb296d0cd54038b840e",
+      "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+      "rollout_staged_tree_sha256": "5c0ad5cc22b55a891c37f26db23a472a2968cd2c8834f791f6654b88c6acff95"
+    },
+    "worker": {
+      "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "executable_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+      "manifest_sha256": "381692ec759f2527e028e19a21c10fbeb39789c8150475198dc9016b0cba1bcf",
+      "prior_pr31_worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+      "prior_pr31_worker_rejection_reason": "worker_unverified",
+      "pyinstaller_version": "6.20.0",
+      "python_version": "3.13.15",
+      "runtime_sha256": "70da12d920fd9e48c1d0535f1d0a878dbad27f4dbd8000d39e019351129b978b",
+      "unowned_version_refused": true
+    }
+  },
+  "schema": "variant1.linux-followup-builds.v1"
+}

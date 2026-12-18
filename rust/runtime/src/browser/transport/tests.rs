@@ -462,6 +462,8 @@ fn discovery_is_profile_specific_and_private() -> Result<()> {
             assert!(!spec.env.contains_key(key));
         }
         assert_eq!(spec.env["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"], "1");
+        #[cfg(target_os = "linux")]
+        assert_eq!(spec.env["LC_CTYPE"], "C.UTF-8");
         assert_eq!(
             Path::new(&spec.cwd).canonicalize()?,
             session.path().canonicalize()?
