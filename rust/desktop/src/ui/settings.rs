@@ -249,7 +249,7 @@ impl Settings {
         };
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     fn menu_open(&mut self, logs: bool) {
         if self.page() != Page::General || self.editing() || self.saving() {
             return;
@@ -808,7 +808,7 @@ impl Desktop {
         None
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     pub(super) fn menu_preferences(&mut self, action: crate::tray::Action) {
         use crate::tray::Action;
         let logs = match action {
@@ -819,7 +819,7 @@ impl Desktop {
         self.open_general(logs);
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     fn open_general(&mut self, logs: bool) {
         #[cfg(target_os = "macos")]
         if self.trace_reviewing() || self.browser.preferences.busy() {
@@ -1099,7 +1099,11 @@ impl Desktop {
                             ui.add_space(6.);
                             ui.strong("Desktop");
                             ui.label(self.config.runtime.label());
-                            #[cfg(any(target_os = "macos", target_os = "windows"))]
+                            #[cfg(any(
+                                target_os = "macos",
+                                target_os = "windows",
+                                target_os = "linux"
+                            ))]
                             self.status_menu.preferences(
                                 ui,
                                 self.config.runtime,

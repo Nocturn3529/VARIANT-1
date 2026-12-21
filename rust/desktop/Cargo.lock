@@ -4470,6 +4470,7 @@ dependencies = [
  "variant1-workbench-files",
  "windows-sys 0.61.2",
  "wry",
+ "zbus",
  "zeroize",
 ]
 

@@ -11,6 +11,11 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::Item;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::Item;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Show,
@@ -20,6 +25,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     fn enqueue(self, pending: &std::cell::Cell<Option<Self>>) {
         if pending.get() != Some(Self::Quit) {
             pending.set(Some(self));
@@ -44,6 +50,8 @@ pub(crate) struct Menu {
 const LABEL: &str = "Show V1 in the menu bar for this launch";
 #[cfg(target_os = "windows")]
 const LABEL: &str = "Show a taskbar notification icon for this launch";
+#[cfg(target_os = "linux")]
+const LABEL: &str = "Show a system tray icon for this launch";
 
 fn eligible(runtime: Runtime, pinned: bool, trial: bool, connected: bool, installed: bool) -> bool {
     runtime == Runtime::Native && !pinned && !trial && (connected || installed)

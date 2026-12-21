@@ -173,9 +173,9 @@ impl Desktop {
             return;
         }
         let shortcut = self.windows.take_quit();
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let action = self.status_menu.poll();
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let shortcut = action.is_some_and(|a| a.request_quit(ctx, self.quit_active())) || shortcut;
         let direct = self.exit.signal.swap(false, Ordering::AcqRel);
         let closing = shortcut || ctx.input(|i| i.viewport().close_requested());
@@ -184,7 +184,7 @@ impl Desktop {
         } else if closing {
             self.ask_to_exit();
         }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if !direct
             && !closing
             && !self.quit_active()
