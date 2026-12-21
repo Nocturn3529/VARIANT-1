@@ -198,7 +198,7 @@ impl Session {
         for key in OWNER_KEYS {
             profile.pins[key] = scope[key].clone();
         }
-        let driver = Driver::start(&cfg.app, cfg.installed, &profile.home).await?;
+        let driver = Driver::start(cfg, &profile.home, options).await?;
         Ok(Self {
             profile,
             wire: Wire::new(driver, options, cfg.local_only),

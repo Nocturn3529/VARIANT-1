@@ -143,6 +143,10 @@ pub(super) async fn launch(
     if let Some(executable) = options.get("executable_path") {
         params["executablePath"] = executable.clone();
     }
+    #[cfg(windows)]
+    if let Some(executable) = &wire.driver.chromium {
+        params["executablePath"] = json!(executable);
+    }
     let reply = wire
         .call(chromium, "launchPersistentContext", params)
         .await?;

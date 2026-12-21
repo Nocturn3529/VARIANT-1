@@ -10,9 +10,14 @@ use std::{
 use tempfile::TempDir;
 use variant1_execution_hosts::{SpawnSpec, Transport};
 
+#[cfg(windows)]
+mod chromium;
+
 const WHEEL: &str = "1.61.0";
 const CORE: &str = "1.61.1-beta-1782139630000";
 const REVISION: &str = "1228";
+const CHROME: &str = "chromium-1228";
+const SHELL: &str = "chromium_headless_shell-1228";
 const INVALID: &str = "Incompatible Playwright runtime";
 const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
@@ -39,11 +44,7 @@ impl PlaywrightLayout {
                 INVALID
             );
         }
-        let mut required = vec![
-            "chromium-1228",
-            "chromium_headless_shell-1228",
-            ffmpeg_location()?.0,
-        ];
+        let mut required = vec![CHROME, SHELL, ffmpeg_location()?.0];
         if cfg!(windows) {
             let root = Directory::open(&runtime.browsers, false)?;
             ensure!(
@@ -70,6 +71,14 @@ impl PlaywrightLayout {
             wheel_record,
         })
     }
+}
+
+#[cfg(windows)]
+pub(super) fn bundled_chromium(installed: bool, options: &Value) -> Option<bool> {
+    (installed
+        && matches!(options["mode"].as_str(), Some("managed" | "personal"))
+        && options.get("executable_path").is_none())
+    .then(|| options["headed"] == false)
 }
 
 fn absolute(path: &Path) -> Result<()> {
@@ -247,8 +256,8 @@ impl Runtime {
         #[cfg(windows)]
         installed(&root, "winldd-1007", "PrintDeps.exe")?;
         Ok((
-            installed(&root, "chromium-1228", chrome)?,
-            installed(&root, "chromium_headless_shell-1228", shell)?,
+            installed(&root, CHROME, chrome)?,
+            installed(&root, SHELL, shell)?,
             installed(&root, dir, ffmpeg)?,
         ))
     }
