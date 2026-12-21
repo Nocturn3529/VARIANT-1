@@ -1,0 +1,1532 @@
+{
+  "appimage_v1": {
+    "app_subdir": "usr/lib/variant1",
+    "appdir_safety": {
+      "entries": 803,
+      "symlinks": 26
+    },
+    "appimagetool_sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03",
+    "bytes": 181234168,
+    "compression": "zstd",
+    "desktop_driver_sha256": null,
+    "desktop_id": "variant1-native",
+    "desktop_sha256": "6255bdfb052ec025f8162e598cec232724975fd84a311546ea4f12330f22fe10",
+    "extract_verified": true,
+    "extracted_safety": {
+      "entries": 803,
+      "symlinks": 26
+    },
+    "file": "VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+    "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+    "managed_browser_sha256": null,
+    "platform": "linux-x86_64",
+    "schema": "variant1.linux-appimage.v1",
+    "sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+    "stage_sha256": "c5071567378c8b36f2490a320d23acad70ae23c671adf57268e2626771a08702",
+    "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+    "version": "0.1.1-preview.3.linuxlab.1",
+    "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+    "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+  },
+  "appimage_v2": {
+    "app_subdir": "usr/lib/variant1",
+    "appdir_safety": {
+      "entries": 1560,
+      "symlinks": 26
+    },
+    "appimagetool_sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03",
+    "bytes": 478255608,
+    "compression": "zstd",
+    "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+    "desktop_id": "variant1-native",
+    "desktop_sha256": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+    "extract_verified": true,
+    "extracted_safety": {
+      "entries": 1560,
+      "symlinks": 26
+    },
+    "file": "VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+    "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+    "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+    "platform": "linux-x86_64",
+    "schema": "variant1.linux-appimage.v1",
+    "sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+    "stage_sha256": "1043821391c862c6e3b7c7ac9942cd9edce9e962ab4d370eaa4dbba098111a1f",
+    "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+    "version": "0.1.1-preview.4",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+  },
+  "date": "2026-12-21",
+  "schema": "variant1.linux-installer-lifecycle.v1",
+  "status": "ok",
+  "steps": {
+    "00-preflight.json": {
+      "lab": "<delivery>",
+      "launch_enabled": true,
+      "launch_flag": "--trial-profile",
+      "out_dir": "<delivery>/lifecycle",
+      "step": "preflight",
+      "v1": {
+        "appimage": "<delivery>/appimage-v1/VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+        "directory": "<delivery>/appimage-v1",
+        "host": "<lab>/prior-builds/bins-synth/variant1-host",
+        "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+        "label": "v1",
+        "receipt": {
+          "app_subdir": "usr/lib/variant1",
+          "appdir_safety": {
+            "entries": 803,
+            "symlinks": 26
+          },
+          "appimagetool_sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03",
+          "bytes": 181234168,
+          "compression": "zstd",
+          "desktop_driver_sha256": null,
+          "desktop_id": "variant1-native",
+          "desktop_sha256": "6255bdfb052ec025f8162e598cec232724975fd84a311546ea4f12330f22fe10",
+          "extract_verified": true,
+          "extracted_safety": {
+            "entries": 803,
+            "symlinks": 26
+          },
+          "file": "VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "platform": "linux-x86_64",
+          "schema": "variant1.linux-appimage.v1",
+          "sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "stage_sha256": "c5071567378c8b36f2490a320d23acad70ae23c671adf57268e2626771a08702",
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "receipt_path": "<delivery>/appimage-v1/appimage.json",
+        "record": "<delivery>/appimage-v1/stage.json",
+        "sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "v2": {
+        "appimage": "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "directory": "<delivery>/appimage-v2",
+        "host": "<delivery>/bins/variant1-host",
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "label": "v2",
+        "receipt": {
+          "app_subdir": "usr/lib/variant1",
+          "appdir_safety": {
+            "entries": 1560,
+            "symlinks": 26
+          },
+          "appimagetool_sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03",
+          "bytes": 478255608,
+          "compression": "zstd",
+          "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+          "desktop_id": "variant1-native",
+          "desktop_sha256": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+          "extract_verified": true,
+          "extracted_safety": {
+            "entries": 1560,
+            "symlinks": 26
+          },
+          "file": "VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+          "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+          "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+          "platform": "linux-x86_64",
+          "schema": "variant1.linux-appimage.v1",
+          "sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+          "stage_sha256": "1043821391c862c6e3b7c7ac9942cd9edce9e962ab4d370eaa4dbba098111a1f",
+          "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+          "version": "0.1.1-preview.4",
+          "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+          "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+        },
+        "receipt_path": "<delivery>/appimage-v2/appimage.json",
+        "record": "<delivery>/appimage-v2/stage.json",
+        "sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+        "version": "0.1.1-preview.4"
+      },
+      "work_dir": "<lifecycle-work>"
+    },
+    "01-install-cancels.json": {
+      "checks": "passed",
+      "results": [
+        {
+          "command": [
+            "<repo>/backend/.venv/bin/python",
+            "-IB",
+            "<repo>/scripts/install-linux-native.py",
+            "install",
+            "--prefix",
+            "<lifecycle-work>/prefix",
+            "--xdg-data-home",
+            "<lifecycle-work>/xdg",
+            "--bin-dir",
+            "<lifecycle-work>/bin",
+            "--appimage",
+            "<delivery>/appimage-v1/VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+            "--sha256",
+            "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "--record",
+            "<delivery>/appimage-v1/stage.json",
+            "--host",
+            "<lab>/prior-builds/bins-synth/variant1-host",
+            "--cancel-at",
+            "before_prepare"
+          ],
+          "phase": "before_prepare",
+          "rc": 3,
+          "result": {
+            "action": "install",
+            "reason": "Cancelled before preparation",
+            "status": "cancelled"
+          },
+          "stderr": "",
+          "stdout": "{\"action\": \"install\", \"status\": \"cancelled\", \"reason\": \"Cancelled before preparation\"}\n"
+        },
+        {
+          "command": [
+            "<repo>/backend/.venv/bin/python",
+            "-IB",
+            "<repo>/scripts/install-linux-native.py",
+            "install",
+            "--prefix",
+            "<lifecycle-work>/prefix",
+            "--xdg-data-home",
+            "<lifecycle-work>/xdg",
+            "--bin-dir",
+            "<lifecycle-work>/bin",
+            "--appimage",
+            "<delivery>/appimage-v1/VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+            "--sha256",
+            "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "--record",
+            "<delivery>/appimage-v1/stage.json",
+            "--host",
+            "<lab>/prior-builds/bins-synth/variant1-host",
+            "--cancel-at",
+            "after_prepare"
+          ],
+          "phase": "after_prepare",
+          "rc": 3,
+          "result": {
+            "action": "install",
+            "reason": "Cancelled after verification",
+            "status": "cancelled"
+          },
+          "stderr": "",
+          "stdout": "{\"action\": \"install\", \"status\": \"cancelled\", \"reason\": \"Cancelled after verification\"}\n"
+        },
+        {
+          "command": [
+            "<repo>/backend/.venv/bin/python",
+            "-IB",
+            "<repo>/scripts/install-linux-native.py",
+            "install",
+            "--prefix",
+            "<lifecycle-work>/prefix",
+            "--xdg-data-home",
+            "<lifecycle-work>/xdg",
+            "--bin-dir",
+            "<lifecycle-work>/bin",
+            "--appimage",
+            "<delivery>/appimage-v1/VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+            "--sha256",
+            "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "--record",
+            "<delivery>/appimage-v1/stage.json",
+            "--host",
+            "<lab>/prior-builds/bins-synth/variant1-host",
+            "--cancel-at",
+            "before_replace"
+          ],
+          "phase": "before_replace",
+          "rc": 3,
+          "result": {
+            "action": "install",
+            "reason": "Cancelled before live activation",
+            "status": "cancelled"
+          },
+          "stderr": "",
+          "stdout": "{\"action\": \"install\", \"status\": \"cancelled\", \"reason\": \"Cancelled before live activation\"}\n"
+        }
+      ],
+      "step": "install-cancels"
+    },
+    "02-install-v1.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "install",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--appimage",
+        "<delivery>/appimage-v1/VARIANT-1-native-0.1.1-preview.3.linuxlab.1-x86_64-d6fe7bed44ecf9ea.AppImage",
+        "--sha256",
+        "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "--record",
+        "<delivery>/appimage-v1/stage.json",
+        "--host",
+        "<lab>/prior-builds/bins-synth/variant1-host"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "rc": 0,
+      "result": {
+        "action": "install",
+        "current": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": null,
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": false,
+        "backup_sha256": null,
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "returned_present": false,
+        "returned_sha256": null,
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"install\",\n  \"current\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": null,\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "install-v1"
+    },
+    "03-upgrade-cancels.json": {
+      "checks": "passed",
+      "results": [
+        {
+          "command": [
+            "<repo>/backend/.venv/bin/python",
+            "-IB",
+            "<repo>/scripts/install-linux-native.py",
+            "upgrade",
+            "--prefix",
+            "<lifecycle-work>/prefix",
+            "--xdg-data-home",
+            "<lifecycle-work>/xdg",
+            "--bin-dir",
+            "<lifecycle-work>/bin",
+            "--appimage",
+            "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+            "--sha256",
+            "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "--record",
+            "<delivery>/appimage-v2/stage.json",
+            "--host",
+            "<delivery>/bins/variant1-host",
+            "--cancel-at",
+            "before_prepare"
+          ],
+          "phase": "before_prepare",
+          "rc": 3,
+          "result": {
+            "action": "upgrade",
+            "reason": "Cancelled before upgrade preparation",
+            "status": "cancelled"
+          },
+          "stderr": "",
+          "stdout": "{\"action\": \"upgrade\", \"status\": \"cancelled\", \"reason\": \"Cancelled before upgrade preparation\"}\n"
+        },
+        {
+          "command": [
+            "<repo>/backend/.venv/bin/python",
+            "-IB",
+            "<repo>/scripts/install-linux-native.py",
+            "upgrade",
+            "--prefix",
+            "<lifecycle-work>/prefix",
+            "--xdg-data-home",
+            "<lifecycle-work>/xdg",
+            "--bin-dir",
+            "<lifecycle-work>/bin",
+            "--appimage",
+            "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+            "--sha256",
+            "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "--record",
+            "<delivery>/appimage-v2/stage.json",
+            "--host",
+            "<delivery>/bins/variant1-host",
+            "--cancel-at",
+            "after_prepare"
+          ],
+          "phase": "after_prepare",
+          "rc": 3,
+          "result": {
+            "action": "upgrade",
+            "reason": "Cancelled after upgrade verification",
+            "status": "cancelled"
+          },
+          "stderr": "",
+          "stdout": "{\"action\": \"upgrade\", \"status\": \"cancelled\", \"reason\": \"Cancelled after upgrade verification\"}\n"
+        },
+        {
+          "command": [
+            "<repo>/backend/.venv/bin/python",
+            "-IB",
+            "<repo>/scripts/install-linux-native.py",
+            "upgrade",
+            "--prefix",
+            "<lifecycle-work>/prefix",
+            "--xdg-data-home",
+            "<lifecycle-work>/xdg",
+            "--bin-dir",
+            "<lifecycle-work>/bin",
+            "--appimage",
+            "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+            "--sha256",
+            "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "--record",
+            "<delivery>/appimage-v2/stage.json",
+            "--host",
+            "<delivery>/bins/variant1-host",
+            "--cancel-at",
+            "before_replace"
+          ],
+          "phase": "before_replace",
+          "rc": 3,
+          "result": {
+            "action": "upgrade",
+            "reason": "Cancelled before live replacement",
+            "status": "cancelled"
+          },
+          "stderr": "",
+          "stdout": "{\"action\": \"upgrade\", \"status\": \"cancelled\", \"reason\": \"Cancelled before live replacement\"}\n"
+        }
+      ],
+      "step": "upgrade-cancels"
+    },
+    "04-upgrade-after-backup-crash.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "upgrade",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--appimage",
+        "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "--sha256",
+        "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "--record",
+        "<delivery>/appimage-v2/stage.json",
+        "--host",
+        "<delivery>/bins/variant1-host",
+        "--interrupt-at",
+        "upgrade_after_backup"
+      ],
+      "rc": 2,
+      "result": {
+        "action": "upgrade",
+        "reason": "Simulated upgrade interruption exited with code 23",
+        "status": "error"
+      },
+      "snapshot": {
+        "backup_present": true,
+        "backup_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "candidate_present": true,
+        "candidate_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "live_present": false,
+        "live_sha256": null,
+        "returned_present": false,
+        "returned_sha256": null,
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": {
+            "candidate": {
+              "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+              "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+              "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+              "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+              "version": "0.1.1-preview.4",
+              "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+              "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+            },
+            "kind": "upgrade",
+            "previous": {
+              "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+              "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+              "managed_browser_sha256": null,
+              "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+              "version": "0.1.1-preview.3.linuxlab.1",
+              "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+              "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+            }
+          },
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\"action\": \"upgrade\", \"status\": \"error\", \"reason\": \"Simulated upgrade interruption exited with code 23\"}\n",
+      "step": "interrupted-upgrade-upgrade_after_backup"
+    },
+    "05-recover-upgrade-after-backup.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "recover",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "rc": 0,
+      "result": {
+        "action": "recover",
+        "current": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": null,
+        "recovered_from": "upgrade",
+        "returned_preserved": false,
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": false,
+        "backup_sha256": null,
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "returned_present": false,
+        "returned_sha256": null,
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"recover\",\n  \"current\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": null,\n  \"recovered_from\": \"upgrade\",\n  \"returned_preserved\": false,\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "recover-upgrade-upgrade_after_backup"
+    },
+    "05b-upgrade-after-replace-crash.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "upgrade",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--appimage",
+        "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "--sha256",
+        "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "--record",
+        "<delivery>/appimage-v2/stage.json",
+        "--host",
+        "<delivery>/bins/variant1-host",
+        "--interrupt-at",
+        "upgrade_after_replace"
+      ],
+      "rc": 2,
+      "result": {
+        "action": "upgrade",
+        "reason": "Simulated upgrade interruption exited with code 23",
+        "status": "error"
+      },
+      "snapshot": {
+        "backup_present": true,
+        "backup_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "returned_present": false,
+        "returned_sha256": null,
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": {
+            "candidate": {
+              "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+              "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+              "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+              "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+              "version": "0.1.1-preview.4",
+              "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+              "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+            },
+            "kind": "upgrade",
+            "previous": {
+              "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+              "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+              "managed_browser_sha256": null,
+              "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+              "version": "0.1.1-preview.3.linuxlab.1",
+              "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+              "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+            }
+          },
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\"action\": \"upgrade\", \"status\": \"error\", \"reason\": \"Simulated upgrade interruption exited with code 23\"}\n",
+      "step": "interrupted-upgrade-upgrade_after_replace"
+    },
+    "05c-recover-upgrade-after-replace.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "recover",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "rc": 0,
+      "result": {
+        "action": "recover",
+        "current": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": null,
+        "recovered_from": "upgrade",
+        "returned_preserved": false,
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": false,
+        "backup_sha256": null,
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "returned_present": false,
+        "returned_sha256": null,
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"recover\",\n  \"current\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": null,\n  \"recovered_from\": \"upgrade\",\n  \"returned_preserved\": false,\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "recover-upgrade-upgrade_after_replace"
+    },
+    "05d-upgrade-v2.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "upgrade",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--appimage",
+        "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "--sha256",
+        "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "--record",
+        "<delivery>/appimage-v2/stage.json",
+        "--host",
+        "<delivery>/bins/variant1-host"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.4"
+      },
+      "rc": 0,
+      "result": {
+        "action": "upgrade",
+        "backup": "<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage",
+        "current": {
+          "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+          "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+          "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+          "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+          "version": "0.1.1-preview.4",
+          "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+          "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": true,
+        "backup_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "returned_present": false,
+        "returned_sha256": null,
+        "state": {
+          "current": {
+            "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+            "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+            "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+            "version": "0.1.1-preview.4",
+            "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+            "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"upgrade\",\n  \"backup\": \"<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage\",\n  \"current\": {\n    \"appimage_sha256\": \"d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60\",\n    \"host_sha256\": \"68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be\",\n    \"managed_browser_sha256\": \"e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9\",\n    \"tree_sha256\": \"94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca\",\n    \"version\": \"0.1.1-preview.4\",\n    \"worker_contract_sha256\": \"103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13\",\n    \"worker_sha256\": \"958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "upgrade-v2"
+    },
+    "06-rollback-after-aside-crash.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "rollback",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--interrupt-at",
+        "rollback_after_aside"
+      ],
+      "rc": 2,
+      "result": {
+        "action": "rollback",
+        "reason": "Simulated rollback interruption exited with code 23",
+        "status": "error"
+      },
+      "snapshot": {
+        "backup_present": true,
+        "backup_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": false,
+        "live_sha256": null,
+        "returned_present": true,
+        "returned_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "state": {
+          "current": {
+            "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+            "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+            "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+            "version": "0.1.1-preview.4",
+            "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+            "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": {
+            "candidate": {
+              "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+              "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+              "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+              "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+              "version": "0.1.1-preview.4",
+              "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+              "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+            },
+            "kind": "rollback",
+            "previous": {
+              "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+              "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+              "managed_browser_sha256": null,
+              "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+              "version": "0.1.1-preview.3.linuxlab.1",
+              "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+              "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+            }
+          },
+          "previous": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\"action\": \"rollback\", \"status\": \"error\", \"reason\": \"Simulated rollback interruption exited with code 23\"}\n",
+      "step": "interrupted-rollback-rollback_after_aside"
+    },
+    "07-recover-rollback.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "recover",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "rc": 0,
+      "result": {
+        "action": "recover",
+        "current": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": null,
+        "recovered_from": "rollback",
+        "returned_preserved": true,
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": false,
+        "backup_sha256": null,
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "returned_present": true,
+        "returned_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"recover\",\n  \"current\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": null,\n  \"recovered_from\": \"rollback\",\n  \"returned_preserved\": true,\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "recover-rollback"
+    },
+    "08-reupgrade-v2.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "upgrade",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--appimage",
+        "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "--sha256",
+        "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "--record",
+        "<delivery>/appimage-v2/stage.json",
+        "--host",
+        "<delivery>/bins/variant1-host"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.4"
+      },
+      "rc": 0,
+      "result": {
+        "action": "upgrade",
+        "backup": "<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage",
+        "current": {
+          "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+          "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+          "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+          "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+          "version": "0.1.1-preview.4",
+          "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+          "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": true,
+        "backup_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "returned_present": true,
+        "returned_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "state": {
+          "current": {
+            "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+            "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+            "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+            "version": "0.1.1-preview.4",
+            "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+            "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"upgrade\",\n  \"backup\": \"<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage\",\n  \"current\": {\n    \"appimage_sha256\": \"d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60\",\n    \"host_sha256\": \"68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be\",\n    \"managed_browser_sha256\": \"e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9\",\n    \"tree_sha256\": \"94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca\",\n    \"version\": \"0.1.1-preview.4\",\n    \"worker_contract_sha256\": \"103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13\",\n    \"worker_sha256\": \"958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "re-upgrade-v2"
+    },
+    "09-clean-rollback.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "rollback",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "rc": 0,
+      "result": {
+        "action": "rollback",
+        "current": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": null,
+        "returned": "<lifecycle-work>/prefix/VARIANT-1-Native.returned.AppImage",
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": false,
+        "backup_sha256": null,
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "returned_present": true,
+        "returned_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "state": {
+          "current": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"rollback\",\n  \"current\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": null,\n  \"returned\": \"<lifecycle-work>/prefix/VARIANT-1-Native.returned.AppImage\",\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "clean-rollback"
+    },
+    "10-final-upgrade-v2.json": {
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "upgrade",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin",
+        "--appimage",
+        "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "--sha256",
+        "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "--record",
+        "<delivery>/appimage-v2/stage.json",
+        "--host",
+        "<delivery>/bins/variant1-host"
+      ],
+      "desktop_validation": {
+        "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+        "validator_rc": 0,
+        "version": "0.1.1-preview.4"
+      },
+      "rc": 0,
+      "result": {
+        "action": "upgrade",
+        "backup": "<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage",
+        "current": {
+          "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+          "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+          "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+          "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+          "version": "0.1.1-preview.4",
+          "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+          "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+        },
+        "integration": {
+          "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "icons": [
+            "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+            "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+          ],
+          "launcher": "<lifecycle-work>/bin/variant1-native"
+        },
+        "live": "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+        "pending_tx": null,
+        "previous": {
+          "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+          "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+          "managed_browser_sha256": null,
+          "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+          "version": "0.1.1-preview.3.linuxlab.1",
+          "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+          "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+        },
+        "schema": "variant1.linux-install-state.v1",
+        "status": "installed"
+      },
+      "snapshot": {
+        "backup_present": true,
+        "backup_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "candidate_present": false,
+        "candidate_sha256": null,
+        "live_present": true,
+        "live_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "returned_present": true,
+        "returned_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "state": {
+          "current": {
+            "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+            "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+            "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+            "version": "0.1.1-preview.4",
+            "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+            "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+          },
+          "integration": {
+            "desktop_file": "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<lifecycle-work>/bin/variant1-native"
+          },
+          "pending_tx": null,
+          "previous": {
+            "appimage_sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+            "host_sha256": "513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89",
+            "managed_browser_sha256": null,
+            "tree_sha256": "d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17",
+            "version": "0.1.1-preview.3.linuxlab.1",
+            "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+            "worker_sha256": "f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d"
+          },
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"upgrade\",\n  \"backup\": \"<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage\",\n  \"current\": {\n    \"appimage_sha256\": \"d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60\",\n    \"host_sha256\": \"68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be\",\n    \"managed_browser_sha256\": \"e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9\",\n    \"tree_sha256\": \"94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca\",\n    \"version\": \"0.1.1-preview.4\",\n    \"worker_contract_sha256\": \"103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13\",\n    \"worker_sha256\": \"958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf\"\n  },\n  \"integration\": {\n    \"desktop_file\": \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"icons\": [\n      \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n      \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n    ],\n    \"launcher\": \"<lifecycle-work>/bin/variant1-native\"\n  },\n  \"live\": \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n  \"pending_tx\": null,\n  \"previous\": {\n    \"appimage_sha256\": \"e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5\",\n    \"host_sha256\": \"513593318a5b90da05d66dcf0a94a13bcac9d63bfdc76f995d89fb755f406a89\",\n    \"managed_browser_sha256\": null,\n    \"tree_sha256\": \"d6fe7bed44ecf9eac21e7d984d6003ebdd8aea443c42f65676d2649e7e30cf17\",\n    \"version\": \"0.1.1-preview.3.linuxlab.1\",\n    \"worker_contract_sha256\": \"6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b\",\n    \"worker_sha256\": \"f60d3f8c0eb7e3e3ee72b1f67935f23a535cbf1aa25c670c106c8e45c4381b7d\"\n  },\n  \"schema\": \"variant1.linux-install-state.v1\",\n  \"status\": \"installed\"\n}\n",
+      "step": "final-upgrade-v2"
+    },
+    "11-launch.json": {
+      "checks": "passed",
+      "rounds": [
+        {
+          "command": [
+            "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+            "--trial-profile",
+            "<lifecycle-work>/trial-profile"
+          ],
+          "exit_code_after_sigint": 0,
+          "label": "wayland-fuse",
+          "profile": "<lifecycle-work>/trial-profile",
+          "profile_flag": "--trial-profile",
+          "second_launch_rc": 0,
+          "stderr_path": "<delivery>/lifecycle/launch-wayland-fuse.err",
+          "stderr_tail": "",
+          "stdout_path": "<delivery>/lifecycle/launch-wayland-fuse.out"
+        },
+        {
+          "command": [
+            "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+            "--trial-profile",
+            "<lifecycle-work>/trial-profile"
+          ],
+          "exit_code_after_sigint": -2,
+          "label": "x11-extract-and-run",
+          "profile": "<lifecycle-work>/trial-profile",
+          "profile_flag": "--trial-profile",
+          "second_launch_rc": 0,
+          "stderr_path": "<delivery>/lifecycle/launch-x11-extract-and-run.err",
+          "stderr_tail": "",
+          "stdout_path": "<delivery>/lifecycle/launch-x11-extract-and-run.out"
+        }
+      ],
+      "step": "launch"
+    },
+    "12-uninstall.json": {
+      "checks": {
+        "data_profile_marker_preserved": true,
+        "prefix_unrelated_file_preserved": true,
+        "profile_marker_preserved": true,
+        "removed": true
+      },
+      "command": [
+        "<repo>/backend/.venv/bin/python",
+        "-IB",
+        "<repo>/scripts/install-linux-native.py",
+        "uninstall",
+        "--prefix",
+        "<lifecycle-work>/prefix",
+        "--xdg-data-home",
+        "<lifecycle-work>/xdg",
+        "--bin-dir",
+        "<lifecycle-work>/bin"
+      ],
+      "rc": 0,
+      "result": {
+        "action": "uninstall",
+        "removed_files": [
+          "<lifecycle-work>/prefix/VARIANT-1-Native.AppImage",
+          "<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage",
+          "<lifecycle-work>/prefix/VARIANT-1-Native.returned.AppImage",
+          "<lifecycle-work>/prefix/.install-state.json"
+        ],
+        "removed_integration": [
+          "<lifecycle-work>/xdg/applications/variant1-native.desktop",
+          "<lifecycle-work>/bin/variant1-native",
+          "<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+          "<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+          "<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+          "<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+          "<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+        ],
+        "status": "ok",
+        "user_profiles_preserved": true
+      },
+      "stderr": "",
+      "stdout": "{\n  \"action\": \"uninstall\",\n  \"removed_files\": [\n    \"<lifecycle-work>/prefix/VARIANT-1-Native.AppImage\",\n    \"<lifecycle-work>/prefix/VARIANT-1-Native.previous.AppImage\",\n    \"<lifecycle-work>/prefix/VARIANT-1-Native.returned.AppImage\",\n    \"<lifecycle-work>/prefix/.install-state.json\"\n  ],\n  \"removed_integration\": [\n    \"<lifecycle-work>/xdg/applications/variant1-native.desktop\",\n    \"<lifecycle-work>/bin/variant1-native\",\n    \"<lifecycle-work>/xdg/icons/hicolor/16x16/apps/variant1-native.png\",\n    \"<lifecycle-work>/xdg/icons/hicolor/32x32/apps/variant1-native.png\",\n    \"<lifecycle-work>/xdg/icons/hicolor/64x64/apps/variant1-native.png\",\n    \"<lifecycle-work>/xdg/icons/hicolor/256x256/apps/variant1-native.png\",\n    \"<lifecycle-work>/xdg/icons/hicolor/1024x1024/apps/variant1-native.png\"\n  ],\n  \"status\": \"ok\",\n  \"user_profiles_preserved\": true\n}\n",
+      "step": "uninstall"
+    },
+    "lifecycle-summary.json": {
+      "lab": "<delivery>",
+      "out_dir": "<delivery>/lifecycle",
+      "status": "ok",
+      "steps": [
+        "00-preflight.json",
+        "01-install-cancels.json",
+        "02-install-v1.json",
+        "03-upgrade-cancels.json",
+        "04-upgrade-after-backup-crash.json",
+        "05-recover-upgrade-after-backup.json",
+        "05b-upgrade-after-replace-crash.json",
+        "05c-recover-upgrade-after-replace.json",
+        "05d-upgrade-v2.json",
+        "06-rollback-after-aside-crash.json",
+        "07-recover-rollback.json",
+        "08-reupgrade-v2.json",
+        "09-clean-rollback.json",
+        "10-final-upgrade-v2.json",
+        "11-launch.json",
+        "12-uninstall.json"
+      ],
+      "v1": {
+        "host": "<lab>/prior-builds/bins-synth/variant1-host",
+        "sha256": "e15c8cf03a139a78d042e23c8da20cb02073751bec62367ada12472db9b133a5",
+        "version": "0.1.1-preview.3.linuxlab.1"
+      },
+      "v2": {
+        "host": "<delivery>/bins/variant1-host",
+        "sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "version": "0.1.1-preview.4"
+      },
+      "work_dir": "<lifecycle-work>"
+    }
+  }
+}
