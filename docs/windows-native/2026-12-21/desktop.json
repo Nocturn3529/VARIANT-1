@@ -1,0 +1,171 @@
+{
+  "checks": {
+    "client_checks": 76,
+    "client_captures": 332,
+    "additional_checks": 16,
+    "additional_captures": 92,
+    "desktop_checks": 4,
+    "desktop_captures": 16,
+    "manual_captures": 21,
+    "launch_captures": 14
+  },
+  "automated_skips": 0,
+  "gate_exit_counts": {
+    "native": 72,
+    "source-quit": 20,
+    "source-abrupt": 18,
+    "offline": 4,
+    "moved-quit": 20,
+    "moved-abrupt": 18
+  },
+  "additional_counts": {
+    "chat-actions": 4,
+    "screenshots": 92,
+    "turns": 36,
+    "chat_actions_enabled": 4,
+    "regular": 4,
+    "linked": 4,
+    "attachments": 4
+  },
+  "launch_attempts": {
+    "start01": "Failed on concurrent source rebuild with the running host locked. Lab processes reaped. Stale record isolated.",
+    "legacy01": "Passed",
+    "start02": "Passed",
+    "dev01": "Passed"
+  },
+  "manual": {
+    "regular": {
+      "clean": "No local file changes",
+      "unstaged_count": 1,
+      "staged_count": 1,
+      "status_path": "Notes 東京.md",
+      "staged": {
+        "removed": [
+          "Version one"
+        ],
+        "added": [
+          "Version two staged"
+        ],
+        "matchesGit": true
+      },
+      "working": {
+        "removed": [
+          "Version two staged"
+        ],
+        "added": [
+          "Version three working"
+        ],
+        "matchesGit": true
+      }
+    },
+    "linked": {
+      "clean": "No local file changes",
+      "unstaged_count": 1,
+      "staged_count": 1,
+      "status_path": "Notes 東京.md",
+      "staged": {
+        "removed": [
+          "Version one"
+        ],
+        "added": [
+          "Version two staged"
+        ],
+        "matchesGit": true
+      },
+      "working": {
+        "removed": [
+          "Version two staged"
+        ],
+        "added": [
+          "Version three working"
+        ],
+        "matchesGit": true
+      }
+    },
+    "config-only": {
+      "clean": "No local file changes",
+      "unstaged_count": 1,
+      "staged_count": 1,
+      "status_path": "Notes 東京.md",
+      "staged": {
+        "removed": [
+          "Version one"
+        ],
+        "added": [
+          "Version two staged"
+        ],
+        "matchesGit": true
+      },
+      "working": {
+        "removed": [
+          "Field notes",
+          "Version two staged"
+        ],
+        "added": [
+          "Field notes",
+          "Version three working"
+        ],
+        "matchesGit": false
+      }
+    }
+  },
+  "picker": {
+    "selection": [
+      "First.txt",
+      "Second.md"
+    ],
+    "staleBatchRejected": true,
+    "staleResultChips": 0,
+    "freshChips": 2,
+    "refusalCleared": true,
+    "linkedChatChips": 0,
+    "returnedChips": 2,
+    "removedIndividually": true,
+    "finalChips": 0,
+    "sent": false
+  },
+  "station": {
+    "pid": 832660,
+    "new_station": false,
+    "attempts": [
+      {
+        "kind": "unique",
+        "created": false,
+        "winerror": 5,
+        "release": null
+      },
+      {
+        "kind": "default create-only",
+        "created": false,
+        "winerror": 183,
+        "release": null
+      }
+    ],
+    "clipboard_api_calls": 0,
+    "station_switches": 0
+  },
+  "processes": {
+    "pid_and_creation_time_count": 1370,
+    "surviving": 0,
+    "forced_harness_cleanup_only": "start01"
+  },
+  "limitations": [
+    "Changing-source launch start01 exited 1 on a locked host.",
+    "The kernel inventory and the live worker pane showed different counts immediately after restore.",
+    "The working diff in the config-only CRLF test counted one unchanged line.",
+    "No system clipboard test or physical foreground measurement.",
+    "The managed browser and desktop review cases exercised declines only."
+  ],
+  "application_screenshots_sha256": {
+    "linked-working.jpeg": "d10c5271be18368303240451fa2b76b64468f7516b0fda14b72846cbfb519b47",
+    "config-only-working.jpeg": "2df2462abdc36940c0610e260f2787db14d1c90374c1c50804a7e66e524e1c79",
+    "picker-fresh.jpeg": "64669a51ec069906294362d97204dfa20b699b7a43cad2eb5b66cb5b4306a93c"
+  },
+  "launch_receipt_sha256": "eeca59eae78804860d52e66abefb64883875b7d1d3e18ab2a14eb90cc7b8939b",
+  "lab_report_sha256": "adc7e28c9fb139781dbceabed96093b91d2d327d6f511a49bb4a553633fe9343",
+  "node": {
+    "launch_selection": "passed",
+    "setup": 8,
+    "rollout": 13
+  }
+}

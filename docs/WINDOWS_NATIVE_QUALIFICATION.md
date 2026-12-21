@@ -1,20 +1,138 @@
 # Windows x64 native qualification
 
+## 21 December 2026 · Native delivery
+
+The [Windows delivery report](windows-native/2026-12-21/README.md) records the
+tested source, MSI versions, hashes, regression counts, and limits. Earlier
+sections describe the builds on their respective dates. The current checkout
+starts Rust with `npm start` and `npm run dev`. The native application keeps
+the CPython execution worker. Use `npm start -- --electron` in a fully
+provisioned checkout for the explicit fallback.
+
+## Build a Windows x64 MSI
+
+Use x64 PowerShell 7, the MSVC Rust toolchain and Windows SDK, CPython 3.13,
+Node, and the [WiX 3.14.1 binaries](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm).
+Start at the repository root. Choose a fresh absolute work directory outside
+the checkout. Supply a trusted WiX directory. Keep the worker build venv
+separate from the development and Electron environments.
+
+```powershell
+$work = 'C:\v1-build'
+$wix = 'C:\tools\wix314'
+New-Item -ItemType Directory -Path $work
+npm run setup:backend -- --native
+npm start -- --check
+npm run dev -- --check
+cargo build --workspace --release --locked --target-dir "$work\host"
+cargo build --release --locked --manifest-path rust/desktop/Cargo.toml --features bundled --target-dir "$work\desktop"
+py -3.13 -m venv "$work\freeze"
+$py = "$work\freeze\Scripts\python.exe"
+Push-Location backend
+& $py -m pip install -r requirements-build.lock -r requirements-worker-build.lock
+& $py -m pip check
+& $py -IB -m PyInstaller --clean --workpath "$work\build" --distpath "$work\worker" variant1_worker.spec
+Pop-Location
+```
+
+The run below includes the optional managed browser and desktop driver.
+Use a separate clean source with the pinned Playwright venv and Chromium
+payload, and a verified driver directory. A worker-only checkout does not
+provide those inputs. See [native staging](NATIVE_HOST.md#stage-a-private-native-application-with-cargo).
+Omit the corresponding switch for a lean package. Keep the verification
+host and JSON record outside the stage. Stop at any nonzero command exit.
+
+```powershell
+$verifier = "$work\host\release\variant1-host.exe"
+$app = "$work\app"
+$record = "$work\stage.json"
+& $verifier --stage-installation --out $app `
+  --desktop "$work\desktop\release\variant1-desktop.exe" `
+  --worker "$work\worker\bin\variant1-worker.exe" `
+  --managed-browser-from C:\v1-clean-browser --desktop-driver-from C:\v1-clean-driver > $record
+& $verifier --verify-installation $app --record $record
+$hostHash = (Get-FileHash $verifier -Algorithm SHA256).Hash.ToLowerInvariant()
+$treeHash = (Get-Content $record -Raw | ConvertFrom-Json).tree_sha256
+$build = @('--app',$app,'--record',$record,'--host',$verifier,'--host-sha256',$hostHash,
+           '--tree-sha256',$treeHash,'--wix',$wix,'--msi-version','0.1.104')
+& $py -IB scripts/test-native-windows-package.py
+& $py -IB scripts/build-native-windows.py @build --out "$work\VARIANT-1-0.1.104-x64.msi"
+```
+
+Pin the host and stage hashes as soon as the build is trusted. Compare them
+with an independent build record when packaging another machine's output.
+The builder checks the full stage before and after WiX. It writes a sibling
+`.msi.json` receipt. Keep both files and the trusted verifier for repair or
+rollback. The MSI is unsigned. The numeric MSI version orders installations
+independently of the app's prerelease string. Give every changed payload a
+new, increasing three-field version. Never reuse a version for different bytes.
+
+## Install and maintain a local build
+
+Check the MSI SHA-256 against the trusted receipt. Quit the app before
+maintenance. Open the MSI for interactive setup, or use `msiexec.exe /i` with
+the absolute package path. The per-user layout is
+`%LOCALAPPDATA%\VARIANT-1 Native Desktop\<msi-version>\app`. Its sibling
+`installation.json` is the verification record. The Start Menu and Desktop
+shortcuts open the bundled Rust desktop. The separate default data directory
+is `%LOCALAPPDATA%\VARIANT-1 Native`. Setup does not import conversations.
+
+Run the next MSI to upgrade. Setup writes a distinct version directory,
+invokes its embedded host verifier, and schedules removal of the preceding
+product after the new files have passed verification. An extra file in the
+candidate tree fails verification. Preserve failed inputs and inspect the
+MSI log before retrying. Repair a missing packaged file with
+`msiexec.exe /faums "C:\path\candidate.msi"`. Uninstall through Installed
+apps or `msiexec.exe /x "C:\path\candidate.msi"`. To return to a previous
+build, uninstall the newer product, check the earlier MSI against its
+retained digest, install it, and verify its directory using the earlier
+external host and record. This restores application files. It does not
+roll back user data. There is no automatic release feed or in-app MSI update.
+
+### Exercise a disposable pair
+
+Build two distinct stages from compatible Windows revisions. Choose one
+fresh `$id = [guid]::NewGuid().ToString('N').Substring(0,12)`. Append
+`--test-id $id` to both builder invocations, with different numeric versions
+and new output filenames. This separates the test family, registry entries,
+installation path and shortcuts from normal builds. The following check
+requires real Windows Installer access and temporarily installs those two
+test packages for the current user. Supply the matching external host for
+each. Use trusted digest values from their build receipts.
+
+```powershell
+$pair = @('--previous',$oldMsi,'--previous-sha256',$oldHash,'--previous-host',$oldHost,
+          '--candidate',$newMsi,'--candidate-sha256',$newHash,'--candidate-host',$verifier,
+          '--out',"$work\msi-results")
+& $py -IB scripts/test-native-windows-msi.py @pair
+```
+
+For application checks, append `--pause`, run the installed build under a
+disposable `VARIANT1_NATIVE_DATA_DIR` and isolated home, close it, then run
+the identical command with `--finish` instead of `--pause`. Add `--startup`
+on a full run or at finish to exercise regular, trial and first launches on
+the clean candidate. This needs a graphical desktop and the full backend
+test dependencies in the interpreter running the script. The harness
+validates registration and both shortcuts, interrupts through the MSI
+progress callback, forces a verification failure, repairs the worker
+manifest and records the installation hashes in `checks.json`. A stopped
+installer service or power loss is outside that callback test.
+
 ## 18 December 2026 · Windows fixes and integration with PR #31
 
 The [updated Windows results](windows-native/2026-12-18/README.md) cover the four review fixes on `d39ee46c` and a private integration with PR #31 at `e7f3bcfe`. The tested combined Git tree is `62b4bd1fd12ed3d6cda3a6c90bc4ac821ca2d698`. It includes the current chat actions and the Windows linked-worktree scenario. No integration commit was added to either branch.
 
 The six named Windows tests passed on both sources. The combined backend selection passed 129 tests with eight platform skips. Strict Clippy passed on the workspace and all four desktop configurations. The combined Rust workspace passed 1,393 tests, followed by 68 opt-ins. All 92 desktop scenarios passed across the standard and supplemental runs. The [build record](windows-native/2026-12-18/builds.json) pins the host to its matching worker manifest.
 
-**Keep the launch default unchanged.** The installer checks exercise a manual folder replacement. An automatic Windows updater and installer remain outside the verified native delivery path. A Chromium diagnostic file still invalidates a writable payload. [Recovery instructions](windows-native/2026-12-18/README.md#return-to-a-verified-folder) explain how to preserve it and restore the previous verified folder.
+On 18 December the checks covered manual folder replacement. That build lacked a native Windows installer or automatic updater. A Chromium diagnostic file invalidated a writable payload. Its [recovery instructions](windows-native/2026-12-18/README.md#return-to-a-verified-folder) explain how to preserve it and restore the previous verified folder.
 
 ## 16 December 2026 · Original baseline and Windows qualification through `c50ba9d7`
 
 The Windows team tested [8ae702c2](https://github.com/Nocturn3529/VARIANT-1/commit/8ae702c2ce9b476907583cdd57c2934524b6b604) from [PR #31](https://github.com/Nocturn3529/VARIANT-1/pull/31) in a detached checkout. The Windows fixes are on [draft PR #32](https://github.com/Nocturn3529/VARIANT-1/pull/32). The branch tip of #31 advanced to `b5059e39` during qualification. The baseline results apply to the requested commit. All measurements below are local to Windows x64 on 16 December 2026.
 
-## Decision for the migration owners
+## Decision recorded on 16 December
 
-Keep the current Windows launch default until the migration owners review these findings. The Windows application, manual folder updates and recovery have been exercised. A writable managed browser installation failed an integrity recheck in one run. A native Windows installer, release feed, automatic updater and automatic recovery from an interrupted update are still missing. The Electron installer and updater target the existing Electron product. Neither was used to simulate native coverage.
+The 16 December decision was to defer the default change for review. The team exercised the Windows application, manual folder updates and recovery. A writable managed browser installation failed an integrity recheck in one run. A native Windows installer, release feed, automatic updater and automatic recovery from an interrupted update were missing from that build. The Electron installer and updater target the existing Electron product. Neither was used to simulate native coverage.
 
 The tests used disposable profiles, synthetic data, local HTTP responders and loopback providers. The desktop and host launched explicitly. Existing installations, the user's clipboard, credentials and real chats were excluded. No release, default switch, retirement of the Python services or merge was performed.
 

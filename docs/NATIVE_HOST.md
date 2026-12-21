@@ -401,6 +401,11 @@ Use `--verify-copy` before a trial for file equality and `--verify-history` afte
 
 ## Stage a private native application with Cargo
 
+On Windows x64, a verified stage and its external record are inputs to the
+[native MSI builder](WINDOWS_NATIVE_QUALIFICATION.md#build-a-windows-x64-msi).
+The installed managed browser uses a separate verified executable directory
+per local session so Chromium can write diagnostics without changing the installation.
+
 From the checkout, use a trusted [frozen CPython worker](NATIVE_WORKER.md) for this platform and version. Keep `variant1-worker.json` and the entire `_internal` directory beside the worker executable. Choose a new absolute output path under an existing private directory. On macOS the name must end in `.app`.
 
 ```sh

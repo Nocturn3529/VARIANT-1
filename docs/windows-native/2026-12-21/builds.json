@@ -1,0 +1,160 @@
+{
+  "source": {
+    "base": "535851ba5c2eacddec483b969654c658daeb5187",
+    "native": "f46bc0620b28ff34f0b6849fef82fcdeb04f3d24",
+    "native_tree": "ee2e5423126e0a0115692ec7a9ff20503205f51c",
+    "msi": "d0fef170f8c35e5d1db966867cc24e795c09717f",
+    "msi_tree": "5dce50e5501ebe5ecd48cc3e6f43a27aa37580d5"
+  },
+  "sha256": {
+    "variant1-host.exe": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+    "variant1-kernel-supervisor.exe": "bb40453a9b061677030b81ec9f8b2a8e8895d514a3fdbc66ed34a19a0a2ca2b2",
+    "variant1-native-dev.exe": "3ac9764ac21a51f454192d9ec1bd40cbed2e2ba76634e93be248e8bae62c72ba",
+    "variant1_execution_hosts.dll": "971af238a5b1e36ac3bf8645e041128afe2ef8320a280a06f1ac51031ae3b6a8",
+    "variant1_host.dll": "b97a0b8df23ff03242e1ac54f89fad993ec60ad8afdf2f7de128dae6ddbd5888",
+    "variant1_host_services.dll": "7b9d40d848ee2598dc7dd6f1b7214b93f1659475779464f5df506bf44361a66d",
+    "bundled/variant1-desktop.exe": "780046c6c9bb707bd7e1dfad4984211f61b49a38bc100fed14f08ac08ee9e795",
+    "bundled-smoke/variant1-desktop.exe": "e8207c942fa7c3bf8b17185f29ead340ebb5dc2cb7ce505586f6a0b10d92bb0e",
+    "default/variant1-desktop.exe": "25f9bc82383f8de81477c63330e2cf217c95f04d4bf7c1d8fbef587519588f2c",
+    "smoke/variant1-desktop.exe": "c0d5b2c7a9f2dcc494b2ca5a40ecf60013659db135fb3119bae6979f8e4d3c29"
+  },
+  "worker": {
+    "executable": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+    "manifest": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc",
+    "runtime": "788a04c2c4f1f8d3d6a8e337d7b3715df63cafbc21c01896bc5a9114712fee8f",
+    "source": {
+      "version": "0.1.1-preview.4",
+      "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13"
+    }
+  },
+  "distribution": {
+    "schema": "variant1.windows-msi.v1",
+    "identity": {
+      "AppName": "VARIANT-1 Native",
+      "Version": "0.1.104",
+      "Family": "A4C5ABED-033E-49C3-BDE3-A79BABE0C60D",
+      "ProductCode": "1E0D0F59-3BE5-55E2-AC65-C784DF223F3F",
+      "Registration": "5C1FB447-F20A-5B82-ABC3-5D1DCEF4EF68",
+      "RecordId": "EC17D1A6-77D6-5513-AF36-30D6114E91BC",
+      "Registry": "Software\\Nocturn3529\\VARIANT-1 Native"
+    },
+    "test_id": "",
+    "stage": {
+      "arch": "x86_64",
+      "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+      "desktop_sha256": "780046c6c9bb707bd7e1dfad4984211f61b49a38bc100fed14f08ac08ee9e795",
+      "desktop_verified": true,
+      "host_sha256": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "platform": "windows",
+      "resources": 8,
+      "runtime_sha256": "788a04c2c4f1f8d3d6a8e337d7b3715df63cafbc21c01896bc5a9114712fee8f",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763"
+    },
+    "files": 1986,
+    "worker_manifest_sha256": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc",
+    "record_sha256": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e",
+    "msi_sha256": "4c8e915f52278781577b9ac2813aeabb0e529493fb420b216d0579e963b2fab8",
+    "msi_bytes": 516574701,
+    "tools": {
+      "candle.exe": "a464676e2a2191d58e6ca643e89505bfb9628d3e721873a14994d3f4667987e5",
+      "light.exe": "8ee3d7fa5592511152a4d1fc605780eae1b27ac7b41d75d518c958515de39529",
+      "WixUIExtension.dll": "c6b8227782a7268b54c0c161ca300fae869a53ce9889d19c16b6b900ac468dc3"
+    }
+  },
+  "msi_tables": [
+    {
+      "package": "candidate",
+      "InstallFiles": "4000",
+      "InstallFinalize": "6600",
+      "VerifyNativePayload": "4001",
+      "InstallExecute": "6500",
+      "RemoveExistingProducts": "6501",
+      "ProgramsShortcut": "[NativeApp]variant1-desktop.exe",
+      "DesktopShortcut": "[NativeApp]variant1-desktop.exe"
+    },
+    {
+      "package": "distribution",
+      "InstallFiles": "4000",
+      "InstallFinalize": "6600",
+      "VerifyNativePayload": "4001",
+      "InstallExecute": "6500",
+      "RemoveExistingProducts": "6501",
+      "ProgramsShortcut": "[NativeApp]variant1-desktop.exe",
+      "DesktopShortcut": "[NativeApp]variant1-desktop.exe"
+    }
+  ],
+  "extracted_payload_files": 1986,
+  "verified_extracted_payload_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+  "qa_products": [
+    {
+      "identity": {
+        "AppName": "VARIANT-1 Native Test 777351a31230",
+        "Version": "0.1.103",
+        "Family": "8262CB3B-4D1A-548A-9D70-CF0711E682EA",
+        "ProductCode": "942E7BF3-00FF-572C-B4A3-E235ACAA8FAC",
+        "Registration": "3B0A19AA-92B3-51D1-A8CD-FC70338AC755",
+        "RecordId": "4E31ECC7-9F16-51BA-84BA-C53673C8ECBD",
+        "Registry": "Software\\Nocturn3529\\VARIANT-1 Native Test 777351a31230"
+      },
+      "files": 1259,
+      "msi_sha256": "573329011e8370938611979d9ce4cf0ad7ba9a6ce2400d53d0ef7a9925052bcd",
+      "msi_bytes": 216764728,
+      "record_sha256": "ac44527ed4d646b1c881a094048f2708c45f567e8a8904656182cbfc22b4a42d",
+      "worker_manifest_sha256": "9701e5b694b2890c853c6f6a4ccc435832955c8fa8ff3163413454f77fa83a62",
+      "stage": {
+        "arch": "x86_64",
+        "desktop_sha256": "2530ed8b89f77e30f6b6597e019c3506e18c827428e44b446735540d7768e2af",
+        "desktop_verified": true,
+        "host_sha256": "901016d0ce29e1c5e22ddd8a71e1620959092bba590b13d91640392ad8f06c60",
+        "platform": "windows",
+        "resources": 8,
+        "runtime_sha256": "5482f57c33f8d38c7927484e5cb6667d6da710e83870481dd91328542d46be12",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+        "version": "0.1.1-preview.3.winlab.1",
+        "worker_contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+        "worker_sha256": "fd4f0d8e6b15de76606d476668bd5ac55eeef2b35aa75288fe21daf03ccc4d62"
+      }
+    },
+    {
+      "identity": {
+        "AppName": "VARIANT-1 Native Test 777351a31230",
+        "Version": "0.1.104",
+        "Family": "8262CB3B-4D1A-548A-9D70-CF0711E682EA",
+        "ProductCode": "4DED5CAC-2D71-5DC8-9FD6-FEEB243C1EB5",
+        "Registration": "3B0A19AA-92B3-51D1-A8CD-FC70338AC755",
+        "RecordId": "40CC58A7-27EA-54F0-ADB0-29AEE87F636F",
+        "Registry": "Software\\Nocturn3529\\VARIANT-1 Native Test 777351a31230"
+      },
+      "files": 1986,
+      "msi_sha256": "3a0d8b0c237ce6823551d57a1744146027cd20ecc2c1cbc3282f17292527cd4c",
+      "msi_bytes": 516574791,
+      "record_sha256": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e",
+      "worker_manifest_sha256": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc",
+      "stage": {
+        "arch": "x86_64",
+        "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+        "desktop_sha256": "780046c6c9bb707bd7e1dfad4984211f61b49a38bc100fed14f08ac08ee9e795",
+        "desktop_verified": true,
+        "host_sha256": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+        "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+        "platform": "windows",
+        "resources": 8,
+        "runtime_sha256": "788a04c2c4f1f8d3d6a8e337d7b3715df63cafbc21c01896bc5a9114712fee8f",
+        "schema": "variant1.installation-stage.v1",
+        "status": "staged",
+        "tree_sha256": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+        "version": "0.1.1-preview.4",
+        "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763"
+      }
+    }
+  ]
+}

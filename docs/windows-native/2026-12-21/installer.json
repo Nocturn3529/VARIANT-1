@@ -1,0 +1,305 @@
+{
+  "test_id": "777351a31230",
+  "old": "573329011e8370938611979d9ce4cf0ad7ba9a6ce2400d53d0ef7a9925052bcd",
+  "new": "3a0d8b0c237ce6823551d57a1744146027cd20ecc2c1cbc3282f17292527cd4c",
+  "checks": {
+    "clean": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+    "cancel_preserved": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+    "interrupted_rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+    "failed_upgrade_rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+    "upgrade": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "downgrade_blocked": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "repair": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "after_app_use": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "uninstall": true,
+    "rollback": "ed011986a028a6d9cf501a26ebcfe286e01806fd804f4033cb79684e0e9b8903",
+    "clean_candidate": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "desktop": [
+      {
+        "profile": "regular",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "regular",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "trial",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "trial",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "default",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "previous_profiles_unchanged": true,
+        "chat": "created",
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "default",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "previous_profiles_unchanged": true,
+        "chat": "retained",
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      }
+    ],
+    "after_startup": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "removed": true
+  },
+  "published_before_interrupt": {
+    "record_sha256": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e"
+  },
+  "msi_logs": {
+    "cancel": {
+      "exit": 1602,
+      "sha256": "6cdfbf2dc6a248e212cafd03c7608304ab4759e16deed69aa96b9cc655612dbb"
+    },
+    "clean-candidate": {
+      "exit": 0,
+      "sha256": "6324ac5b6a615d722158cbfe0bd23246342cfb77ff12c15364cbc7a86b896cf5"
+    },
+    "clean": {
+      "exit": 0,
+      "sha256": "97089c15214e5a792b43dd356c2c5269731fb1ed2cae8ab8fd47939914b2ee0a"
+    },
+    "downgrade": {
+      "exit": 1603,
+      "sha256": "5666d9315838d41f8e9dd26d284f7217010fc40be6e1f6435bdb7c1044ffa5c5"
+    },
+    "interrupt": {
+      "exit": 1602,
+      "sha256": "c6c0ad78e047e34c75b347048f48b90d087ecfc542d4e009edd0952d8773a367"
+    },
+    "reject": {
+      "exit": 1603,
+      "sha256": "27beb59a57b766b9a20f49e3ad62c39f08b1bd4c429c7bb036c923a07ac5a3bd"
+    },
+    "remove-candidate": {
+      "exit": 0,
+      "sha256": "9ad6194027d5ba338ccc9596ded3ea8a10464923016449997b73e223cbbf12ca"
+    },
+    "remove": {
+      "exit": 0,
+      "sha256": "ce1d705e1fa628a59c6040d5cd55a6409c2c593396f76badeec24ae97d813e73"
+    },
+    "repair": {
+      "exit": 0,
+      "sha256": "c3fbb473523843e1592d3868edfbb4c05e866466c688dde41dc11cb09090054d"
+    },
+    "rollback": {
+      "exit": 0,
+      "sha256": "6a43c3b9ba2a9d4293dbddf251fddffeb9d192893387b4ca135a13523eff39f8"
+    },
+    "uninstall": {
+      "exit": 0,
+      "sha256": "4896f1c001b87f43af2c22df41c1f45d7c950993213ef20fd57f90748d48d6ee"
+    },
+    "upgrade": {
+      "exit": 0,
+      "sha256": "8cd73e7253f25d562fd8d1c0e1d3a09296a1d7b6f9b82636ca213e2c19ad9bde"
+    }
+  },
+  "receipt_sha256": "1d9a87a16b9e49373c7bf365c1c61a40f05fdd9596afdccd9d11e801e0e826ea",
+  "shortcuts": [
+    {
+      "first": {
+        "ui": 832532,
+        "ui_birth": 1797827586.6773007,
+        "host": 835424,
+        "host_birth": 1797827587.4162436,
+        "role": "desktop",
+        "linked": true,
+        "method": "ShellExecuteExW",
+        "target_checked": true,
+        "environment_checked": true,
+        "profile_verified": true,
+        "health": "ready",
+        "host_runtime": "rust",
+        "service_runtime": "native",
+        "elapsed": 6.3,
+        "at": "2026-12-21T04:33:09.225878+00:00"
+      },
+      "second": {
+        "exit": 0,
+        "role": "programs",
+        "method": "ShellExecuteExW",
+        "original_ui": 832532,
+        "original_host": 835424,
+        "same_record_and_connection": true,
+        "at": "2026-12-21T04:33:42.248513+00:00"
+      },
+      "exit": {
+        "exit": 0,
+        "owner_exited": true,
+        "host_exited": true,
+        "links_and_executables_unchanged": true,
+        "record_absent": true,
+        "at": "2026-12-21T04:33:54.908762+00:00"
+      }
+    },
+    {
+      "first": {
+        "ui": 833776,
+        "ui_birth": 1797827649.1929176,
+        "host": 829392,
+        "host_birth": 1797827650.2215445,
+        "role": "programs",
+        "linked": true,
+        "method": "ShellExecuteExW",
+        "target_checked": true,
+        "environment_checked": true,
+        "profile_verified": true,
+        "health": "ready",
+        "host_runtime": "rust",
+        "service_runtime": "native",
+        "elapsed": 6.85,
+        "at": "2026-12-21T04:34:12.093069+00:00"
+      },
+      "second": {
+        "exit": 0,
+        "role": "desktop",
+        "method": "ShellExecuteExW",
+        "original_ui": 833776,
+        "original_host": 829392,
+        "same_record_and_connection": true,
+        "at": "2026-12-21T04:34:41.562878+00:00"
+      },
+      "exit": {
+        "exit": 0,
+        "owner_exited": true,
+        "host_exited": true,
+        "links_and_executables_unchanged": true,
+        "record_absent": true,
+        "at": "2026-12-21T04:34:53.124955+00:00"
+      }
+    }
+  ],
+  "installed_screenshot_sha256": "4a4812a32fdee0ae1739f0561e0ba16271ed264c6881b5d0b7e846b3eb4bd5ff",
+  "unpaused_recheck": {
+    "script_git_commit": "d0fef170f8c35e5d1db966867cc24e795c09717f",
+    "args": [
+      "--startup"
+    ],
+    "matching_product_checks": [
+      "after_startup",
+      "cancel_preserved",
+      "clean",
+      "clean_candidate",
+      "desktop",
+      "downgrade_blocked",
+      "failed_upgrade_rollback",
+      "interrupted_rollback",
+      "removed",
+      "repair",
+      "rollback",
+      "uninstall",
+      "upgrade"
+    ],
+    "receipt_sha256": "9198881bd2e9d0da4bbd2111df0070d68d88f2ff439102d3c342b3f0304bbce2",
+    "logs": {
+      "cancel": {
+        "exit": 1602,
+        "sha256": "192d95f181eccd7dcae96106fefdcddf447bc20a992d23ce38a37d2255a29d8f"
+      },
+      "clean-candidate": {
+        "exit": 0,
+        "sha256": "6f272399056c443528b70aee739b733fdfe2661c507732edc2b66c30490685ea"
+      },
+      "clean": {
+        "exit": 0,
+        "sha256": "cae3070cc77ececec09e5c14558cddfae2c403468f961533074becd36e70e746"
+      },
+      "downgrade": {
+        "exit": 1603,
+        "sha256": "c60040f5b2d65774e2e339d9bd767714dbd442ed2f7fd2c6f0ab0e7f2f951819"
+      },
+      "interrupt": {
+        "exit": 1602,
+        "sha256": "0eb6cb2aadb939e895b64fa16cdb02d8fefa9cd67a8ffa6778428c74b1e0b189"
+      },
+      "reject": {
+        "exit": 1603,
+        "sha256": "2394b2e3b52987c0b5fa3d67902e23a32979e796c371c2552ba9b44deb2f4c07"
+      },
+      "remove-candidate": {
+        "exit": 0,
+        "sha256": "5000832887dfc56c60d2bcaa304eea00dfc12322d3406f1c1920ec61d0e9e648"
+      },
+      "remove": {
+        "exit": 0,
+        "sha256": "5c15776557bbe981cacdb70c90e36d366ef805484f6782f44eacca7c70095611"
+      },
+      "repair": {
+        "exit": 0,
+        "sha256": "4cca71458fab677e486a0a05664ad22351f64e7bb9e58790594412e39075e9f2"
+      },
+      "rollback": {
+        "exit": 0,
+        "sha256": "ae6966cd0f7a89c83d17e5cda92eae6c8b8bd9163b28531b34b9a4c9d7cc7880"
+      },
+      "uninstall": {
+        "exit": 0,
+        "sha256": "5eddcc56e245bf01e88431701974e70bfe311d0d5105b1caed96884bbc248520"
+      },
+      "upgrade": {
+        "exit": 0,
+        "sha256": "efc006674c5a5fda4d4fdc7cdae9a50afcacc2a2e74bcd8b295088383e07f4a0"
+      }
+    }
+  }
+}

@@ -1,0 +1,203 @@
+{
+  "distinct": {
+    "passed": 148,
+    "skipped": 9
+  },
+  "note": "The last selector runs one skipped case with VARIANT1_RUST_TEST_BROWSER=1. Count it once.",
+  "groups": [
+    {
+      "name": "private-source",
+      "selectors": [
+        "VARIANT1_RUST_HOST"
+      ],
+      "tests": [
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[8]",
+        "tests/test_kernel_runtime.py::test_kernel_child_process_ceiling_is_opt_in_and_shutdown_owns_children[None]",
+        "tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts",
+        "tests/test_kernel_runtime.py::test_shutdown_kills_kernel_grandchild",
+        "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console",
+        "tests/test_rust_host_source_worker.py"
+      ],
+      "counts": {
+        "passed": 27,
+        "skipped": 1
+      },
+      "junit_sha256": "678efc66be2da6f27e7bc82b50befe05608880089df279da3c8d84a445c72626"
+    },
+    {
+      "name": "private-adapter",
+      "selectors": [
+        "VARIANT1_RUST_HOST"
+      ],
+      "tests": [
+        "tests/test_host_adapter_parent.py",
+        "tests/test_rust_host.py::test_invalid_adapter_bootstrap_never_installs_a_server",
+        "tests/test_rust_host.py::test_source_adapter_handles_unicode_profile_with_redirected_legacy_stdio",
+        "tests/test_rust_host_greeting.py::test_python_adapter_retains_its_launcher_identity"
+      ],
+      "counts": {
+        "passed": 33
+      },
+      "junit_sha256": "42a7f9ac3c1c0505a3cdc978c082970973b1358bf7fc3466228e68f457525a40"
+    },
+    {
+      "name": "private-patch",
+      "selectors": [
+        "VARIANT1_RUST_HOST"
+      ],
+      "tests": [
+        "tests/test_rust_host_patch.py",
+        "tests/test_rust_host.py::test_native_project_and_worker_ownership"
+      ],
+      "counts": {
+        "passed": 9
+      },
+      "junit_sha256": "4da08a82bfdbb870c0e6e80046c318fff5f70b3cdd1e69cedb0cd090c09bf791"
+    },
+    {
+      "name": "private-selection",
+      "selectors": [],
+      "tests": [
+        "tests/test_kernel_launch_selection.py",
+        "tests/test_mutation_worker_cleanup.py::test_launcher_cannot_spawn_interpreter_before_job_assignment",
+        "tests/test_native_worker_bundle.py",
+        "tests/test_native_worker_freeze.py",
+        "tests/test_native_source_requirements.py"
+      ],
+      "counts": {
+        "passed": 46,
+        "skipped": 3
+      },
+      "junit_sha256": "74806b0527ed0941af893bb8cd9b00ad0563fa85b9927b2d897d4bb530e546e7"
+    },
+    {
+      "name": "private-frozen",
+      "selectors": [
+        "VARIANT1_TEST_KERNEL_EXE"
+      ],
+      "tests": [
+        "tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency"
+      ],
+      "counts": {
+        "passed": 1
+      },
+      "junit_sha256": "d2ea739e586e49c8c98247b8561d1bc89f75366b2c2b05565836508120605b4d"
+    },
+    {
+      "name": "private-package",
+      "selectors": [
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_TEST_WORKER"
+      ],
+      "tests": [
+        "tests/test_rust_host_packaged.py"
+      ],
+      "counts": {
+        "passed": 4,
+        "skipped": 1
+      },
+      "junit_sha256": "f1c3b24b3b811a1d941c3bedd62bccf6652e480e02b29530264d54d1dc6f80ae"
+    },
+    {
+      "name": "private-supervisor",
+      "selectors": [
+        "VARIANT1_RUST_KERNEL_SUPERVISOR"
+      ],
+      "tests": [
+        "tests/test_rust_kernel_supervisor.py"
+      ],
+      "counts": {
+        "passed": 9,
+        "skipped": 3
+      },
+      "junit_sha256": "5370b5bf2ac48a32314e72896a4808bf00ec5c0cf4d5abfc8cab47dfd3c08f53"
+    },
+    {
+      "name": "private-stage",
+      "selectors": [
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_TEST_WORKER"
+      ],
+      "tests": [
+        "tests/test_rust_host_native_stage.py"
+      ],
+      "counts": {
+        "passed": 5,
+        "skipped": 2
+      },
+      "junit_sha256": "4cff78073ef5333ef64a0755c476c3531e674580cfc5379a652e5a3f7c653982"
+    },
+    {
+      "name": "private-installed-browser",
+      "selectors": [
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_TEST_WORKER",
+        "VARIANT1_RUST_TEST_BROWSER"
+      ],
+      "tests": [
+        "tests/test_rust_host_packaged_downloads.py"
+      ],
+      "counts": {
+        "passed": 2
+      },
+      "junit_sha256": "79b4e365cf50b8deab19e04e7232489a97d78bf43aa6694bc818c32e6a2518ee"
+    },
+    {
+      "name": "private-browser-settings",
+      "selectors": [
+        "VARIANT1_RUST_HOST"
+      ],
+      "tests": [
+        "tests/test_rust_host_browser_settings.py"
+      ],
+      "counts": {
+        "passed": 6
+      },
+      "junit_sha256": "46a0f87128a4284a2a7f07606162a496f18ceb014195165847909367f5e71ef8"
+    },
+    {
+      "name": "private-managed",
+      "selectors": [
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_TEST_BROWSER"
+      ],
+      "tests": [
+        "tests/test_rust_host_managed_browser.py",
+        "tests/test_rust_host_managed_downloads.py"
+      ],
+      "counts": {
+        "passed": 5
+      },
+      "junit_sha256": "9631b3f1d7e5667a3b93eb33ff52b9fde417258368e24dd66d565856bb67670e"
+    },
+    {
+      "name": "private-stage-browser",
+      "selectors": [
+        "VARIANT1_RUST_HOST",
+        "VARIANT1_RUST_TEST_WORKER",
+        "VARIANT1_RUST_TEST_BROWSER"
+      ],
+      "tests": [
+        "tests/test_rust_host_native_stage.py::test_managed_browser_is_explicit_and_verified_after_move"
+      ],
+      "counts": {
+        "passed": 1
+      },
+      "junit_sha256": "3cffd3f34a2bcfdc123746b2fb5f64172e21379421c984b04aea79a615c59f06"
+    }
+  ],
+  "skips": {
+    "tests/test_rust_host_source_worker.py::test_explicit_source_check_imports_the_pinned_data_packages": "The minimal worker fixture uses Unix links",
+    "tests/test_kernel_launch_selection.py::test_supervisor_symlink_target_is_resolved_once": "Unprivileged symlink creation varies on Windows",
+    "tests/test_native_worker_bundle.py::test_links_preserve_literal_target_and_refuse_escaping_dangling_and_cycles": "Creating Windows symlinks can require elevation",
+    "tests/test_native_worker_freeze.py::test_worker_spec_archives_the_bounded_probe_even_with_cached_analysis": "The actual spec only transforms macOS workers",
+    "tests/test_rust_host_packaged.py::test_moved_worker_path_with_colon_never_splits_into_search_directories": "requires a frozen worker on Unix",
+    "tests/test_rust_kernel_supervisor.py::test_no_interpreter_before_ownership": "Windows assigns a suspended process",
+    "tests/test_rust_kernel_supervisor.py::test_host_loss_reaps_worker_and_grandchild_even_when_signals_race[stdin_closed]": "POSIX session and parent PID contract",
+    "tests/test_rust_kernel_supervisor.py::test_host_loss_reaps_worker_and_grandchild_even_when_signals_race[parent_exited]": "POSIX session and parent PID contract",
+    "tests/test_rust_host_native_stage.py::test_stage_verifies_the_signed_driver_again_after_relocation": "requires the local signed macOS driver and frozen worker"
+  },
+  "observed": 442,
+  "survivors": 0,
+  "local_receipt_sha256": "284ce429d3bf4671ea00765567ab0bde7b60b620daa696f63848a6ec64d59a9a"
+}

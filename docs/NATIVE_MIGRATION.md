@@ -126,8 +126,8 @@ unset.
 
 The fixtures cover loopback providers and disposable data. Record separate
 results for signing, platform key storage, live services and device permissions
-before claiming support for them. The [Windows installer process](RELEASING.md)
-still packages the Electron app.
+before claiming support for them. The [Windows x64 qualification guide](WINDOWS_NATIVE_QUALIFICATION.md)
+describes the local native MSI. The [release process](RELEASING.md) still packages the Electron app.
 
 ### Check Windows project files
 

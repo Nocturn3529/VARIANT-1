@@ -1,0 +1,74 @@
+{
+  "observation": {
+    "test_id": "777351a31230",
+    "record_sha256": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e",
+    "worker_manifest_sha256": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc",
+    "msi_sha256": "3a0d8b0c237ce6823551d57a1744146027cd20ecc2c1cbc3282f17292527cd4c",
+    "inspection_count": 4,
+    "all_raw_inspection_reports_identical": true,
+    "report_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+    "observed_browser_executable_paths": 7,
+    "private_paths_removed": true,
+    "observed_pid_and_creation_time_pairs": 61,
+    "observed_survivors": 0
+  },
+  "tree_sha256": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+  "transfers": [
+    {
+      "profile_utf16": 109,
+      "extended": false,
+      "selection": {
+        "mode": "managed",
+        "headed": false,
+        "record_sessions": false,
+        "command_timeout_s": 20
+      },
+      "log_present_while_open": false,
+      "reply": {
+        "state": "unknown_effect",
+        "error_class": "Variant1CapabilityError",
+        "elapsed_ms": 6040
+      },
+      "private_path_retired": true,
+      "counts": {
+        "click": 1,
+        "get": 1,
+        "page": 1,
+        "prefix": 1
+      },
+      "tool_outcomes": {
+        "ok": 3,
+        "unknown_effect": 1
+      }
+    },
+    {
+      "profile_utf16": 109,
+      "extended": true,
+      "selection": {
+        "mode": "managed",
+        "headed": false,
+        "record_sessions": false,
+        "command_timeout_s": 20,
+        "click_timeout_s": 20
+      },
+      "log_present_while_open": false,
+      "reply": {
+        "state": "completed",
+        "bytes": 131072,
+        "sha256": "fefcd068b3bb9c48d47e0bae503624b679a585ad864be1fae89714242802b67e",
+        "elapsed_ms": 7287
+      },
+      "private_path_retired": true,
+      "counts": {
+        "click": 1,
+        "get": 1,
+        "page": 1,
+        "prefix": 1
+      },
+      "tool_outcomes": {
+        "ok": 5
+      }
+    }
+  ],
+  "local_receipt_sha256": "960ee5823f293081e7a8a8643d8de370787e345e769c7e1f1647f3fe909f6696"
+}
