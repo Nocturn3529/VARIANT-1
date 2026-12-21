@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="$(var.ProductCode)" Name="$(var.AppName)" Language="1033"
+           Manufacturer="Nocturn3529" Version="$(var.Version)" UpgradeCode="$(var.Family)">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             InstallPrivileges="limited" Platform="x64" />
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <Condition Message="This application requires 64-bit Windows.">Installed OR VersionNT64</Condition>
+    <Condition Message="Install VARIANT-1 Native for the current user.">Installed OR NOT ALLUSERS</Condition>
+    <Property Id="ARPPRODUCTICON" Value="VariantIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Nocturn3529/VARIANT-1" />
+    <Icon Id="VariantIcon" SourceFile="$(var.Icon)" />
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.License)" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="DesktopFolder" />
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="NativeBase" Name="$(var.AppName) Desktop">
+          <Directory Id="NativeRoot" Name="$(var.Version)">
+            <Directory Id="NativeApp" Name="app" />
+            <Component Id="Record" Guid="$(var.RecordId)" Win64="yes">
+              <RegistryValue Root="HKCU" Key="$(var.Registry)" Name="Record$(var.Version)"
+                             Value="[ProductCode]" Type="string" KeyPath="yes" />
+              <File Id="StageRecord" Source="$(var.Record)" Name="installation.json" />
+              <RemoveFolder Id="RemoveRoot" On="uninstall" />
+            </Component>
+          </Directory>
+          <Component Id="Registration" Guid="$(var.Registration)" Win64="yes">
+            <RegistryValue Root="HKCU" Key="$(var.Registry)" Name="InstallLocation"
+                           Value="[NativeRoot]" Type="string" KeyPath="yes" />
+            <RegistryValue Root="HKCU" Key="$(var.Registry)" Name="Version"
+                           Value="$(var.AppVersion)" Type="string" />
+            <Shortcut Id="ProgramsShortcut" Directory="ProgramMenuFolder" Name="$(var.AppName)"
+                      Target="[NativeApp]variant1-desktop.exe" WorkingDirectory="NativeApp" Icon="VariantIcon" />
+            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="$(var.AppName)"
+                      Target="[NativeApp]variant1-desktop.exe" WorkingDirectory="NativeApp" Icon="VariantIcon" />
+            <RemoveFolder Id="RemoveBase" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Native" Title="$(var.AppName)" Level="1" Absent="disallow">
+      <ComponentRef Id="Registration" />
+      <ComponentRef Id="Record" />
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+    <Binary Id="Verifier" SourceFile="$(var.Verifier)" />
+    <CustomAction Id="VerifyNativePayload" BinaryKey="Verifier" Execute="deferred"
+                  ExeCommand="--verify-installation &quot;[NativeRoot]app&quot; --record &quot;[NativeRoot]installation.json&quot;"
+                  Return="check" Impersonate="yes" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[NativeRoot]" After="CostFinalize" Sequence="execute" />
+    <InstallExecuteSequence>
+      <Custom Action="VerifyNativePayload" After="InstallFiles">NOT REMOVE~="ALL"</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>
