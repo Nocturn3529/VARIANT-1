@@ -1,8 +1,9 @@
 # Source setup
 
-The default Electron source setup covers Windows x64 and Linux x86_64.
-The [Rust desktop and host](#rust-desktop-and-host) also have a source launch
-path tested on Apple Silicon macOS.
+The [Rust desktop and host](#rust-desktop-and-host) run by default on
+Apple Silicon macOS, Windows x64 and Linux x86_64. For a setup without npm,
+follow [Set up only the Rust app](#set-up-only-the-rust-app).
+
 Python and desktop tools run with your user account's permissions and can
 access files outside the chosen project. Use sample files or recoverable copies
 for your first workflows. See the [README](../README.md) for release downloads
@@ -15,7 +16,10 @@ and the [release process](RELEASING.md) for packaging.
   distribution packages `venv` separately, install the package for Python 3.13.
 - Node.js **22.12.0 or later** with npm. CI runs on the Node 22 release line.
 - Git for source checkout and the Git workbench features.
-- On Linux, a graphical desktop session to launch Electron.
+- A Rust toolchain with Cargo for the native desktop. The local checks use
+  Rust 1.100.1. See [toolchain setup](VALIDATION.md#rust-kernel-supervisor)
+  if you keep rustup inside this checkout.
+- A graphical desktop session to open a window.
 
 To send a chat message, connect your cloud provider account or configure a
 local inference runtime and model after launch.
@@ -25,16 +29,29 @@ local inference runtime and model after launch.
 ```sh
 git clone https://github.com/Nocturn3529/VARIANT-1.git
 cd VARIANT-1
-npm ci
-npm run setup:backend
+npm run setup:backend -- --native
+cargo fetch --locked
+cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+npm start -- --check
 npm start
 ```
 
-Run these commands from your normal desktop account. Backend setup creates
-`backend/.venv`, installs the dependency lock for your platform, downloads
-Playwright Chromium into `backend/.playwright-browsers`, and installs the pinned
-desktop driver. The first installation needs network access. If the Chromium
-download fails, rerun `npm run setup:backend` before using browser automation.
+Both `npm start` and `npm run dev` use the offline Cargo launcher. The
+`--check` step verifies both native builds and worker imports without
+opening a profile. If the build fails, the command stops. Choose
+`npm start -- --electron` or `npm run dev -- --electron` explicitly for
+the legacy app. It still needs the full Node.js and Python setup.
+The launcher respects your Cargo and rustup settings. When Cargo is absent
+from `PATH` and both home variables are unset, npm can use an existing
+checkout-local rustup installation under `runtimes/rust`. For direct Cargo
+commands, [select the toolchain in your shell](VALIDATION.md#rust-kernel-supervisor).
+
+Run these commands from your normal desktop account. The native setup creates
+`backend/.venv` if needed and checks the pinned Python worker dependencies.
+The first installation needs network access. This path needs no `npm ci`.
+It leaves existing additional Python packages in place. For the optional
+browser or speech client, follow the sections below. For computer use, run
+`node scripts/install-cua-driver.js` separately.
 
 ### Python discovery on Linux
 
@@ -47,11 +64,13 @@ install 3.13, run `uv python install 3.13` before backend setup.
 For an interpreter installed elsewhere, pass its executable path in your shell.
 
 ```sh
-VARIANT1_PYTHON=/absolute/path/to/python3.13 npm run setup:backend
+VARIANT1_PYTHON=/absolute/path/to/python3.13 npm run setup:backend -- --native
 ```
 
 If setup reports an incompatible existing environment, move `backend/.venv`
-aside before rerunning it. These commands verify the installed Linux dependencies.
+aside before rerunning it. The native setup checks the worker dependencies.
+For the [full environment](#use-the-full-development-environment), check the
+server dependencies against the Linux lock as well.
 
 ```sh
 backend/.venv/bin/python -m pip check
@@ -59,14 +78,14 @@ backend/.venv/bin/python scripts/validate_backend_lock.py --lock backend/require
 ```
 
 To launch Electron using native Wayland on a Wayland desktop, run
-`npm start -- --ozone-platform=wayland`. To see which window system the
+`npm start -- --electron --ozone-platform=wayland`. To see which window system the
 desktop driver uses to discover and control other apps, open **Settings →
 Desktop control**. For development tests, see the
 [validation guide](VALIDATION.md).
 
 ## Rust desktop and host
 
-The native app is an explicit choice for one launch. Source and relocated
+Source and relocated
 desktop tests have run on Apple Silicon macOS, Windows x64 and Linux x64. The
 [Windows report](WINDOWS_NATIVE_QUALIFICATION.md) and
 [Linux report](LINUX_NATIVE_QUALIFICATION.md) identify the tested builds,
@@ -166,20 +185,24 @@ Install the prerequisites above and a Rust toolchain with Cargo. On Apple
 Silicon, use an arm64 terminal, Node.js and Python. If auto-detection selects
 the wrong interpreter, set `VARIANT1_PYTHON` to the absolute path to CPython
 3.13 before setup. From the repository root, run `npm ci` and
-`npm run setup:backend` once. Next, fetch the dependencies for both Rust
-workspaces and check the launch without opening the app.
+`npm run setup:backend` once. The full setup adds Electron, the Python
+server and test packages, installs the pinned desktop driver and downloads
+Playwright Chromium into `backend/.playwright-browsers`. If the Chromium
+download fails, rerun `npm run setup:backend` before using browser automation.
+Next, fetch the dependencies for both Rust workspaces and check the launch
+without opening the app.
 
 ```sh
 cargo fetch --locked
 cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
-npm start -- --native --check
+npm start -- --check
 ```
 
-After the check succeeds, run `npm start -- --native` or `cargo native`.
+After the check succeeds, run `npm start` or `cargo native`.
 Use `cargo native --release` for an optimized build. The desktop opens a
 [dedicated profile](NATIVE_DESKTOP.md) and shows [model setup](NATIVE_DESKTOP.md#set-up-a-model)
 when needed. To return to the Electron profile, quit the native app and use
-`npm start`. The two profiles do not synchronize.
+`npm start -- --electron`. The two profiles do not synchronize.
 
 For a trial with existing data, quit the original app first. Follow the
 [installed app](NATIVE_HOST.md#copy-data-from-an-installed-electron-app) or
@@ -190,7 +213,7 @@ A normal launch can run queued jobs.
 
 ## Optional Rust components for the Python server
 
-The default Electron launch needs no Rust installation. Developers can opt
+The explicit Electron launch needs no Rust installation. Developers can opt
 into the [worker supervisor](VALIDATION.md#rust-kernel-supervisor), the
 [host bridge and file reader](VALIDATION.md#rust-host-services), or both.
 Each option keeps the persistent CPython interpreter and tool API. Only

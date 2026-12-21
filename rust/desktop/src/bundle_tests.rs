@@ -79,7 +79,7 @@ fn refuses_incomplete_payloads_and_internal_profiles() {
 #[cfg(unix)]
 #[test]
 fn rejects_redirected_installation_files_and_non_executable_workers() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     let tmp = tempfile::tempdir().unwrap();
     let (desktop, root) = stage(tmp.path(), false, "");
     let link = tmp.path().join("Profile");
@@ -104,14 +104,27 @@ fn rejects_redirected_installation_files_and_non_executable_workers() {
     }
     for name in ["bin/variant1-worker", "bin/variant1-host"] {
         let path = root.join(name);
-        for mode in [0o644, 0o4700, 0o2700] {
+        // macOS can silently clear setgid on fixtures inheriting wheel from /private/tmp.
+        #[cfg(target_os = "macos")]
+        {
+            let gid = rustix::process::getegid().as_raw();
+            if path.metadata().unwrap().gid() != gid {
+                std::os::unix::fs::chown(&path, None, Some(gid)).unwrap();
+            }
+        }
+        let set_mode = |mode| {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let actual = path.metadata().unwrap().mode() & 0o7777;
+            assert_eq!(actual, mode, "{name} requested {mode:o}, got {actual:o}");
+        };
+        for mode in [0o644, 0o4700, 0o2700] {
+            set_mode(mode);
             assert!(
                 resolve(&desktop, &profile, false, "").is_err(),
                 "{name} {mode:o}"
             );
         }
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(0o700);
         assert!(resolve(&desktop, &profile, false, "").is_ok());
     }
 }

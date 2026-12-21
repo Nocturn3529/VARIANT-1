@@ -5,9 +5,11 @@ milestones. The source preview does not, by itself, establish that an installer
 is available or ready for use. This guide is for release builders; users running
 from source should follow [Setup](SETUP.md).
 
-This process packages the Electron desktop and Python server. For the
-separate Rust desktop, see [native migration and rollback](NATIVE_MIGRATION.md)
-and the [private staging instructions](NATIVE_HOST.md#stage-a-private-native-application-with-cargo).
+The source launcher defaults to Rust. The tag workflow described here
+still packages the Electron desktop and Python server. For a private Rust
+build, see [native staging](NATIVE_HOST.md#stage-a-private-native-application-with-cargo),
+[macOS ZIP verification](NATIVE_HOST.md#build-and-verify-a-native-macos-zip)
+and [migration and rollback](NATIVE_MIGRATION.md).
 
 ## Prepare and validate a candidate
 

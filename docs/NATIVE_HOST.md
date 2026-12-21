@@ -1,6 +1,6 @@
 # Rust host development
 
-The standard app still launches Electron and the Python server. A development build can move the listener, storage, model loop and worker management to Rust in stages. The model continues to call `ipython(category, code)` in a persistent CPython interpreter for its chat. Python code runs with the local user's privileges. Use trusted test inputs and a separate profile and project for experiments.
+The source launcher uses the Rust desktop and Rust host. Rust owns the listener, storage, model loop and worker management. The model continues to call `ipython(category, code)` in a persistent CPython interpreter for its chat. Python code runs with the local user's privileges. Use trusted test inputs and a separate profile and project for experiments.
 
 ## Launch the native development app
 
@@ -17,19 +17,21 @@ If a package fails to load, run the [source data verifier](NATIVE_WORKER.md#veri
 
 Use `cargo native` to start the same pair, or `cargo native --release` for optimized builds. The launcher uses the executables reported by Cargo for the requested manifests. A build or worker check failure stops the launch. The desktop starts the native host, and the host starts a persistent CPython worker when a chat needs a cell.
 
-For a disposable profile, supply `--profile-dir` with an absolute path outside the checkout. This overrides `VARIANT1_NATIVE_DATA_DIR` for the current launch. Otherwise the desktop uses its [dedicated profile](NATIVE_DESKTOP.md). For a copy of an existing profile, [pause background work during the trial](#open-a-copy-with-background-work-paused). Keep the regular app profile separate. To return to the regular desktop, quit the native app and run `npm start` from a shell with the Rust selectors unset.
+For a disposable profile, supply `--profile-dir` with an absolute path outside the checkout. This overrides `VARIANT1_NATIVE_DATA_DIR` for the current launch. Otherwise the desktop uses its [dedicated profile](NATIVE_DESKTOP.md). For a copy of an existing profile, [pause background work during the trial](#open-a-copy-with-background-work-paused). Keep the regular app profile separate. To return to the regular native profile, quit the trial, unset `VARIANT1_NATIVE_DATA_DIR` and run `npm start`.
 
-With npm, put `--native` immediately after the argument separator. These commands run the same offline Cargo launcher and skip the Electron build.
+Both npm commands run the same offline Cargo launcher and skip the Electron build. Pass options after the npm argument separator.
 
 ```sh
-npm start -- --native --check
-npm start -- --native
-npm run dev -- --native --release
+npm start -- --check
+npm start
+npm run dev -- --release
 ```
 
-The choice applies to one launch. Both npm scripts accept `--profile-dir` or `--trial-profile` with an absolute path after `--native`. If Cargo or a dependency is missing, the command stops. Quit the native app and run `npm start` without flags to open Electron with its usual profile. Changes made in a separate native profile stay there.
+Both npm scripts accept `--profile-dir` or `--trial-profile` with an absolute path. They still accept `--native` as the first option. If Cargo or a dependency is missing, the command stops. Quit the native app and run `npm start -- --electron` from a shell with Rust selectors unset to open Electron with its usual profile. Changes made in a separate native profile stay there.
 
 ## Choose the host
+
+The npm Rust launch and `cargo native` select the built Rust host and native mode themselves. The following selectors apply to a direct, unbundled desktop binary or an explicit Electron development launch.
 
 | Development launch | What runs |
 | --- | --- |
@@ -379,7 +381,7 @@ Use `--verify-copy` before a trial for file equality and `--verify-history` afte
 
 ### Return to the previous app
 
-**Electron opens its usual profile.** An installed app uses its own user data directory. Running `npm start` from the checkout normally uses the development profile. Neither launch imports changes from a native trial. The trial flag applies only to the native app.
+**Electron opens its usual profile.** An installed app uses its own user data directory. Running `npm start -- --electron` from the checkout normally uses the Electron development profile. Neither launch imports changes from a native trial. The trial flag applies only to the native app.
 
 1. Quit both apps and keep independent backups of both current profiles. Include external project files in your backup plan. Check whether a login item could restart the previous app.
 2. Compare the current original against the stopped trial. Choose the command for the original profile. For an installed Electron app, use the same trusted host and paths as in [Copy data from an installed Electron app](#copy-data-from-an-installed-electron-app).
@@ -443,8 +445,7 @@ The verifier compares the original component digests and `tree_sha256`, which co
 
 ### Install and return to a private build on macOS
 
-Installing a private Rust app leaves the default Electron and Python launch
-path unchanged. Keep the frozen CPython worker inside each native app.
+Installing a private Rust app leaves existing Electron installations unchanged. Keep the frozen CPython worker inside each native app.
 Its notebook and extension roles remain part of the native build.
 
 Install and update the Rust app manually. Keep each trusted `.app`, the
@@ -454,21 +455,42 @@ The existing Electron DMG, ZIP and release-page update check belong to the
 Electron desktop and its Python server. The native app uses its own profile and
 has no release feed.
 
-For a private ZIP, package the complete, verified native app. Choose a new ZIP
-path in a private directory outside the app. Set `ZIP` to that absolute path.
-Keep `HOST`, `APP` and `RECORD` from [staging](#stage-existing-native-executables).
-Record the printed SHA-256 with the
-build records. Use a desktop built with `bundled` and without `smoke`.
+#### Build and verify a native macOS ZIP
+
+Choose a fresh directory under a private, existing folder. Use a resolved
+absolute path, such as one under `/private/tmp` on macOS. With a matching
+[frozen worker](NATIVE_WORKER.md#build-in-a-private-directory), run this
+from the checkout root.
 
 ```sh
-(
-  set -eu
-  test ! -e "$ZIP" && test ! -L "$ZIP" || exit 1
-  "$HOST" --verify-installation "$APP" --record "$RECORD"
-  /usr/bin/ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
-  /usr/bin/shasum -a 256 "$ZIP"
-)
+OUT="$(pwd -P)/out"
+mkdir -p "$OUT"
+cargo native --archive-macos "$OUT/native-build" --worker "$WORKER"
 ```
+
+Append `--managed-browser` or `--desktop-driver` to include the same
+[optional components](#stage-a-private-native-application-with-cargo) as
+`--stage`. The command builds the optimized host and bundled desktop, stages
+the app, runs `ditto` and extracts the ZIP. A private copy of the standalone
+host must match the staged host digest before it verifies either app.
+The command checks the app and ZIP again before moving the result
+to the requested directory. An existing file, link or directory blocks the
+move. No profile opens.
+
+The directory contains `VARIANT-1 Native.app`, `stage.json`, the ZIP and
+`archive.json`. The filename includes the full preview version, architecture
+and a prefix of the app tree digest. The archive report gives the ZIP name,
+byte count and SHA-256 together with the stage, host and app hashes.
+Keep that report with the trusted build records. Retain the matching
+standalone host separately before rebuilding. In a standard checkout it is
+`target/release/variant1-host`. This command does not sign, notarize or
+publish a release. Signing changes files and requires fresh verification
+of the final bytes.
+
+#### Use a verified build
+
+Set `ZIP` and `RECORD` to the absolute paths of the ZIP and `stage.json`.
+Use the independently saved ZIP digest and host for these checks.
 
 1. Quit both apps. Compare `/usr/bin/shasum -a 256 "$ZIP"` with the saved hash
    before unpacking. Choose a new, empty `DEST` folder and run
@@ -514,16 +536,23 @@ backend/.venv/bin/python -IB scripts/test-native-macos-install.py \
   --previous-tree-sha256 "$PRIOR_TREE_SHA" \
   --candidate-app "$APP" --candidate-record "$RECORD" \
   --candidate-host "$HOST" --candidate-host-sha256 "$HOST_SHA" \
-  --candidate-tree-sha256 "$TREE_SHA" --with-handoff --out "$RESULT"
+  --candidate-tree-sha256 "$TREE_SHA" \
+  --candidate-zip "$ZIP" --candidate-zip-sha256 "$ZIP_SHA" \
+  --with-handoff --out "$RESULT"
 ```
 
-The test creates and extracts a local ZIP with `ditto`. It checks a clean
-install, refuses damaged archives and mixed records, simulates cancellation
-and an interrupted move, then replaces and restores a disposable installation
-at the same path. With `--with-handoff` it also runs both packaged hosts
+Use the ZIP and its lowercase SHA-256 from the trusted `archive.json` to
+test that exact build. The script checks the original and an independent
+copy. Omit both ZIP flags to let it build a temporary ZIP from the candidate.
+
+The test checks a clean install, refuses damaged archives and mixed records,
+simulates cancellation and verifies recovery between the two moves during
+both replacement and rollback. It uses the same disposable installation path
+throughout. With `--with-handoff` it also runs both packaged hosts
 and their own CPython workers against a loopback model. It checks a saved chat,
 receipts, attachments, duplicate submissions and one cell effect per build.
-The original synthetic profile and a pre-return backup must stay unchanged.
+The test compares the stopped synthetic profiles while the app is absent
+and after recovery. The original and a pre-return backup must stay unchanged.
 The test deliberately exercises opening a newer **disposable** copy in the
 older host. Check real data separately.
 

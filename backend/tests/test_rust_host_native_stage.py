@@ -164,8 +164,11 @@ def test_stage_verifies_copied_components_and_moves_without_a_checkout(tmp_path)
     if os.name == "posix":
         installed = ui / "variant1-desktop"
         before = installed.stat().st_mode & 0o7777
+        if sys.platform == "darwin" and installed.stat().st_gid != os.getegid():
+            os.chown(installed, -1, os.getegid())
         for mode in (0o600, 0o601, 0o610, 0o4700, 0o2700):
             installed.chmod(mode)
+            assert installed.stat().st_mode & 0o7777 == mode
             if mode in (0o601, 0o610) and os.access(installed, os.X_OK):
                 continue
             assert verify(tmp_path, moved, record, 1)["reason"] == "desktop_unverified"

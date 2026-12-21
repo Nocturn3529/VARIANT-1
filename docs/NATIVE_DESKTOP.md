@@ -1,18 +1,18 @@
 # Native desktop development
 
-The native desktop is an opt-in Rust application. It uses egui, winit and wgpu for the interface. On macOS it embeds WebKit as a child view for web pages. The existing Electron app, `npm start` and packaged launches retain their defaults.
+The Rust desktop is the default for source launches. It uses egui, winit and wgpu for the interface. On macOS it embeds WebKit as a child view for web pages. Published Electron packages keep their existing launch path.
 
 The desktop crate has its own workspace and lockfile under [rust/desktop](../rust/desktop). Run its checks explicitly. A build of the root workspace only builds the host and runtime components.
 
 ## Try the native desktop
 
-Follow the [source setup instructions](NATIVE_HOST.md#launch-the-native-development-app), then run `cargo native --check` from the checkout root. This checks the worker and builds the desktop and host without opening a profile. Use `cargo native` or `npm start -- --native` to launch. Unless you supply a profile path, the app uses its dedicated native profile.
+Follow the [source setup instructions](NATIVE_HOST.md#launch-the-native-development-app), then run `cargo native --check` from the checkout root. This checks the worker and builds the desktop and host without opening a profile. Use `cargo native`, `npm start` or `npm run dev` to launch. Unless you supply a profile path, the app uses its dedicated native profile.
 
 To try an existing profile, quit the app that owns it, [make a copy](NATIVE_HOST.md#create-a-trial-copy) and [verify it](NATIVE_HOST.md#check-a-copy-before-a-trial). Keep the copy outside the checkout and separate from regular app profiles. Use `cargo native --trial-profile "/absolute/path/to/copy"` for [each trial launch](NATIVE_HOST.md#open-a-copy-with-background-work-paused). A regular launch can start scheduled work.
 
 The connected trial window shows **Trial profile · Background jobs paused**. The copy is writable. Check the selected model, project and tool access before sending a message. Explicit actions can still contact a provider or change files. Disconnecting clears the strip.
 
-**Returning to Electron** opens its usual profile. Changes made in a native profile or trial copy stay there. Quit the native desktop first. If you worked in a trial, keep both profiles and [compare history and receipts](#compare-an-original-profile-and-a-trial) with both apps closed. Check which messages or actions already went through before trying again. When ready, run `npm start` in a shell with the Rust selectors unset. This does not select the trial copy or merge changes.
+**Returning to Electron** opens its usual profile. Changes made in a native profile or trial copy stay there. Quit the native desktop first. If you worked in a trial, keep both profiles and [compare history and receipts](#compare-an-original-profile-and-a-trial) with both apps closed. Check which messages or actions already went through before trying again. When ready, run `npm start -- --electron` in a shell with the Rust selectors unset. This does not select the trial copy or merge changes.
 
 ### Compare an original profile and a trial
 

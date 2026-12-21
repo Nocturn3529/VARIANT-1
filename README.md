@@ -8,10 +8,11 @@ Keep variables, imports, and helper functions available across calls within a
 live session, combine tools through Python, and inspect intermediate results.
 
 The current preview is for technically comfortable users who want to inspect
-and adapt multi-step workflows. The default app uses Electron, React and the
-Python server. The [Rust desktop and host](docs/SETUP.md#rust-desktop-and-host)
-are an opt-in source build with a separate profile. Both apps keep a persistent
-CPython interpreter for each live chat.
+and adapt multi-step workflows. Source launches use the
+[Rust desktop and host](docs/SETUP.md#rust-desktop-and-host) by default.
+The published Electron packages and the optional Electron source launch
+use a separate profile. Both apps keep a persistent CPython interpreter for
+each live chat.
 
 [Website](https://variant-1-silk.vercel.app/) · [Setup](docs/SETUP.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Issues](https://github.com/Nocturn3529/VARIANT-1/issues)
@@ -109,23 +110,34 @@ and limitations before choosing a connection.
 
 ## Run from source
 
-On Windows x64 or Linux x86_64, install CPython **3.13**, Node.js **22.12 or
-later**, and Git. For Linux interpreter discovery and optional components, see
-[the setup guide](docs/SETUP.md).
+On Apple Silicon macOS, Windows x64 or Linux x86_64, install Rust with
+Cargo, CPython **3.13**, Node.js **22.12 or later** and Git. The
+[Cargo-only setup](docs/SETUP.md#set-up-only-the-rust-app) also works
+without Node.js.
 
 ```sh
 git clone https://github.com/Nocturn3529/VARIANT-1.git
 cd VARIANT-1
-npm ci
-npm run setup:backend
+npm run setup:backend -- --native
+cargo fetch --locked
+cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+npm start -- --check
 npm start
 ```
 
-Backend setup installs the pinned cua-driver for computer use. After updating
-an existing checkout, run `node scripts/install-cua-driver.js` to refresh its
-local copy.
+`npm start` and `npm run dev` launch Rust with a dedicated profile. Existing
+native profiles still open. The worker setup skips Electron and the Python
+server. See the [setup guide](docs/SETUP.md#add-managed-browsing-to-the-rust-app)
+for optional managed browsing and speech.
+
+For computer use, run `node scripts/install-cua-driver.js` to install or
+refresh the pinned driver.
 
 ### Electron setup
+
+To open the previous desktop and its own profile, quit Rust, prepare the
+[full environment](docs/SETUP.md#use-the-full-development-environment)
+and run `npm start -- --electron` with Rust host selectors unset.
 
 On its first Mac launch, Electron opens CuaDriver’s permission guide if desktop
 access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
@@ -148,7 +160,7 @@ also signs Hermes out.
 The Mutation button in the bottom-right footer turns tool authoring on or off for the active chat. Select the build version to open Updates.
 Start with sample files or recoverable copies while learning how a workflow behaves.
 
-### Try the Rust app
+### Rust profiles
 
 The [Rust-only setup](docs/SETUP.md#set-up-only-the-rust-app) uses CPython
 for the worker and needs no Node.js, Electron or Python server. If you
@@ -156,7 +168,7 @@ already run Electron from source, keep your [full development environment](docs/
 
 Run `cargo native --check` to load the pinned data packages and build the host
 and desktop without opening a profile. Then run `cargo native` to open the app.
-In a full checkout, `npm start -- --native` opens the same app.
+The earlier `npm start -- --native` spelling still works.
 
 To try existing chats, quit both apps and make a verified copy of the
 [installed Electron profile](docs/NATIVE_HOST.md#copy-data-from-an-installed-electron-app)
@@ -165,7 +177,7 @@ Open the copy with `cargo native --trial-profile "/absolute/path/to/copy"`.
 A trial pauses background jobs. Messages can still run tools or contact a model.
 
 Quit the Rust app and [compare both stopped profiles](docs/NATIVE_DESKTOP.md#compare-an-original-profile-and-a-trial)
-before returning to Electron. Reopen the installed app or run `npm start`
+before returning to Electron. Reopen the installed app or run `npm start -- --electron`
 in a full checkout. Changes saved in the trial stay in that copy.
 
 ## Execution and data

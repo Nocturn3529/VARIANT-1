@@ -1,4 +1,4 @@
-use super::{Failure, Profile, INVALID};
+use super::{Failure, INVALID, Profile};
 use crate::host::compare::{Artifacts, Files, Row};
 use serde::Deserialize;
 

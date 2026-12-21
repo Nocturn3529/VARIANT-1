@@ -6,7 +6,7 @@ The native host uses a separate Python 3.13 process for each active chat. The sa
 
 For a source checkout dedicated to the native app, follow [Set up only the Rust app](SETUP.md#set-up-only-the-rust-app). The worker package build below uses its own environment.
 
-`npm run setup:backend` verifies the data profile once after installing the Python dependencies. It checks the pinned versions, imports each package in a temporary working directory and verifies the loaded versions. This catches incompatible native libraries during setup. A new copy of the environment can incur the same first-load cost on macOS.
+Both `npm run setup:backend -- --native` and the full `npm run setup:backend` verify the data profile after installation. The check compares the pinned versions, imports each package in a temporary working directory and verifies the loaded versions. This catches incompatible native libraries during setup. A new copy of the environment can incur the same first-load cost on macOS.
 
 For a freshly copied source checkout, run the same offline verification once after preparing the environment. On Windows use `backend\.venv\Scripts\python.exe` for the interpreter.
 

@@ -3,7 +3,7 @@ mod report;
 
 use std::{
     path::PathBuf,
-    sync::{atomic::AtomicBool, Arc},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

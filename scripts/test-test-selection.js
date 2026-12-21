@@ -30,8 +30,13 @@ function ciJob(name) {
   return block.split(/^ {2}[a-z0-9_-]+:$/m)[0];
 }
 assert.match(ciJob('backend-macos'), /node scripts\/test-python\.js tests /);
+assert.match(ciJob('native'), /uses: \.\/\.github\/workflows\/native\.yml/);
+const native = fs.readFileSync(path.join(root, '.github', 'workflows', 'native.yml'), 'utf8');
+assert.match(native, /npm run setup:backend -- --native[\s\S]+npm start -- --check[\s\S]+npm run dev -- --check/);
+assert.match(native, /cargo build --frozen --release -p variant1-host[\s\S]+VARIANT1_RUST_HOST="\$host" node \.\.\/scripts\/test-python\.js/);
 assert.match(ciJob('release'), /needs: .*backend-macos/);
 for (const os of ['macos', 'linux', 'windows']) {
+  assert.ok(native.includes((os === 'linux' ? 'ubuntu' : os) + '-latest'));
   const job = ciJob(os + '-package');
   const build = job.indexOf('npm run build:backend');
   const smoke = job.indexOf('npm run test:frozen');

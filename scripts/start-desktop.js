@@ -54,51 +54,62 @@ async function macDevelopmentExecutable(electron) {
 }
 
 const root = path.resolve(__dirname, '..');
-const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use npm start -- --native --compare-profiles to compare stopped profiles. Use cargo native --help for offline profile checks, copies and packaging.';
-const nativeOptions = new Set([
-  'native', 'compare-profiles', 'trial-profile', 'trail-profile', 'profile-dir',
+const usage = 'Use npm start -- [--native] [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use npm start -- --compare-profiles to compare stopped profiles. Use npm start -- --electron for the legacy desktop. Use cargo native --help for offline checks, copies and packaging.';
+const launchOptions = new Set([
+  'native', 'electron', 'check', 'release', 'compare-profiles', 'trial-profile', 'trail-profile', 'profile-dir',
   'check-profile', 'copy-profile', 'check-electron-profile', 'copy-electron-profile',
   'check-development-profile', 'copy-development-profile', 'verify-upgrade', 'verify-model-key',
   'verify-copy', 'verify-history', 'verify-artifacts', 'check-installation', 'verify-installation', 'desktop-sha256',
-  'stage', 'managed-browser', 'desktop-driver',
+  'stage', 'archive-macos', 'managed-browser', 'desktop-driver',
   'stage-installation', 'managed-browser-from', 'desktop-driver-from',
 ]);
 
-function nativeOption(name) {
-  return nativeOptions.has(name.toLowerCase().replaceAll('_', '-'));
+function launchOption(name) {
+  return launchOptions.has(name.toLowerCase().replaceAll('_', '-'));
 }
 
 function launchPlan(argv, env) {
   const mode = argv[0];
   const build = mode === '--start' || mode === '--dev';
   const args = build ? argv.slice(1) : argv;
-  if (build && Object.keys(env).some(key => /^npm_config_/i.test(key) && nativeOption(key.slice(11)))) {
+  if (build && Object.keys(env).some(key => /^npm_config_/i.test(key) && launchOption(key.slice(11)))) {
     throw new Error(usage);
   }
-  if (args[0] === '--native') {
-    const flags = new Set();
-    for (let i = 1; i < args.length; i++) {
-      const flag = args[i];
-      if (flag === '--profile-dir' || flag === '--trial-profile') {
-        if (flags.has('profile') || !args[++i] || !path.isAbsolute(args[i])) throw new Error(usage);
-        flags.add('profile');
-      } else if (['--release', '--check', '--compare-profiles'].includes(flag) && !flags.has(flag)) {
-        flags.add(flag);
-      } else {
-        throw new Error(usage);
-      }
+  if (args[0] === '--electron' || (!build && args[0] === '.')) {
+    const legacy = args[0] === '--electron' ? args.slice(1) : args;
+    if (legacy.some(arg => /^-/.test(arg) && launchOption(arg.split('=', 1)[0].replace(/^--?/, '')))) {
+      throw new Error(usage);
     }
-    if (flags.has('--compare-profiles') && (flags.has('profile') || flags.has('--check'))) throw new Error(usage);
-    return {kind: 'native', args: ['native', ...args.slice(1)]};
+    if (!build) return {kind: 'electron', build, args: legacy};
+    return {kind: 'electron', build, args: ['.', ...(mode === '--dev' ? ['--enable-logging'] : []), ...legacy]};
   }
-  if (args.some(arg => {
-    const name = arg.split('=', 1)[0];
-    return /^--(?:check|release)$/i.test(name) || (name.startsWith('-') && nativeOption(name.replace(/^--?/, '')));
-  })) {
-    throw new Error(usage);
+  const native = args[0] === '--native' ? args.slice(1) : args;
+  const flags = new Set();
+  for (let i = 0; i < native.length; i++) {
+    const flag = native[i];
+    if (flag === '--profile-dir' || flag === '--trial-profile') {
+      if (flags.has('profile') || !native[++i] || !path.isAbsolute(native[i])) throw new Error(usage);
+      flags.add('profile');
+    } else if (['--release', '--check', '--compare-profiles'].includes(flag) && !flags.has(flag)) {
+      flags.add(flag);
+    } else {
+      throw new Error(usage);
+    }
   }
-  if (!build) return {kind: 'electron', build, args};
-  return {kind: 'electron', build, args: ['.', ...(mode === '--dev' ? ['--enable-logging'] : []), ...args]};
+  if (flags.has('--compare-profiles') && (flags.has('profile') || flags.has('--check'))) throw new Error(usage);
+  return {kind: 'native', args: ['native', ...native]};
+}
+
+function cargoEnvironment(executable) {
+  const env = process.env;
+  const cargo = path.join(root, 'runtimes', 'rust', 'cargo');
+  const rustup = path.join(root, 'runtimes', 'rust', 'rustup');
+  const bin = path.join(cargo, 'bin');
+  if (env.CARGO_HOME || env.RUSTUP_HOME || !fs.existsSync(path.join(bin, executable)) ||
+      !fs.existsSync(path.join(rustup, 'settings.toml'))) return env;
+  const search = env.PATH || '';
+  if (search.split(path.delimiter).some(dir => dir && fs.existsSync(path.join(dir, executable)))) return env;
+  return {...env, CARGO_HOME: cargo, RUSTUP_HOME: rustup, PATH: [bin, search].filter(Boolean).join(path.delimiter)};
 }
 
 async function start() {
@@ -111,7 +122,11 @@ async function start() {
     const electron = require('electron');
     executable = process.platform === 'darwin' ? await macDevelopmentExecutable(electron) : electron;
   }
-  const child = spawn(executable, plan.args, {cwd: plan.build || plan.kind === 'native' ? root : process.cwd(), stdio: 'inherit'});
+  const child = spawn(executable, plan.args, {
+    cwd: plan.build || plan.kind === 'native' ? root : process.cwd(),
+    env: plan.kind === 'native' ? cargoEnvironment(executable) : process.env,
+    stdio: 'inherit',
+  });
   const signals = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGUSR2', 'SIGHUP'];
   for (const signal of signals) {
     process.on(signal, () => {
@@ -120,7 +135,7 @@ async function start() {
   }
   child.on('error', error => {
     console.error(plan.kind === 'native' && error.code === 'ENOENT'
-      ? 'Cargo is unavailable. Set up the Rust toolchain in docs/NATIVE_HOST.md and try again.'
+      ? 'Cargo is unavailable. Follow docs/SETUP.md to set up Rust, or run npm start -- --electron for the legacy desktop.'
       : error.message);
     process.exitCode = 1;
   });

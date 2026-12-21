@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod archive;
 mod build;
 mod worker;
 
@@ -19,6 +21,7 @@ cargo native --copy-electron-profile /absolute/userData /absolute/new-copy
 cargo native --check-development-profile [--verify-upgrade] [--verify-artifacts] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-development-profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
+cargo native --archive-macos /absolute/new-folder --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
 cargo native --verify-installation /absolute/application --record /absolute/staging-report.json
 Build both native components offline and start the source desktop.
 --check imports the pinned data packages, verifies the source worker and checks both builds without opening a window or profile.
@@ -32,6 +35,7 @@ Build both native components offline and start the source desktop.
 --check-development-profile and --copy-development-profile use this checkout's Electron development data.
 --check-electron-profile and --copy-electron-profile use only application directories from a stopped Electron installation.
 --stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
+--archive-macos stages a private app and checks its ZIP after extraction on macOS.
 --verify-installation compares a stopped bundle with a trusted staging report without running the bundle.
 --managed-browser includes the pinned Playwright and Chromium files already installed in this checkout.
 --desktop-driver includes the pinned driver from bin/cua-driver without running it.";
@@ -259,6 +263,15 @@ fn staging_args(args: &[OsString]) -> Result<(&Path, &Path, Components)> {
 
 fn stage(root: &Path, args: &[OsString]) -> Result<ExitCode> {
     let (out, worker, components) = staging_args(args)?;
+    start(stage_command(root, out, worker, components)?)
+}
+
+fn stage_command(
+    root: &Path,
+    out: &Path,
+    worker: &Path,
+    components: Components,
+) -> Result<Command> {
     let host = build::component(root, "host", "variant1-host", true)?;
     let desktop = build::bundled_desktop(root)?;
     let mut stage = Command::new(host);
@@ -278,7 +291,7 @@ fn stage(root: &Path, args: &[OsString]) -> Result<ExitCode> {
             .arg("--desktop-driver-from")
             .arg(root.join("bin/cua-driver"));
     }
-    start(stage)
+    Ok(stage)
 }
 
 #[cfg(unix)]
@@ -311,6 +324,10 @@ fn main() -> Result<ExitCode> {
         .context("Cannot locate checkout")?;
     if argv.first().is_some_and(|flag| flag == "--stage") {
         return stage(&root, &argv[1..]);
+    }
+    #[cfg(target_os = "macos")]
+    if argv.first().is_some_and(|flag| flag == "--archive-macos") {
+        return archive::run(&root, &argv[1..]);
     }
     if let Some(command) = inspection_args(&root, &argv)? {
         let host = build::component(&root, "host", "variant1-host", false)?;

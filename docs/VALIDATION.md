@@ -4,6 +4,26 @@ This page describes the available checks and their limits. It is not a claim
 that a particular commit or installer has passed them. Record the exact commit,
 environment, commands, and results when reporting validation.
 
+## Native desktop and host
+
+The [CI workflow](../.github/workflows/ci.yml) calls the
+[native checks](../.github/workflows/native.yml) separately from the
+Electron packaging jobs. The native checks run on macOS, Windows and Linux.
+They check both source launch commands without opening a window, format and
+lint the two Rust workspaces, run the workspace and four desktop test
+configurations and select the optimized Rust host for the backend
+integration tests. A separate step loads the Rust libraries for model
+streaming and file services. An ordinary Python test run skips tests
+that require a selected host or library.
+
+The macOS job also freezes the worker using CPython 3.13.15 and the worker
+locks. It checks a [native ZIP](NATIVE_HOST.md#build-and-verify-a-native-macos-zip)
+and runs the packaged worker tests. The CI app omits the optional managed
+browser and desktop driver. Test those separately for builds that include
+them. These headless checks leave graphical launches, platform permissions
+and installed updates to [on-device qualification](NATIVE_MIGRATION.md).
+CI does not publish the native app.
+
 ## Frontend and backend regression tests
 
 After [source setup](SETUP.md), run:
@@ -108,7 +128,7 @@ with the commit, build profile and platform. These timings exclude Electron,
 inference and installer startup.
 
 To test the application, fully quit it and set the same variable for
-`npm start` in a disposable development environment. Use an absolute path
+`npm start -- --electron` in a disposable development environment. Use an absolute path
 to a trusted executable. The host resolves the path when constructing the
 kernel manager. An empty or invalid setting fails startup. A failed
 supervised launch stays on the selected path. To return to direct Python
@@ -200,7 +220,7 @@ and worker checks, and the optional model and execution libraries. See
 [Native desktop development](NATIVE_DESKTOP.md) for the separate GUI workspace
 and the two-chat test with a local model fixture.
 
-For a release candidate, follow the [migration checks](NATIVE_MIGRATION.md#evidence-for-a-change-of-default)
+For a release candidate, follow the [migration checks](NATIVE_MIGRATION.md#checks-before-switching-distributed-packages)
 on each target desktop. Keep the rollback results and GUI checks with the
 matching executable hashes.
 

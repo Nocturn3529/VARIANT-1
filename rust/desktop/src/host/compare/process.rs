@@ -1,4 +1,4 @@
-use super::{Failure, Request, Source, INVALID};
+use super::{Failure, INVALID, Request, Source};
 use crate::host::bundle;
 use std::{
     env,

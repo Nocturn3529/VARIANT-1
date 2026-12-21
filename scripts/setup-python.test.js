@@ -90,3 +90,52 @@ test('interpreter probes require compatible CPython, version, and architecture',
   if (machines[process.arch]) invalid.push(`cpython 3.13 ${nativeMachine} 4`);
   for (output of invalid) assert.equal(supportedPython('python'), false, output);
 });
+
+test('native setup creates only the pinned worker environment and checks its data imports', t => {
+  const {setup} = require('./setup-backend');
+  const calls = [];
+  const venv = path.join('backend', '.venv');
+  const python = path.resolve(__dirname, '..', venv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  t.mock.method(fs, 'existsSync', () => false);
+  t.mock.method(childProcess, 'spawnSync', () => compatible);
+  t.mock.method(childProcess, 'execFileSync', (cmd, args) => calls.push([cmd, ...args]));
+  setup(['--native'], {});
+  assert.deepEqual(calls[0].slice(-3), ['-m', 'venv', venv]);
+  assert.deepEqual(calls.slice(1), [
+    [python, '-I', '-m', 'pip', 'install', '-r', path.join('backend', 'requirements-native-source.txt')],
+    [python, '-I', '-m', 'pip', 'check'],
+    [python, '-I', '-B', path.join('scripts', 'verify-backend-data.py')],
+  ]);
+});
+
+test('a missing separator or worker setup error cannot trigger the full installation', t => {
+  const {setup} = require('./setup-backend');
+  const commands = [];
+  t.mock.method(fs, 'existsSync', () => true);
+  t.mock.method(childProcess, 'spawnSync', () => compatible);
+  t.mock.method(childProcess, 'execFileSync', (_, args) => {
+    commands.push(args);
+    throw new Error('worker install unavailable');
+  });
+  assert.throws(() => setup([], {NPM_CONFIG_NATIVE: 'true'}), /-- --native/);
+  assert.throws(() => setup(['--native=yes'], {}), /-- --native/);
+  assert.throws(() => setup(['--native', '--native'], {}), /-- --native/);
+  assert.equal(commands.length, 0);
+  assert.throws(() => setup(['--native'], {}), /worker install unavailable/);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].at(-1), path.join('backend', 'requirements-native-source.txt'));
+});
+
+test('the full setup still installs the server, managed browser and desktop driver', t => {
+  const {setup} = require('./setup-backend');
+  const calls = [];
+  t.mock.method(fs, 'existsSync', () => true);
+  t.mock.method(fs, 'mkdirSync', () => {});
+  t.mock.method(childProcess, 'spawnSync', () => compatible);
+  t.mock.method(childProcess, 'execFileSync', (_, args) => calls.push(args));
+  setup([], {});
+  const deps = calls.find(args => args.includes('-r'));
+  assert.match(path.basename(deps.at(-1)), /^requirements(?:-linux-x86_64|-macos-arm64)?\.(?:lock|txt)$/);
+  assert.ok(calls.some(args => args.join(' ') === '-m playwright install chromium'));
+  assert.deepEqual(calls.at(-1), [path.join('scripts', 'install-cua-driver.js')]);
+});

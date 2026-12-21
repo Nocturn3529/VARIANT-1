@@ -1,7 +1,11 @@
 # Rust migration and rollback
 
-Use the [native launch guide](NATIVE_DESKTOP.md#try-the-native-desktop) to try the Rust app.
-`npm start` still opens Electron with the Python server by default.
+`npm start` and `npm run dev` launch the [Rust app](NATIVE_DESKTOP.md#try-the-native-desktop).
+The first run creates a dedicated native profile if one does not exist.
+Starting fresh requires no import or replay of old work. Quit Rust and use
+`npm start -- --electron` with the Rust host selectors unset to open
+the legacy app with its Python server.
+The published Electron packages keep their own launch path.
 The two desktops have separate default profiles. For a trial with existing chats,
 stop the original app and [make a copy](NATIVE_HOST.md#create-a-trial-copy).
 Leave the original closed during the trial. [Compare both stopped profiles](NATIVE_HOST.md#return-to-the-previous-app)
@@ -69,7 +73,7 @@ Use a disposable profile and trusted code for these checks.
   before trying again. An unconfirmed installer may have changed files.
   Inspect the installation before requesting another one.
 
-## Evidence for a change of default
+## Checks before switching distributed packages
 
 Keep the source revision and build hashes with the results for each target.
 Run these checks separately on Apple Silicon macOS, x64 Windows and x64 Linux.
@@ -78,9 +82,29 @@ session on the target.
 
 The [Windows x64 qualification report](WINDOWS_NATIVE_QUALIFICATION.md) and the
 [Linux x64 qualification report](LINUX_NATIVE_QUALIFICATION.md) record the
-source revisions, local builds, failed attempts and reruns. Their manual
+source revisions, local builds, failed attempts and reruns. Their launch
+instructions describe the defaults at those revisions. Their manual
 replacement rehearsals cover verified folders and PAX `.tar.gz` archives. Native
 installers and automatic update delivery still need separate release tests.
+
+### Platform follow-up
+
+Check the same revision on both machines. Run `npm start -- --check` and
+`npm run dev -- --check` in a worker-only checkout. Then test a normal
+launch, a second launch and a clean quit. In a separate full development
+environment, check the explicit `--electron` fallback with host selectors
+unset.
+
+- **Windows x64** — Keep Chromium logs out of the verified installation.
+  Recheck the installed tree after browsing and a slow download. Exercise
+  the native installer, shortcuts, upgrade, interrupted rollback and
+  uninstall. Repeat the project file, CRLF and attachment checks below.
+- **Linux x64** — Exercise the native package, desktop entry, icon and tray
+  on Wayland and X11. Include the managed browser if shipping it. Check
+  installation, upgrade, interruption in both directions, rollback and
+  uninstall using that same package. Repeat the attachment checks below.
+
+### Release evidence
 
 1. [Build and relocate the worker](NATIVE_WORKER.md#check-a-relocated-build).
    Check that the app still launches after the installation moves.

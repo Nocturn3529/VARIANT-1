@@ -11,9 +11,9 @@ each service, the Python worker roles and the checks for switching hosts.
 
 | Launch | Desktop | Service owner |
 | --- | --- | --- |
-| `npm start` with default settings | Electron and React | The Python server owns the chat loop and local services. |
+| `npm start -- --electron` without host selectors | Electron and React | The Python server owns the chat loop and local services. |
 | Development with an explicit Rust listener in adapter mode | Existing desktop | Rust manages the listener, desktop identity and shutdown. One private Python service runs the chat loop. |
-| `npm start -- --native` or `cargo native` | Rust desktop in `rust/desktop` | The Rust host in `rust/host` owns sessions, routing, tool admission and background work. It uses `rust/runtime` for worker and capability management. |
+| `npm start`, `npm run dev` or `cargo native` | Rust desktop in `rust/desktop` | The Rust host in `rust/host` owns sessions, routing, tool admission and background work. It uses `rust/runtime` for worker and capability management. |
 
 The native host starts chat kernels on demand. It does not start a Python
 server or forward a failed operation to the adapter. The desktop authenticates

@@ -9,6 +9,11 @@ on:
     branches: [master, main]
 
 jobs:
+  native:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native.yml
+
   backend:
     runs-on: windows-latest
     defaults:

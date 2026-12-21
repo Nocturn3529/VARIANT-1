@@ -1,6 +1,6 @@
 'use strict';
 
-const { execFileSync } = require('child_process');
+const childProcess = require('node:child_process');
 const path = require('path');
 const fs = require('fs');
 const {findPython, supportedPython} = require('./setup-python');
@@ -15,7 +15,7 @@ const venvPy = isWin
 
 function run(file, args, options = {}) {
   console.log('> ' + file + ' ' + args.join(' '));
-  execFileSync(file, args, {
+  childProcess.execFileSync(file, args, {
     stdio: 'inherit',
     cwd: root,
     env: options.env || process.env,
@@ -23,15 +23,32 @@ function run(file, args, options = {}) {
 }
 
 const playwrightBrowsersDir = path.join(root, 'backend', '.playwright-browsers');
-let setupPhase = 'Python environment';
+let setupPhase;
 
-try {
+function setup(args, env = process.env) {
+  setupPhase = 'option selection';
+  const native = args.length === 1 && args[0] === '--native';
+  if ((args.length && !native) || Object.keys(env).some(key => /^npm_config_native$/i.test(key))) {
+    throw new Error('Use npm run setup:backend -- --native for the Rust worker or npm run setup:backend for the full environment.');
+  }
+  setupPhase = 'Python environment';
   if (!fs.existsSync(venvDir)) {
     const [command, ...args] = findPython(root);
     run(command, [...args, '-m', 'venv', venvRel]);
   }
   if (!supportedPython(venvPy)) {
-    throw new Error('Move backend/.venv aside and rerun npm run setup:backend with CPython 3.13 for ' + process.arch + '.');
+    const command = native ? 'npm run setup:backend -- --native' : 'npm run setup:backend';
+    throw new Error('Move backend/.venv aside and rerun ' + command + ' with CPython 3.13 for ' + process.arch + '.');
+  }
+
+  if (native) {
+    setupPhase = 'native worker dependencies';
+    run(venvPy, ['-I', '-m', 'pip', 'install', '-r', path.join('backend', 'requirements-native-source.txt')]);
+    run(venvPy, ['-I', '-m', 'pip', 'check']);
+    setupPhase = 'native worker verification';
+    run(venvPy, ['-I', '-B', path.join('scripts', 'verify-backend-data.py')]);
+    console.log('Worker ready. Fetch both Cargo workspaces as described in docs/SETUP.md, then run `npm start -- --check`.');
+    return;
   }
 
   try {
@@ -83,11 +100,19 @@ try {
   run(process.execPath, [path.join('scripts', 'install-cua-driver.js')]);
 
   console.log('\nBackend ready. Speech model weights are user-supplied under models/speech/.');
-  console.log('Run `npm start`.');
-} catch (err) {
-  console.error('\nBackend setup failed during ' + setupPhase + ':', err.message);
-  if (setupPhase === 'Python environment') {
-    console.error('Make sure CPython 3.13 for ' + process.arch + ' is installed.');
-  }
-  process.exit(1);
+  console.log('Prepare both Cargo workspaces as described in docs/SETUP.md, then run `npm start -- --check` and `npm start`.');
 }
+
+if (require.main === module) {
+  try {
+    setup(process.argv.slice(2));
+  } catch (err) {
+    console.error('\nBackend setup failed during ' + setupPhase + ':', err.message);
+    if (setupPhase === 'Python environment') {
+      console.error('Make sure CPython 3.13 for ' + process.arch + ' is installed.');
+    }
+    process.exitCode = 1;
+  }
+}
+
+module.exports = {setup};

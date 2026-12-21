@@ -51,6 +51,48 @@ def move(source, destination):
     assert not os.path.lexists(source) and destination.stat().st_ino == inode
 
 
+def replace_app(live, retained, incoming):
+    original = live.stat()
+    move(live, retained)
+    try:
+        move(incoming, live)
+    except BaseException:
+        if not os.path.lexists(live) and os.path.samestat(original, retained.stat()):
+            move(retained, live)
+        raise
+
+
+def interrupt(live, retained, active, waiting, incoming, snapshot):
+    """Stop after the first exclusive move, verify both apps and restore the active one."""
+    original, candidate = live.stat(), waiting.stat()
+    pending = incoming.verify(waiting)
+    before = snapshot() if snapshot else None
+    child = subprocess.run(
+        [sys.executable, "-IBS", "-c",
+         "import os, runpy, sys\n"
+         "from pathlib import Path\n"
+         "move = runpy.run_path(sys.argv[1])['move']\n"
+         "move(Path(sys.argv[2]), Path(sys.argv[3]))\n"
+         "os._exit(23)",
+         Path(__file__).resolve(), live, retained],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+    )
+    assert child.returncode == 23 and not child.stderr, (child.returncode, child.stderr[:160])
+    assert not os.path.lexists(live) and os.path.samestat(original, retained.stat())
+    assert os.path.samestat(candidate, waiting.stat())
+    active.verify(retained)
+    assert incoming.verify(waiting) == pending
+    if snapshot:
+        assert snapshot() == before
+    move(retained, live)
+    assert os.path.samestat(original, live.stat()) and not os.path.lexists(retained)
+    restored = active.verify(live)
+    if snapshot:
+        assert snapshot() == before
+    return {"child_exit": child.returncode, "live_absent_after_interrupt": True,
+            "restored": restored, "waiting": pending, "profiles_checked": len(before) if snapshot else 0}
+
+
 def command(*args, code=0):
     result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=240)
     assert result.returncode == code and not result.stderr, (Path(args[0]).name, result.returncode,
@@ -114,6 +156,22 @@ def archive_info(path):
     return {"bytes": checked_file(path).stat().st_size, "sha256": digest(path)}
 
 
+def candidate_archive(archive, app, supplied, checksum):
+    if supplied is None:
+        assert checksum is None
+        command("/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", app, archive)
+        return archive_info(archive)
+    pin = archive_info(supplied)
+    if pin["sha256"] != checksum:
+        raise ValueError("archive_mismatch")
+    with supplied.open("rb") as source, archive.open("xb") as output:
+        shutil.copyfileobj(source, output, length=MIB)
+    assert not archive.samefile(supplied)
+    if archive_info(archive) != pin:
+        raise ValueError("archive_mismatch")
+    return pin
+
+
 def prepare(archive, pin, destination, package):
     """Only accept this run's pinned archive. Extract into a new, empty directory."""
     if archive_info(archive) != pin:
@@ -125,20 +183,22 @@ def prepare(archive, pin, destination, package):
     with zipfile.ZipFile(archive) as source:
         for item in source.infolist():
             name = item.filename.removesuffix("/")
-            assert name in checks and name not in members
+            assert item.orig_filename == item.filename and name in checks and name not in members
             members.add(name)
             origin = checks[name]
             info = origin.lstat()
+            mode = item.external_attr >> 16
             if stat.S_ISLNK(info.st_mode):
                 assert origin.resolve(strict=True).is_relative_to(package.app)
-                assert stat.S_ISLNK(item.external_attr >> 16)
-                assert source.read(item) == os.fsencode(os.readlink(origin))
+                target = os.fsencode(os.readlink(origin))
+                assert not item.is_dir() and stat.S_ISLNK(mode) and item.file_size == len(target)
+                assert source.read(item) == target
             elif stat.S_ISREG(info.st_mode):
-                assert not item.is_dir() and not stat.S_ISLNK(item.external_attr >> 16)
+                assert not item.is_dir() and stat.S_ISREG(mode) and not mode & 0o6000
                 assert item.file_size == info.st_size
                 expanded += item.file_size
             else:
-                assert stat.S_ISDIR(info.st_mode) and item.is_dir()
+                assert stat.S_ISDIR(info.st_mode) and item.is_dir() and stat.S_ISDIR(mode)
     assert all(name in members or stat.S_ISDIR(p.lstat().st_mode) for name, p in checks.items())
     if shutil.disk_usage(destination.parent).free < expanded + RESERVE:
         raise RuntimeError("insufficient room for clean extraction and reserve")
@@ -214,7 +274,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
             b"Mac installation fixture", scope="chat:" + sid, kind="attachment", media_type="text/plain")
         before = fixture.snapshot(original)
         assert len(provider.calls) == 1 and not (original / "backend.json").exists()
-        upgrade()
+        upgrade(lambda: (fixture.snapshot(original),))
         first = backup(binary, original, trial)
         with fixture.trial_chat(trial, binary, root) as (ws, session):
             fixture.check_chat(session, sid, prompts)
@@ -234,9 +294,9 @@ def exercise_saved_data(home, live, upgrade, rollback):
         assert after["verified_receipts"]["run_settlements"] == 1
         assert after["verified_receipts"]["budget_charges"] == 1
         second = backup(binary, trial, saved)
-        snapshot = fixture.snapshot(saved)
+        saved_snapshot = fixture.snapshot(saved)
         assert not (trial / "backend.json").exists()
-        rollback()
+        rollback(lambda: tuple(fixture.snapshot(path) for path in (original, trial, saved)))
         # Return on the newer working copy only after the earlier host checks it offline.
         profile_check(binary, saved, "--verify-copy", trial)
         with fixture.previous_chat(trial, binary, root) as (ws, session):
@@ -263,7 +323,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
         assert final["verified_receipts"] == after["verified_receipts"]
         assert retained["verified_receipts"] == {"run_settlements": 2, "budget_events": 2,
                                                 "budget_charges": 2, "tool_admissions": 1, "tool_outcomes": 1}
-        assert before == fixture.snapshot(original) and snapshot == fixture.snapshot(saved)
+        assert before == fixture.snapshot(original) and saved_snapshot == fixture.snapshot(saved)
         assert len(provider.calls) == 5 and len(session["messages"]) == 6 and rejected == 5
         assert effect.read_bytes() == returned.read_bytes() == b"x" and not (trial / "backend.json").exists()
         return {"turns": len(prompts), "messages": len(session["messages"]), "loopback_requests": len(provider.calls),
@@ -273,7 +333,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
                 "original_unchanged": True, "backup_unchanged": True, "copies": [first, second]}
 
 
-def exercise(home, old, new, handoff):
+def exercise(home, old, new, handoff, supplied=None, checksum=None):
     paths = ("Applications", "Previous Ω", "Candidate 東京", "Clean install", "Failed copy", "Returned")
     for name in paths:
         (home / name).mkdir()
@@ -290,9 +350,9 @@ def exercise(home, old, new, handoff):
 
     unchanged()
     archive = home / "Candidate.zip"
-    command("/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", new.app, archive)
-    pin = archive_info(archive)
-    result = {"archive": pin, "checks": {}}
+    pin = candidate_archive(archive, new.app, supplied, checksum)
+    result = {"archive": pin, "archive_source": "supplied" if supplied else "generated",
+              "checks": {}, "interruptions": {}}
     checks = result["checks"]
     assert not ready.exists() and not prior.exists()
     cancelled = home / "Cancelled"
@@ -358,33 +418,23 @@ def exercise(home, old, new, handoff):
     else:
         raise AssertionError("occupied installation replaced")
 
-    # Simulate stopping at the boundary between the two manual moves.
-    move(live, prior)
-    assert not os.path.lexists(live)
-    old.verify(prior)
-    move(prior, live)
-    checks["interrupted_before_promotion"] = unchanged()
-
-    def upgrade():
+    def upgrade(snapshot=None):
         unchanged()
-        new.verify(ready)
-        move(live, prior)
-        try:
-            move(ready, live)
-        except BaseException:
-            if not os.path.lexists(live):
-                move(prior, live)
-            raise
+        event = interrupt(live, prior, old, ready, new, snapshot)
+        result["interruptions"]["promotion"] = event
+        checks["interrupted_before_promotion"] = event["restored"]
+        replace_app(live, prior, ready)
         assert live.stat().st_ino == new_inode and prior.stat().st_ino == original_inode
         checks["replacement"] = new.verify(live)
         checks["previous_retained"] = old.verify(prior)
 
-    def rollback():
-        old.verify(prior)
+    def rollback(snapshot=None):
         new.verify(live)
         returned = home / "Returned" / NAME
-        move(live, returned)
-        move(prior, live)
+        event = interrupt(live, returned, new, prior, old, snapshot)
+        result["interruptions"]["rollback"] = event
+        checks["interrupted_before_rollback"] = event["restored"]
+        replace_app(live, returned, prior)
         checks["rollback"] = unchanged()
         checks["candidate_retained"] = new.verify(returned)
         assert returned.stat().st_ino == new_inode
@@ -397,6 +447,8 @@ def exercise(home, old, new, handoff):
     assert unchanged() == old.verify(old.app)
     assert new.verify(home / "Returned" / NAME) == new.verify(new.app)
     assert archive_info(archive) == pin
+    if supplied is not None:
+        assert archive_info(supplied) == pin
     result["source_apps_unchanged"] = True
     return result
 
@@ -406,15 +458,25 @@ def main():
     for side in ("previous", "candidate"):
         for key in ("app", "host", "record", "host-sha256", "tree-sha256"):
             parser.add_argument(f"--{side}-{key}", required=True, type=str if key.endswith("sha256") else Path)
+    parser.add_argument("--candidate-zip", type=Path, help="use a private copy of this canonical absolute ZIP path")
+    parser.add_argument("--candidate-zip-sha256", help="trusted lowercase SHA-256 of the supplied candidate ZIP")
     parser.add_argument("--out", type=Path, required=True, help="new JSON file outside both applications")
     parser.add_argument("--with-handoff", action="store_true", help="also run local hosts and workers on a test profile")
     options = parser.parse_args()
+    supplied, checksum = options.candidate_zip, options.candidate_zip_sha256
+    if (supplied is None) != (checksum is None):
+        parser.error("--candidate-zip and --candidate-zip-sha256 must be supplied together")
+    if checksum is not None and not re.fullmatch("[0-9a-f]{64}", checksum):
+        parser.error("--candidate-zip-sha256 must be 64 lowercase hexadecimal digits")
     if (sys.platform != "darwin" or os.uname().machine != "arm64" or os.geteuid() == 0
             or not __debug__ or not sys.flags.isolated or not sys.dont_write_bytecode):
         parser.error("use the checkout Python with -IB as a normal user on Apple Silicon")
     previous, candidate = [Package.load(options, side) for side in ("previous", "candidate")]
     a, b = previous.app, candidate.app
     assert not (a.is_relative_to(b) or b.is_relative_to(a))
+    if supplied is not None:
+        checked_file(supplied)
+        assert not any(supplied.is_relative_to(app) for app in (a, b))
     assert previous.stage["host_sha256"] != candidate.stage["host_sha256"]
     assert previous.stage["tree_sha256"] != candidate.stage["tree_sha256"]
     out = options.out
@@ -427,6 +489,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="variant1-macos-") as name:
         home = Path(name).resolve(strict=True)
         assert home.resolve(strict=True) == home and not home.is_relative_to(ROOT)
+        assert not any(home.is_relative_to(app) for app in (a, b))
         for folder in ("Home", "Tmp"):
             (home / folder).mkdir()
         os.environ.clear()
@@ -440,7 +503,7 @@ def main():
         tempfile.tempdir = str(home / "Tmp")
         os.chdir(home)
         try:
-            result = exercise(home, previous, candidate, options.with_handoff)
+            result = exercise(home, previous, candidate, options.with_handoff, supplied, checksum)
         finally:
             os.chdir(initial)
     assert not os.path.lexists(home)

@@ -1,5 +1,5 @@
-use super::{Failure, Report, Row, Source, INVALID};
-use serde::{de, Deserialize};
+use super::{Failure, INVALID, Report, Row, Source};
+use serde::{Deserialize, de};
 use std::collections::BTreeMap;
 
 mod artifacts;

@@ -2,7 +2,7 @@ mod artifacts;
 mod jobs;
 
 use super::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{ffi::OsStr, path::Path, sync::atomic::Ordering};
 
 fn sample() -> Value {
@@ -153,14 +153,17 @@ fn separated_inspection_uses_only_the_requested_profile_pair() {
             OsStr::new("--verify-upgrade")
         ]
     );
-    assert!(!cmd
-        .get_envs()
-        .any(|(name, _)| name == "VARIANT1_SECRETSTORE_KEY" || name == "VARIANT1_DATA_DIR"));
+    assert!(
+        !cmd.get_envs()
+            .any(|(name, _)| name == "VARIANT1_SECRETSTORE_KEY" || name == "VARIANT1_DATA_DIR")
+    );
     request.verify_artifacts = true;
     let opted_in = process::command(&request, &root, exe).unwrap();
-    assert!(opted_in
-        .get_args()
-        .eq(cmd.get_args().chain([OsStr::new("--verify-artifacts")])));
+    assert!(
+        opted_in
+            .get_args()
+            .eq(cmd.get_args().chain([OsStr::new("--verify-artifacts")]))
+    );
     request.source = Source::Development;
     assert!(process::command(&request, &root, exe).is_err());
     request.original.clear();
