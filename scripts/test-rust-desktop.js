@@ -1990,7 +1990,10 @@ async function main() {
       });
       let step = '';
       let frames = '';
-      child.stderr.on('data', (chunk) => {
+      const diagnostics = panel
+        ? require('node:readline').createInterface({input: child.stderr, crlfDelay: Infinity})
+        : child.stderr;
+      diagnostics.on(panel ? 'line' : 'data', (chunk) => {
         const text = chunk.toString();
         const latest = text
           .match(/Native smoke step \d+(?: (?:MCP|continuity|recipe) \d+)?/g)
