@@ -1,5 +1,9 @@
 # Windows x64 native qualification
 
+## 22 December 2026 · Browser panel and managed downloads
+
+The [browser follow-up](windows-native/2026-12-22/README.md) covers the source-mode temporary path fix, Windows WebView2 tab isolation, download review, cancellation and recovery. See [Browse in a Windows chat](NATIVE_DESKTOP.md#browse-in-a-windows-chat) for the controls and the distinction between the manual pane and managed Chromium.
+
 ## 21 December 2026 · Native delivery
 
 The [Windows delivery report](windows-native/2026-12-21/README.md) records the
