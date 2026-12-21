@@ -177,8 +177,9 @@ impl Driver {
         let (root, installed) = (config.app.clone(), config.installed);
         #[cfg(windows)]
         let bundled = layout::bundled_chromium(installed, _options);
+        // Chromium stages downloads under TEMP before moving them into Playwright's artifacts.
         #[cfg(windows)]
-        let home = if bundled.is_some() {
+        let home = if bundled.is_some() || (!installed && _options["mode"] == "managed") {
             &config.profiles
         } else {
             home

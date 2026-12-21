@@ -53,11 +53,12 @@ impl Requests {
     }
 }
 
-async fn delayed_download(long_budget: bool) -> Result<()> {
-    let app = PathBuf::from(
-        std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_APP")
-            .context("Explicit relocated app required")?,
-    );
+enum Layout {
+    Source,
+    Installed,
+}
+
+async fn delayed_download(layout: Layout, long_budget: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let prefix = temp.path().as_os_str().encode_wide().count() + 1;
     ensure!(
@@ -65,7 +66,18 @@ async fn delayed_download(long_budget: bool) -> Result<()> {
         "Use a shorter Windows test temporary directory"
     );
     let profile = temp.path().join("p".repeat(109 - prefix));
-    let rt = BrowserRuntime::open(&app, &profile, true)?.loopback_only();
+    let rt = match layout {
+        Layout::Source => {
+            let root = std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
+                .context("Explicit source browser fixture required")?;
+            runtime(Path::new(&root), &profile)?
+        }
+        Layout::Installed => {
+            let app = std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_APP")
+                .context("Explicit relocated app required")?;
+            BrowserRuntime::open(Path::new(&app), &profile, true)?.loopback_only()
+        }
+    };
     let mut selection = json!({"mode":"managed","headed":false,"command_timeout_s":20});
     if long_budget {
         selection["click_timeout_s"] = selection["command_timeout_s"].clone();
@@ -100,26 +112,32 @@ async fn delayed_download(long_budget: bool) -> Result<()> {
                 copies.push(path);
             }
         }
-        ensure!(copies.len() == 1, "Expected one session-owned browser");
-        let executable = copies.pop().unwrap();
-        let log = executable.with_file_name("debug.log");
-        if !log.try_exists()? {
-            fs::write(&log, b"diagnostic fixture")?;
+        match layout {
+            Layout::Source => ensure!(copies.is_empty(), "Unexpected source browser copy"),
+            Layout::Installed => {
+                ensure!(copies.len() == 1, "Expected one session-owned browser");
+                let log = copies[0].with_file_name("debug.log");
+                if !log.try_exists()? {
+                    fs::write(&log, b"diagnostic fixture")?;
+                }
+            }
         }
         let view = invoke(json!({"action":"read"})).await?.result;
         let click = json!({"action":"click","document_epoch":view["state"]["document_epoch"],
             "target":entry(&view,"Download")?});
         let start = Instant::now();
         let reply = invoke(click).await?;
-        Ok::<_, anyhow::Error>((reply, start.elapsed(), executable))
+        Ok::<_, anyhow::Error>((reply, start.elapsed(), copies))
     }
     .await;
     let closed = rt.shutdown().await;
     listener.abort();
     let _ = listener.await;
-    let (reply, elapsed, executable) = result?;
+    let (reply, elapsed, copies) = result?;
     closed?;
-    ensure!(!executable.try_exists()? && !executable.with_file_name("debug.log").try_exists()?);
+    for executable in copies {
+        ensure!(!executable.try_exists()? && !executable.with_file_name("debug.log").try_exists()?);
+    }
     let clicks = observed.clicks.load(Ordering::SeqCst);
     let downloads = observed.downloads.load(Ordering::SeqCst);
     let prefixes = observed.prefixes.load(Ordering::SeqCst);
@@ -154,11 +172,23 @@ async fn delayed_download(long_budget: bool) -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Requires a relocated Windows installation with managed Chromium"]
 async fn relocated_installed_runtime_does_not_retry_a_slow_download() -> Result<()> {
-    delayed_download(false).await
+    delayed_download(Layout::Installed, false).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Requires a relocated Windows installation with managed Chromium"]
 async fn relocated_installed_runtime_completes_a_delayed_download_with_long_budget() -> Result<()> {
-    delayed_download(true).await
+    delayed_download(Layout::Installed, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium"]
+async fn source_runtime_does_not_retry_a_slow_download() -> Result<()> {
+    delayed_download(Layout::Source, false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium"]
+async fn source_runtime_completes_a_delayed_download_with_long_budget() -> Result<()> {
+    delayed_download(Layout::Source, true).await
 }

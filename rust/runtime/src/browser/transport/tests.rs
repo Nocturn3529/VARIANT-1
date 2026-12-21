@@ -356,6 +356,38 @@ async fn pinned_playwright_initializes_without_a_browser() -> Result<()> {
 
 #[cfg(windows)]
 #[tokio::test]
+#[ignore = "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to the pinned local driver"]
+async fn source_managed_drivers_isolate_short_scratch_without_copying_chromium() -> Result<()> {
+    let app =
+        PathBuf::from(env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT").context("Missing app root")?);
+    let temp = tempfile::tempdir()?;
+    let config = source_config(&app, &temp.path().join("profiles"));
+    let home = config.profiles.join("native/chat/runtime");
+    let managed = json!({"mode":"managed","headed":false});
+    let mut first = Driver::start(&config, &home, &managed).await?;
+    let mut second = Driver::start(&config, &home, &managed).await?;
+    let scratch = |driver: &Driver| driver.session.as_ref().unwrap().directory.path().to_owned();
+    let left = scratch(&first);
+    let right = scratch(&second);
+    assert_eq!(left.parent(), Some(config.profiles.as_path()));
+    assert_eq!(right.parent(), left.parent());
+    assert_ne!(left, right);
+    assert!(first.chromium.is_none() && second.chromium.is_none());
+    first.shutdown().await?;
+    assert!(!left.exists() && right.is_dir());
+    second.shutdown().await?;
+    assert!(!right.exists());
+    for mode in ["personal", "cdp", "cloud"] {
+        let mut driver = Driver::start(&config, &home, &json!({"mode":mode})).await?;
+        assert_eq!(scratch(&driver).parent(), Some(home.as_path()));
+        assert!(driver.chromium.is_none());
+        driver.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
 #[ignore = "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium"]
 async fn managed_driver_has_room_for_playwright_artifacts_at_profile_limit() -> Result<()> {
     use crate::{bridge::Cancellation, browser::BrowserRuntime};
