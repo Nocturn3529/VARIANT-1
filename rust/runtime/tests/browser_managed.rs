@@ -7,6 +7,10 @@ use tokio::{
 };
 use variant1_runtime::{bridge::Cancellation, browser::BrowserRuntime};
 
+#[cfg(windows)]
+#[path = "browser_managed/windows.rs"]
+mod windows;
+
 const HTML: &str = r#"<!doctype html><meta charset=utf-8>
 <title>Local Δ</title><h1>Browser fixture</h1>
 <input id=f aria-label="Search"><button id=b>Apply</button>
