@@ -126,6 +126,8 @@ pub struct Desktop {
     pinned_roster: bool,
     #[cfg(target_os = "macos")]
     pub browser: crate::browser::Browser,
+    #[cfg(windows)]
+    pub(crate) browser: crate::windows_browser::Browser,
     pub menu: bool,
     pub(crate) settings: settings::Settings,
     pub(crate) server: Option<Box<crate::local_server::Panel>>,
@@ -242,6 +244,8 @@ impl Desktop {
             application_version: None,
             #[cfg(target_os = "macos")]
             browser: crate::browser::Browser::new(&config.data),
+            #[cfg(windows)]
+            browser: crate::windows_browser::Browser::new(&config.data),
             models: if pinned {
                 Default::default()
             } else {
@@ -726,12 +730,24 @@ impl Desktop {
             false
         }
     }
+    #[cfg(windows)]
+    fn browser_available(&self) -> bool {
+        self.project_owner()
+            && !self.trial_profile
+            && self.deck.epoch != 0
+            && !self.deck.active.is_empty()
+    }
+
     fn web_open(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
             self.browser.open
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            self.browser.open && self.browser_available()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             false
         }
@@ -1289,7 +1305,7 @@ impl Desktop {
                     self.tasks.offline();
                     self.attachments.managed = None;
                     self.attachments.managed_available = false;
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     self.browser.disconnect();
                     self.trial_profile = false;
                     self.deck.offline();
@@ -1311,7 +1327,7 @@ impl Desktop {
                     self.tasks.offline();
                     self.attachments.managed = None;
                     self.attachments.managed_available = false;
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     self.browser.disconnect();
                     self.failure = Some(reason);
                     self.trial_profile = false;
@@ -1455,6 +1471,18 @@ impl Desktop {
             return;
         }
         if self.settings.open {
+            return;
+        }
+        #[cfg(windows)]
+        if !self.menu
+            && self.web_open()
+            && self.deck.ready()
+            && self.dock.focus == Pane::Browser
+            && self.dock.visible(Pane::Browser)
+            && !self.dock.dragging()
+            && !Popup::is_any_open(ctx)
+            && self.browser.keyboard(ctx, &self.deck.active)
+        {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
@@ -2249,6 +2277,7 @@ impl eframe::App for Desktop {
                 || std::env::var_os("VARIANT1_NATIVE_DICTATION").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_WINDOWS").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_CHAT_ACTIONS").is_some()
+                || std::env::var_os("VARIANT1_NATIVE_WINDOWS_BROWSER").is_some()
             {
                 input.focused = true;
             }
@@ -2348,12 +2377,11 @@ impl eframe::App for Desktop {
             reviewing || quitting || self.attachments.reviewing(),
         );
         self.footer(ui, foot);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             if let Some(bounds) = _browser {
                 let covered = reviewing
                     || self.dock.dragging()
-                    || self.hide_for_image()
                     || self.voice_modal_active()
                     || quitting
                     || self.settings.open
@@ -2361,13 +2389,24 @@ impl eframe::App for Desktop {
                     || self.menu
                     || self.footer_ui.covers(bounds)
                     || _header_menu
-                    || menu_overlaps_page(&ctx, bounds)
                     || self.deck.switching.is_some()
                     || self.deck.library.edit.is_some()
                     || self.deck.deletion.active();
-                self.browser.capture_available = !covered && self.capture_available();
+                #[cfg(target_os = "macos")]
+                let covered = covered || self.hide_for_image() || menu_overlaps_page(&ctx, bounds);
+                #[cfg(windows)]
+                let covered = covered
+                    || !self.web_open()
+                    || !self.deck.ready()
+                    || self.attachments.reviewing()
+                    || Popup::is_any_open(&ctx);
+                #[cfg(target_os = "macos")]
+                {
+                    self.browser.capture_available = !covered && self.capture_available();
+                }
                 self.browser
                     .panel(ui, _frame, bounds, &self.deck.active, covered);
+                #[cfg(target_os = "macos")]
                 if self.browser.take_capture_request() && !covered {
                     self.start_tab_capture(&ctx);
                     ctx.request_repaint();
@@ -2375,6 +2414,7 @@ impl eframe::App for Desktop {
             } else {
                 self.browser.hide();
             }
+            #[cfg(target_os = "macos")]
             for reply in self.browser.finish(&ctx) {
                 self.post(Some(reply));
             }

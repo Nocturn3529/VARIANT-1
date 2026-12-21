@@ -56,7 +56,7 @@ impl Footer {
         self.dialog.is_some()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn covers(&self, bounds: Rect) -> bool {
         self.blocking()
             || self

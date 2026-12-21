@@ -54,6 +54,8 @@ mod tool_catalog;
 mod voice;
 mod web_search;
 mod windows;
+#[cfg(windows)]
+mod windows_browser;
 mod workspace;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, vec2};
@@ -869,6 +871,14 @@ impl Smoke {
             } else {
                 self.setup(app, ctx);
             }
+            return;
+        }
+        #[cfg(windows)]
+        if self.step == 14
+            && self.output.join("conversation.png").is_file()
+            && let Ok(port) = env::var("VARIANT1_NATIVE_WINDOWS_BROWSER")
+        {
+            self.windows_browser(app, ctx, port.parse().unwrap());
             return;
         }
         if env::var("VARIANT1_NATIVE_CHAT_ACTIONS").as_deref() == Ok("1")

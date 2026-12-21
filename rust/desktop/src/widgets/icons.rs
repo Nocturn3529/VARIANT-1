@@ -22,13 +22,13 @@ pub enum Icon {
     Dock,
     Pulse,
     Close,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Globe,
     Refresh,
     More,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Back,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Forward,
     #[cfg(target_os = "macos")]
     Camera,
@@ -77,7 +77,7 @@ impl Icon {
             Self::Dock => "M3 4h18v16H3Zm13 0v16",
             Self::Pulse => "M3 12h4l2.5-6 5 12L17 12h4",
             Self::Close => "m6 6 12 12M6 18 18 6",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Globe => {
                 "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"
             }
@@ -85,9 +85,9 @@ impl Icon {
             Self::More => {
                 "M4.5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0Zm6.5 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0Zm6.5 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0Z"
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Back => "M20 12H4m6-6-6 6 6 6",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Forward => "M4 12h16m-6-6 6 6-6 6",
             #[cfg(target_os = "macos")]
             Self::Camera => "M3 4h18v16H3Zm0 12 5-5 5 5 3-3 5 5M15 8h.01",

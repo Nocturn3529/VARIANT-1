@@ -4468,6 +4468,8 @@ dependencies = [
  "url",
  "uuid",
  "variant1-workbench-files",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
  "wry",
  "zeroize",

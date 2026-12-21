@@ -38,6 +38,8 @@ mod tray;
 mod ui;
 mod voice;
 mod widgets;
+#[cfg(windows)]
+mod windows_browser;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod workbench;
 

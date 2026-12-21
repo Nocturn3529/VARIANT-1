@@ -69,7 +69,7 @@ impl Desktop {
         }
         let now = Instant::now();
         if let Some(affected) = self.deck.delete_result(msg, now) {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             self.browser.close_deleted(&affected);
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             for id in &affected {

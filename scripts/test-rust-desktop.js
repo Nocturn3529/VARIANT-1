@@ -28,6 +28,7 @@ const {values} = parseArgs({
     'browser-history': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
+    'windows-browser': {type: 'boolean'},
     'managed-image': {type: 'boolean'},
     'managed-trace': {type: 'boolean'},
     'mcp-grant': {type: 'boolean'},
@@ -115,6 +116,7 @@ const managedImage = !!values['managed-image'];
 const managedTrace = !!values['managed-trace'];
 const managedBrowser = !!values['managed-browser'] || managedImage || managedTrace;
 const tabImage = !!values['tab-image'];
+const windowsBrowser = !!values['windows-browser'];
 const managedOnly = !!values['managed-browser'] && ['linux', 'win32'].includes(process.platform);
 const browserSelection = !!values['browser-selection'] || (managedBrowser && !managedOnly);
 const browserNavigation = !!values['browser-navigation'];
@@ -1497,6 +1499,13 @@ if sys.argv[2] == '1':
 }
 
 async function main() {
+  if (windowsBrowser) {
+    assert.ok(process.platform === 'win32' && nativeService, 'Requires the native Windows desktop');
+    assert.ok(Object.keys(values).every(key =>
+      ['windows-browser', 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)),
+      'Run --windows-browser separately');
+    values.relaunch = true;
+  }
   const linkedWorktree = !!values['linked-worktree'];
   assert.ok(!linkedWorktree || (process.platform === 'win32' && values.changes),
     'Use --linked-worktree with --changes on Windows');
@@ -1610,7 +1619,9 @@ async function main() {
   const connector = mcpGrant ? credentialProbe() : null;
   let serverSettings;
   let serverLookups = 0;
+  const panel = windowsBrowser && require('./test-native-windows-browser')(home, pages);
   const probe = http.createServer(async (request, response) => {
+    if (panel) return panel.serve(request, response);
     if (existingServer) {
       assert.equal(++serverLookups, 1);
       assert.equal(request.method, 'GET');
@@ -1671,6 +1682,12 @@ async function main() {
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
+    if (panel) {
+      await fs.mkdir(panel.output);
+      probe.listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      env.VARIANT1_NATIVE_WINDOWS_BROWSER = String(probe.address().port);
+    }
     if (trialProfile) await checkTrialConflict(home, env);
     if (existingServer) {
       probe.keepAliveTimeout = 30000;
@@ -1979,6 +1996,12 @@ async function main() {
           .match(/Native smoke step \d+(?: (?:MCP|continuity|recipe) \d+)?/g)
           ?.at(-1);
         if (latest) step = latest;
+        if (panel) {
+          for (const entry of text.match(/Native smoke step 14 Windows browser \d{1,3}/g) ?? []) {
+            step = entry;
+            process.stderr.write(entry + '\n');
+          }
+        }
         const sample = text.match(/^Native smoke frames logic=\d{1,5} ui=\d{1,5} focused=[01?] minimized=[01?] occluded=[01?]$/gm)?.at(-1);
         if (sample) frames = sample;
       });
@@ -2109,6 +2132,7 @@ async function main() {
       if (values.automations)
         assert.deepEqual(automationModels, restore ? [scenarios[0].model] : [],
           'The paused schedule should run only once on explicit request with its saved model');
+      if (panel) await panel.verify(restore);
       if (managedTrace) assert.deepEqual(pages, [['/two', false]], 'The trace must stay on this one disposable page');
       if (managedImage) assert.deepEqual(pages, [['/two', false]], 'Managed preview must not navigate or reload a tab');
       if (values.browser || values.docking || agentBrowser) {
@@ -2151,6 +2175,7 @@ async function main() {
           ...(voiceSettings && !bundleBin ? ['speech-key-review.png', 'service-key-review.png'] : []),
           ...(values['chat-windows'] ? ['chat-window.png', 'window-owner.png'] : []),
           ...(values['chat-actions'] ? ['agents.png', 'empty-queue.png'] : []),
+          ...(panel ? ['browser-tabs.png', 'download-progress.png', 'download-finished.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.summaries ? ['summary.png'] : []),
@@ -2297,6 +2322,7 @@ async function main() {
         browserNavigation,
         browserSelection,
         managedBrowser,
+        ...(panel ? {windowsBrowser: panel.details()} : {}),
         managedImage,
         managedTrace,
         screenshots: !!values.screenshots,
@@ -2349,7 +2375,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
-          Number(!!values['local-models']) + Number(checkpointRestore) +
+          Number(!!values['local-models']) + Number(checkpointRestore) + (panel ? 3 : 0) +
           3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['chat-actions'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
