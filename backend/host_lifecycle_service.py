@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import os
 from typing import TYPE_CHECKING
 
-from model_runtime.hardware import detect_hardware
+from model_runtime.hardware import detect_hardware_async
 import host_orphan
 
 if TYPE_CHECKING:
@@ -43,8 +43,8 @@ class LifecycleService:
         await host_orphan.check_orphaned_task(self.host)
 
     @staticmethod
-    def detect_hardware() -> dict:
-        return detect_hardware()
+    async def detect_hardware() -> dict:
+        return await detect_hardware_async()
 
     async def start_workers(self) -> list:
         import server_lifespan

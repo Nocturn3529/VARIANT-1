@@ -303,7 +303,7 @@ async def test_optional_startup_retries_only_failed_service_after_other_steps():
         kernel=SimpleNamespace(),
         lifecycle=SimpleNamespace(
             check_orphaned_task=AsyncMock(side_effect=RuntimeError("orphan error")),
-            detect_hardware=lambda: {"tier": "test"},
+            detect_hardware=AsyncMock(return_value={"tier": "test"}),
         ),
     )
     host = SimpleNamespace(

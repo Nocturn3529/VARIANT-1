@@ -280,7 +280,7 @@ def main() -> int:
 
     _RUNTIME["ui_pid"] = lifecycle.desktop_ui_pid(os.environ)
     config = uvicorn.Config(
-        app, host=BACKEND_HOST, port=args.port, log_level="warning", access_log=False,
+        app, host=BACKEND_HOST, port=args.port, workers=1, log_level="warning", access_log=False,
         timeout_graceful_shutdown=3 if _RUNTIME["ui_pid"] else None,
     )
     server_socket = _bind_server_socket(args.port)

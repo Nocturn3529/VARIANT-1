@@ -4,6 +4,8 @@ detect_hardware() selects a hardware tier. telemetry() samples
 device counters and VARIANT-1 resource usage on demand.
 """
 
+import asyncio
+import locale
 import os
 import json
 import platform
@@ -60,14 +62,72 @@ def _total_ram_mb() -> int:
     return 0
 
 
-def _nvidia_gpu():
-    exe = shutil.which("nvidia-smi")
+class _ProbeOutput(asyncio.SubprocessProtocol):
+    def __init__(self):
+        self.stdout = bytearray()
+        self.error = None
+        self.closed = asyncio.get_running_loop().create_future()
+
+    def pipe_data_received(self, fd, data):
+        self.stdout.extend(data)
+
+    def pipe_connection_lost(self, fd, exc):
+        self.error = exc
+
+    def connection_lost(self, exc):
+        self.closed.set_result(exc or self.error)
+
+
+async def _wait_probe_step(step: asyncio.Future) -> asyncio.CancelledError | None:
+    """Defer cancellation through process creation and reaping only."""
+    cancellation = None
+    while not step.done():
+        try:
+            await asyncio.wait((step,))
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+    return cancellation
+
+
+async def _probe_output(command: list[str], *, timeout: float) -> str:
+    """Close our pipe on cancellation even if another process inherited the writer."""
+    loop = asyncio.get_running_loop()
+    launch = asyncio.create_task(loop.subprocess_exec(
+        _ProbeOutput,
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    ))
+    cancellation = await _wait_probe_step(launch)
+    if cancellation is not None and launch.exception() is not None:
+        raise cancellation
+    process, output = launch.result()
+    try:
+        if cancellation is not None:
+            raise cancellation
+        error = await asyncio.wait_for(asyncio.shield(output.closed), timeout)
+    finally:
+        process.close()
+        interrupted = await _wait_probe_step(output.closed)
+        if interrupted is not None:
+            raise interrupted
+    if error:
+        raise error
+    if process.get_returncode():
+        raise subprocess.CalledProcessError(process.get_returncode(), command)
+    return output.stdout.decode(locale.getpreferredencoding(False))
+
+
+async def _nvidia_gpu():
+    exe = await asyncio.to_thread(shutil.which, "nvidia-smi")
     if not exe:
         return None
     try:
-        out = subprocess.check_output(
+        out = await _probe_output(
             [exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            text=True, timeout=10, stderr=subprocess.DEVNULL,
+            timeout=10,
         )
         line = out.strip().splitlines()[0]
         name, vram = line.split(",")
@@ -266,7 +326,7 @@ def _runtime_backends() -> list:
     return backends
 
 
-def _windows_display_adapters() -> list:
+async def _windows_display_adapters() -> list:
     """Cheap one-shot fallback for AMD/Intel adapters absent from nvidia-smi."""
     if platform.system() != "Windows":
         return []
@@ -279,10 +339,10 @@ def _windows_display_adapters() -> list:
         "Select-Object Name,AdapterRAM,DriverVersion)};$rows | ConvertTo-Json -Compress"
     )
     try:
-        out = subprocess.check_output(
+        out = (await _probe_output(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            text=True, timeout=8, stderr=subprocess.DEVNULL,
-        ).strip()
+            timeout=8,
+        )).strip()
         data = json.loads(out) if out else []
         rows = data if isinstance(data, list) else [data]
         result = []
@@ -496,17 +556,17 @@ def telemetry() -> dict:
     }
 
 
-def detect_hardware() -> dict:
-    ram = _total_ram_mb()
-    gpu = _nvidia_gpu()
+async def detect_hardware_async() -> dict:
+    ram = await asyncio.to_thread(_total_ram_mb)
+    gpu = await _nvidia_gpu()
     gpu_name = gpu[0] if gpu else None
     vram = gpu[1] if gpu else 0
-    adapters = _windows_display_adapters()
+    adapters = await _windows_display_adapters()
     if not gpu_name and adapters:
         best = max(adapters, key=lambda item: item.get("vram_mb") or 0)
         gpu_name = best.get("name")
         vram = int(best.get("vram_mb") or 0)
-    backends = _runtime_backends()
+    backends = await asyncio.to_thread(_runtime_backends)
     vendor = ("nvidia" if gpu_name and "nvidia" in gpu_name.lower()
               else "amd" if gpu_name and ("amd" in gpu_name.lower() or "radeon" in gpu_name.lower())
               else "intel" if gpu_name and "intel" in gpu_name.lower() else "unknown")
@@ -514,7 +574,7 @@ def detect_hardware() -> dict:
                            else "vulkan" if vendor in {"amd", "intel"} and "vulkan" in backends
                            else "cpu")
     if "metal" in backends:
-        gpu_name, vendor, recommended_backend = _apple_chip_name(), "apple", "metal"
+        gpu_name, vendor, recommended_backend = await asyncio.to_thread(_apple_chip_name), "apple", "metal"
     accelerator_supported = recommended_backend != "cpu"
 
     if accelerator_supported and vram >= 8000:
@@ -537,6 +597,11 @@ def detect_hardware() -> dict:
         "accelerator_supported": accelerator_supported,
         "detected_at": time.time(),
     }
+
+
+def detect_hardware() -> dict:
+    """Synchronous entry point for scripts and the standalone CLI."""
+    return asyncio.run(detect_hardware_async())
 
 
 if __name__ == "__main__":

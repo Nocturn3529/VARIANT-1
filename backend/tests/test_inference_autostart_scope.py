@@ -31,7 +31,7 @@ def profile(tmp_path, cfg):
     runtime = SimpleNamespace(
         models=SimpleNamespace(reconcile_local_engine=lambda: engine_manager.reconcile_local_engine(router)),
         kernel=SimpleNamespace(),
-        lifecycle=SimpleNamespace(check_orphaned_task=AsyncMock(), detect_hardware=lambda: {"tier": "fixture"}),
+        lifecycle=SimpleNamespace(check_orphaned_task=AsyncMock(), detect_hardware=AsyncMock(return_value={"tier": "fixture"})),
     )
     host = SimpleNamespace(
         require_runtime=lambda: runtime, startup_ready=True, router=router, runtime_recipes=recipes,

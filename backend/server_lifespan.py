@@ -136,8 +136,7 @@ async def start_optional_services(h: Any) -> None:
             retry.append((name, service.start))
 
     try:
-        loop0 = asyncio.get_event_loop()
-        hardware = await loop0.run_in_executor(None, runtime.lifecycle.detect_hardware)
+        hardware = await runtime.lifecycle.detect_hardware()
         h.hardware = hardware
         print(
             f"[variant1-backend] hardware: tier {hardware['tier']} "

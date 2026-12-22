@@ -45,7 +45,7 @@ async def test_disabled_provider_never_dispatches_or_reappears(tmp_path, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_disabled_search_does_not_start_a_managed_service(enabled):
-    lifecycle = SimpleNamespace(detect_hardware=lambda: {"tier": "fixture"},
+    lifecycle = SimpleNamespace(detect_hardware=AsyncMock(return_value={"tier": "fixture"}),
                                 check_orphaned_task=AsyncMock())
     runtime = SimpleNamespace(lifecycle=lifecycle)
     host = SimpleNamespace(

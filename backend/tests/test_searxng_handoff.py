@@ -42,7 +42,7 @@ async def reopen(path, monkeypatch):
     monkeypatch.setattr(manager, "_owned_containers", AsyncMock(return_value=[]))
     monkeypatch.setattr(manager, "_run_cli", AsyncMock(side_effect=AssertionError))
     monkeypatch.setattr(manager, "runtime_path", lambda: None)
-    lifecycle = SimpleNamespace(detect_hardware=lambda: {"tier": "fixture"},
+    lifecycle = SimpleNamespace(detect_hardware=AsyncMock(return_value={"tier": "fixture"}),
                                 check_orphaned_task=AsyncMock())
     host = SimpleNamespace(require_runtime=lambda: SimpleNamespace(lifecycle=lifecycle),
                            tools_cfg=cfg, searxng=manager)

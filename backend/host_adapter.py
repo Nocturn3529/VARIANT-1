@@ -140,7 +140,7 @@ def serve(startup, *, app, host, runtime, bind_socket, publish_bridge) -> int:
     with listener, os.fdopen(announcement, "wb") as channel:
         listener.set_inheritable(False)
         options = uvicorn.Config(
-            private_app, host="127.0.0.1", port=port, proxy_headers=False,
+            private_app, host="127.0.0.1", port=port, proxy_headers=False, workers=1,
             log_level="warning", access_log=False, timeout_graceful_shutdown=3,
             ws=websocket_protocol(), ws_per_message_deflate=False,
         )
