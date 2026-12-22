@@ -1,16 +1,76 @@
 # Linux x64 native qualification
 
+**Native AppImage delivery (21 December 2026):** [21 December 2026 delivery](linux-native/2026-12-21/README.md) · [Builds](linux-native/2026-12-21/builds.json) · [Installer lifecycle](linux-native/2026-12-21/lifecycle.json) · [Desktop](linux-native/2026-12-21/desktop.json) · [Rollout](linux-native/2026-12-21/rollout.json) · [Supplemental](linux-native/2026-12-21/supplemental.json) · [Rust](linux-native/2026-12-21/rust.json) · [Backend](linux-native/2026-12-21/backend.json)
+
 **Follow-up (18 December 2026):** [18 December 2026 follow-up & private `#31 + #32 + #33` integration](linux-native/2026-12-18/README.md) · [Builds](linux-native/2026-12-18/builds.json) · [Rust](linux-native/2026-12-18/rust.json) · [Backend](linux-native/2026-12-18/backend.json) · [Desktop](linux-native/2026-12-18/desktop.json) · [Handoffs](linux-native/2026-12-18/handoff.json)
+
+The [21 December 2026 delivery](linux-native/2026-12-21/README.md) targets branch `codex/linux-native-delivery` at commit `d5b0489428c02e1817e4cdf28fa4c25ccb8453b8` (tree `8ab3f2a1cd7c93b7e1f7f557a13cd52982612cd8`), based on PR #31 commit [535851ba](https://github.com/Nocturn3529/VARIANT-1/commit/535851ba5c2eacddec483b969654c658daeb5187) where `npm start` and `npm run dev` launch Rust by default and `--electron` remains the explicit fallback. It adds pure-Rust Linux StatusNotifierItem/dbusmenu tray support, a verified AppImage packager, and a user-space XDG installer with upgrade, rollback, recovery and uninstall, then verifies them on the browser-enabled package with disposable profiles. Exact commands, build identities, results and remaining gaps are in the [delivery report](linux-native/2026-12-21/README.md).
 
 The Linux team tested [c50ba9d7](https://github.com/Nocturn3529/VARIANT-1/commit/c50ba9d7bc286bca8d51e05e6ad8a040398abc52) (tip of [PR #32](https://github.com/Nocturn3529/VARIANT-1/pull/32), descended from [PR #31](https://github.com/Nocturn3529/VARIANT-1/pull/31) commit [8ae702c2](https://github.com/Nocturn3529/VARIANT-1/commit/8ae702c2ce9b476907583cdd57c2934524b6b604)) on branch `antigravity/linux-verification` (for draft PR #33), then completed the [18 December 2026 follow-up](linux-native/2026-12-18/README.md) stacked on updated PR #32 ([b69c3262](https://github.com/Nocturn3529/VARIANT-1/commit/b69c3262da4af845138afd08e2ce5ef36729a62b)) and privately combined with PR #31 ([e7f3bcfe](https://github.com/Nocturn3529/VARIANT-1/commit/e7f3bcfef73ddce258bed2372abfa50e30808dab), tree `b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a`). The baseline results below apply to the untouched checkout at `c50ba9d7`. All measurements are local to Linux x86_64 on 16–18 December 2026.
 
 ## Decision for the migration owners
 
-Keep the current Linux launch default (`npm start` → Electron with the Python server) until the migration owners review these findings. The native Linux application (`variant1-desktop`, `variant1-host`, and frozen `variant1-worker`), native Wayland and XWayland graphical sessions, two-way handoffs, and manual `.tar.gz` replacement and rollback rehearsals all pass cleanly on the repaired `linrel1` build. However, a native Linux installer (`.deb`, `.AppImage`, `.rpm`, or Flatpak), desktop-entry registration (`.desktop` / icon theme), release feed, automatic updater, unattended interrupted-update recovery, Linux system tray, and native Linux desktop-control session are still missing. Existing Electron packaging (`package.json` `build.linux` and CI `linux-package` / `linux-qualify`) builds only Electron plus frozen Python `Variant1Backend` and was not used to simulate native coverage.
+Keep the `codex/linux-native-delivery` branch as a draft targeting `codex/pr31-rust-migration` until the remaining release gaps are closed. On the 21 December 2026 branch, the Rust default launcher, worker-only setup, native AppImage packaging for the Rust desktop/host and frozen CPython worker, user-space install/upgrade/rollback/recovery/uninstall lifecycle, `.desktop` entry, icons, launcher symlink, live Linux system tray, Wayland and XWayland launches, managed Chromium, project files, attachments and regression suites all pass. Publisher signing, a release feed, automatic updater, unattended interrupted-update recovery, CI/release packaging for the native AppImage, and native Linux desktop-control action sessions remain open; the legacy Electron explicit fallback is preserved (`npm start -- --electron`). Existing Electron packaging (`package.json` `build.linux` and CI `linux-package` / `linux-qualify`) still builds only Electron plus frozen Python `Variant1Backend`. No release or merge was performed.
+
+The earlier 18 December baseline kept `npm start` → Electron because native packaging, desktop integration, tray and update delivery were then missing; it remains below as historical Linux qualification evidence.
 
 All tests used disposable profiles, synthetic data, local HTTP responders, and loopback providers. The desktop and host launched explicitly. Existing installations, personal profiles (`~/.config/VARIANT-1`, `~/.local/share/VARIANT-1`, `~/.local/share/variant1-native`), the user's Hyprland clipboard, credentials, and real chats were excluded. No release, default switch, retirement of the Python services, or merge was performed.
 
 [Backend totals and skipped reasons](linux-native/backend.json) · [Per-test outcomes and targeted runs](linux-native/follow-ups.json) · [Environment, Git, clipboard and standalone checks](linux-native/additional-checks.json) · [Rust test results](linux-native/rust.json) · [Executable SHA-256 values](linux-native/executables.json) · [Graphical runs](linux-native/gui.json) · [Installation and rollback records](linux-native/handoff.json)
+
+## Native AppImage, installer, and tray delivery (21 December 2026)
+
+Full details, reproducible commands, evidence index and screenshots: [21 December 2026 delivery report](linux-native/2026-12-21/README.md) · [Builds](linux-native/2026-12-21/builds.json) · [Installer lifecycle](linux-native/2026-12-21/lifecycle.json) · [Desktop](linux-native/2026-12-21/desktop.json) · [Rollout](linux-native/2026-12-21/rollout.json) · [Supplemental](linux-native/2026-12-21/supplemental.json) · [Rust](linux-native/2026-12-21/rust.json) · [Backend](linux-native/2026-12-21/backend.json).
+
+Source: branch `codex/linux-native-delivery`, code commit `d5b0489428c02e1817e4cdf28fa4c25ccb8453b8` (tree `8ab3f2a1cd7c93b7e1f7f557a13cd52982612cd8`), one commit on PR #31 `535851ba5c2eacddec483b969654c658daeb5187`. The code adds pure-Rust Linux `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` tray support (zbus, embedded 32/64 ARGB32 pixmaps, empty `IconName` so hosts use `IconPixmap`), `scripts/package-linux-appimage.py` (verified AppImage packaging), `scripts/install-linux-native.py` (user-space install/upgrade/rollback/recover/uninstall with `.desktop`, hicolor icons and launcher symlink), and 17 focused unit tests.
+
+| Check on the browser-enabled AppImage | Result |
+|---|---|
+| Rust format + workspace strict Clippy | PASS, 0 warnings |
+| Rust workspace tests | **1,480 passed, 0 failed, 79 ignored** |
+| Rust desktop `default` / `smoke` / `bundled` / `bundled,smoke` | **768 / 779 / 729 / 740 passed, 0 failed**; strict Clippy 0 warnings in all four |
+| Rust `variant1-workbench-files`; opt-ins | **23/0** on `btrfs` and `tmpfs`; `packaged_worker` **4/0**, `browser_legacy` **1/0**, `browser_shutdown` **1/0**; browser payload unchanged |
+| AppImage build (v2 `0.1.1-preview.4`, v1 synth `0.1.1-preview.3.linuxlab.1`) | 478,255,608 B / 181,234,168 B; round-trip extraction + `variant1-host --verify-installation` PASS |
+| Installer lifecycle | PASS: install cancels ×3, install v1, upgrade cancels ×3, `upgrade_after_backup` and `upgrade_after_replace` crash + recover, clean upgrade v2, `rollback_after_aside` crash + recover, re-upgrade + clean rollback, final upgrade v2, Wayland FUSE + X11 launches, uninstall preserving profile/unrelated markers |
+| Live GUI (final AppImage) | **86/86 PASS** (tray 56/56 + launches 30/30), tray icon fix verified (0 magenta placeholder pixels) |
+| Full 76-scenario rollout (`--settings --managed-browser --project-files --compare-profiles --verify-artifacts`) | **76/76 runs, 332 verified PNG captures** |
+| Supplemental `--attachments` + `--changes` (source/moved × quit/abrupt) | **8/8 runs, 40 PNG captures** |
+| Isolated pure-Wayland clipboard + file chooser | **23/23 PASS**: text paste, PNG paste, `+` popup, chooser modal, real pointer selection of two files, 3→2→1→0 chip removal |
+| Default launches, worker-only setup, Electron fallback | `npm start -- --check` / `npm run dev -- --check` rc 0; clean-checkout worker-only setup rc 0; Rust default launch + second launch + SIGINT rc 0; `npm start -- --electron` window + Python backend + close exit rc 0 |
+| Python unit tests / delivery + browser tests | **17 passed** / **35 passed, 1 skipped** (darwin-only); pure CI subset 12 passed, 7 skipped |
+| CPython compatibility | source `.venv` 3.13.18; frozen worker 3.13.15 manifest/contract/readiness match; `pip check`, 86-pin lock, `data.v1` PASS |
+
+Key build identities: desktop `bundled` `bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7`, desktop `smoke` `f79177f7eaa1061a0f01ee1d36f81d27aa8506bd41fb97dffefa5c453a54f295`, desktop `bundled,smoke` `35a25c5693dcd600b8166fba021215ac29d77670248c8dace3e75e8918822230`, host `68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be`, frozen worker `958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf`, contract `103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13`, managed browser `e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9`, staged browser tree `94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca`, **AppImage v2** `VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage` sha256 `d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60`.
+
+Reproducible command summary (full commands in the [delivery report](linux-native/2026-12-21/README.md)):
+
+```sh
+export TMPDIR=<lab-tmp> TMP=<lab-tmp> TEMP=<lab-tmp>
+export PATH="$HOME/.cargo/bin:$PATH" RUSTC="$HOME/.cargo/bin/rustc"
+export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1
+
+# Build, stage (optional flags after --out), verify and package
+cargo build --release --offline --manifest-path rust/desktop/Cargo.toml --features bundled
+cargo build --release --offline --manifest-path rust/desktop/Cargo.toml --features smoke
+cargo build --release --offline --manifest-path rust/desktop/Cargo.toml --features bundled,smoke
+cargo build --release --locked --offline --bin variant1-host
+variant1-host --stage-installation --desktop <desktop> --worker <worker> --out <staged> \
+  --managed-browser-from <repo> --desktop-driver-from <repo>/bin/cua-driver
+variant1-host --verify-installation <staged> --record <staged>.json
+backend/.venv/bin/python -IB scripts/package-linux-appimage.py \
+  --staged-app <staged> --record <staged>.json --host <host> --host-sha256 <sha> \
+  --tree-sha256 <sha> --appimagetool <lab>/tools/appimagetool-x86_64.AppImage --out-dir <out>
+
+# Native installer lifecycle (raw AppImage uses --trial-profile, not --profile-dir)
+backend/.venv/bin/python -IB scripts/install-linux-native.py install|upgrade|rollback|recover|uninstall|status ...
+
+# Live GUI, tray, clipboard/picker, rollout and supplemental checks
+#   live-gui-verify-final.sh all      -> 86/86 on the final installed AppImage
+#   clipboard-picker-verify.sh        -> 23/23 in private headless Sway
+node scripts/test-native-rollout.js --source <smoke> --bundled <bundled,smoke> \
+  --host <host> --worker <worker> --settings --managed-browser \
+  --managed-browser-from "$PWD" --project-files --compare-profiles --verify-artifacts --out <out>
+```
 
 ## Environment and repeatability
 
@@ -119,14 +179,14 @@ With `--with-handoff`, each rehearsal verified 3 turns, 6 messages, 5 provider c
 
 ## Remaining Linux limitations and blockers
 
-- **No native Linux installer or package:** There is no `.deb`, `.rpm`, `AppImage`, Flatpak, or release tarball builder for `variant1-desktop` / `variant1-host` / `variant1-worker` in CI; `package.json` and `.github/workflows/ci.yml` still build Electron only.
-- **No desktop integration or login-item installer:** No `.desktop` entry registration, icon theme installation, `/usr/bin` symlink, or native startup/login-item toggle.
-- **No release feed or automatic updater:** No native update feed, signature verification wrapper, automatic updater, or unattended interrupted-update recovery.
-- **No Linux system tray, embedded browser, or native desktop-control driver session:** `tray.rs` compiles only on macOS/Windows; `browser.rs` (WebKit) is macOS-only; `bin/cua-driver` stages and verifies (`0.57.0`), while native desktop-control actions remain macOS-only.
+- **Native Linux packaging is manual and unsigned (updated 2026-12-21):** `scripts/package-linux-appimage.py` builds a verified AppImage from a staged tree and `scripts/install-linux-native.py` handles user-space install, upgrade, rollback, explicit recovery and uninstall with `.desktop` entry, five hicolor icon sizes and launcher symlink. Neither script is wired into `package.json`, CI, or release workflows; there is no `.deb`, `.rpm`, Flatpak, publisher signing, release feed, automatic updater, or unattended interrupted-update recovery (recovery is the explicit `install-linux-native.py recover` command; interruption hooks are test-only). `appimagetool` (`e8c1169c…`, static FUSE runtime) is an external build input.
+- **Desktop integration scope (updated 2026-12-21):** Installed `.desktop` entry, icons and launcher symlink are validated; there is no login-item/autostart toggle or `/usr/bin` symlink.
+- **Linux system tray, embedded browser, and desktop control (updated 2026-12-21):** The pure-Rust `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` tray (zbus, no GTK/libappindicator) is live-verified on Quickshell `0.3.2` including Show, Settings, Live Logs, Quit, disable/re-enable, and embedded ARGB32 icon rendering (empty `IconName` so hosts use `IconPixmap`). It is opt-in per launch through Settings → General → Desktop and unavailable in trial profiles by design. `browser.rs` (WebKit) remains macOS-only; `bin/cua-driver` stages and verifies (`0.57.0`), while native desktop-control action sessions remain macOS-only.
+- **Worker-only setup and launch defaults (updated 2026-12-21):** A fresh checkout copy with `npm run setup:backend -- --native` created a worker-only CPython `3.13.18` `.venv` (`pip check` clean, `data.v1` verified); `setup-python.test.js` (8/8), `test-start-desktop.js`, `npm start -- --check` and `npm run dev -- --check` pass. `npm start` Rust default launch, second-launch forwarding, clean SIGINT exit and explicit `--electron` fallback were verified with isolated data directories.
 - **Agent-patch xattr/ACL preservation (updated 2026-12-18):** `rust/runtime/src/files/disk/linux_xattr.rs` now preserves `user.*` extended attributes and `system.posix_acl_access` POSIX ACLs across runtime agent patch commits, cancellation rollbacks, and crash-recovery rollbacks on both `btrfs` and `tmpfs` (including `0o400` read-only files and inherited parent default-ACL stripping, failing closed on `security.capability`/`security.ima`/`security.evm`; see [2026-12-18 follow-up](linux-native/2026-12-18/README.md)). Unprivileged boundaries remain explicitly outside parity: cross-owner `uid`/`gid`, `trusted.*`, privileged `security.*`, and cross-owner setuid/setgid (`0o6000`).
 - **PDF/font prerequisites:** Publication PDF export reads fixed system TrueType (`glyf`, subsettable/embeddable, ≤ 32 MiB) fallback font paths without runtime Fontconfig queries (tested with `noto-fonts 1:2026.12.01-1` on Arch/Omarchy; Debian/Ubuntu requires `fonts-dejavu-core` + `fonts-noto-core`, Fedora/RHEL requires `dejavu-sans-fonts` + `google-noto-sans-fonts` + `google-noto-sans-devanagari-fonts`). Hosts lacking all listed fallback fonts fail closed on non-CJK/Latin Unicode glyphs.
 - **Exact Python `3.13.15` patch match for automatic checkpoint restore:** `Restore::Automatic` refuses cross-patch restore (e.g. source `3.13.18` vs frozen worker `3.13.15`, preserved as the mismatch control); matching CPython `3.13.15` passes `1/1` in both `linrel2` and the combined `#31 + #32 + #33` snapshot, and explicit `Restore::Reviewed` succeeds across `3.13.x`.
-- **Interactive file-chooser modal click:** Not driven via pointer inside headless Sway (no pointer capability on `seat0`); covered by `+` popup check and 8 `ui::directory` unit tests.
+- **Interactive file-chooser modal click (closed 2026-12-21):** The earlier 16–18 December headless Sway run could not drive a pointer (`seat0` had no pointer capability). The 21 December delivery added a local `zwlr_virtual_pointer_manager_v1` pointer helper inside private headless Sway and verified the full `+ → Choose files…` flow with real pointer clicks: folder navigation, selecting `alpha.txt` + `beta.md`, `Attach (2)`, three attachment chips, and removal 3→2→1→0 (23/23 checks; [delivery report](linux-native/2026-12-21/README.md)).
 - **Scope exclusions:** Live model endpoints, real provider accounts, hardware microphone/dictation, package signing, and non-Arch/X11-only desktop environments remain outside demonstrated coverage.
 
 ## Linux build identifiers

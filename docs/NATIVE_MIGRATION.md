@@ -84,8 +84,12 @@ The [Windows x64 qualification report](WINDOWS_NATIVE_QUALIFICATION.md) and the
 [Linux x64 qualification report](LINUX_NATIVE_QUALIFICATION.md) record the
 source revisions, local builds, failed attempts and reruns. Their launch
 instructions describe the defaults at those revisions. Their manual
-replacement rehearsals cover verified folders and PAX `.tar.gz` archives. Native
-installers and automatic update delivery still need separate release tests.
+replacement rehearsals cover verified folders and PAX `.tar.gz` archives. The
+[21 December 2026 Linux delivery](linux-native/2026-12-21/README.md) adds a
+verified native AppImage packager, a user-space XDG installer with rollback and
+recovery, and a Linux system tray. Publisher signing, automatic update delivery,
+unattended recovery, and native desktop-control action sessions still need
+separate release tests.
 
 ### Platform follow-up
 

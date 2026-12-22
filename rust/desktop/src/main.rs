@@ -33,7 +33,7 @@ mod speech;
 mod startup;
 mod tool_catalog;
 mod transport;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tray;
 mod ui;
 mod voice;

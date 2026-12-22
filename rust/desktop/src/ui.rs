@@ -101,7 +101,7 @@ pub struct Desktop {
     exit: exit::Exit,
     activity: activity::Activity,
     footer_ui: footer::Footer,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     status_menu: crate::tray::Menu,
     #[cfg(target_os = "macos")]
     startup_window: crate::login::Start,
@@ -231,7 +231,7 @@ impl Desktop {
             exit: Default::default(),
             activity: Default::default(),
             footer_ui: Default::default(),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             status_menu: Default::default(),
             #[cfg(target_os = "macos")]
             startup_window: Default::default(),

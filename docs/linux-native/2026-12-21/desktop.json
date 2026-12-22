@@ -1,0 +1,1336 @@
+{
+  "clipboard_and_picker": {
+    "checks": [
+      {
+        "detail": "AppImage sha256=d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60; stage desktop_sha256=bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7; host sha256=68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "name": "identity.final-build",
+        "status": "PASS"
+      },
+      {
+        "detail": "sway version, swaymsg, grim, wtype, wl-copy, wl-paste, gcc present",
+        "name": "preflight.tools",
+        "status": "PASS"
+      },
+      {
+        "detail": "Hyprland active workspace=1; 0 variant1.native windows in Hyprland (verification runs only in private headless Sway)",
+        "name": "preflight.hyprland",
+        "status": "PASS"
+      },
+      {
+        "detail": "zwlr_virtual_pointer_manager_v1 injector compiled at <desktop-workspace>/sway/vptr",
+        "name": "sway.vptr-tool",
+        "status": "PASS"
+      },
+      {
+        "detail": "sway 1.12 (variant sway, config <desktop-workspace>/sway/sway.conf); output: HEADLESS-1 1280x720 active=true; seat before virtual pointer: {\"name\":\"seat0\",\"capabilities\":0,\"devices\":0}; config xwayland disable",
+        "name": "sway.headless",
+        "status": "PASS"
+      },
+      {
+        "detail": "DISPLAY=unset XDG_RUNTIME_DIR=<desktop-workspace>/sway/run WAYLAND_DISPLAY=wayland-1 DBUS=unset HYPR=unset ",
+        "name": "isolation.private-sway-env",
+        "status": "PASS"
+      },
+      {
+        "detail": "final AppImage FUSE launched in private headless Sway: app_id=variant1.native title=VARIANT-1 pid=1039684 1280x720 startup=1s",
+        "name": "app.launch",
+        "status": "PASS"
+      },
+      {
+        "detail": "host backend.json + variant1-host pid 1039712 + connected welcome UI after 4s",
+        "name": "app.host-connected",
+        "status": "PASS"
+      },
+      {
+        "detail": "virtual-pointer click (640,600) focused the composer (border pixel (600,573)=(79, 79, 79), was (54, 54, 54))",
+        "name": "composer.focus-click",
+        "status": "PASS"
+      },
+      {
+        "detail": "wl-copy text 'PASTED_TXT' on PRIVATE Sway clipboard (XDG_RUNTIME_DIR=<desktop-workspace>/sway/run); wl-paste readback='PASTED_TXT'",
+        "name": "clipboard.text-private",
+        "status": "PASS"
+      },
+      {
+        "detail": "wtype Ctrl+V inserted PASTED_TXT into the focused composer (bright text pixels 0 -> 250, composer diff mean=2.996; screenshot 02-text-paste.png shows 'PASTED_TXT')",
+        "name": "clipboard.text-paste",
+        "status": "PASS"
+      },
+      {
+        "detail": "wl-copy --type image/png (96x64 synthetic PNG, sha256 6f56a4cd99adcb3b…) on PRIVATE Sway clipboard; wl-paste --list-types=image/png",
+        "name": "clipboard.image-private",
+        "status": "PASS"
+      },
+      {
+        "detail": "wtype Ctrl+V inserted the PNG; attachment chip 'Pasted image.png' appeared in composer (chip x=392-537, composer diff mean=5.954; screenshot 03-image-paste.png)",
+        "name": "clipboard.image-paste",
+        "status": "PASS"
+      },
+      {
+        "detail": "composer '+' click (406,651) opened the attach popup (popup top region x=380..759 y0=518; 'Choose files…' / 'Mention a peer…' / drop hint; screenshot 04-plus-menu.png)",
+        "name": "picker.plus-popup",
+        "status": "PASS"
+      },
+      {
+        "detail": "clicked 'Choose files…' at (430,538) -> built-in 'Choose files' modal rendered (probe (400,280)=(23, 23, 23); 'Full folder path' input, Open/Up/Attach (0)/Cancel; screenshot 05-chooser-modal.png)",
+        "name": "picker.chooser-modal",
+        "status": "PASS"
+      },
+      {
+        "detail": "chooser navigated to <desktop-workspace>/disposable/picker-files, selected alpha.txt + beta.md, Attach (2) -> 3 chips in composer: Pasted image.png + alpha.txt + beta.md (x-ranges: 392 537; 544 640; 647 729; ); screenshots 06..09",
+        "name": "picker.attach-two-files",
+        "status": "PASS"
+      },
+      {
+        "detail": "clicking each chip removed it: chip counts 3->2->1->0 (screenshots 10-chip-removed-1.png, 11-chip-removed-2.png, 12-chip-removed-3.png)",
+        "name": "picker.chips-removable",
+        "status": "PASS"
+      },
+      {
+        "detail": "SIGINT to desktop pid 1039684 -> clean exit rc=0, process gone, 0 variant1.native windows in Sway",
+        "name": "app.sigint-exit",
+        "status": "PASS"
+      },
+      {
+        "detail": "stdout=0B stderr=0B",
+        "name": "app.logs",
+        "status": "PASS"
+      },
+      {
+        "detail": "private sway pid 1039631 stopped; 0 wl-copy/wl-paste/wtype/grim/sway processes with XDG_RUNTIME_DIR=<desktop-workspace>/sway/run remain",
+        "name": "cleanup.private-processes",
+        "status": "PASS"
+      },
+      {
+        "detail": "Hyprland unchanged: active workspace=1, clients=[{\"class\":\"foot\",\"ws\":1,\"pid\":992614}], 0 variant1.native windows; no workspace switch needed",
+        "name": "isolation.hyprland-untouched",
+        "status": "PASS"
+      },
+      {
+        "detail": "private socket removed; real /run/user/1000/wayland-1 untouched; all wl-copy/wl-paste/wtype/app calls ran with XDG_RUNTIME_DIR=<desktop-workspace>/sway/run and private WAYLAND_DISPLAY=wayland-1 (DISPLAY/DBUS unset)",
+        "name": "isolation.real-wayland-socket-intact",
+        "status": "PASS"
+      },
+      {
+        "detail": "final bundled desktop log (<rust-workspace>/desktop-test-bundled.log): ui::directory::* = 8 passing tests, ui::attachments::paste::* = 3 passing tests, overall: ok. 729 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.55s",
+        "name": "unit-tests.reference",
+        "status": "PASS"
+      }
+    ],
+    "evidence_files": [
+      "<desktop-workspace>/evidence/clipboard-picker/synthetic-paste.png"
+    ],
+    "finished": "2026-12-21T17:39:02Z",
+    "meta": {
+      "app_exit_elapsed_note": "SIGINT to desktop pid 1039684",
+      "app_exit_rc": "0",
+      "app_host_pid": "1039712",
+      "app_pid": 1039684,
+      "app_profile_dir": "<desktop-workspace>/profiles/clip-picker",
+      "app_startup_seconds": 1,
+      "app_stderr_bytes": 0,
+      "app_stdout_bytes": 0,
+      "app_window": {
+        "app_id": "variant1.native",
+        "focused": true,
+        "name": "VARIANT-1",
+        "pid": 1039684,
+        "rect": {
+          "height": 720,
+          "width": 1280,
+          "x": 0,
+          "y": 0
+        }
+      },
+      "appimage_path": "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+      "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+      "attach_chip_count": 3,
+      "attach_chip_rects": [
+        "392-537",
+        "544-640",
+        "647-729"
+      ],
+      "chip_removal_counts": "3->2->1->0",
+      "chooser_modal_probe_pixel": "(23, 23, 23)",
+      "desktop_sha256": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+      "desktop_unit_test_log": "<rust-workspace>/desktop-test-bundled.log",
+      "desktop_unit_test_summary": "ok. 729 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.55s",
+      "disposable_files": "<desktop-workspace>/disposable/picker-files/alpha.txt,<desktop-workspace>/disposable/picker-files/beta.md",
+      "disposable_folder": "<desktop-workspace>/disposable/picker-files",
+      "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+      "hyprland_active_workspace_after": "1",
+      "hyprland_clients_after": [
+        {
+          "class": "foot",
+          "pid": 992614,
+          "ws": 1
+        }
+      ],
+      "hyprland_original_clients": [
+        {
+          "class": "foot",
+          "pid": 992614,
+          "ws": 1
+        }
+      ],
+      "hyprland_original_workspace": "1",
+      "image_paste_attempts": 1,
+      "image_paste_chip_count": 1,
+      "image_paste_chip_rects": [
+        "392-537"
+      ],
+      "image_paste_composer_diff_mean": 5.954,
+      "plus_popup_bbox": "380 518 759 573",
+      "private_clipboard_text_after_copy": "PASTED_TXT",
+      "private_clipboard_types_after_image_copy": "image/png",
+      "stage_desktop_sha256_expected": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+      "sway_env": "DISPLAY=unset; XDG_RUNTIME_DIR=<desktop-workspace>/sway/run; WAYLAND_DISPLAY=wayland-1; DBUS=unset; HYPR=unset",
+      "sway_output": "HEADLESS-1 1280x720 active=true",
+      "sway_private_runtime": "<desktop-workspace>/sway/run",
+      "sway_seat_before": {
+        "capabilities": 0,
+        "devices": 0,
+        "name": "seat0"
+      },
+      "sway_version": "1.12 (variant sway, config <desktop-workspace>/sway/sway.conf)",
+      "synthetic_png_path": "<desktop-workspace>/evidence/clipboard-picker/synthetic-paste.png",
+      "synthetic_png_sha256": "6f56a4cd99adcb3b4efd679e456dbcfe4fbc055f4aea584efbc6469759a85705",
+      "text_paste_bright_pixels_after": 250,
+      "text_paste_bright_pixels_before": 0,
+      "text_paste_composer_diff_mean": 2.996,
+      "ui_attachments_paste_test_count": 3,
+      "ui_directory_test_count": 8
+    },
+    "schema": "variant1.desktop-clipboard-picker.v1",
+    "screenshots": [
+      "<desktop-workspace>/screens/clipboard-picker/00-connected.png",
+      "<desktop-workspace>/screens/clipboard-picker/01-composer-focused.png",
+      "<desktop-workspace>/screens/clipboard-picker/02-text-paste-composer.png",
+      "<desktop-workspace>/screens/clipboard-picker/02-text-paste.png",
+      "<desktop-workspace>/screens/clipboard-picker/03-image-paste-composer.png",
+      "<desktop-workspace>/screens/clipboard-picker/03-image-paste.png",
+      "<desktop-workspace>/screens/clipboard-picker/04-plus-menu.png",
+      "<desktop-workspace>/screens/clipboard-picker/05-chooser-modal.png",
+      "<desktop-workspace>/screens/clipboard-picker/06-chooser-path-typed.png",
+      "<desktop-workspace>/screens/clipboard-picker/07-chooser-listed.png",
+      "<desktop-workspace>/screens/clipboard-picker/08-chooser-two-selected.png",
+      "<desktop-workspace>/screens/clipboard-picker/09-attachments-chips-composer.png",
+      "<desktop-workspace>/screens/clipboard-picker/09-attachments-chips.png",
+      "<desktop-workspace>/screens/clipboard-picker/10-chip-removed-1.png",
+      "<desktop-workspace>/screens/clipboard-picker/11-chip-removed-2.png",
+      "<desktop-workspace>/screens/clipboard-picker/12-chip-removed-3.png",
+      "<desktop-workspace>/screens/clipboard-picker/12-final-composer.png"
+    ],
+    "started": "2026-12-21T17:38:20Z",
+    "summary": {
+      "fail": 0,
+      "pass": 23,
+      "skip": 0,
+      "total": 23
+    }
+  },
+  "date": "2026-12-21",
+  "final_appimage": {
+    "app_subdir": "usr/lib/variant1",
+    "appdir_safety": {
+      "entries": 1560,
+      "symlinks": 26
+    },
+    "appimagetool_sha256": "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03",
+    "bytes": 478255608,
+    "compression": "zstd",
+    "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+    "desktop_id": "variant1-native",
+    "desktop_sha256": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+    "extract_verified": true,
+    "extracted_safety": {
+      "entries": 1560,
+      "symlinks": 26
+    },
+    "file": "VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+    "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+    "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+    "platform": "linux-x86_64",
+    "schema": "variant1.linux-appimage.v1",
+    "sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+    "stage_sha256": "1043821391c862c6e3b7c7ac9942cd9edce9e962ab4d370eaa4dbba098111a1f",
+    "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+    "version": "0.1.1-preview.4",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+  },
+  "launch_checks": {
+    "electron_explicit_fallback": {
+      "alive_after_close": "no",
+      "exit_rc": 0,
+      "launcher": "npm start -- --electron",
+      "new_window": {
+        "acceptsInput": true,
+        "address": "0x5634aea29600",
+        "allowedOverFullscreen": true,
+        "at": [
+          12,
+          12
+        ],
+        "class": "variant1",
+        "contentType": "none",
+        "floating": false,
+        "focusHistoryID": 0,
+        "fullscreen": 0,
+        "fullscreenClient": 0,
+        "fullscreenHandler": "default",
+        "grouped": [],
+        "hidden": false,
+        "inhibitingIdle": false,
+        "initialClass": "variant1",
+        "initialTitle": "VARIANT-1",
+        "mapped": true,
+        "monitor": 0,
+        "pid": 1022257,
+        "pinFullscreened": false,
+        "pinned": false,
+        "size": [
+          1342,
+          720
+        ],
+        "stableId": "180003b5",
+        "swallowing": "0x0",
+        "tags": [
+          "omarchy-titlebar*"
+        ],
+        "tearingHint": false,
+        "title": "VARIANT-1",
+        "visible": true,
+        "workspace": {
+          "address": "9",
+          "id": 9,
+          "name": "9",
+          "type": "normal"
+        },
+        "xdgDescription": "",
+        "xdgTag": "",
+        "xwayland": false
+      }
+    },
+    "npm_start_default": {
+      "first_exit_rc": 0,
+      "first_window": {
+        "acceptsInput": true,
+        "address": "0x5634aea29600",
+        "allowedOverFullscreen": true,
+        "at": [
+          12,
+          12
+        ],
+        "class": "variant1.native",
+        "contentType": "none",
+        "floating": false,
+        "focusHistoryID": 0,
+        "fullscreen": 0,
+        "fullscreenClient": 0,
+        "fullscreenHandler": "default",
+        "grouped": [],
+        "hidden": false,
+        "inhibitingIdle": false,
+        "initialClass": "variant1.native",
+        "initialTitle": "VARIANT-1",
+        "mapped": true,
+        "monitor": 0,
+        "pid": 1022021,
+        "pinFullscreened": false,
+        "pinned": false,
+        "size": [
+          1342,
+          720
+        ],
+        "stableId": "180003b4",
+        "swallowing": "0x0",
+        "tags": [
+          "omarchy-titlebar*"
+        ],
+        "tearingHint": false,
+        "title": "VARIANT-1",
+        "visible": true,
+        "workspace": {
+          "address": "9",
+          "id": 9,
+          "name": "9",
+          "type": "normal"
+        },
+        "xdgDescription": "",
+        "xdgTag": "",
+        "xwayland": false
+      },
+      "launcher": "npm start -- --profile-dir",
+      "second_elapsed_s": 2,
+      "second_rc": 0,
+      "window_pid": 1022021
+    }
+  },
+  "live_gui": {
+    "launches": {
+      "checks": [
+        {
+          "detail": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+          "name": "launch.appimage-sha256",
+          "status": "PASS"
+        },
+        {
+          "detail": "reusing verified install at <desktop-workspace>/install (live sha256=d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60)",
+          "name": "launch.install.reuse-installed",
+          "status": "PASS"
+        },
+        {
+          "detail": "live sha256=d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60 version=0.1.1-preview.4 status=installed pending_tx=null",
+          "name": "launch.installed.state",
+          "status": "PASS"
+        },
+        {
+          "detail": "desktop-file-validate rc=0 (no warnings)",
+          "name": "launch.desktop.validate",
+          "status": "PASS"
+        },
+        {
+          "detail": "Type/Name/Icon/Exec/TryExec/StartupWMClass/StartupNotify/Terminal/X-VARIANT1-Version all present",
+          "name": "launch.desktop.fields",
+          "status": "PASS"
+        },
+        {
+          "detail": "<desktop-workspace>/install/bin/variant1-native -> <desktop-workspace>/install/prefix/VARIANT-1-Native.AppImage (live AppImage, sha256=d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60)",
+          "name": "launch.launcher.symlink",
+          "status": "PASS"
+        },
+        {
+          "detail": "5 hicolor PNGs (16/32/64/256/1024) exist with matching dimensions: 16:16x16:08367a224a38 32:32x32:89b1237ee4a0 64:64x64:5bd53dd5d328 256:256x256:efaa16b310e6 1024:1024x1024:a776e2e72cc8",
+          "name": "launch.icons.hicolor",
+          "status": "PASS"
+        },
+        {
+          "detail": "final stage.json desktop_sha256=bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7 (expected bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7), host_sha256=68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be (binary sha matches), tree_sha256=94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+          "name": "launch.identity.desktop-host-sha256",
+          "status": "PASS"
+        },
+        {
+          "detail": "0 existing variant1.native windows",
+          "name": "launch.preflight",
+          "status": "PASS"
+        },
+        {
+          "detail": "installed launcher -> class=variant1.native title=VARIANT-1 xwayland=false size=[1342,720] workspace=9 pid=1005591 startup=0s cmd=.mount_varianhpOdHH/usr/lib/variant1/variant1-desktop",
+          "name": "launch.wl-fuse.installed-trial.launch",
+          "status": "PASS"
+        },
+        {
+          "detail": "trial profile: no tray StatusNotifierItem registered (watcher empty)",
+          "name": "launch.wl-fuse.installed-trial.tray-ineligible",
+          "status": "PASS"
+        },
+        {
+          "detail": "second invocation exited rc=0 in 1s; windows=1 same address=0x5634aea29600 pid=1005591 alive=yes active=variant1.native second_output=0B/0B",
+          "name": "launch.wl-fuse.installed-trial.second-launch",
+          "status": "PASS"
+        },
+        {
+          "detail": "SIGINT to desktop pid 1005591 -> clean exit rc=0, window gone, 0 variant1.native windows",
+          "name": "launch.wl-fuse.installed-trial.sigint-exit",
+          "status": "PASS"
+        },
+        {
+          "detail": "stdout=0B stderr=0B",
+          "name": "launch.wl-fuse.installed-trial.logs",
+          "status": "PASS"
+        },
+        {
+          "detail": "relaunch after clean exit -> new desktop pid 1005714 (was 1005591), window 0x5634aea29600, xwayland=false, startup=1s",
+          "name": "launch.wl-fuse.restart",
+          "status": "PASS"
+        },
+        {
+          "detail": "restarted app reached host-connected UI after 5s (trial profile)",
+          "name": "launch.wl-fuse.restart.connected",
+          "status": "PASS"
+        },
+        {
+          "detail": "Hyprland window.close -> host activity review cleared -> clean exit rc=0 without prompt, desktop pid 1005714 gone",
+          "name": "launch.wl-fuse.window-close-exit",
+          "status": "PASS"
+        },
+        {
+          "detail": "stdout=0B stderr=0B",
+          "name": "launch.wl-fuse.restart-logs",
+          "status": "PASS"
+        },
+        {
+          "detail": "raw AppImage --profile-dir -> rc=1: Error: AppCreation(Custom { kind: Other, error: \"Use --trial-profile followed by one absolute path to an existing copy\" ",
+          "name": "launch.raw.wrong-flag-rejected",
+          "status": "PASS"
+        },
+        {
+          "detail": "raw AppImage --trial-profile <abs existing dir> accepted: window 0x5634aea29600 pid 1005868 xwayland=false size=[1342,720] startup=1s",
+          "name": "launch.raw.trial-profile",
+          "status": "PASS"
+        },
+        {
+          "detail": "SIGINT -> clean exit rc=0, window gone",
+          "name": "launch.raw.trial-profile.sigint-exit",
+          "status": "PASS"
+        },
+        {
+          "detail": "XDG_DATA_HOME=<desktop-workspace>/install/xdg gtk-launch variant1-native -> rc=0 window 0x5634aea29600 pid 1005947 xwayland=false size=[1342,720] startup=1s VARIANT1_NATIVE_DATA_DIR carried=yes",
+          "name": "launch.gtk-launch",
+          "status": "PASS"
+        },
+        {
+          "detail": "gtk-launched non-trial app reached host-connected UI after 4s (isolated profile <desktop-workspace>/profiles/launch-nontrial-gtk)",
+          "name": "launch.gtk-launch.connected",
+          "status": "PASS"
+        },
+        {
+          "detail": "SIGINT to desktop pid 1005947 -> process exited and window gone (gtk-launch does not wait for an exit code)",
+          "name": "launch.gtk-launch.clean-exit",
+          "status": "PASS"
+        },
+        {
+          "detail": "isolated non-trial profile used at <desktop-workspace>/profiles/launch-nontrial-gtk (locks + data dir present)",
+          "name": "launch.gtk-launch.profile",
+          "status": "PASS"
+        },
+        {
+          "detail": "gtk-launch stdout=0B stderr=0B",
+          "name": "launch.gtk-launch.logs",
+          "status": "PASS"
+        },
+        {
+          "detail": "APPIMAGE_EXTRACT_AND_RUN=1 + WAYLAND_DISPLAY unset -> class=variant1.native xwayland=true size=[1342,720] workspace=9 pid=1006105 startup=2s cmd=<lab-tmp>/appimage_extracted_ce10fbd4567d61956b3d54f4597de181/usr/lib/variant1/variant1-desktop",
+          "name": "launch.x11.extract-and-run.xwayland",
+          "status": "PASS"
+        },
+        {
+          "detail": "SIGINT -> clean exit rc=0, XWayland window gone, process gone",
+          "name": "launch.x11.extract-and-run.clean-exit",
+          "status": "PASS"
+        },
+        {
+          "detail": "stdout=0B stderr=0B",
+          "name": "launch.x11.extract-and-run.logs",
+          "status": "PASS"
+        },
+        {
+          "detail": "0 variant1.native windows, watcher empty, 0 tracked PIDs left",
+          "name": "launch.final.no-stray",
+          "status": "PASS"
+        }
+      ],
+      "finished": "2026-12-21T16:54:24Z",
+      "meta": {
+        "appimage_path": "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "final_host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "final_stage_record": {
+          "arch": "x86_64",
+          "desktop_driver_sha256": "07fe7be4b4b0c5d74db853225f9513196482e754c80a3a6f7ce0066c543f1c03",
+          "desktop_sha256": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+          "desktop_verified": true,
+          "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+          "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+          "platform": "linux",
+          "resources": 8,
+          "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+          "schema": "variant1.installation-stage.v1",
+          "status": "staged",
+          "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+          "version": "0.1.1-preview.4",
+          "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+          "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+        },
+        "gtk_launch_connected_seconds": "4",
+        "gtk_launch_rc": 0,
+        "gtk_launch_startup_seconds": 1,
+        "gtk_launch_window_json": {
+          "acceptsInput": true,
+          "address": "0x5634aea29600",
+          "allowedOverFullscreen": true,
+          "at": [
+            12,
+            12
+          ],
+          "class": "variant1.native",
+          "contentType": "none",
+          "floating": false,
+          "focusHistoryID": 0,
+          "fullscreen": 0,
+          "fullscreenClient": 0,
+          "fullscreenHandler": "default",
+          "grouped": [],
+          "hidden": false,
+          "inhibitingIdle": false,
+          "initialClass": "variant1.native",
+          "initialTitle": "VARIANT-1",
+          "mapped": true,
+          "monitor": 0,
+          "pid": 1005947,
+          "pinFullscreened": false,
+          "pinned": false,
+          "size": [
+            1342,
+            720
+          ],
+          "stableId": "180002f6",
+          "swallowing": "0x0",
+          "tags": [
+            "omarchy-titlebar*"
+          ],
+          "tearingHint": false,
+          "title": "VARIANT-1",
+          "visible": true,
+          "workspace": {
+            "address": "9",
+            "id": 9,
+            "name": "9",
+            "type": "normal"
+          },
+          "xdgDescription": "",
+          "xdgTag": "",
+          "xwayland": false
+        },
+        "install_dir": "<desktop-workspace>/install",
+        "install_json": {
+          "action": "install",
+          "current": {
+            "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+            "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+            "managed_browser_sha256": "e96349d278aeebd44f8e3c2ad791106d598998ef8da7661df943ae35ffc485e9",
+            "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca",
+            "version": "0.1.1-preview.4",
+            "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+            "worker_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+          },
+          "integration": {
+            "desktop_file": "<desktop-workspace>/install/xdg/applications/variant1-native.desktop",
+            "icons": [
+              "<desktop-workspace>/install/xdg/icons/hicolor/16x16/apps/variant1-native.png",
+              "<desktop-workspace>/install/xdg/icons/hicolor/32x32/apps/variant1-native.png",
+              "<desktop-workspace>/install/xdg/icons/hicolor/64x64/apps/variant1-native.png",
+              "<desktop-workspace>/install/xdg/icons/hicolor/256x256/apps/variant1-native.png",
+              "<desktop-workspace>/install/xdg/icons/hicolor/1024x1024/apps/variant1-native.png"
+            ],
+            "launcher": "<desktop-workspace>/install/bin/variant1-native"
+          },
+          "live": "<desktop-workspace>/install/prefix/VARIANT-1-Native.AppImage",
+          "pending_tx": null,
+          "previous": null,
+          "schema": "variant1.linux-install-state.v1",
+          "status": "installed"
+        },
+        "raw_trial_sigint_rc": "0",
+        "raw_trial_startup_seconds": 1,
+        "raw_trial_window_json": {
+          "acceptsInput": true,
+          "address": "0x5634aea29600",
+          "allowedOverFullscreen": true,
+          "at": [
+            12,
+            12
+          ],
+          "class": "variant1.native",
+          "contentType": "none",
+          "floating": false,
+          "focusHistoryID": 0,
+          "fullscreen": 0,
+          "fullscreenClient": 0,
+          "fullscreenHandler": "default",
+          "grouped": [],
+          "hidden": false,
+          "inhibitingIdle": false,
+          "initialClass": "variant1.native",
+          "initialTitle": "VARIANT-1",
+          "mapped": true,
+          "monitor": 0,
+          "pid": 1005868,
+          "pinFullscreened": false,
+          "pinned": false,
+          "size": [
+            1342,
+            720
+          ],
+          "stableId": "180002f5",
+          "swallowing": "0x0",
+          "tags": [
+            "omarchy-titlebar*"
+          ],
+          "tearingHint": false,
+          "title": "VARIANT-1",
+          "visible": true,
+          "workspace": {
+            "address": "9",
+            "id": 9,
+            "name": "9",
+            "type": "normal"
+          },
+          "xdgDescription": "",
+          "xdgTag": "",
+          "xwayland": false
+        },
+        "raw_wrong_flag_output": "Error: AppCreation(Custom { kind: Other, error: \"Use --trial-profile followed by one absolute path to an existing copy\" })",
+        "raw_wrong_flag_rc": 1,
+        "wl_fuse_exit_elapsed_note": "waited via rc file",
+        "wl_fuse_restart_connected_seconds": "5",
+        "wl_fuse_restart_pid": 1005714,
+        "wl_fuse_restart_startup_seconds": 1,
+        "wl_fuse_restart_window_json": {
+          "acceptsInput": true,
+          "address": "0x5634aea29600",
+          "allowedOverFullscreen": true,
+          "at": [
+            12,
+            12
+          ],
+          "class": "variant1.native",
+          "contentType": "none",
+          "floating": false,
+          "focusHistoryID": 0,
+          "fullscreen": 0,
+          "fullscreenClient": 0,
+          "fullscreenHandler": "default",
+          "grouped": [],
+          "hidden": false,
+          "inhibitingIdle": false,
+          "initialClass": "variant1.native",
+          "initialTitle": "VARIANT-1",
+          "mapped": true,
+          "monitor": 0,
+          "pid": 1005714,
+          "pinFullscreened": false,
+          "pinned": false,
+          "size": [
+            1342,
+            720
+          ],
+          "stableId": "180002f4",
+          "swallowing": "0x0",
+          "tags": [
+            "omarchy-titlebar*"
+          ],
+          "tearingHint": false,
+          "title": "VARIANT-1",
+          "visible": true,
+          "workspace": {
+            "address": "9",
+            "id": 9,
+            "name": "9",
+            "type": "normal"
+          },
+          "xdgDescription": "",
+          "xdgTag": "",
+          "xwayland": false
+        },
+        "wl_fuse_second_launch_rc": 0,
+        "wl_fuse_second_launch_seconds": 1,
+        "wl_fuse_sigint_rc": "0",
+        "wl_fuse_trial_cmdline": "<lab-tmp>/.mount_varianhpOdHH/usr/lib/variant1/variant1-desktop --trial-profile <desktop-workspace>/profiles/launch-trial-wl ",
+        "wl_fuse_trial_startup_seconds": 0,
+        "wl_fuse_trial_window_json": {
+          "acceptsInput": true,
+          "address": "0x5634aea29600",
+          "allowedOverFullscreen": true,
+          "at": [
+            12,
+            12
+          ],
+          "class": "variant1.native",
+          "contentType": "none",
+          "floating": false,
+          "focusHistoryID": 0,
+          "fullscreen": 0,
+          "fullscreenClient": 0,
+          "fullscreenHandler": "default",
+          "grouped": [],
+          "hidden": false,
+          "inhibitingIdle": false,
+          "initialClass": "variant1.native",
+          "initialTitle": "VARIANT-1",
+          "mapped": true,
+          "monitor": 0,
+          "pid": 1005591,
+          "pinFullscreened": false,
+          "pinned": false,
+          "size": [
+            1342,
+            720
+          ],
+          "stableId": "180002f3",
+          "swallowing": "0x0",
+          "tags": [
+            "omarchy-titlebar*"
+          ],
+          "tearingHint": false,
+          "title": "VARIANT-1",
+          "visible": true,
+          "workspace": {
+            "address": "9",
+            "id": 9,
+            "name": "9",
+            "type": "normal"
+          },
+          "xdgDescription": "",
+          "xdgTag": "",
+          "xwayland": false
+        },
+        "wl_fuse_window_close_mode": "auto",
+        "wl_fuse_window_close_rc": "0",
+        "x11_extract_startup_seconds": 2,
+        "x11_process_cmdline": "<lab-tmp>/appimage_extracted_ce10fbd4567d61956b3d54f4597de181/usr/lib/variant1/variant1-desktop --trial-profile <desktop-workspace>/profiles/launch-trial-x11 ",
+        "x11_sigint_rc": "0",
+        "x11_window_json": {
+          "acceptsInput": true,
+          "address": "0x5634ae973e70",
+          "allowedOverFullscreen": true,
+          "at": [
+            12,
+            12
+          ],
+          "class": "variant1.native",
+          "contentType": "none",
+          "floating": false,
+          "focusHistoryID": 0,
+          "fullscreen": 0,
+          "fullscreenClient": 0,
+          "fullscreenHandler": "default",
+          "grouped": [],
+          "hidden": false,
+          "inhibitingIdle": false,
+          "initialClass": "variant1.native",
+          "initialTitle": "VARIANT-1",
+          "mapped": true,
+          "monitor": 0,
+          "pid": 1006105,
+          "pinFullscreened": false,
+          "pinned": false,
+          "size": [
+            1342,
+            720
+          ],
+          "stableId": "180002fa",
+          "swallowing": "0x0",
+          "tags": [
+            "omarchy-titlebar*"
+          ],
+          "tearingHint": false,
+          "title": "VARIANT-1",
+          "visible": true,
+          "workspace": {
+            "address": "9",
+            "id": 9,
+            "name": "9",
+            "type": "normal"
+          },
+          "xdgDescription": "",
+          "xdgTag": "",
+          "xwayland": true
+        }
+      },
+      "mode": "launches",
+      "schema": "variant1.desktop-live-verify.v1",
+      "started": "2026-12-21T16:54:00Z",
+      "summary": {
+        "fail": 0,
+        "pass": 30,
+        "skip": 0,
+        "total": 30
+      }
+    },
+    "summary": {
+      "combined_failed": 0,
+      "combined_passed": 86,
+      "launches": {
+        "fail": 0,
+        "pass": 30,
+        "skip": 0,
+        "total": 30
+      },
+      "tray": {
+        "fail": 0,
+        "pass": 56,
+        "skip": 0,
+        "total": 56
+      }
+    },
+    "tray": {
+      "checks": [
+        {
+          "detail": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+          "name": "tray.appimage-sha256",
+          "status": "PASS"
+        },
+        {
+          "detail": "org.kde.StatusNotifierWatcher is owned on the session bus (Quickshell tray host)",
+          "name": "tray.watcher-present",
+          "status": "PASS"
+        },
+        {
+          "detail": "0 variant1.native windows; workspace 9 has 0 other client(s)",
+          "name": "tray.preflight",
+          "status": "PASS"
+        },
+        {
+          "detail": "RegisteredStatusNotifierItems empty before launch",
+          "name": "tray.preflight.watcher-empty",
+          "status": "PASS"
+        },
+        {
+          "detail": "active workspace 9 (original saved: 1)",
+          "name": "tray.workspace-9",
+          "status": "PASS"
+        },
+        {
+          "detail": "class=variant1.native title=VARIANT-1 xwayland=false size=[1342,720] workspace=9 pid=1003839 startup=1s",
+          "name": "tray.launch.window",
+          "status": "PASS"
+        },
+        {
+          "detail": "xwayland=false, workspace 9, desktop pid 1003839 alive",
+          "name": "tray.launch.native-wayland",
+          "status": "PASS"
+        },
+        {
+          "detail": "connected after 4s (attempt 1): backend.json present, variant1-host child pid 1003862, connected welcome UI visible",
+          "name": "tray.host.connected",
+          "status": "PASS"
+        },
+        {
+          "detail": "no tray item before the Settings checkbox (Linux installs the tray only on request)",
+          "name": "tray.not-auto-installed",
+          "status": "PASS"
+        },
+        {
+          "detail": "Ctrl+, opened Settings → General modal",
+          "name": "tray.settings.shortcut-open",
+          "status": "PASS"
+        },
+        {
+          "detail": "live Settings checkbox toggle registered watcher item: org.kde.StatusNotifierItem-1003839-1/StatusNotifierItem",
+          "name": "tray.enable.checkbox-space",
+          "status": "PASS"
+        },
+        {
+          "detail": "PASS magenta_px=0 magenta_in_drawer=0 green_in_drawer=2 white_in_drawer=164 green_all_bar=14 drawer_bbox=1151,732-1242,766 bar=1366x768",
+          "name": "tray.visual.no-magenta-placeholder",
+          "status": "PASS"
+        },
+        {
+          "detail": "Quickshell tray drawer renders the embedded V-1 pixmap (green+white pixels in revealed drawer, 0 magenta); bar hover: <desktop-workspace>/screens/tray-live/04b-tray-drawer-hover.png, zoom: <desktop-workspace>/evidence/tray-live/tray-drawer-zoom.png",
+          "name": "tray.visual.drawer-icon",
+          "status": "PASS"
+        },
+        {
+          "detail": "RegisteredStatusNotifierItems=[org.kde.StatusNotifierItem-1003839-1/StatusNotifierItem]; bus name org.kde.StatusNotifierItem-1003839-1 matches org.kde.StatusNotifierItem-<pid>-<seq>",
+          "name": "tray.registration.naming",
+          "status": "PASS"
+        },
+        {
+          "detail": "bus org.kde.StatusNotifierItem-1003839-1 owned by desktop pid 1003839 (busctl --user list)",
+          "name": "tray.registration.owner",
+          "status": "PASS"
+        },
+        {
+          "detail": "found: org.kde.StatusNotifierItem",
+          "name": "tray.introspect.item-interface",
+          "status": "PASS"
+        },
+        {
+          "detail": "matched: ^\\.Activate[[:space:]]+method[[:space:]]+ii[[:space:]]+- (.Activate method ii - -)",
+          "name": "tray.introspect.item-methods",
+          "status": "PASS"
+        },
+        {
+          "detail": "matched: ^\\.SecondaryActivate[[:space:]]+method[[:space:]]+ii (.SecondaryActivate method ii - -)",
+          "name": "tray.introspect.item-activate-signal",
+          "status": "PASS"
+        },
+        {
+          "detail": "matched: ^\\.IconPixmap[[:space:]]+property[[:space:]]+a\\(iiay\\) (.IconPixmap property a(iiay) 2 32 32 4096 3 0 0 0 0 0 0 0 33 7 7 7 155 9 9 9 229 8 10 10 252 9 10 10)",
+          "name": "tray.introspect.item-properties",
+          "status": "PASS"
+        },
+        {
+          "detail": "found: com.canonical.dbusmenu",
+          "name": "tray.introspect.menu-interface",
+          "status": "PASS"
+        },
+        {
+          "detail": "matched: ^\\.GetLayout[[:space:]]+method[[:space:]]+iias[[:space:]]+u\\(ia\\{sv\\}av\\) (.GetLayout method iias u(ia{sv}av) -)",
+          "name": "tray.introspect.menu-getlayout",
+          "status": "PASS"
+        },
+        {
+          "detail": "matched: ^\\.Event[[:space:]]+method[[:space:]]+isvu (.Event method isvu - -)",
+          "name": "tray.introspect.menu-event",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<'variant1-native'>,)",
+          "name": "tray.item.Id",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<'VARIANT-1'>,)",
+          "name": "tray.item.Title",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<'ApplicationStatus'>,)",
+          "name": "tray.item.Category",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<'Active'>,)",
+          "name": "tray.item.Status",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<''>,)",
+          "name": "tray.item.IconName",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<objectpath '/MenuBar'>,)",
+          "name": "tray.item.Menu",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<false>,)",
+          "name": "tray.item.ItemIsMenu",
+          "status": "PASS"
+        },
+        {
+          "detail": "((<('variant1-native', @a(iiay) [], 'VARIANT-1', '')>,))",
+          "name": "tray.item.ToolTip",
+          "status": "PASS"
+        },
+        {
+          "detail": "PASS pixmaps=32x32:4096B,64x64:16384B (decoded PNG: <desktop-workspace>/evidence/tray-live/dbus-icon-64.png)",
+          "name": "tray.item.IconPixmap",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<uint32 3>,)",
+          "name": "tray.menu.prop.Version",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<'ltr'>,)",
+          "name": "tray.menu.prop.TextDirection",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<'normal'>,)",
+          "name": "tray.menu.prop.Status",
+          "status": "PASS"
+        },
+        {
+          "detail": "(<@as []>,)",
+          "name": "tray.menu.prop.IconThemePath",
+          "status": "PASS"
+        },
+        {
+          "detail": "GetLayout(0,-1,[]) -> 4 standard items: Show VARIANT-1; Settings…; Live Logs…; Quit VARIANT-1; ",
+          "name": "tray.menu.getlayout",
+          "status": "PASS"
+        },
+        {
+          "detail": "found: children-display",
+          "name": "tray.menu.getlayout-depth0",
+          "status": "PASS"
+        },
+        {
+          "detail": "GetProperty(id,label) for ids 1..4 returned Show VARIANT-1, Settings…, Live Logs…, Quit VARIANT-1",
+          "name": "tray.menu.getproperty",
+          "status": "PASS"
+        },
+        {
+          "detail": "GetGroupProperties([0..4],[]) returned root children-display + 4 labelled items (enabled/visible/type standard)",
+          "name": "tray.menu.getgroupproperties",
+          "status": "PASS"
+        },
+        {
+          "detail": "Ctrl+, closed Settings (main screen visible)",
+          "name": "tray.settings.shortcut-close",
+          "status": "PASS"
+        },
+        {
+          "detail": "dbusmenu.Event(2,'clicked') rc=0 out=() -> Settings modal opened",
+          "name": "tray.action.menu-id2-settings",
+          "status": "PASS"
+        },
+        {
+          "detail": "dbusmenu.Event(3,'clicked') rc=0 out=() -> Live Logs view rendered (crop mean diff=12.678, alive=yes, active=variant1.native)",
+          "name": "tray.action.menu-id3-livelogs",
+          "status": "PASS"
+        },
+        {
+          "detail": "Escape returned to the main screen",
+          "name": "tray.action.livelogs-escape-close",
+          "status": "PASS"
+        },
+        {
+          "detail": "dbusmenu.Event(1,'clicked') rc=0 out=() -> window alive/focused (active=variant1.native, windows=1)",
+          "name": "tray.action.menu-id1-show",
+          "status": "PASS"
+        },
+        {
+          "detail": "org.kde.StatusNotifierItem.Activate(0,0) rc=0 out=() -> window alive/focused",
+          "name": "tray.method.activate",
+          "status": "PASS"
+        },
+        {
+          "detail": "SecondaryActivate 0 0 rc=0 out=() (no crash)",
+          "name": "tray.method.SecondaryActivate",
+          "status": "PASS"
+        },
+        {
+          "detail": "ContextMenu 0 0 rc=0 out=() (no crash)",
+          "name": "tray.method.ContextMenu",
+          "status": "PASS"
+        },
+        {
+          "detail": "Scroll 1 s rc=0 out=() (no crash)",
+          "name": "tray.method.Scroll",
+          "status": "PASS"
+        },
+        {
+          "detail": "AboutToShow(0)=(false,) AboutToShowGroup([0])=(@ai [], @ai [])",
+          "name": "tray.menu.about-to-show",
+          "status": "PASS"
+        },
+        {
+          "detail": "Ctrl+, reopened Settings for live disable test",
+          "name": "tray.settings.reopen-for-off",
+          "status": "PASS"
+        },
+        {
+          "detail": "Space on focused checkbox (2nd toggle) removed item: watcher empty, bus org.kde.StatusNotifierItem-1003839-1 released",
+          "name": "tray.disable.checkbox-space",
+          "status": "PASS"
+        },
+        {
+          "detail": "3rd toggle registered new item org.kde.StatusNotifierItem-1003839-2/StatusNotifierItem (owner pid 1003839, 4 labels intact)",
+          "name": "tray.reenable.checkbox-space",
+          "status": "PASS"
+        },
+        {
+          "detail": "Ctrl+, closed Settings before Quit test",
+          "name": "tray.settings.final-close",
+          "status": "PASS"
+        },
+        {
+          "detail": "dbusmenu.Event(4,'clicked') -> clean exit: app rc=0, elapsed=1s, window gone, bus org.kde.StatusNotifierItem-1003839-2 released, watcher empty",
+          "name": "tray.quit.menu-id4",
+          "status": "PASS"
+        },
+        {
+          "detail": "stdout.log=0B stderr.log=0B",
+          "name": "tray.exit.clean-logs",
+          "status": "PASS"
+        },
+        {
+          "detail": "desktop pid 1003839 and launcher session 1003835 exited; 0 variant1.native windows",
+          "name": "tray.exit.no-stray-procs",
+          "status": "PASS"
+        }
+      ],
+      "finished": "2026-12-21T16:54:00Z",
+      "meta": {
+        "appimage_path": "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "exit_desktop_pid_alive": "no",
+        "initial_wrapper_pid": 1003835,
+        "preflight_existing_variant1_windows": 0,
+        "preflight_watcher_items": 0,
+        "preflight_ws9_clients": 0,
+        "profile_dir": "<desktop-workspace>/profiles/tray-live",
+        "quickshell_version": "Quickshell 0.3.2 (revision 2b4501a282689792b62e94f3fb30d8f512324fe6, distributed by Omarchy)",
+        "quit_app_rc": "0",
+        "quit_dbusmenu_event_output": "()",
+        "quit_elapsed_seconds": 1,
+        "quit_gdbus_rc": 0,
+        "quit_watcher_count": 0,
+        "quit_window_count": 0,
+        "rc_file_value": "0",
+        "tray_bar_chevron_bbox": "1193,750,1199,761 n=34",
+        "tray_bar_chevron_centroid": "1196,756",
+        "tray_connected_seconds": 4,
+        "tray_host_child_pid": "1003862",
+        "tray_initial_bus": "org.kde.StatusNotifierItem-1003839-1",
+        "tray_initial_item": "org.kde.StatusNotifierItem-1003839-1/StatusNotifierItem",
+        "tray_reenabled_bus": "org.kde.StatusNotifierItem-1003839-2",
+        "tray_reenabled_item": "org.kde.StatusNotifierItem-1003839-2/StatusNotifierItem",
+        "tray_reenabled_service_file": "org.kde.StatusNotifierItem-1003839-2/StatusNotifierItem",
+        "tray_startup_seconds": 1,
+        "tray_visual_result": "PASS magenta_px=0 magenta_in_drawer=0 green_in_drawer=2 white_in_drawer=164 green_all_bar=14 drawer_bbox=1151,732-1242,766 bar=1366x768",
+        "tray_watcher_raw": {
+          "data": [
+            "org.kde.StatusNotifierItem-1003839-1/StatusNotifierItem"
+          ],
+          "type": "as"
+        },
+        "tray_window_address": "0x5634aea29600",
+        "tray_window_json": {
+          "acceptsInput": true,
+          "address": "0x5634aea29600",
+          "allowedOverFullscreen": true,
+          "at": [
+            12,
+            12
+          ],
+          "class": "variant1.native",
+          "contentType": "none",
+          "floating": false,
+          "focusHistoryID": 0,
+          "fullscreen": 0,
+          "fullscreenClient": 0,
+          "fullscreenHandler": "default",
+          "grouped": [],
+          "hidden": false,
+          "inhibitingIdle": false,
+          "initialClass": "variant1.native",
+          "initialTitle": "VARIANT-1",
+          "mapped": true,
+          "monitor": 0,
+          "pid": 1003839,
+          "pinFullscreened": false,
+          "pinned": false,
+          "size": [
+            1342,
+            720
+          ],
+          "stableId": "180002f2",
+          "swallowing": "0x0",
+          "tags": [
+            "omarchy-titlebar*"
+          ],
+          "tearingHint": false,
+          "title": "VARIANT-1",
+          "visible": true,
+          "workspace": {
+            "address": "9",
+            "id": 9,
+            "name": "9",
+            "type": "normal"
+          },
+          "xdgDescription": "",
+          "xdgTag": "",
+          "xwayland": false
+        },
+        "tray_window_pid": 1003839,
+        "wrapper_pid": 1003835
+      },
+      "mode": "tray",
+      "schema": "variant1.desktop-live-verify.v1",
+      "started": "2026-12-21T16:53:34Z",
+      "summary": {
+        "fail": 0,
+        "pass": 56,
+        "skip": 0,
+        "total": 56
+      }
+    },
+    "tray_icon_fix": {
+      "date": "2026-12-21",
+      "evidence_files": {
+        "final_visual_dir": "evidence/tray-visual/",
+        "final_visual_files": [
+          "01-bar-before-tray.png",
+          "02-bar-after-tray-chevron.png",
+          "03-bar-hover-drawer-v1-icon.png",
+          "04-tray-drawer-zoom.png",
+          "05-dbus-icon-64-decoded.png",
+          "06-full-tray-drawer-hover.png",
+          "07-bar-compare-before-after-hover.png"
+        ],
+        "tray_live_screenshots": [
+          "screens/tray-live/02-settings-general.png",
+          "screens/tray-live/03-tray-checkbox-focused.png",
+          "screens/tray-live/04-tray-enabled.png",
+          "screens/tray-live/04b-tray-drawer-hover.png",
+          "screens/tray-live/12-tray-reenabled.png"
+        ]
+      },
+      "final_artifacts": {
+        "appimage": "<delivery>/appimage-v2/VARIANT-1-native-0.1.1-preview.4-x86_64-94241847d7ff4f01.AppImage",
+        "appimage_sha256": "d49ba73889f5ed16af77487a07608d8b6380de6255900f0dc7f16de57a822a60",
+        "desktop_bundled_sha256": "bc1fba50c01717b7dc923a50d14c9284f7565b7a3b8835f92338431271efaba7",
+        "host_sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be",
+        "tree_sha256": "94241847d7ff4f013ed0f2146a793647f6558fd348db9b81ad4168f045316bca"
+      },
+      "fix": {
+        "source": "rust/desktop/src/tray/linux.rs: StatusItem::icon_name() now returns \"\" (empty); IconPixmap keeps the embedded 32x32 + 64x64 network-order ARGB32 V-1 pixmaps; ToolTip first element remains \"variant1-native\"; unit test empty_icon_name_lets_hosts_use_the_embedded_pixmaps.",
+        "why_it_works": "Quickshell 0.3.2 StatusNotifierItem::bIcon (src/services/status_notifier/item.cpp:91-104) uses IconName only when non-empty, otherwise the TrayImageHandle imageHandle (IconPixmap) path; createPixmap (item.cpp:161-183) falls back to closestPixmap(IconPixmaps) when IconName is empty."
+      },
+      "live_verification": {
+        "automated_checks": [
+          "tray.visual.no-magenta-placeholder PASS — PASS magenta_px=0 magenta_in_drawer=0 green_in_drawer=2 white_in_drawer=164 green_all_bar=14 drawer_bbox=1151,732-1242,766 bar=1366x768",
+          "tray.visual.drawer-icon PASS",
+          "tray.item.IconName PASS — (<''>,)",
+          "tray.item.IconPixmap PASS — 32x32:4096B,64x64:16384B",
+          "tray.item.ToolTip PASS — ('variant1-native', @a(iiay) [], 'VARIANT-1', '')"
+        ],
+        "dbus_icon_name": "(<''>,)  [gdbus Properties.Get org.kde.StatusNotifierItem IconName; empty string]",
+        "dbus_icon_pixmap": "2 pixmaps: 32x32 (4096 B) and 64x64 (16384 B); decoded PNG = V-1 icon (black rounded square, white 'V-1', green dash)",
+        "evidence_json": "evidence/tray-live.json",
+        "script": "live-gui-verify-final.sh (tray mode, final run 2026-12-21 22:41 local; desktop pid 1003839, bus org.kde.StatusNotifierItem-1003839-1 then -2)",
+        "tray_bar_after_enable": "tray chevron appears at bar right (centroid 1196,756 on 1366x768 eDP-1); magenta_px=0",
+        "tray_bar_before_enable": "no chevron; bar right region magenta_px=0 green_px=12 (generic indicator pixels only)",
+        "tray_bar_hover_drawer": {
+          "bar_crop": "evidence/tray-visual/03-bar-hover-drawer-v1-icon.png",
+          "drawer_reveal_bbox": "1157,736-1235,761 (diff vs closed drawer, 188 px)",
+          "magenta_px_full_frame": 0,
+          "magenta_px_in_bar": 0,
+          "magenta_px_in_drawer": 0,
+          "screenshot": "screens/tray-live/04b-tray-drawer-hover.png",
+          "v1_icon_green_pixels": [
+            [
+              1196,
+              755
+            ],
+            [
+              1197,
+              755
+            ]
+          ],
+          "v1_icon_green_rgb_samples": [
+            [
+              76,
+              104,
+              31
+            ],
+            [
+              128,
+              181,
+              43
+            ]
+          ],
+          "visual": "tray drawer shows: chevron, then the black rounded-square V-1 icon (white V-1 + green dash), then the omarchy.agents robot icon; no magenta placeholder",
+          "white_text_pixels_in_drawer": 164,
+          "zoom": "evidence/tray-visual/04-tray-drawer-zoom.png"
+        }
+      },
+      "previous_build": {
+        "appimage_sha256": "7d7ede3f7e8c7377703d8f87e12c2291425ac0178420fe3e8cf9ea3adf7bb1a6",
+        "desktop_bundled_sha256": "8b39bddf21378262650795b0e4b1d37980f8aa1309e12a56fa6844a7a66eb186",
+        "observed_problem": "Tray drawer showed Quickshell IconImageProvider::missingPixmap() magenta squares (sampled #d900d8 x50 and #6c006c x21, 71 magenta pixels in bar; 0 green drawer pixels) because IconName='variant1-native' was non-empty, no IconThemePath was published, and the raw AppImage's bundled hicolor icons are not in the session icon theme. Old write-up: <desktop-workspace>/evidence/quickshell-icon-render-finding.json"
+      },
+      "repro": [
+        "cd <desktop-workspace> && ./live-gui-verify-final.sh tray (or all)",
+        "The script launches the final AppImage via FUSE on Hyprland workspace 9 with isolated profile profiles/tray-live, opens Settings (Ctrl+,), Tab x23, Space to enable the tray, diffs the bar right region to locate the new chevron, moves the cursor onto it (hl.dsp.cursor.move), screenshots screens/tray-live/04b-tray-drawer-hover.png, then asserts 0 magenta pixels and >=2 green V-1 pixels in the revealed drawer region.",
+        "Open evidence/tray-visual/03-bar-hover-drawer-v1-icon.png or 04-tray-drawer-zoom.png to see the V-1 icon in the tray drawer."
+      ],
+      "schema": "variant1.desktop-finding.v1",
+      "status": "verified-fixed",
+      "title": "Quickshell tray icon placeholder for raw AppImage — fixed in final build by publishing IconName=\"\" + embedded IconPixmap"
+    }
+  },
+  "schema": "variant1.linux-desktop-delivery.v1",
+  "script_sha256": {
+    "live_gui_verify_final": "49117fed4f3aac6fa62d3d8761b552343bd49afb377da4dbd8546cf4ed038251"
+  }
+}

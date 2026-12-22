@@ -1,0 +1,1492 @@
+{
+  "binaries": {
+    "frozen_worker": {
+      "cpython": "3.13.15",
+      "path": "<lab>/worker-stage/root/bin/variant1-worker",
+      "sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf"
+    },
+    "host": {
+      "note": "unchanged; coordinator rebuilds desktop",
+      "path": "<lab>/delivery/bins/variant1-host",
+      "sha256": "68bc9fd4c9c9a910b0a9a4c3741cca00426017f8d92bb3603273e5910c19b3be"
+    }
+  },
+  "branch": "codex/linux-native-delivery",
+  "browser_payload_integrity": {
+    "diff": "<rust-workspace>/checkout-browsers.diff",
+    "log_file_count": 0,
+    "path": "<repo>/backend/.playwright-browsers",
+    "post_manifest": "<rust-workspace>/checkout-browsers.post.manifest",
+    "pre_manifest": "<rust-workspace>/checkout-browsers.pre.manifest",
+    "pre_manifest_sha256": "e1f424dd73167fcf2374ae054886a731fa4f4ad2f19ce96530ac699fcc67d64c",
+    "unchanged": true
+  },
+  "desktop_configs": [
+    {
+      "clippy_command": "cargo clippy --locked --offline --manifest-path rust/desktop/Cargo.toml --all-targets -- -D warnings",
+      "clippy_log": "<rust-workspace>/desktop-clippy-default.log",
+      "clippy_rc": 0,
+      "clippy_seconds": 56,
+      "clippy_warnings": 0,
+      "config": "default",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 31.22,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 768
+      },
+      "status": "PASS",
+      "test_command": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline --manifest-path rust/desktop/Cargo.toml --no-fail-fast",
+      "test_log": "<rust-workspace>/desktop-test-default.log",
+      "test_rc": 0,
+      "test_seconds": 512
+    },
+    {
+      "clippy_command": "cargo clippy --locked --offline --manifest-path rust/desktop/Cargo.toml --features smoke --all-targets -- -D warnings",
+      "clippy_log": "<rust-workspace>/desktop-clippy-smoke.log",
+      "clippy_rc": 0,
+      "clippy_seconds": 45,
+      "clippy_warnings": 0,
+      "config": "smoke",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 33.81,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 779
+      },
+      "status": "PASS",
+      "test_command": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline --manifest-path rust/desktop/Cargo.toml --features smoke --no-fail-fast",
+      "test_log": "<rust-workspace>/desktop-test-smoke.log",
+      "test_rc": 0,
+      "test_seconds": 123
+    },
+    {
+      "clippy_command": "cargo clippy --locked --offline --manifest-path rust/desktop/Cargo.toml --features bundled --all-targets -- -D warnings",
+      "clippy_log": "<rust-workspace>/desktop-clippy-bundled.log",
+      "clippy_rc": 0,
+      "clippy_seconds": 41,
+      "clippy_warnings": 0,
+      "config": "bundled",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 23.55,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 729
+      },
+      "status": "PASS",
+      "test_command": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline --manifest-path rust/desktop/Cargo.toml --features bundled --no-fail-fast",
+      "test_log": "<rust-workspace>/desktop-test-bundled.log",
+      "test_rc": 0,
+      "test_seconds": 108,
+      "tray_linux_tests_present": [
+        "tray::linux::tests::bundled_tray_icons_convert_to_argb32_network_order",
+        "tray::linux::tests::empty_icon_name_lets_hosts_use_the_embedded_pixmaps",
+        "tray::linux::tests::menu_ids_map_to_expected_actions_and_unknown_ids_do_nothing",
+        "tray::linux::tests::queued_quit_is_never_overwritten_and_layout_lists_all_items"
+      ]
+    },
+    {
+      "clippy_command": "cargo clippy --locked --offline --manifest-path rust/desktop/Cargo.toml --features bundled,smoke --all-targets -- -D warnings",
+      "clippy_log": "<rust-workspace>/desktop-clippy-bundled-smoke.log",
+      "clippy_rc": 0,
+      "clippy_seconds": 53,
+      "clippy_warnings": 0,
+      "config": "bundled,smoke",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 24.05,
+        "ignored": 0,
+        "measured": 0,
+        "passed": 740
+      },
+      "status": "PASS",
+      "test_command": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline --manifest-path rust/desktop/Cargo.toml --features bundled,smoke --no-fail-fast",
+      "test_log": "<rust-workspace>/desktop-test-bundled-smoke.log",
+      "test_rc": 0,
+      "test_seconds": 116
+    }
+  ],
+  "environment": {
+    "common_cargo_env": "PATH=$HOME/.cargo/bin:$PATH RUSTC=$HOME/.cargo/bin/rustc CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 TMPDIR=<lab-tmp> TMP=<lab-tmp> TEMP=<lab-tmp> CARGO_TERM_COLOR=never PIP_NO_INDEX=1",
+    "consistent_cargo_flags": "--locked --offline (all cargo commands; both lockfiles accepted --locked)",
+    "cpu": "4 cores / 8 logical processors",
+    "kernel": "7.3.6-17-omarchy",
+    "lean_test_env_note": "The successful workspace test and all four desktop test configs (and packaged/browser opt-ins) were run with CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 to avoid multi-hour 250-580 MB debug-info relinks under 3.6 GiB RAM/zram swap thrash. This changes neither opt-level nor debug-assertions, and does not modify source/lockfiles; Clippy and fmt ran with default profile.",
+    "os": "Omarchy 4.6.1 / Arch Linux x86_64",
+    "ram": "3.6 GiB RAM + 7.2 GiB swap (zram + swapfile)",
+    "root_fs": "btrfs (encrypted, ~21 GiB free at end)",
+    "tmpdir": "<lab-tmp>"
+  },
+  "generated_at_local": "2026-12-21T14:51:14+05:45",
+  "git_diff_stat_final": "rust/desktop/Cargo.lock         |  1 +\n rust/desktop/Cargo.toml         |  3 +++\n rust/desktop/src/main.rs        |  2 +-\n rust/desktop/src/tray.rs        |  8 ++++++++\n rust/desktop/src/ui.rs          |  4 ++--\n rust/desktop/src/ui/exit.rs     |  6 +++---\n rust/desktop/src/ui/settings.rs | 12 ++++++++----\n 7 files changed, 26 insertions(+), 10 deletions(-)",
+  "git_diff_stat_unchanged_from_baseline": true,
+  "git_status_short_final": [
+    " M rust/desktop/Cargo.lock",
+    " M rust/desktop/Cargo.toml",
+    " M rust/desktop/src/main.rs",
+    " M rust/desktop/src/tray.rs",
+    " M rust/desktop/src/ui.rs",
+    " M rust/desktop/src/ui/exit.rs",
+    " M rust/desktop/src/ui/settings.rs",
+    "?? backend/tests/test_native_linux_appimage.py",
+    "?? rust/desktop/src/tray/linux.rs",
+    "?? scripts/install-linux-native.py",
+    "?? scripts/package-linux-appimage.py"
+  ],
+  "git_status_unchanged_from_baseline": true,
+  "head": "535851ba5c2eacddec483b969654c658daeb5187",
+  "observations": [
+    "No tracked repo files were modified; git status --short and git diff --stat match baseline exactly (7 modified, 4 untracked from pre-existing session work).",
+    "Host binary <lab>/delivery/bins/variant1-host unchanged (sha256 68bc9fd4...).",
+    "Severe memory pressure during first default-profile workspace test: 3.6 GiB RAM + zram/swap thrash made each 260-300 MB debug-info rust-lld link take ~11 min (load avg 32-34, 78% system CPU). Killed after 85 min with 0 test results; relink with debug info disabled completed the entire workspace test in 36.5 min total and desktop default tests in 8.5 min (subsequent feature configs ~2 min each). No OOM occurred.",
+    "Target dirs were not deleted; they grew (target 47 GiB, rust/desktop/target 11 GiB; ~21 GiB free at end).",
+    "Desktop bundled config now has 729 passing tests including 4 new tray::linux::tests::* tests (bundled_tray_icons_convert_to_argb32_network_order, empty_icon_name_lets_hosts_use_the_embedded_pixmaps, menu_ids_map_to_expected_actions_and_unknown_ids_do_nothing, queued_quit_is_never_overwritten_and_layout_lists_all_items). Smoke adds 11 tests vs default; bundled reduces some tests vs default per existing cfg gating (matches prior pattern).",
+    "Workspace test source is untouched by this task; Clippy strict zero warnings passed with default profile.",
+    "browser_legacy and browser_shutdown read the checkout backend/.playwright-browsers directly because the tests require VARIANT1_TEST_PLAYWRIGHT_ROOT canonicalized to the checkout; pre/post byte-level manifests are identical (no copy needed, no mutation).",
+    "Frozen worker --version CLI probe exited non-zero (arose from running with no role args); packaged_worker opt-in suite against the same frozen CPython 3.13.15 worker passed 4/4."
+  ],
+  "opt_ins": [
+    {
+      "command": "PIP_NO_INDEX=1 VARIANT1_RUST_TEST_WORKER=<lab>/worker-stage/root/bin/variant1-worker CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline -p variant1-runtime --test packaged_worker -- --ignored",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 14.45,
+        "ignored": 0,
+        "passed": 4
+      },
+      "log": "<rust-workspace>/optin-packaged-worker.log",
+      "name": "packaged_worker",
+      "rc": 0,
+      "seconds": 128,
+      "status": "PASS",
+      "tests": [
+        "packaged_fixture_offline_extension_install_and_invocation ... ok",
+        "packaged_fixture_real_repl_nested_tools_checkpoint_and_data ... ok",
+        "packaged_fixture_speech_worker_discovers_edge_offline_and_cleans_its_gate ... ok",
+        "packaged_fixture_unowned_process_cannot_start_any_worker_role ... ok"
+      ]
+    },
+    {
+      "command": "VARIANT1_TEST_PLAYWRIGHT_ROOT=\"$PWD\" PIP_NO_INDEX=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline -p variant1-runtime --test browser_legacy -- --ignored",
+      "counts": {
+        "failed": 0,
+        "filtered": 2,
+        "finished_s": 7.7,
+        "ignored": 0,
+        "passed": 1
+      },
+      "log": "<rust-workspace>/optin-browser-legacy.log",
+      "name": "browser_legacy",
+      "note": "Test canonicalizes VARIANT1_TEST_PLAYWRIGHT_ROOT to checkout root and discovers checkout backend/.playwright-browsers read-only (no path override exists in Rust layout). Snapshot pre/post manifests identical (0-byte diff, 0 .log files).",
+      "rc": 0,
+      "seconds": 12,
+      "status": "PASS",
+      "tests": [
+        "existing_python_profile_reopens_in_place_and_preserves_recordings ... ok"
+      ]
+    },
+    {
+      "command": "VARIANT1_TEST_PLAYWRIGHT_ROOT=\"$PWD\" PIP_NO_INDEX=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline -p variant1-runtime --test browser_shutdown -- --ignored",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 6.1,
+        "ignored": 0,
+        "passed": 1
+      },
+      "log": "<rust-workspace>/optin-browser-shutdown.log",
+      "name": "browser_shutdown",
+      "note": "Covers shutdown/cancel/abrupt modes; no stray chrome/headless_shell/playwright/ffmpeg processes remained.",
+      "rc": 0,
+      "seconds": 14,
+      "status": "PASS",
+      "tests": [
+        "managed_browser_shutdown ... ok"
+      ]
+    }
+  ],
+  "repo": "<repo>",
+  "runs": [
+    {
+      "category": "format",
+      "command": "cargo fmt --all -- --check",
+      "counts": null,
+      "log": "<rust-workspace>/fmt-root.log",
+      "name": "fmt-root",
+      "rc": 0,
+      "seconds": 9,
+      "status": "PASS"
+    },
+    {
+      "category": "format",
+      "command": "cargo fmt --manifest-path rust/desktop/Cargo.toml -- --check",
+      "counts": null,
+      "log": "<rust-workspace>/fmt-desktop.log",
+      "name": "fmt-desktop",
+      "rc": 0,
+      "seconds": 4,
+      "status": "PASS"
+    },
+    {
+      "category": "clippy",
+      "command": "cargo clippy --locked --offline --workspace --all-targets -- -D warnings",
+      "counts": {
+        "warnings": 0
+      },
+      "log": "<rust-workspace>/workspace-clippy.log",
+      "name": "workspace-clippy",
+      "rc": 0,
+      "seconds": 204,
+      "status": "PASS"
+    },
+    {
+      "category": "test-aborted",
+      "command": "cargo test --locked --offline --workspace --no-fail-fast",
+      "counts": {
+        "test_result_blocks": 0
+      },
+      "log": "<rust-workspace>/workspace-test.log",
+      "name": "workspace-test-default-profile-aborted",
+      "note": "Default debug-info profile spent 85 min compiling/linking only ~14 of 106 test binaries (~11 min per 260-300 MB rust-lld link) under kernel/zram swap thrash (load ~32-34, 78% sy CPU); estimated ~8 h remaining. Killed cargo tree (rc=143, no test results produced, no source changes), then reran same suite with debug info disabled (workspace-test-lean).",
+      "rc": 143,
+      "seconds": 5132,
+      "status": "ABORTED_BY_VERIFIER"
+    },
+    {
+      "category": "test-workspace",
+      "command": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline --workspace --no-fail-fast",
+      "counts": {
+        "blocks": 113,
+        "failed": 0,
+        "failed_targets": [],
+        "filtered": 0,
+        "ignored": 79,
+        "measured": 0,
+        "nested_results_excluded": 9,
+        "passed": 1480
+      },
+      "log": "<rust-workspace>/workspace-test-lean.log",
+      "name": "workspace-test-lean",
+      "note": "113 top-level blocks (106 Running + 7 Doc-tests); 9 nested subprocess fixture `test result:` lines excluded (1 session_checkpoint, 1 commands, 7 execution_paths). Workspace crate source unchanged by this task.",
+      "parsed_blocks": "<rust-workspace>/workspace-test-lean.blocks.json",
+      "rc": 0,
+      "seconds": 2194,
+      "status": "PASS",
+      "summary_txt": "<rust-workspace>/workspace-test-lean.summary.txt",
+      "targets": [
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.9,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 34,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_desktop_control-7e241f3c9c26d72c]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.02,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_execution_hosts-e4014ccb86b08b3d]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.56,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 10,
+          "status": "ok",
+          "target": "tests/bounded.rs [bounded-59452024f8bb2a26]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 1,
+          "status": "ok",
+          "target": "tests/environment.rs [environment-e1ee0098a95baec2]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.3,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 12,
+          "status": "ok",
+          "target": "tests/unix.rs [unix-fa9e4f7d8a324817]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/windows.rs [windows-8422f07da79d7982]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 34.49,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 333,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_host-03ec6c26635c9312]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 11.3,
+          "ignored": 4,
+          "nested_excluded": 0,
+          "passed": 163,
+          "status": "ok",
+          "target": "unittests src/main.rs [variant1_host-93711240c82c96ae]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.83,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 9,
+          "status": "ok",
+          "target": "tests/attachments.rs [attachments-10185b1f57bd632f]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/attachments_python.rs [attachments_python-d0eb01706a131114]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.04,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 11,
+          "status": "ok",
+          "target": "tests/credentials.rs [credentials-1167e0f14b4d6047]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.2,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 4,
+          "status": "ok",
+          "target": "tests/gateway_credentials.rs [gateway_credentials-ef85497911179dc8]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.69,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 16,
+          "status": "ok",
+          "target": "tests/gateway_native.rs [gateway_native-8ec0cc7846644708]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/gateway_parity.rs [gateway_parity-8f070d5034b82984]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 13.57,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 9,
+          "status": "ok",
+          "target": "tests/gateway_plugins.rs [gateway_plugins-0c15d8c731a98fdf]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.78,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 7,
+          "status": "ok",
+          "target": "tests/gateway_sessions.rs [gateway_sessions-a5ed75f340d44fc5]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.05,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 10,
+          "status": "ok",
+          "target": "tests/interactive.rs [interactive-0ecf5f24a3bc98d2]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.32,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 4,
+          "status": "ok",
+          "target": "tests/interactive_context.rs [interactive_context-8ff01cbd04b5fad4]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.78,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "tests/interactive_parity.rs [interactive_parity-8a4e52c7eb302dbc]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.06,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/model_attachments.rs [model_attachments-11a94ab05352cea7]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.05,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/model_budget.rs [model_budget-0d6561c479919d29]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.08,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/model_catalog.rs [model_catalog-28a9b919abd0cb81]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.19,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 4,
+          "status": "ok",
+          "target": "tests/model_client.rs [model_client-daa01635770477a3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.08,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 7,
+          "status": "ok",
+          "target": "tests/model_discovery.rs [model_discovery-1d80aa49576a2b03]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 2.5,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/model_local.rs [model_local-32751bfe3d2256a8]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.05,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/model_profiles.rs [model_profiles-9d0219d732187356]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.05,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 10,
+          "status": "ok",
+          "target": "tests/model_providers.rs [model_providers-45b16ba0390918cf]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.03,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 7,
+          "status": "ok",
+          "target": "tests/model_responses.rs [model_responses-463021d33a049565]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.2,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 1,
+          "status": "ok",
+          "target": "tests/peer_bridge.rs [peer_bridge-affdc86d0abc800c]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.46,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 4,
+          "status": "ok",
+          "target": "tests/peer_delivery.rs [peer_delivery-8b479361fab594c9]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 3.54,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/peer_handles.rs [peer_handles-9397d0a3e1d00579]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.88,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 4,
+          "status": "ok",
+          "target": "tests/peer_parity.rs [peer_parity-bbbc94723bf48c9f]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.33,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "tests/peer_service.rs [peer_service-79a9011d476616c4]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.15,
+          "ignored": 0,
+          "nested_excluded": 1,
+          "passed": 9,
+          "status": "ok",
+          "target": "tests/session_checkpoint.rs [session_checkpoint-9562d742a18601c3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.64,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "tests/session_context.rs [session_context-01849ae416c3ae3b]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 2.79,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/session_deletion.rs [session_deletion-ba32adbbd25ea8c8]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.89,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/session_legacy_commit.rs [session_legacy_commit-e50463a505f96765]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.65,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/session_metadata.rs [session_metadata-6d89af44e45865d7]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.95,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/session_model_receipt.rs [session_model_receipt-8c2052006bb0d9b3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.06,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/session_ownership.rs [session_ownership-ef6524de3932bd08]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.25,
+          "ignored": 10,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "tests/session_parity.rs [session_parity-f024f8ad4de51b0d]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.26,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 11,
+          "status": "ok",
+          "target": "tests/session_store.rs [session_store-f60b200602f6b07d]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.65,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/workspace_automations.rs [workspace_automations-1a4a6bb418574333]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.42,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 1,
+          "status": "ok",
+          "target": "tests/workspace_child_context.rs [workspace_child_context-b332e0bb76ff2175]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.37,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 2,
+          "status": "ok",
+          "target": "tests/workspace_child_ownership.rs [workspace_child_ownership-cc39f1749f469062]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.16,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "tests/workspace_interactions.rs [workspace_interactions-c18a44e2bfa8d7c7]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.73,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/workspace_parity.rs [workspace_parity-d0ecd036fb604263]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 3.87,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 13,
+          "status": "ok",
+          "target": "tests/workspace_scheduler.rs [workspace_scheduler-ea88db772913f140]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.85,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/workspace_writer.rs [workspace_writer-5f9d236070eacdf2]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_host_services-a580730a9c2933d1]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_kernel_supervisor-870594bb350b6266]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 1,
+          "status": "ok",
+          "target": "unittests src/main.rs [variant1_kernel_supervisor-2998096141d630a3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.02,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 10,
+          "status": "ok",
+          "target": "tests/bridge.rs [bridge-fa03a35eb2df9786]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.02,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/repl.rs [repl-4daad8b038158236]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.05,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 14,
+          "status": "ok",
+          "target": "unittests src/main.rs [variant1_native_dev-0a6244d07af0836b]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.04,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 2,
+          "status": "ok",
+          "target": "tests/trial.rs [trial-520774abfc5fe5a4]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 19.89,
+          "ignored": 5,
+          "nested_excluded": 0,
+          "passed": 147,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_runtime-3cb1094b348be114]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 15.94,
+          "ignored": 3,
+          "nested_excluded": 0,
+          "passed": 16,
+          "status": "ok",
+          "target": "tests/artifact_tools.rs [artifact_tools-7f607fa244184453]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.44,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 9,
+          "status": "ok",
+          "target": "tests/artifacts.rs [artifacts-71c13deaed2d1fa2]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.26,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 7,
+          "status": "ok",
+          "target": "tests/bridge.rs [bridge-0c59beeb3b3fb36e]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 27.7,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 22,
+          "status": "ok",
+          "target": "tests/broker.rs [broker-84c1b48a8d3b94a3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/browser_cdp.rs [browser_cdp-1de5f601c9fe45b9]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.65,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 2,
+          "status": "ok",
+          "target": "tests/browser_legacy.rs [browser_legacy-6b57175e0cc0ceeb]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.17,
+          "ignored": 7,
+          "nested_excluded": 0,
+          "passed": 1,
+          "status": "ok",
+          "target": "tests/browser_managed.rs [browser_managed-610edb901f717852]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.03,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 1,
+          "status": "ok",
+          "target": "tests/browser_popups.rs [browser_popups-e785f0fe8b389a80]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/browser_shutdown.rs [browser_shutdown-c633333fefd6a41c]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 4.03,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 19,
+          "status": "ok",
+          "target": "tests/capsules.rs [capsules-69490e3f5737ebda]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/catalog.rs [catalog-ddaba539d0f153b9]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 2.33,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 12,
+          "status": "ok",
+          "target": "tests/catalog_controls.rs [catalog_controls-0657bcef11eeef1f]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.64,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/catalog_handoff.rs [catalog_handoff-da3ae61086e157f9]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 4.56,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/catalog_recovery.rs [catalog_recovery-9db559316c538c5d]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 10.65,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/catalog_releases.rs [catalog_releases-bd91b36d5cc3d7ca]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 26.17,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 19,
+          "status": "ok",
+          "target": "tests/children.rs [children-e24eb1a9ed9a4e5c]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 20.26,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 9,
+          "status": "ok",
+          "target": "tests/coding.rs [coding-051818b9bdbfc5fe]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 3.88,
+          "ignored": 2,
+          "nested_excluded": 1,
+          "passed": 13,
+          "status": "ok",
+          "target": "tests/commands.rs [commands-fbb8dd4b091f5a2d]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 15.71,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/computer.rs [computer-8d7243889aa95bff]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 41.97,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 24,
+          "status": "ok",
+          "target": "tests/connectors.rs [connectors-800d1b0050f7b9e0]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 7.65,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 10,
+          "status": "ok",
+          "target": "tests/context.rs [context-c8c65e3d5c7171d8]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 48.42,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 13,
+          "status": "ok",
+          "target": "tests/continuity.rs [continuity-9ff3bb9043070d83]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 19.74,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 7,
+          "status": "ok",
+          "target": "tests/controls.rs [controls-da0c8b1ded443fc2]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 5.03,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 22,
+          "status": "ok",
+          "target": "tests/execution.rs [execution-b369cbac87c38001]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.1,
+          "ignored": 2,
+          "nested_excluded": 7,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/execution_paths.rs [execution_paths-0bf99028265e0144]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.92,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 16,
+          "status": "ok",
+          "target": "tests/execution_store.rs [execution_store-274825c16bf57205]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 5.75,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 14,
+          "status": "ok",
+          "target": "tests/execution_ws.rs [execution_ws-460f2c94143cdc11]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 15.01,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 27,
+          "status": "ok",
+          "target": "tests/extensions.rs [extensions-ed8f3bf4d90c907c]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 3.41,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 21,
+          "status": "ok",
+          "target": "tests/files.rs [files-8efce57a97a67cc3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 2.22,
+          "ignored": 2,
+          "nested_excluded": 0,
+          "passed": 13,
+          "status": "ok",
+          "target": "tests/goals.rs [goals-8e179d59c0aa0059]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 10.24,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 13,
+          "status": "ok",
+          "target": "tests/kernel.rs [kernel-8cc5ae4796e68d63]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.2,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 2,
+          "status": "ok",
+          "target": "tests/kernel_job_compat.rs [kernel_job_compat-821eb274c6485bde]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 44.57,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 19,
+          "status": "ok",
+          "target": "tests/legacy_kernel.rs [legacy_kernel-8fc2f8bae14955fc]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.8,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 11,
+          "status": "ok",
+          "target": "tests/mcp_registry.rs [mcp_registry-88333897a4840ab3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 21.58,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/mutation_broker.rs [mutation_broker-0b19e3d8352cbb90]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.96,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 4,
+          "status": "ok",
+          "target": "tests/mutation_contract.rs [mutation_contract-dd4b6697c673a2bf]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 5.69,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/mutation_lifecycle.rs [mutation_lifecycle-a94c985e57fc522e]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 1.14,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 11,
+          "status": "ok",
+          "target": "tests/mutation_storage.rs [mutation_storage-ad9a6c807283d2eb]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 7.05,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 7,
+          "status": "ok",
+          "target": "tests/mutation_worker.rs [mutation_worker-d237b583d2ff30a5]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.57,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/output.rs [output-feba2ce83c0cae9b]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 4,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/packaged_worker.rs [packaged_worker-772a5825c2ebdfa3]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 11.33,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 6,
+          "status": "ok",
+          "target": "tests/session_jobs.rs [session_jobs-31db884d0ca140cd]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.29,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 3,
+          "status": "ok",
+          "target": "tests/skills.rs [skills-1ee97326d1503cc0]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 2.86,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 21,
+          "status": "ok",
+          "target": "tests/speech.rs [speech-b5e3025110f916b7]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.58,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 8,
+          "status": "ok",
+          "target": "tests/web_search.rs [web_search-5462358dc87d31a1]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 21.52,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 17,
+          "status": "ok",
+          "target": "tests/worker_assignment.rs [worker_assignment-eba3c8307be1ace6]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 1,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "tests/worker_latency.rs [worker_latency-e0c107c5b3219a72]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.65,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 18,
+          "status": "ok",
+          "target": "unittests src/lib.rs [variant1_workbench_files-149f4982ce114a72]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 5,
+          "status": "ok",
+          "target": "tests/files.rs [files-2410c57cafe35192]"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_desktop_control"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_execution_hosts"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_host"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_host_services"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_kernel_supervisor"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_runtime"
+        },
+        {
+          "failed": 0,
+          "filtered": 0,
+          "finished_s": 0.0,
+          "ignored": 0,
+          "nested_excluded": 0,
+          "passed": 0,
+          "status": "ok",
+          "target": "variant1_workbench_files"
+        }
+      ]
+    },
+    {
+      "category": "test-project-files",
+      "command": "cargo test --locked --offline -p variant1-workbench-files --no-fail-fast",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "finished_s": 0.66,
+        "ignored": 0,
+        "passed": 23,
+        "sources": {
+          "Doc-tests": 0,
+          "tests/files.rs": 5,
+          "unittests src/lib.rs": 18
+        }
+      },
+      "log": "<rust-workspace>/workbench-files-test.log",
+      "name": "workbench-files-test",
+      "note": "Default TMPDIR=<lab-tmp> (btrfs); exercises Linux xattr/ACL preservation tests. Supplemental tmpfs run (TMPDIR=/tmp) also passed 23/23 in 2s (workbench-files-test-tmpfs.log); no env-gated test cases were skipped.",
+      "rc": 0,
+      "seconds": 12,
+      "status": "PASS"
+    },
+    {
+      "category": "test-project-files-supplemental",
+      "command": "TMPDIR=/tmp TMP=/tmp TEMP=/tmp CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --offline -p variant1-workbench-files --no-fail-fast",
+      "counts": {
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 0,
+        "passed": 23
+      },
+      "log": "<rust-workspace>/workbench-files-test-tmpfs.log",
+      "name": "workbench-files-test-tmpfs",
+      "rc": 0,
+      "seconds": 2,
+      "status": "PASS"
+    }
+  ],
+  "schema": "variant1-linux-rust-regression-verification-v1",
+  "source_frozen": true,
+  "source_sha256": {
+    "rust/desktop/Cargo.lock": "0992e52d6f73882ea3172aa6ffd18fb455f8efd108d4981140882505fc3edf63",
+    "rust/desktop/Cargo.toml": "344197b53271546d72986d3c6239d50b755051e95049b0383bcb3fa82d044041",
+    "rust/desktop/src/main.rs": "173d94910b0556bb8ad174c2ec048058ce9847e67fd525af5be8f218f3447fdc",
+    "rust/desktop/src/tray.rs": "2ccf01c9a203395947727717ef71e2a48e8dd9d64b9b9188b082ad18d9c04e88",
+    "rust/desktop/src/tray/linux.rs": "5c491c7ae5d3eff2b0d82ce29360c7da9303dc325d2cd872026463491b5f47c6",
+    "rust/desktop/src/ui.rs": "5e5169eaee181c5bb3ed10035315c3970825af90a7fd7dd418ca8f8fc5a8e0ac",
+    "rust/desktop/src/ui/exit.rs": "0b70d1847b52f2357cb7c90f6bfba36b6b87fa24ad45ba6a4605bd214f4b7375",
+    "rust/desktop/src/ui/settings.rs": "fab059bf582c50cc11542db36d08be916608dd0fa8bf864e68ffab1835b803cd"
+  },
+  "toolchain": {
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "identity_file": "<rust-workspace>/identity.txt",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25), commit-hash 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf, host x86_64-unknown-linux-gnu, LLVM 23.1.5"
+  },
+  "totals": {
+    "all_required_checks_rc_zero": true,
+    "desktop_passed": {
+      "bundled": 729,
+      "bundled,smoke": 740,
+      "default": 768,
+      "smoke": 779
+    },
+    "failed_tests": [],
+    "failures": 0,
+    "optin_passed": {
+      "browser_legacy": 1,
+      "browser_shutdown": 1,
+      "packaged_worker": 4
+    },
+    "workbench_files_passed": 23,
+    "workspace_failed": 0,
+    "workspace_ignored": 79,
+    "workspace_passed": 1480
+  }
+}
