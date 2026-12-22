@@ -11,6 +11,11 @@ use std::{
 const PAGE: &str = "https://page.invalid/book";
 const FILE: &str = "https://files.invalid/report?private=value";
 const ID: usize = 31;
+
+fn download_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 fn profile() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -162,7 +167,7 @@ fn no_grant_for_a_missing_or_mismatched_visible_human_page() {
 
 #[test]
 fn save_is_explicit_private_bounded_and_committed_once() {
-    let root = tempfile::tempdir().unwrap();
+    let root = download_dir();
     let file = root.path().join("Résumé 東京.txt");
     let (gate, log) = offered();
     gate.tick(Instant::now(), profile());
@@ -210,7 +215,7 @@ fn a_second_download_of_the_same_url_never_owns_the_first_decision() {
 
 #[test]
 fn dismiss_rejects_once_even_if_the_sheet_answers_late() {
-    let root = tempfile::tempdir().unwrap();
+    let root = download_dir();
     let (gate, log) = offered();
     gate.review(|_, _| Some(log.pick()));
     gate.bind(None);
@@ -248,7 +253,7 @@ fn any_owner_tab_view_or_document_change_discards_the_completed_stage() {
             ..page()
         }),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = download_dir();
         let (gate, log) = offered();
         let path = log.stage(&gate, &dir.path().join("original"));
         fs::write(&path, b"example").unwrap();
@@ -271,7 +276,7 @@ fn failed_cancelled_late_oversize_and_expired_transfers_never_publish() {
         "expired",
         "no_file",
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = download_dir();
         let (gate, log) = offered();
         let part = log.stage(&gate, &dir.path().join("target"));
         if reason != "no_file" {
@@ -356,7 +361,7 @@ fn unsuitable_response_names_and_unapproved_origins_are_never_used_as_paths() {
 
 #[test]
 fn no_overwrite_before_or_during_a_save_and_no_linked_folder() {
-    let root = tempfile::tempdir().unwrap();
+    let root = download_dir();
     let existing = root.path().join("existing");
     fs::write(&existing, b"original").unwrap();
     let link = root.path().join("alias");
@@ -392,7 +397,7 @@ fn no_overwrite_before_or_during_a_save_and_no_linked_folder() {
 
 #[test]
 fn moved_parent_and_unrelated_siblings_survive_bounded_cleanup() {
-    let root = tempfile::tempdir().unwrap();
+    let root = download_dir();
     let folder = root.path().join("one");
     let moved = root.path().join("moved");
     fs::create_dir(&folder).unwrap();
@@ -419,7 +424,7 @@ fn moved_parent_and_unrelated_siblings_survive_bounded_cleanup() {
 
 #[test]
 fn no_application_profile_or_private_staging_destinations() {
-    let root = tempfile::tempdir().unwrap();
+    let root = download_dir();
     let app = root.path().join("app-root");
     let profile = root.path().join("native-profile");
     for path in [&app, &profile] {
@@ -443,7 +448,7 @@ fn no_application_profile_or_private_staging_destinations() {
 #[test]
 fn closing_a_tab_retires_the_pending_callback_once() {
     for which in ["waiting", "review", "picker", "writing"] {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = download_dir();
         let local = Local::default();
         let gate = &local.signals.gate;
         gate.bind(Some(page()));
@@ -495,7 +500,7 @@ fn bridge_inventory_and_automatic_polls_never_share_the_download_or_select_its_p
     use serde_json::json;
     let ctx = Context::default();
     let frame = eframe::Frame::_new_kittest();
-    let root = tempfile::tempdir().unwrap();
+    let root = download_dir();
     let mut deck = Deck::default();
     deck.active = "one".into();
     for action in [
@@ -572,7 +577,7 @@ fn bridge_inventory_and_automatic_polls_never_share_the_download_or_select_its_p
 fn disconnect_or_removing_the_owning_group_releases_the_pending_reply_only_once() {
     use super::super::{Browser, Group};
     for disconnect in [true, false] {
-        let root = tempfile::tempdir().unwrap();
+        let root = download_dir();
         let mut browser = Browser::new(root.path());
         let mut group = Group::new(&browser.profile, "one");
         let tab = Tab::default();

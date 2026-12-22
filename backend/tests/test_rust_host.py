@@ -1162,7 +1162,7 @@ print(doc.id, current.id, current.metadata["status"])
             exported = worker_reply(provider)
             assert exported["status"] == "ok", exported["text"]
             assert exported["text"].split() == [doc, job, "succeeded"]
-            assert "Verified Δ" in (tmp_path / "verified.md").read_text()
+            assert "Verified Δ" in (tmp_path / "verified.md").read_text(encoding="utf-8")
             assert len(provider.calls) == 4
         host.shutdown()
 

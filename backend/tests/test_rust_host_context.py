@@ -44,7 +44,7 @@ def test_scoped_frozen_context_across_appends_and_restart(tmp_path, tmp_path_fac
         assert not path.exists()
         receipt = context(ws, first, "export", **args)
         assert receipt["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-        assert "first fixture Δ" in path.read_text()
+        assert "first fixture Δ" in path.read_text(encoding="utf-8")
         context(ws, first, "export", False, **args)
         context(ws, first, "export", False, overwrite=True, **args)
         assert receipt["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
