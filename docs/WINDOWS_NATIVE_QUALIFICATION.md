@@ -1,5 +1,11 @@
 # Windows x64 native qualification
 
+## 22 December 2026 · MSI registration and rollback
+
+The [registration report](windows-native/2026-12-22-msi-registration/README.md) covers the original unsigned x64 MSIs on one disposable Windows account. Windows Installer upgraded 0.1.104 to 0.1.105, restored the previous installation after a rejected upgrade, repaired a missing worker manifest and removed both versions. Both shortcuts launched the installed app. A separate QA package family covered cancellation before and during installation.
+
+The `pinned_source_sha256` values in [the package records](windows-native/2026-12-22-msi-registration/packages.json) use the earlier JSON files as checked out on Windows with CRLF line endings.
+
 ## 22 December 2026 · Browser panel and managed downloads
 
 The [browser follow-up](windows-native/2026-12-22/README.md) covers the source-mode temporary path fix, Windows WebView2 tab isolation, download review, cancellation and recovery. See [Browse in a Windows chat](NATIVE_DESKTOP.md#browse-in-a-windows-chat) for the controls and the distinction between the manual pane and managed Chromium.

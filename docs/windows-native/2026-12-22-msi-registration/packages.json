@@ -1,0 +1,352 @@
+{
+  "source": {
+    "commit": "d7120f3edadb616c274233843871d8518fe51da1",
+    "tree": "50e418d36d3027156fe4e804007371c404d83ded",
+    "git_blob_ids": {
+      "scripts/build-native-windows.py": "e36d013bbe3719232b83e8a34f3dcccf9a3aa579",
+      "scripts/test-native-windows-package.py": "75f3a86c66a7f4280a0cef47268bd50fc3de7f86",
+      "scripts/test-native-windows-msi.py": "99cca47d67a5f6b41b0a315b591d3de72125559d",
+      "packaging/windows/native.wxs": "2b0388154cc70b6fc87617746399c071f5432900"
+    },
+    "original_payload_revisions": {
+      "0.1.104": {
+        "base": "535851ba5c2eacddec483b969654c658daeb5187",
+        "native": "f46bc0620b28ff34f0b6849fef82fcdeb04f3d24",
+        "native_tree": "ee2e5423126e0a0115692ec7a9ff20503205f51c",
+        "msi": "d0fef170f8c35e5d1db966867cc24e795c09717f",
+        "msi_tree": "5dce50e5501ebe5ecd48cc3e6f43a27aa37580d5"
+      },
+      "0.1.105": {
+        "commit": "61b544bf48730c472c551709f196948ca85b97c1",
+        "tree": "ce7cce88f6e54947f726a78d1acc1af4df545e95",
+        "source_fix": "9dda57eabb40104f1c0f1fbf26e326e92d76f07b"
+      }
+    }
+  },
+  "test_platform": {
+    "edition": "Core",
+    "build": "26300",
+    "architecture": "AMD64",
+    "elevated": false,
+    "sandbox_executable": false,
+    "sandbox_appx": false,
+    "vm_tools": [],
+    "hyperv_vm_discovery": "3",
+    "known_vm_folders_found": 0,
+    "windows_installer": "5.0.26100.8875 (WinBuild.160101.0800)",
+    "wix": "3.14.1.8722",
+    "python": "Python 3.13.15",
+    "powershell": "7.7.0",
+    "git": "git version 2.54.0.windows.1"
+  },
+  "tools": {
+    "candle.exe": "a464676e2a2191d58e6ca643e89505bfb9628d3e721873a14994d3f4667987e5",
+    "light.exe": "8ee3d7fa5592511152a4d1fc605780eae1b27ac7b41d75d518c958515de39529",
+    "WixUIExtension.dll": "c6b8227782a7268b54c0c161ca300fae869a53ce9889d19c16b6b900ac468dc3",
+    "dark.exe": "a5717db404e5b7cf10c40272d3a206bbe39a579fdb1dd378ba20a0c7419078e7",
+    "wix314-binaries.zip": "6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31"
+  },
+  "shared_payload": {
+    "version": "0.1.1-preview.4",
+    "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+    "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+    "runtime_sha256": "788a04c2c4f1f8d3d6a8e337d7b3715df63cafbc21c01896bc5a9114712fee8f",
+    "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+    "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+    "worker_manifest_sha256": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc"
+  },
+  "inventory": {
+    "by_version": {
+      "0.1.104": {
+        "count": 1986,
+        "bytes": 1214110823,
+        "stage_original_and_qa_equal": true,
+        "inventory_sha256": "4c32a7d7983a4c5ab4876528cfa4a4ef5831bc90a23169a7c59625259eb0c09c"
+      },
+      "0.1.105": {
+        "count": 1986,
+        "bytes": 1214642791,
+        "stage_original_and_qa_equal": true,
+        "inventory_sha256": "cdfff0542e18efc97c5ab7fbd47bb7a0291992b6dc88b08d739abdfb547ac910"
+      }
+    },
+    "changes": {
+      "added": [],
+      "removed": [],
+      "changed": [
+        "bin/variant1-host.exe",
+        "variant1-desktop.exe"
+      ]
+    }
+  },
+  "original": {
+    "0.1.104": {
+      "bytes": 516574701,
+      "sha256": "4c8e915f52278781577b9ac2813aeabb0e529493fb420b216d0579e963b2fab8",
+      "package_code": "{63449D6D-37CD-402B-9486-F35C24457885}",
+      "product_code": "{1E0D0F59-3BE5-55E2-AC65-C784DF223F3F}",
+      "family": "{A4C5ABED-033E-49C3-BDE3-A79BABE0C60D}",
+      "name": "VARIANT-1 Native",
+      "architecture": "x64;1033",
+      "embedded_app_files": 1986,
+      "external_verification_output_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+      "tree_sha256": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "record_sha256": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e",
+      "verifier_sha256": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+      "shortcut_table": [
+        {
+          "folder": "ProgramMenuFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native"
+        },
+        {
+          "folder": "DesktopFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native"
+        }
+      ],
+      "sequence": {
+        "InstallFiles": 4000,
+        "InstallFinalize": 6600,
+        "VerifyNativePayload": 4001,
+        "InstallExecute": 6500,
+        "RemoveExistingProducts": 6501
+      },
+      "pinned_source": "docs/windows-native/2026-12-21/builds.json",
+      "pinned_source_sha256": "156a2a982b41a89ff7abe882c97f9a911ee69a680cd0cbd344a131d399d9d55e",
+      "desktop_sha256": "780046c6c9bb707bd7e1dfad4984211f61b49a38bc100fed14f08ac08ee9e795"
+    },
+    "0.1.105": {
+      "bytes": 516738541,
+      "sha256": "6c07b9de40e459be80fa8daa1df9d4ce8d22ae561d3ab7290a754720ff9b923e",
+      "package_code": "{B47A36F3-E327-4FCC-A3F6-D93D6298178B}",
+      "product_code": "{9E5374B5-3765-5A33-B391-B7389D3DC308}",
+      "family": "{A4C5ABED-033E-49C3-BDE3-A79BABE0C60D}",
+      "name": "VARIANT-1 Native",
+      "architecture": "x64;1033",
+      "embedded_app_files": 1986,
+      "external_verification_output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+      "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "record_sha256": "5ccb010f56047a73bc1d6dba9b7a93b35265fc6cce0d42e8f4e4154879e44192",
+      "verifier_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+      "shortcut_table": [
+        {
+          "folder": "ProgramMenuFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native"
+        },
+        {
+          "folder": "DesktopFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native"
+        }
+      ],
+      "sequence": {
+        "InstallFiles": 4000,
+        "InstallFinalize": 6600,
+        "VerifyNativePayload": 4001,
+        "InstallExecute": 6500,
+        "RemoveExistingProducts": 6501
+      },
+      "pinned_source": "docs/windows-native/2026-12-22/build.json",
+      "pinned_source_sha256": "3f936ccb5ac51f7139f8eb2336d939da544738d9fd69b8bb93ad40351f44add6",
+      "desktop_sha256": "c066c470402fff46b0f034f3434c75db6d1bd5464d29385a622dd0db6bc8962d"
+    }
+  },
+  "qa": {
+    "0.1.104": {
+      "bytes": 516574791,
+      "sha256": "0ba76a9f406479875b08b78839fea48ee8e4caeab1fa1d5ca84edcaec3ff23ec",
+      "package_code": "{0C18CF04-A05B-4741-AD8A-D63BB1F80B70}",
+      "product_code": "{6D9E1B9A-C8AD-5D4C-BB5B-47CB6A98D824}",
+      "family": "{85081E66-7962-542E-A3BA-C70BFD74B682}",
+      "name": "VARIANT-1 Native Test 6117bb6997a4",
+      "architecture": "x64;1033",
+      "embedded_app_files": 1986,
+      "external_verification_output_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+      "tree_sha256": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "record_sha256": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e",
+      "verifier_sha256": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+      "shortcut_table": [
+        {
+          "folder": "ProgramMenuFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native Test 6117bb6997a4"
+        },
+        {
+          "folder": "DesktopFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native Test 6117bb6997a4"
+        }
+      ],
+      "sequence": {
+        "InstallFiles": 4000,
+        "InstallFinalize": 6600,
+        "VerifyNativePayload": 4001,
+        "InstallExecute": 6500,
+        "RemoveExistingProducts": 6501
+      },
+      "test_id": "6117bb6997a4",
+      "wix_warning_counts": {
+        "LGHT1076": 43,
+        "LGHT1102": 129
+      }
+    },
+    "0.1.105": {
+      "bytes": 516738631,
+      "sha256": "9af6b6fa6374996642841b9e90b440f89f02503ff852e409a6a2628eab700f4a",
+      "package_code": "{8D249FF0-3562-4B17-A795-53DF34DB3CF0}",
+      "product_code": "{54296CF7-1C1B-5A8A-AE6F-29AD1A331399}",
+      "family": "{85081E66-7962-542E-A3BA-C70BFD74B682}",
+      "name": "VARIANT-1 Native Test 6117bb6997a4",
+      "architecture": "x64;1033",
+      "embedded_app_files": 1986,
+      "external_verification_output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+      "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "record_sha256": "5ccb010f56047a73bc1d6dba9b7a93b35265fc6cce0d42e8f4e4154879e44192",
+      "verifier_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+      "shortcut_table": [
+        {
+          "folder": "ProgramMenuFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native Test 6117bb6997a4"
+        },
+        {
+          "folder": "DesktopFolder",
+          "target": "[NativeApp]variant1-desktop.exe",
+          "workingDirectory": "NativeApp",
+          "arguments": "",
+          "title": "VARIANT-1 Native Test 6117bb6997a4"
+        }
+      ],
+      "sequence": {
+        "InstallFiles": 4000,
+        "InstallFinalize": 6600,
+        "VerifyNativePayload": 4001,
+        "InstallExecute": 6500,
+        "RemoveExistingProducts": 6501
+      },
+      "test_id": "6117bb6997a4",
+      "wix_warning_counts": {
+        "LGHT1076": 43,
+        "LGHT1102": 129
+      }
+    }
+  },
+  "checks": {
+    "packaging_unit_tests": {
+      "passed": 6,
+      "exit": 0
+    },
+    "pristine_stages": 2,
+    "verified_cabinets": 4,
+    "qa_harness_identity_guard": "QA inputs accepted, originals rejected by Package constructor. No install action called during preflight.",
+    "logs": {
+      "preflight/package": {
+        "start": "2026-12-22T06:32:12.021419+00:00",
+        "finish": "2026-12-22T06:32:12.397577+00:00",
+        "status": 0,
+        "stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr": "35c06b048a1dcface96aae9f8032133cac5a1e97c6b3b0a4a3a545b9dbcd68c1"
+      },
+      "preflight/verify-0.1.104": {
+        "start": "2026-12-22T06:31:34.498999+00:00",
+        "finish": "2026-12-22T06:31:53.016462+00:00",
+        "status": 0,
+        "stdout": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "preflight/verify-0.1.105": {
+        "start": "2026-12-22T06:31:54.814430+00:00",
+        "finish": "2026-12-22T06:32:11.696316+00:00",
+        "status": 0,
+        "stdout": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "qa/make-0.1.104": {
+        "start": "2026-12-22T06:32:12.406412+00:00",
+        "finish": "2026-12-22T06:34:02.070439+00:00",
+        "status": 0,
+        "stdout": "d529b2bd144312b297e85ed2c7ac75cee2d4cf85e09d03cf65aa76491f6983ff",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "qa/make-0.1.105": {
+        "start": "2026-12-22T06:34:02.406028+00:00",
+        "finish": "2026-12-22T06:35:39.698286+00:00",
+        "status": 0,
+        "stdout": "4b7e1449c2905f33ac9d5bf902c1498bcbb9ca8d0ba4b80e8c03d1b71faac24e",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/original-0.1.104/dark": {
+        "start": "2026-12-22T06:32:58.226428+00:00",
+        "finish": "2026-12-22T06:33:11.444261+00:00",
+        "status": 0,
+        "stdout": "152dea49fc74d96c31d6cf20343cb53badbdb305bbf27835866379129b2a0cfb",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/original-0.1.104/verify": {
+        "start": "2026-12-22T06:33:14.891086+00:00",
+        "finish": "2026-12-22T06:33:17.182781+00:00",
+        "status": 0,
+        "stdout": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/original-0.1.105/dark": {
+        "start": "2026-12-22T06:33:18.422773+00:00",
+        "finish": "2026-12-22T06:33:28.491645+00:00",
+        "status": 0,
+        "stdout": "27fb55a1c251d1dd518b1088fa55b0a4806aefa8cc434a7d1ee3038caeb667bf",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/original-0.1.105/verify": {
+        "start": "2026-12-22T06:33:31.719110+00:00",
+        "finish": "2026-12-22T06:33:33.979724+00:00",
+        "status": 0,
+        "stdout": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/qa-0.1.104/dark": {
+        "start": "2026-12-22T06:35:41.817435+00:00",
+        "finish": "2026-12-22T06:35:52.857833+00:00",
+        "status": 0,
+        "stdout": "77e0de07f58041b029b1f6abd2c9091d6d874025ef22ceab0ef143b9cbc49b93",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/qa-0.1.104/verify": {
+        "start": "2026-12-22T06:35:55.813715+00:00",
+        "finish": "2026-12-22T06:35:58.124098+00:00",
+        "status": 0,
+        "stdout": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/qa-0.1.105/dark": {
+        "start": "2026-12-22T06:35:59.397500+00:00",
+        "finish": "2026-12-22T06:36:10.859709+00:00",
+        "status": 0,
+        "stdout": "93ca0ce8b4c3ee02fb113b5236926ad38ee57ee78fd95ca0c7fcb9099fe600f5",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "cabinets/qa-0.1.105/verify": {
+        "start": "2026-12-22T06:36:15.141922+00:00",
+        "finish": "2026-12-22T06:36:17.404802+00:00",
+        "status": 0,
+        "stdout": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+        "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  }
+}
