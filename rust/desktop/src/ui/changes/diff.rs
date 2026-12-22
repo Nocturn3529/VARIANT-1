@@ -17,6 +17,9 @@ impl View {
             .iter()
             .enumerate()
             .filter_map(|(i, line)| {
+                if line.starts_with("Commit ") {
+                    open = true;
+                }
                 if line.starts_with("@@ ") {
                     open = !self.closed.contains(&i);
                     Some(i)

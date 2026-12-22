@@ -113,6 +113,7 @@ impl Tab {
         if !blank && (!permitted(url) || url.len() > store::MAX_URL) {
             return Err(failure("INVALID_URL", "Enter an HTTP or HTTPS address."));
         }
+        self.popup.close();
         self.downloads.start_navigation();
         let start = if let Some(view) = &self.view {
             view.load_url(url)
@@ -395,6 +396,7 @@ impl Browser {
 
     pub fn disconnect(&mut self) {
         for tab in self.groups.values().flat_map(|g| &g.tabs) {
+            tab.popup.close();
             tab.downloads.invalidate();
         }
         if self.bridge.registered {
@@ -470,6 +472,7 @@ impl Browser {
         for (owner, group) in &self.groups {
             if self.bridge.foreground.as_ref() != Some(owner) {
                 for tab in &group.tabs {
+                    tab.popup.close();
                     tab.downloads.invalidate();
                 }
             }
@@ -528,6 +531,19 @@ impl Browser {
                 .entry(owner.clone())
                 .or_insert_with(|| Group::new(&self.profile, owner));
             let action = field(command, "action");
+            if group.tabs.iter().any(|tab| tab.popup.active()) {
+                self.bridge.replies.push(result(
+                    &envelope.id,
+                    failure(
+                        "GUEST_NOT_READY",
+                        "Close the local pop-up before using this browser.",
+                    ),
+                ));
+                continue;
+            }
+            for tab in &group.tabs {
+                tab.popup.cancel();
+            }
             if !matches!(action, "tabs" | "state" | "downloads" | "drain_downloads") {
                 for tab in &group.tabs {
                     tab.downloads.invalidate();

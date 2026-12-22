@@ -24,12 +24,13 @@ pub(super) struct Stamp {
 
 pub(super) struct Source {
     pub stamp: Stamp,
+    pub common: PathBuf,
     pub objects: PathBuf,
     pub index: Option<Vec<u8>>,
     pub excludes: Option<Vec<u8>>,
 }
 
-fn read(root: &Path, name: &str, limit: u64) -> Check<Option<Vec<u8>>> {
+pub(super) fn read(root: &Path, name: &str, limit: u64) -> Check<Option<Vec<u8>>> {
     match disk::read_regular(root, Path::new(name), limit) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -87,7 +88,7 @@ fn layout(root: &Path) -> Check<(PathBuf, PathBuf)> {
     Ok((admin.clone(), common.to_owned()))
 }
 
-fn oid(value: &str) -> Check<String> {
+pub(super) fn oid(value: &str) -> Check<String> {
     if matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(value.to_ascii_lowercase())
     } else {
@@ -158,6 +159,7 @@ impl Source {
         }
         Ok(Self {
             stamp,
+            common,
             index,
             excludes,
             objects,

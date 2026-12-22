@@ -3,6 +3,8 @@ use crate::deck::Deck;
 
 #[path = "resize/tests.rs"]
 mod sizing;
+#[path = "input_tests.rs"]
+mod typing;
 
 fn deck() -> Deck {
     let mut d = Deck::default();

@@ -1,4 +1,5 @@
 mod diff;
+mod history;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,7 @@ fn side(side: Side) -> &'static str {
     match side {
         Side::Staged => "Staged",
         Side::Working => "Unstaged",
+        Side::Committed => "Committed",
     }
 }
 
@@ -64,6 +66,18 @@ pub(super) fn show(
     let mut review = ui
         .data_mut(|d| d.remove_temp::<Review>(key))
         .unwrap_or_default();
+    if active && let Some(state) = changes.history.as_deref_mut() {
+        let nav = ui
+            .push_id(key, |ui| history::show(ui, state, &mut review.diff))
+            .inner;
+        match nav {
+            Some(history::Nav::Live) => changes.request(owner, epoch, None),
+            Some(history::Nav::Load(action)) => changes.browse(owner, epoch, action),
+            None => (),
+        }
+        ui.data_mut(|d| d.insert_temp(key, review));
+        return;
+    }
     let Some(list) = changes.list.as_ref().filter(|_| active) else {
         if let Some(message) = changes.error.filter(|_| active) {
             ui.colored_label(MINUS, message);
@@ -76,6 +90,9 @@ pub(super) fn show(
             changes.request(owner, epoch, None);
             ui.ctx().request_repaint();
         }
+        if active && ui.button("Branches & commits").clicked() {
+            changes.browse(owner, epoch, history::Action::Open);
+        }
         return;
     };
 
@@ -83,8 +100,12 @@ pub(super) fn show(
     let mut back = false;
     let mut choice = None;
     let scope = review.scope;
-    let (refresh, list_requested) =
+    let (refresh, list_requested, browse) =
         toolbar(ui, manager, list, &mut review, changes.patch.is_some());
+    if browse {
+        changes.browse(owner, epoch, history::Action::Open);
+        return;
+    }
     if refresh {
         changes.request(owner, epoch, None);
         ui.ctx().request_repaint();
@@ -128,7 +149,7 @@ fn toolbar(
     list: &List,
     review: &mut Review,
     patch: bool,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
     let bar = ui.allocate_space(vec2(ui.available_width(), 34.)).1;
     let p = ui.painter().clone();
     let button =
@@ -188,6 +209,7 @@ fn toolbar(
         Icon::ChevronDown,
         SECONDARY,
     );
+    let mut browse = false;
     Popup::menu(&pick).show(|ui| {
         ui.spacing_mut().item_spacing.y = 3.;
         ui.set_width(188.);
@@ -207,6 +229,10 @@ fn toolbar(
             }
         }
         ui.separator();
+        if ui.button("Branches & commits…").clicked() {
+            browse = true;
+            ui.close();
+        }
         ui.weak("Saved files · Read only\nNo custom filters or submodules");
     });
     let branch = Rect::from_min_max(
@@ -214,6 +240,10 @@ fn toolbar(
         pos2(bar.right() - 58., r.bottom()),
     );
     if branch.width() >= 19. {
+        let select = ui.interact(branch, ui.scope_id().with("review branch"), Sense::click());
+        if select.hovered() || select.has_focus() {
+            p.rect_filled(branch, 0., RAISED);
+        }
         symbol(&p, branch.left_center() + vec2(7., 0.), Icon::Branch, MUTED);
         let full = if list.initial() {
             format!("{} · No commits", list.branch())
@@ -229,10 +259,19 @@ fn toolbar(
                 MUTED,
             );
         }
-        ui.interact(branch, ui.scope_id().with("review branch"), Sense::hover())
-            .on_hover_text(full);
+        select.widget_info(|| {
+            WidgetInfo::labeled(
+                Role::Button,
+                select.enabled(),
+                format!("Browse branches and commits · {full}"),
+            )
+        });
+        browse |= select
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!("Branches & commits · {full}"))
+            .clicked();
     }
-    (refresh.clicked(), list_button.clicked())
+    (refresh.clicked(), list_button.clicked(), browse)
 }
 
 fn paths(
@@ -342,6 +381,15 @@ fn chevron(open: bool) -> Icon {
 }
 
 fn file_header(ui: &mut Ui, file: &Change, patch: Option<&Patch>) -> Response {
+    file_row(ui, file, patch, None)
+}
+
+fn file_row(
+    ui: &mut Ui,
+    file: &Change,
+    patch: Option<&Patch>,
+    counts: Option<(u64, u64)>,
+) -> Response {
     let row = ui.allocate_space(vec2(ui.available_width(), ROW)).1;
     let p = ui.painter().clone();
     let menu = Rect::from_center_size(row.right_center() - vec2(15., 0.), Vec2::splat(26.));
@@ -385,15 +433,16 @@ fn file_header(ui: &mut Ui, file: &Change, patch: Option<&Patch>) -> Response {
         );
         path.max.x = drawn.left() - 6.;
     };
-    if let Some(data) = patch {
-        if data.removed > 0 {
-            badge(format!("−{}", data.removed), MINUS);
+    let totals = counts.or_else(|| patch.map(|data| (data.added as u64, data.removed as u64)));
+    if let Some((added, removed)) = totals {
+        if removed > 0 {
+            badge(format!("−{removed}"), MINUS);
         }
-        if data.added > 0 {
-            badge(format!("+{}", data.added), PLUS);
+        if added > 0 {
+            badge(format!("+{added}"), PLUS);
         }
     }
-    if patch.is_none_or(|data| data.added + data.removed == 0) {
+    if totals.unwrap_or_default() == (0, 0) {
         let color = match file.status {
             "New" | "Added" => PLUS,
             "Deleted" | "Conflict" => MINUS,

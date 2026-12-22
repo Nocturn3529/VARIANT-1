@@ -84,7 +84,7 @@ from observability.activity import (
 
 from paths import APP_ROOT
 
-VERSION = "0.1.1-preview.4"
+VERSION = "0.1.1-preview.5"
 START_TIME = time.time()
 
 DATA_DIR = os.path.abspath(os.environ.get("VARIANT1_DATA_DIR") or APP_ROOT)

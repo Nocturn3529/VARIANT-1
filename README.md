@@ -8,8 +8,8 @@ Keep variables, imports, and helper functions available across calls within a
 live session, combine tools through Python, and inspect intermediate results.
 
 The current preview is for technically comfortable users who want to inspect
-and adapt multi-step workflows. Source launches use the
-[Rust desktop and host](docs/SETUP.md#rust-desktop-and-host) by default.
+and adapt multi-step workflows. Source launches and new [release builds](docs/RELEASING.md) use the
+[Rust desktop and host](docs/SETUP.md#rust-desktop-and-host).
 The published Electron packages and the optional Electron source launch
 use a separate profile. Both apps keep a persistent CPython interpreter for
 each live chat.
@@ -25,17 +25,20 @@ Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are avai
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
 
-**Linux AppImage.** Keep the download in a directory you can write to for
-in-app updates. In your file manager, allow the file to run as a program, then
+**Native builds.** Choose the macOS arm64 ZIP, the Windows x64 MSI or
+the Linux x86_64 AppImage. Check the file against the release checksums.
+Updates are manual. Keep the previous installer and your profile backup
+until you have checked the new build. See [migration and rollback](docs/NATIVE_MIGRATION.md).
+
+**Linux AppImage.** In your file manager, allow the file to run as a program, then
 open it. From a terminal, use `chmod +x ./VARIANT-1-*.AppImage` and
 `./VARIANT-1-*.AppImage` in a directory containing just that one AppImage.
-Builds from this source support FUSE 3. If an older release reports a missing
-`libfuse.so.2`, or your system blocks FUSE mounts, run
+If FUSE is unavailable and local policy permits extraction, run
 `APPIMAGE_EXTRACT_AND_RUN=1 ./VARIANT-1-*.AppImage`. This mode temporarily
 extracts the application and needs space in your temporary directory.
 
-Mac builds from this source use ad-hoc signatures that verify the app's integrity.
-Gatekeeper can require user approval for these downloads because they lack Apple notarization.
+The native Mac ZIP has no Apple notarization or publisher signature.
+Check the release notes and your system's download policy before installation.
 Current source can contain fixes newer than the latest published installer.
 Use the release notes for the behavior and qualification of a downloaded build.
 
@@ -57,9 +60,9 @@ Use the release notes for the behavior and qualification of a downloaded build.
   cards with line numbers and bounded expansion of unchanged context. Browse
   a branch's complete delta against its detected or chosen base, browse history
   across branches without checkout, or inspect individually selected commits.
-  Branch totals describe net changes; selected-commit totals sum those commits'
-  edits. The Changed files sidebar opens on the right when needed; source-line
-  links are limited to live changes. Request commits, pushes, or pull requests
+  Branch totals describe net changes. Selected-commit totals sum those commits'
+  edits. Use the [Review pane](docs/NATIVE_DESKTOP.md) to compare without
+  changing the checkout. Request commits, pushes, or pull requests
   through the agent.
 - **Choose supported local or cloud inference.** Use local models, your own API
   keys or custom endpoints, or supported provider-account connections. Available

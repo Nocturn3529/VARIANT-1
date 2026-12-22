@@ -1,3 +1,4 @@
+use super::screen::Screen;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
@@ -24,21 +25,25 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn push(&mut self, text: &mut String, data: &[u8]) {
+    fn push(&mut self, text: &mut String, data: &[u8], mut screen: Option<&mut Screen>) {
         let mut input = std::mem::take(&mut self.carry);
         input.extend_from_slice(data);
         let mut bytes = input.as_slice();
         while !bytes.is_empty() {
             match std::str::from_utf8(bytes) {
                 Ok(s) => {
-                    self.print(text, s);
+                    self.print(text, s, screen.as_deref_mut());
                     break;
                 }
                 Err(e) => {
                     let (valid, rest) = bytes.split_at(e.valid_up_to());
-                    self.print(text, std::str::from_utf8(valid).unwrap());
+                    self.print(
+                        text,
+                        std::str::from_utf8(valid).unwrap(),
+                        screen.as_deref_mut(),
+                    );
                     if let Some(n) = e.error_len() {
-                        self.print(text, "�");
+                        self.print(text, "�", screen.as_deref_mut());
                         bytes = &rest[n..];
                     } else {
                         self.carry.extend_from_slice(rest);
@@ -49,8 +54,11 @@ impl Decoder {
         }
     }
 
-    fn print(&mut self, text: &mut String, s: &str) {
+    fn print(&mut self, text: &mut String, s: &str, screen: Option<&mut Screen>) {
         use Escape::*;
+        if let Some(screen) = screen {
+            screen.feed(s);
+        }
         for c in s.chars() {
             self.escape = match (&self.escape, c) {
                 (String | End, '\x07' | '\u{9c}') | (End, '\\') => None,
@@ -101,6 +109,7 @@ pub struct Output {
     pub cursor: u64,
     pub clipped: bool,
     pub text: String,
+    pub screen: Option<Screen>,
     streams: [Decoder; 3],
 }
 
@@ -161,7 +170,11 @@ impl Output {
             return None;
         }
         for (stream, raw) in data {
-            self.streams[stream].push(&mut self.text, &raw);
+            self.streams[stream].push(
+                &mut self.text,
+                &raw,
+                self.screen.as_mut().filter(|_| stream == 0),
+            );
         }
         if self.text.len() > KEEP {
             let at = self.text.ceil_char_boundary(self.text.len() - KEEP);

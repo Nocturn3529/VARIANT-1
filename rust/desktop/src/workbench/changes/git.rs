@@ -20,7 +20,7 @@ const TIMEOUT: &str = "Git took too long to respond. Refresh to try again.";
 const UNAVAILABLE: &str = "A system Git installation is required to view changes.";
 
 #[cfg(unix)]
-fn executable() -> Check<&'static str> {
+pub(super) fn executable() -> Check<&'static str> {
     #[cfg(target_os = "macos")]
     let paths = [
         "/Library/Developer/CommandLineTools/usr/bin/git",
@@ -41,6 +41,7 @@ pub(super) struct Git<'a> {
     root: &'a Path,
     objects: &'a Path,
     cancel: &'a AtomicBool,
+    deadline: Instant,
 }
 
 impl<'a> Git<'a> {
@@ -97,6 +98,7 @@ impl<'a> Git<'a> {
             root,
             objects: &source.objects,
             cancel,
+            deadline: Instant::now() + Duration::from_secs(20),
         })
     }
 
@@ -131,9 +133,12 @@ impl<'a> Git<'a> {
         self.run(&args, super::MAX_PATCH)
     }
 
-    fn run(&self, args: &[&str], limit: usize) -> Check<Vec<u8>> {
+    pub(super) fn run(&self, args: &[&str], limit: usize) -> Check<Vec<u8>> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(PROCESS);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(TIMEOUT);
         }
         let dir = self.tmp.path();
         #[cfg(windows)]
@@ -199,7 +204,7 @@ impl<'a> Git<'a> {
                 let flags = fcntl_getfl(&pipe).map_err(|_| PROCESS)?;
                 fcntl_setfl(&pipe, flags | OFlags::NONBLOCK).map_err(|_| PROCESS)?;
             }
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = self.deadline.min(Instant::now() + Duration::from_secs(10));
             let mut out = Vec::new();
             let mut buffer = [0; 16384];
             loop {

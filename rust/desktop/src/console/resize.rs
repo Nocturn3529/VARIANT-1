@@ -15,10 +15,17 @@ impl Dimensions {
         if mode != Mode::Pty
             || row["owner"]["kind"] != "chat"
             || row["capabilities"]["resize"] != true
-            || row
-                .get("dimensions_unconfirmed")
-                .is_some_and(|v| v != false)
             || row["state"] != "running"
+        {
+            return None;
+        }
+        Self::reported(row)
+    }
+
+    pub(super) fn reported(row: &Value) -> Option<Self> {
+        if row
+            .get("dimensions_unconfirmed")
+            .is_some_and(|v| v != false)
         {
             return None;
         }

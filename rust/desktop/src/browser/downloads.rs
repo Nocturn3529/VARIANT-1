@@ -124,6 +124,7 @@ impl Tab {
 
     fn download_page(&self, owner: &str, eligible: bool) -> Option<Page> {
         if !eligible
+            || self.popup.active()
             || self.downloads.delegate.is_none()
             || !self.meta.presented
             || !self.visible

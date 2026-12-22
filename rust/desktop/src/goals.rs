@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+pub(crate) fn shortcut(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix("/goal")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Status {
     Active,
@@ -103,10 +108,34 @@ pub struct Goals {
     pub editor: Option<Action>,
     confirm: Option<(Action, String, u64)>,
     pending: Option<Request>,
+    composer: Option<String>,
     pub error: &'static str,
 }
 
 impl Goals {
+    pub fn draft_edited(&mut self) {
+        self.composer = None;
+    }
+
+    pub fn compose(&mut self, draft: &str) -> Result<Option<Action>, &'static str> {
+        let objective = shortcut(draft).ok_or("Enter /goal followed by an objective.")?;
+        if !self.synced || self.waiting() {
+            return Err("Check the current goal in Chat goal before trying again.");
+        }
+        if self.editor.is_some() || !self.objective.is_empty() || !self.budget.is_empty() {
+            return Err("Finish your existing goal draft in Chat goal first.");
+        }
+        if draft.len() > 8 * 1024 * 1024 || objective.chars().count() > 32_000 {
+            return Err("Enter an objective of up to 32,000 characters.");
+        }
+        if self.current.is_some() {
+            self.begin(Action::Replace);
+        }
+        self.objective = objective.into();
+        self.composer = Some(draft.to_owned());
+        Ok((self.current.is_none() && !objective.is_empty()).then_some(Action::Submit))
+    }
+
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
@@ -116,6 +145,7 @@ impl Goals {
     }
 
     pub fn disconnect(&mut self) {
+        self.composer = None;
         if self.writing() {
             self.error = "Connection lost. Check the current goal before trying again.";
         }
@@ -176,6 +206,7 @@ impl Goals {
             return;
         }
         self.confirm = Some((action, g.id.clone(), g.version));
+        self.composer = None;
         self.editor = Some(action);
         self.error = "";
         if action == Action::Edit {
@@ -187,6 +218,7 @@ impl Goals {
     }
 
     pub fn cancel_edit(&mut self) {
+        self.composer = None;
         self.confirm = None;
         self.editor = None;
         self.objective.clear();
@@ -281,6 +313,7 @@ impl Goals {
         }) {
             self.confirm = None;
             self.editor = None;
+            self.composer = None;
         }
         self.current = next;
         true
@@ -292,6 +325,7 @@ impl Goals {
         msg: &Value,
         now: Instant,
         budget: &mut crate::deck::budget::Budget,
+        draft: &mut String,
     ) -> Option<Value> {
         if msg["session_id"] != owner {
             return None;
@@ -349,6 +383,13 @@ impl Goals {
             return None;
         }
         let row = msg.get("result")?.get("goal")?;
+        let submitted = action.is_some_and(Action::submits) && self.composer.is_some();
+        if submitted
+            && (row["objective"] != self.objective.trim()
+                || row.get("request_id").is_some_and(|id| id != &request.key))
+        {
+            return None;
+        }
         let goal = if row.is_null() {
             None
         } else {
@@ -364,6 +405,7 @@ impl Goals {
             }
         }
         self.pending = None;
+        let clear_draft = submitted && self.composer.as_ref() == Some(draft);
         if !self.install(goal) {
             if action.is_some() {
                 return self.refresh(owner, now);
@@ -372,6 +414,9 @@ impl Goals {
         }
         self.synced = true;
         if action.is_some() {
+            if clear_draft {
+                draft.clear();
+            }
             self.cancel_edit();
         }
         None

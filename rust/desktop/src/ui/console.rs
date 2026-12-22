@@ -1,4 +1,6 @@
 mod chrome;
+mod keys;
+mod surface;
 
 use super::{sidebar::Manager, *};
 use crate::console::{Console, Kind, Mode};
@@ -18,13 +20,32 @@ impl Desktop {
             && !self.menu
             && self.computer.pending.is_none()
             && self.reviews.pending.is_none();
+        let covered = self.quit_active()
+            || self.footer_ui.blocking()
+            || self.voice_modal_active()
+            || self.attachments.reviewing()
+            || self.deck.deletion.active()
+            || self.dock.dragging()
+            || Popup::is_any_open(ctx);
+        #[cfg(target_os = "macos")]
+        let covered = covered || self.trace_reviewing();
+        if covered || !visible || !ctx.input(|i| i.focused) {
+            self.console.direct.reset();
+            if self.console.paste().is_some() {
+                self.console.cancel();
+            }
+        }
         if self.quit_active() && self.console.active(&self.deck) {
             return;
         }
         let request = self.console.update(&mut self.deck, visible, Instant::now());
         self.post(request);
         if visible {
-            ctx.request_repaint_after(Duration::from_millis(200));
+            ctx.request_repaint_after(Duration::from_millis(if self.console.direct.focused {
+                32
+            } else {
+                200
+            }));
         }
     }
 
@@ -38,6 +59,12 @@ impl Desktop {
         if active && console.reviewing_size() {
             let ui = &mut sub(ui, rect.shrink(10.), "review terminal size");
             let action = resize(ui, manager, console, &self.deck, now);
+            self.post(action);
+            return;
+        }
+        if active && console.paste().is_some() {
+            let ui = &mut sub(ui, rect.shrink(10.), "review terminal paste");
+            let action = paste(ui, manager, console, &self.deck, now);
             self.post(action);
             return;
         }
@@ -119,9 +146,24 @@ impl Desktop {
                 });
             }
             let input = terminal && running && !console.confirming();
-            let height = (ui.available_height() - if input { 64. } else { 0. }).max(1.);
+            if console.output.screen.is_some()
+                && (console.output.clipped
+                    || console
+                        .output
+                        .screen
+                        .as_ref()
+                        .is_some_and(|s| s.discarded > 0))
+            {
+                ui.weak("Showing recent output");
+            }
+            let height = (ui.available_height() - if input { 68. } else { 0. }).max(1.);
             let rect = ui.allocate_space(vec2(ui.available_width(), height)).1;
-            output(&mut sub(ui, rect, ("output", &key)), console, running);
+            let view = &mut sub(ui, rect, ("output", &key));
+            if console.output.screen.is_some() {
+                surface::show(view, console, &self.deck, manager);
+            } else {
+                output(view, console, running);
+            }
             if input && let Some(line) = send_line(ui, manager, console, &self.deck, now) {
                 command = Some(line);
             }
@@ -247,16 +289,78 @@ fn send_line(
     }
     let send = tool(&mut button, "Send terminal line", submit, Icon::Send, false);
     manager.watch("Send terminal line", &send);
+    let status = if console.can_type() {
+        if console.direct.focused {
+            "Live keys · Avoid secrets. Input and output may be saved."
+        } else {
+            "Click the screen to type · Input and output may be saved."
+        }
+    } else {
+        "Input and output may be saved. Avoid secrets."
+    };
     ui.label(
-        RichText::new("Input and output may be saved. Avoid secrets.")
+        RichText::new(status)
             .size(11.)
-            .color(MUTED),
+            .color(if console.direct.focused { GREEN } else { MUTED }),
     );
     if send.clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
         console.submit(deck, now)
     } else {
         None
     }
+}
+
+fn paste(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    console: &mut Console,
+    deck: &Deck,
+    now: Instant,
+) -> Option<Value> {
+    let (text, bracketed) = console.paste()?;
+    let row = console.selected()?;
+    ui.strong("Review terminal paste");
+    ui.add(
+        Label::new(format!(
+            "PID {} · {} · {} bytes",
+            row.pid?,
+            row.label,
+            text.len()
+        ))
+        .truncate(),
+    );
+    ui.weak(if bracketed {
+        "Bracketed paste requested. The program may still execute commands."
+    } else {
+        "Pasted line breaks can run commands immediately."
+    });
+    let room = (ui.available_height() - 38.).max(24.);
+    ScrollArea::vertical()
+        .max_height(room)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add(
+                Label::new(
+                    RichText::new(text.replace('\r', "↵\n").replace('\t', "⇥   "))
+                        .monospace()
+                        .size(12.),
+                )
+                .wrap(),
+            );
+        });
+    ui.horizontal_wrapped(|ui| {
+        let cancel = ui.button("Cancel");
+        manager.watch("Cancel terminal paste", &cancel);
+        let send = ui.button("Paste text");
+        manager.watch("Confirm terminal paste", &send);
+        if cancel.clicked() {
+            console.cancel();
+        } else if send.clicked() {
+            return console.confirm_paste(deck, now);
+        }
+        None
+    })
+    .inner
 }
 
 fn resize(

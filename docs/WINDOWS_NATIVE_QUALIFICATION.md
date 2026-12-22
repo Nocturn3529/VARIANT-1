@@ -1,5 +1,11 @@
 # Windows x64 native qualification
 
+For the current candidate, follow the [native release process](RELEASING.md).
+Use the verified `native-windows` artifact for the per-user upgrade from
+0.1.105 to 0.1.106. Record the new registration and rollback results separately
+from the earlier runs below. The cancellation harness requires a dedicated QA
+pair and will refuse the standard MSI.
+
 ## 22 December 2026 · MSI registration and rollback
 
 The [registration report](windows-native/2026-12-22-msi-registration/README.md) covers the original unsigned x64 MSIs on one disposable Windows account. Windows Installer upgraded 0.1.104 to 0.1.105, restored the previous installation after a rejected upgrade, repaired a missing worker manifest and removed both versions. Both shortcuts launched the installed app. A separate QA package family covered cancellation before and during installation.

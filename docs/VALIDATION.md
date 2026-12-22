@@ -8,7 +8,7 @@ environment, commands, and results when reporting validation.
 
 The [CI workflow](../.github/workflows/ci.yml) calls the
 [native checks](../.github/workflows/native.yml) separately from the
-Electron packaging jobs. The native checks run on macOS, Windows and Linux.
+[Rust package builds](../.github/workflows/native-package.yml). Both run on macOS, Windows and Linux.
 They check both source launch commands without opening a window, format and
 lint the two Rust workspaces, run the workspace and four desktop test
 configurations and select the optimized Rust host for the backend
@@ -18,9 +18,9 @@ that require a selected host or library.
 
 The macOS job also freezes the worker using CPython 3.13.15 and the worker
 locks. It checks a [native ZIP](NATIVE_HOST.md#build-and-verify-a-native-macos-zip)
-and runs the packaged worker tests. The CI app omits the optional managed
-browser and desktop driver. Test those separately for builds that include
-them. These headless checks leave graphical launches, platform permissions
+and runs the packaged worker tests. That lightweight test app omits the managed
+browser and desktop driver. The [release jobs](RELEASING.md) require both,
+verify the exact downloaded installer and run the extracted worker. These headless checks leave graphical launches, platform permissions
 and installed updates to [on-device qualification](NATIVE_MIGRATION.md).
 CI does not publish the native app.
 
@@ -224,9 +224,9 @@ For a release candidate, follow the [migration checks](NATIVE_MIGRATION.md#check
 on each target desktop. Keep the rollback results and GUI checks with the
 matching executable hashes.
 
-## Native desktop tests
+## Electron fallback and Python desktop tests
 
-Desktop checks run separately:
+Use the full development environment for these additional checks.
 
 ```powershell
 npm run test:deck:e2e
@@ -239,7 +239,7 @@ terminal resize checks.
 On Windows, `test:python:desktop` adds the WinForms Desktop Fabric smoke after pytest. Run `node scripts/install-cua-driver.js` first and use an interactive desktop.
 They are not prerequisites for every documentation-only pull request.
 
-## Frozen backend and kernel checks
+## Frozen backend and kernel for Electron
 
 `npm run test:frozen` requires built backend and kernel outputs and the test
 prerequisites used by the smoke scripts. The backend smoke test checks excluded
@@ -251,7 +251,7 @@ See `scripts/test-frozen-backend-smoke.js` and
 `scripts/test-frozen-kernel-smoke.js` for the exact prerequisites and assertions.
 A successful source run does not replace these frozen-output checks.
 
-## Packaged native-runtime checks
+## Legacy Electron package checks
 
 `npm run test:native:packaged` checks the unpacked application's native payload.
 It verifies the pinned desktop driver and checks that llama.cpp is absent. On
@@ -265,5 +265,5 @@ a different Setup for the same product. The test requires an unused installer
 registration and a fresh temporary installation directory. It verifies that
 the registered uninstaller removes both the payload and the registration.
 
-Complete the clean-system, CPU/no-NVIDIA, installation, update, and advertised
-connection checks in [Release process](RELEASING.md) before publishing an installer.
+For a Rust package, use the [release verification steps](RELEASING.md#verify-the-exact-download)
+and the [on-device checklist](NATIVE_MIGRATION.md#checks-before-switching-distributed-packages).

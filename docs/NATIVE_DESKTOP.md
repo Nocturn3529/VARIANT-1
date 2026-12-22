@@ -1,6 +1,6 @@
 # Native desktop development
 
-The Rust desktop is the default for source launches. It uses egui, winit and wgpu for the interface. On macOS it embeds WebKit as a child view for web pages. Published Electron packages keep their existing launch path.
+The Rust desktop is the default for source launches and [release packaging](RELEASING.md). It uses egui, winit and wgpu for the interface. On macOS it embeds WebKit as a child view for web pages. Published Electron packages keep their existing launch path.
 
 The desktop crate has its own workspace and lockfile under [rust/desktop](../rust/desktop). Run its checks explicitly. A build of the root workspace only builds the host and runtime components.
 
@@ -120,6 +120,8 @@ With the native Rust service, type above the model picker during a turn. Press E
 
 Use **Goal** beside the send button or **Chats and windows → Chat goal** to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
 
+In the main window, type `/goal` to open the goal editor, or send `/goal` followed by an objective to start a goal directly. If the chat already has a goal, review the replacement first. Wait for any active turn and queued messages to finish. Send attachments and mentions separately. The composer keeps the draft until the service confirms the goal, and keeps any edits you make while waiting.
+
 In a native chat, select **Context** or its percentage beside the model and see **Session budget** to check recorded tokens, provider calls, cost in USD and wall time in seconds. A saved session limit applies separately from the goal’s token budget. Recorded totals can include child tasks. A missing measurement means the usage is unknown.
 
 A reached limit, pending child usage and a saved hold appear separately. A hold can remain even when the visible counts are below the limits, for example if a provider did not report a measurement. An invalid budget gets its own warning. After a turn or a refusal, select **Refresh usage** when the chat is idle. Refreshing reads the current values without changing a limit, sending a draft or resuming held work.
@@ -222,17 +224,25 @@ Choose **Review changes** in the top bar. The chat must have a project at the ro
 
 Select a file to see its diff and line counts. Select a hunk heading to collapse or expand it. **All changes** returns to the list. **Refresh changes** reads the project again. Moving to another chat clears the previous review, even if both use the same project. Select **View** to inspect the new chat’s project.
 
-Review is read-only. It runs the system Git executable on demand using a private temporary copy of the index. It skips submodules, hooks, custom filters, external diff tools and personal Git settings. This can change how files with filters or global ignore rules appear. Renames appear as separate additions and deletions. Review does not include unsaved drafts.
+Select the branch name or **Uncommitted → Branches & commits…** for history. Search **Branch** for a local or remote-tracking branch, then choose **Base**. When available, Review suggests the local remote HEAD or a repository-local default branch. **All commits** shows the net diff from the common ancestor to the selected branch. This leaves your checkout unchanged. A comparison needs one common ancestor and a full local history.
+
+Browse **Since common ancestor**, **Full branch history** or **All branches**. Select individual commits or Shift-click a range, then choose **Compare selected**. Each commit contributes its own edits against its first parent, including edits later undone. A root commit compares against an empty tree. Filter by path, open a file and choose how many lines of context to see. **History** returns to your selection. **Changes** returns to the working tree. Refreshing branches resets the selection.
+
+Review is read-only. It runs the system Git executable on demand using a private temporary copy of the index. It skips submodules, hooks, custom filters, external diff tools and personal Git settings. This can change how files with filters or global ignore rules appear. Uncommitted renames appear as separate additions and deletions. Review does not include unsaved drafts or fetch remote updates.
 
 On Windows, use a local drive and the standard Git for Windows installation under `Program Files\Git\mingw64\bin`. Per-user and portable installations may be unavailable. For a linked worktree, check the recorded paths in both directions. If your checkout uses line-ending conversion, compare the result in Git for Windows before acting on unexpected differences.
 
-The panel supports up to 2,000 entries and UTF-8 previews up to 512 KiB. Binary files, conflicts, nested repositories, oversized output or a changed index can require review in Git.
+The panel loads history in pages of 50 up to 10,000 commits, with up to 200 distinct tips in **All branches**. Select up to 100 commits at a time. The panel supports up to 2,000 changed entries per comparison and UTF-8 previews up to 512 KiB per file. Binary files, conflicts, nested repositories, oversized output or a changed index can require review in Git.
 
 ## Use the terminal
 
 With the native Rust service, open **Terminal** on the top bar to see the current chat’s terminal sessions and process logs. Opening the panel only reads status and output. Older hosts that can’t verify the process ID and revision allow read-only access. Choose **Open terminal** or **+** to start a shell in the chat’s project folder or workspace. Switch sessions using the numbered buttons on the left. Hover over the folder name for its full path.
 
-The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses pipes. Type one line and press Enter or select **Send**. Commands run with your account permissions. Avoid entering secrets because commands and output may be saved. The panel shows plain text, loading the last 64 KiB when you select a session and keeping up to 192 KiB of recent text. Full-screen programs and cursor positioning need a full terminal emulator.
+The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses pipes. Type one line and press Enter or select **Send**. Commands run with your account permissions. Avoid entering secrets because commands and output may be saved. Pipes and process logs use plain text. The panel loads the last 64 KiB when you select a session and retains up to 192 KiB of recent text.
+
+For a live PTY owned by this chat on a host with guarded input, click the terminal screen to type directly. Arrow keys, function keys, Tab, Escape and Control shortcuts go to that session. Drag to select text and use **Copy**. Review a multi-line paste before sending it. The limit is 16 KiB. The desktop normalizes line endings, respects bracketed paste when requested and never appends an extra Enter.
+
+The screen handles colors, cursor positioning, erasure, scroll regions, alternate screens and basic Unicode widths. Mouse reporting, automatic replies to terminal queries and clipboard changes requested by program output are disabled. Resize explicitly when needed. If you switch chats, lose ownership or see an unconfirmed write, inspect the output before typing again.
 
 **Interrupt** signals the selected session immediately. **Close…** for a terminal and **Stop…** for a process require confirmation. **Hide** leaves running sessions alone. Switching sessions clears unsent text. If you lose the connection, check **Refresh** and the session’s output before trying again. Reconnecting never resends input. After quitting and relaunching you can review retained output from stopped sessions.
 
@@ -309,7 +319,9 @@ With the managed browser installed, `--managed-browser` opens the review and cho
 
 In **Settings → Browser**, check which browser this chat uses and whether it inherits the default. **Refresh** checks the chat’s tab inventory without opening a tab. **List saved recordings** shows names and sizes of completed recordings owned by this chat.
 
-If you start an HTTP or HTTPS download from the main page of a visible built-in tab, check the source and choose **Save…**. In the macOS dialog, choose a new filename in a local folder outside the app and its profile. Cancel to decline. The limit is 256 MiB. An existing file is never replaced. Stay on the same page while the download finishes. The file stays local and is not shared with the chat. Sites that require a separate popup window remain unsupported.
+If you start an HTTP or HTTPS download from the main page of a visible built-in tab, check the source and choose **Save…**. In the macOS dialog, choose a new filename in a local folder outside the app and its profile. Cancel to decline. The limit is 256 MiB. An existing file is never replaced. Stay on the same page while the download finishes. The file stays local and is not shared with the chat. Use the main tab for downloads.
+
+To let the visible page open one child, select the two-window button **Allow one pop-up from this page for 15 seconds** and activate the link. Select it again to cancel. WebKit keeps automatic pop-ups disabled. The child opens inside the same tab with its chat’s private storage and can communicate with its opener. Only the main page can request it. Blank windows and HTTP or HTTPS navigation are supported. Further pop-ups, file transfers and media requests from the child are blocked. While it is open, browser commands and tab capture are unavailable for this chat. Close the pop-up or switch tabs to return. A new parent document, disconnect or hiding the pane closes it. The child is never saved as a tab. Some providers require an external browser.
 
 If a saved external browser is unavailable, **Use built-in for this chat** changes only this chat. To change the inherited choice for all chats that follow the default, select **Set built-in as default**, review the change and choose **Change default**. This leaves explicit chat choices in place.
 
@@ -800,7 +812,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS, Windows and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, context usage, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and additional detached panels, agent control of desktop apps, sign-in popups, browser downloads outside the supported Mac flow, speech provider installation and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS, Windows and Linux, interactive PTY screens, line input and process logs, message search, clarification forms, basic tool activity, model selection, context usage, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Check platform availability for detached panels, agent control of desktop apps, browser permissions and speech provider installation. Verify the exact [release build](RELEASING.md) on each target system before publishing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

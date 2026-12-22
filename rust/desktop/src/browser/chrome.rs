@@ -120,7 +120,29 @@ impl Tab {
         let editor = self.address_id(ui);
         let mut request = Request::default();
         let mut nav = sub(ui, rect, ("browser-nav", &self.meta.id));
+        if self.popup.active() {
+            self.find = None;
+            self.downloads.invalidate();
+            let close =
+                Rect::from_center_size(rect.right_center() - vec2(20., 0.), Vec2::splat(26.));
+            let text = rect.shrink2(vec2(8., 0.)).with_max_x(close.min.x);
+            nav.painter().with_clip_rect(text).text(
+                text.left_center(),
+                Align2::LEFT_CENTER,
+                format!(
+                    "Pop-up   {}",
+                    self.popup.origin().unwrap_or_else(|| "Blank page".into())
+                ),
+                FontId::proportional(12.),
+                PAPER,
+            );
+            if button(&mut nav, close, "Close pop-up", Icon::Close, true, false) {
+                self.popup.close();
+            }
+            return request;
+        }
         if self.downloads.controls_active() {
+            self.popup.cancel();
             nav.horizontal_centered(|ui| {
                 ui.add_space(5.);
                 self.downloads.controls(ui, self.view.as_ref());
@@ -172,7 +194,7 @@ impl Tab {
         let field = Rect::from_min_max(
             pos2(left + 3. * step, rect.center().y - 14.),
             pos2(
-                right - 3. * step - if can_go { step } else { 0. },
+                right - 3. * step - if can_go || ready { step } else { 0. },
                 rect.center().y + 14.,
             ),
         );
@@ -207,6 +229,11 @@ impl Tab {
             && !back
             && !forward
             && !reload;
+        if !can_go && ready {
+            self.popup_control(ui, end(3.), ready);
+        } else {
+            self.popup.cancel();
+        }
         if button(ui, end(2.), "Copy URL", Icon::Copy, ready, false) {
             ui.ctx().copy_text(self.loaded.clone());
         }

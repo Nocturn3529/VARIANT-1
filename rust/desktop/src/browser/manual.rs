@@ -20,7 +20,8 @@ pub(crate) fn mention_url(value: &str) -> bool {
 }
 
 fn tab_reference(owner: &str, tab: &Tab) -> Option<Reference> {
-    if tab.meta.internal
+    if tab.popup.active()
+        || tab.meta.internal
         || tab.loading.get()
         || tab.document.get() == 0
         || tab.loaded != tab.address
@@ -53,6 +54,9 @@ pub(crate) struct Page {
 
 impl Page {
     fn pin(owner: &str, tab: &Tab) -> Option<Self> {
+        if tab.popup.active() {
+            return None;
+        }
         let view = tab.view.as_ref()?;
         let address = view.url().ok()?;
         let native = view.webview();

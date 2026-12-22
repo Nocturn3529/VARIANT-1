@@ -135,8 +135,12 @@ test('rejects privileged desktop, host, worker and driver inputs without publish
     {skip: process.platform === 'win32'}, (t) => {
   const {args, executable} = driverFixture(t, 'linux');
   for (const input of [args.desktop, args.host, args.worker, executable]) {
+    if (process.platform === 'darwin' && fs.statSync(input).gid !== process.getegid()) {
+      fs.chownSync(input, process.geteuid(), process.getegid());
+    }
     for (const mode of [0o4700, 0o2700]) {
       fs.chmodSync(input, mode);
+      assert.equal(fs.statSync(input).mode & 0o7777, mode);
       assert.throws(() => stage(args, 'linux'), /set-user-ID or set-group-ID/);
       assert.equal(fs.existsSync(args.out), false);
     }

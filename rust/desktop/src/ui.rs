@@ -1464,6 +1464,9 @@ impl Desktop {
         {
             return;
         }
+        if self.terminal_keyboard(ctx) {
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.settings.discard_external(&mut self.deck);
             self.settings.toggle();
@@ -1986,6 +1989,9 @@ impl Desktop {
                             )
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                     );
+                    if editor.changed() {
+                        chat.goals.draft_edited();
+                    }
                     self.manager.watch("Chat draft", &editor);
                 });
         }
@@ -2124,6 +2130,10 @@ impl Desktop {
                 self.open_control(turns::Control::Usage);
             }
         }
+        let goal_shortcut = self
+            .deck
+            .current()
+            .is_some_and(|c| crate::goals::shortcut(&c.draft).is_some());
         let hit = ui
             .interact(self.send, Id::unique("submit"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -2131,7 +2141,13 @@ impl Desktop {
             WidgetInfo::labeled(
                 Role::Button,
                 send_enabled || waiting,
-                if waiting { "Stop" } else { "Send" },
+                if waiting {
+                    "Stop"
+                } else if goal_shortcut {
+                    "Set a chat goal"
+                } else {
+                    "Send"
+                },
             )
         });
         p.circle_filled(
@@ -2157,9 +2173,22 @@ impl Desktop {
                 if send_enabled { INK } else { MUTED },
             );
         }
+        if goal_shortcut && !waiting {
+            hit.clone().on_hover_text("Set a chat goal");
+        }
         if waiting && hit.clicked() {
             let cmd = self.deck.cancel();
             self.post(cmd);
+        } else if goal_shortcut && (enter || hit.clicked() && send_enabled) {
+            if self.can_open_control(turns::Control::Goal) {
+                let cmd = self.deck.submit();
+                self.post(cmd);
+                if self.deck.current().is_some_and(|c| c.notice.is_empty()) {
+                    self.open_control(turns::Control::Goal);
+                }
+            } else if let Some(chat) = self.deck.chats.get_mut(&active) {
+                chat.notice = "Use /goal in the main window with a connected goal service.".into();
+            }
         } else if waiting && enter {
             let cmd = self.deck.turn_action(crate::deck::turns::Action::Steer);
             self.post(cmd);

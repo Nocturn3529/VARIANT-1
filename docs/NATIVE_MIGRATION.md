@@ -5,7 +5,7 @@ The first run creates a dedicated native profile if one does not exist.
 Starting fresh requires no import or replay of old work. Quit Rust and use
 `npm start -- --electron` with the Rust host selectors unset to open
 the legacy app with its Python server.
-The published Electron packages keep their own launch path.
+New [release candidates](RELEASING.md) use the same native stack. Earlier Electron packages keep their own launch path.
 The two desktops have separate default profiles. For a trial with existing chats,
 stop the original app and [make a copy](NATIVE_HOST.md#create-a-trial-copy).
 Leave the original closed during the trial. [Compare both stopped profiles](NATIVE_HOST.md#return-to-the-previous-app)
@@ -133,7 +133,7 @@ unset.
 The fixtures cover loopback providers and disposable data. Record separate
 results for signing, platform key storage, live services and device permissions
 before claiming support for them. The [Windows x64 qualification guide](WINDOWS_NATIVE_QUALIFICATION.md)
-describes the local native MSI. The [release process](RELEASING.md) still packages the Electron app.
+covers the native MSI. The [release process](RELEASING.md) checks the ZIP, MSI and AppImage on their target platforms before drafting a release.
 
 ### Check Windows project files
 

@@ -97,3 +97,81 @@ fn patch_cards_fit_a_narrow_and_a_wide_pane_without_triggering_actions() {
         );
     }
 }
+
+#[test]
+fn historical_commit_headings_survive_folding_the_previous_hunk() {
+    let lines = [
+        "Commit abc",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+        "Commit def",
+        "@@ -1 +1 @@",
+        "-b",
+        "+c",
+    ]
+    .map(str::to_owned);
+    let mut view = diff::View::default();
+    view.closed.insert(1);
+    assert_eq!(view.rows(&lines), [0, 1, 4, 5, 6, 7]);
+}
+
+#[test]
+fn branch_and_commit_controls_fit_small_and_large_panes_without_issuing_requests() {
+    use crate::workbench::changes::history::{Branch, Commit, History, Range, Totals};
+    let ctx = Context::default();
+    ctx.set_fonts(crate::art::desktop_fonts());
+    let mut state = History::default();
+    state.catalog.branches.push(Branch {
+        name: "very-long-branch".repeat(30),
+        oid: "a".repeat(40),
+        current: true,
+        remote: false,
+    });
+    state.catalog.branches.push(Branch {
+        name: "remote/main".into(),
+        oid: "b".repeat(40),
+        current: false,
+        remote: true,
+    });
+    state.scope.base = Some(1);
+    state.scope.range = Range::Unique;
+    state.common = Some("c".repeat(40));
+    state.count = Some(80);
+    for i in 0..50 {
+        state.commits.push(Commit {
+            oid: format!("{:040x}", i + 1),
+            parent: None,
+            merge: i == 0,
+            author: "Test User".into(),
+            date: "2027-01-01 UTC".into(),
+            subject: "a b c d ".repeat(50),
+            totals: Some(Totals {
+                files: 2,
+                added: 24,
+                removed: 12,
+                binary: 0,
+            }),
+        });
+    }
+    state.more = true;
+    state.toggle(1, false);
+    for width in [180., 224., 420., 640.] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 430.))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut view = diff::View::default();
+            assert!(history::show(ui, &mut state, &mut view).is_none());
+            assert!(
+                ui.min_rect().right() <= width + 1.,
+                "{width} {:?}",
+                ui.min_rect()
+            );
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.selected, [1]);
+        assert!(out.platform_output.commands.is_empty());
+    }
+}

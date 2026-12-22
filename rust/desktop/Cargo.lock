@@ -4464,6 +4464,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tungstenite",
+ "unicode-width",
  "ureq",
  "url",
  "uuid",

@@ -172,6 +172,7 @@ def build_appimage(
     checkout: Path,
     *,
     compression: str = "zstd",
+    runtime_file: Path | None = None,
 ) -> dict:
     assert sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64")
     for path in (staged_app, record, inspector, appimagetool, out_dir):
@@ -217,6 +218,8 @@ def build_appimage(
             str(appdir),
             str(built_image),
         ]
+        if runtime_file is not None:
+            cmd[2:2] = ["--runtime-file", str(runtime_file.resolve(strict=True))]
         proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
         if proc.returncode != 0:
             raise RuntimeError(
@@ -276,6 +279,7 @@ def build_appimage(
             "desktop_driver_sha256": stage.get("desktop_driver_sha256"),
             "stage_sha256": sha256_file(stage_out / "stage.json"),
             "appimagetool_sha256": sha256_file(appimagetool),
+            "runtime_file_sha256": sha256_file(runtime_file) if runtime_file else None,
             "appdir_safety": safety,
             "extracted_safety": extracted_safety,
             "extract_verified": True,
@@ -297,6 +301,7 @@ def main() -> None:
     parser.add_argument("--host-sha256", required=True)
     parser.add_argument("--tree-sha256", required=True)
     parser.add_argument("--appimagetool", type=Path, required=True)
+    parser.add_argument("--runtime-file", type=Path, help="Use a pinned local Type 2 runtime")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--checkout", type=Path, default=ROOT)
     parser.add_argument("--comp", default="zstd", choices=("zstd", "gzip", "xz"))
@@ -311,6 +316,7 @@ def main() -> None:
         args.out_dir,
         args.checkout,
         compression=args.comp,
+        runtime_file=args.runtime_file,
     )
     print(json.dumps(receipt, indent=2, sort_keys=True))
 

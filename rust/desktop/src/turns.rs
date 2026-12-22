@@ -389,6 +389,35 @@ impl Deck {
             .command(&self.active, action, idle, Instant::now())
     }
 
+    pub(super) fn submit_goal_draft(&mut self) -> Option<Value> {
+        let supported = self.supports_turn_controls();
+        let chat = self.chats.get_mut(&self.active)?;
+        let action = if !supported {
+            Err("This connection doesn’t support goals. Your draft is still here.")
+        } else if chat.pending.is_some()
+            || !chat.controls.ready()
+            || !chat.controls.items.is_empty()
+        {
+            Err("Finish this turn and empty the queue before starting a goal.")
+        } else if !chat.files.is_empty() || !chat.mentions.is_empty() {
+            Err(
+                "Send attachments and mentions in a separate message. Your goal draft is still here.",
+            )
+        } else {
+            chat.goals.compose(&chat.draft)
+        };
+        match action {
+            Ok(action) => {
+                chat.notice.clear();
+                action.and_then(|a| self.goal_action(a))
+            }
+            Err(reason) => {
+                chat.notice = reason.into();
+                None
+            }
+        }
+    }
+
     pub fn turn_action(&mut self, action: Action) -> Option<Value> {
         if !self.ready() || !self.supports_turn_controls() || self.questions.pending(&self.active) {
             return None;
@@ -435,6 +464,10 @@ impl Deck {
                         cmd["type"] = "chat:resume".into()
                     }
                     Action::Steer | Action::FollowUp => {
+                        if goals::shortcut(&chat.draft).is_some() {
+                            chat.notice = "Finish this turn before starting a goal.".into();
+                            return None;
+                        }
                         if !chat.files.is_empty()
                             || !chat.mentions.is_empty()
                             || chat.draft.trim().is_empty()
@@ -767,10 +800,13 @@ impl Deck {
         let mut commands = Vec::new();
         match kind {
             "goal:updated" | "goal:accepted" | "goal:current" | "goal:rejected" => {
-                commands.extend(
-                    chat.goals
-                        .receive(owner, msg, Instant::now(), &mut chat.budget),
-                );
+                commands.extend(chat.goals.receive(
+                    owner,
+                    msg,
+                    Instant::now(),
+                    &mut chat.budget,
+                    &mut chat.draft,
+                ));
             }
             "chat:queue_snapshot"
             | "chat:queue_result"

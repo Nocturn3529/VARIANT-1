@@ -657,3 +657,107 @@ fn completed_goals_cannot_be_edited_or_restarted_by_late_events() {
     );
     assert!(d.chats["a"].pending.is_none());
 }
+
+#[test]
+fn goal_shortcut_has_a_word_boundary_and_never_submits_an_ordinary_turn() {
+    use crate::goals::shortcut;
+    for line in ["/goals", "/goal.txt", "a /goal b", "/Goal x", "/goal/one"] {
+        assert!(shortcut(line).is_none());
+    }
+    assert_eq!(shortcut(" /goal   "), Some(""));
+    let mut d = controls(Value::Null);
+    let raw = "  /goal\n Find 3 items.  ";
+    d.chats.get_mut("a").unwrap().draft = raw.into();
+    let q = d.submit().unwrap();
+    assert_eq!(q["type"], "goal:submit");
+    assert_eq!(q["session_id"], "a");
+    assert_eq!(q["objective"], "Find 3 items.");
+    assert!(q.get("token_budget").is_none() && q.get("replace").is_none());
+    assert!(d.submit().is_none());
+    let mut wrong = reply(&q, goal(1, "active"));
+    wrong["result"]["goal"]["objective"] = "different".into();
+    d.ingest(wrong);
+    assert_eq!(d.chats["a"].draft, raw);
+    assert!(d.chats["a"].goals.waiting() && d.chats["a"].pending.is_none());
+    d.ingest(reply(&q, goal(1, "active")));
+    assert!(d.chats["a"].draft.is_empty());
+    assert!(d.chats["a"].goals.current.is_some());
+}
+
+#[test]
+fn goal_shortcut_keeps_edited_or_unconfirmed_drafts_and_checks_replacement() {
+    let mut d = controls(goal(1, "paused"));
+    let raw = "/goal Objective";
+    d.chats.get_mut("a").unwrap().draft = raw.into();
+    assert!(d.submit().is_none());
+    assert_eq!(d.chats["a"].goals.editor, Some(GoalAction::Replace));
+    let q = d.goal_action(GoalAction::Replace).unwrap();
+    assert_eq!(q["expected_goal_id"], "g");
+    assert_eq!(q["replace"], true);
+    d.failed_send(&q);
+    assert_eq!(d.chats["a"].draft, raw);
+    assert!(d.submit().is_none());
+
+    let mut d = controls(Value::Null);
+    let chat = d.chats.get_mut("a").unwrap();
+    chat.draft = "/goal".into();
+    assert!(d.submit().is_none());
+    let chat = d.chats.get_mut("a").unwrap();
+    assert!(chat.goals.objective.is_empty());
+    chat.goals.objective = "Find 3 items.".into();
+    let q = d.goal_action(GoalAction::Submit).unwrap();
+    let chat = d.chats.get_mut("a").unwrap();
+    chat.goals.draft_edited();
+    chat.draft = "new draft".into();
+    d.ingest(reply(&q, goal(1, "active")));
+    assert_eq!(d.chats["a"].draft, "new draft");
+}
+
+#[test]
+fn goal_shortcut_is_never_steering_and_rejects_busy_unsupported_or_oversize() {
+    let mut d = active();
+    d.chats.get_mut("a").unwrap().draft = "/goal hello".into();
+    assert!(d.turn_action(Action::Steer).is_none());
+    assert!(d.turn_action(Action::FollowUp).is_none());
+    assert!(d.submit().is_none());
+    assert_eq!(d.chats["a"].draft, "/goal hello");
+    let (mut d, _) = ready();
+    d.chats.get_mut("a").unwrap().draft = "/goal hello".into();
+    assert!(d.submit().is_none());
+    let mut d = controls(Value::Null);
+    d.chats.get_mut("a").unwrap().draft = format!("/goal {}", "界".repeat(32_001));
+    assert!(d.submit().is_none());
+    assert!(d.chats["a"].notice.contains("32,000"));
+    d.chats.get_mut("a").unwrap().draft = "/goal x".into();
+    d.ingest(queue(1, vec![item("pending", "parked")]));
+    assert!(d.submit().is_none());
+    assert_eq!(d.chats["a"].draft, "/goal x");
+}
+
+#[test]
+fn goal_shortcut_replacement_clears_only_on_the_reviewed_acknowledgement() {
+    let mut d = controls(goal(1, "paused"));
+    let raw = "/goal Find 3 items.";
+    d.chats.get_mut("a").unwrap().draft = raw.into();
+    assert!(d.submit().is_none());
+    let q = d.goal_action(GoalAction::Replace).unwrap();
+    let mut replacement = goal(1, "active");
+    replacement["goal_id"] = "new".into();
+    replacement["request_id"] = "different".into();
+    d.ingest(reply(&q, replacement.clone()));
+    assert_eq!(d.chats["a"].draft, raw);
+    replacement["request_id"] = q["request_id"].clone();
+    d.ingest(reply(&q, replacement));
+    assert_eq!(d.chats["a"].draft, "");
+    assert_eq!(
+        d.chats["a"].goals.current.as_ref().unwrap().status,
+        Status::Active
+    );
+
+    let mut d = controls(goal(1, "paused"));
+    d.chats.get_mut("a").unwrap().draft = raw.into();
+    assert!(d.submit().is_none());
+    d.ingest(json!({"type":"goal:updated","session_id":"a","goal":goal(2,"paused")}));
+    assert!(d.goal_action(GoalAction::Replace).is_none());
+    assert_eq!(d.chats["a"].draft, raw);
+}

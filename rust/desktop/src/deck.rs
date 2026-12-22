@@ -751,6 +751,9 @@ impl Deck {
         }
         let ticket = self.ticket();
         let chat = self.chats.get_mut(&self.active)?;
+        if crate::goals::shortcut(&chat.draft).is_some() {
+            return self.submit_goal_draft();
+        }
         if chat.pending.is_some() || !chat.controls_idle() || !chat.has_input() {
             return None;
         }

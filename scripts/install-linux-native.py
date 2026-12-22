@@ -171,6 +171,7 @@ def verify_appimage(
     extract_check: bool = True,
 ) -> dict:
     expected_sha256 = _require_sha256(expected_sha256)
+    inspector = inspector.absolute()
     actual_sha = appimage_digest(appimage, "AppImage")
     if actual_sha != expected_sha256:
         raise InstallError(f"AppImage SHA-256 mismatch: expected {expected_sha256}, got {actual_sha}")

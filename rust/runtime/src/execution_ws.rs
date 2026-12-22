@@ -4,6 +4,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+mod input;
+
 pub fn handles(name: &str) -> bool {
     matches!(
         name,
@@ -32,6 +34,10 @@ pub fn guarded_resize(message: &Value) -> bool {
         && ["expected_pid", "expected_revision", "approved"]
             .iter()
             .any(|&key| message.get(key).is_some())
+}
+
+pub fn guarded_input(message: &Value) -> bool {
+    message["type"] == "terminal:write" && message.get("input_mode").is_some()
 }
 
 pub fn needs_project(message: &Value) -> bool {
@@ -264,6 +270,7 @@ impl<'a> Request<'a> {
 
     fn guarded(&self) -> bool {
         guarded_resize(self.message)
+            || guarded_input(self.message)
             || (!matches!(self.operation, "get" | "read" | "logs")
                 && (self.message.get("expected_pid").is_some()
                     || self.message.get("expected_revision").is_some()))
@@ -308,6 +315,9 @@ impl<'a> Request<'a> {
                         && record["owner"]["scope"]["chat_id"] == self.chat,
                     "terminal resize requires exact approval"
                 );
+            }
+            ("terminal", "write") if guarded_input(message) => {
+                input::validate(message, record, self.chat, &self.request)?;
             }
             ("terminal", "write") => {
                 let data = message["data"].as_str().context("write requires data")?;
@@ -459,7 +469,14 @@ pub fn dispatch(
     if cancelled() {
         return Ok(request.rejected("cancelled", "execution action cancelled"));
     }
-    if mutation && message.get("approved").is_some() && !guarded_resize(message) {
+    if message.get("input_mode").is_some() && !guarded_input(message) {
+        return Ok(request.rejected("ExecutionValidationError", "unexpected terminal input mode"));
+    }
+    if mutation
+        && message.get("approved").is_some()
+        && !guarded_resize(message)
+        && !guarded_input(message)
+    {
         return Ok(request.rejected("ExecutionValidationError", "unexpected execution approval"));
     }
     let response = match (request.family, request.operation) {

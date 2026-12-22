@@ -54,6 +54,8 @@ pub struct Entry {
     pub end: u64,
     pub revision: u64,
     pub(super) size: Option<super::Dimensions>,
+    pub(super) viewport: Option<super::Dimensions>,
+    pub(super) chat_owned: bool,
 }
 
 fn title(value: &str) -> String {
@@ -158,6 +160,8 @@ impl Entry {
             end: row["output_cursor"].as_u64()?,
             revision: row["revision"].as_u64()?,
             size: super::Dimensions::parse(row, mode),
+            viewport: super::Dimensions::reported(row),
+            chat_owned: row["owner"]["kind"] == "chat",
         })
     }
 }

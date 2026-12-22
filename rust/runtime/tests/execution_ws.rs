@@ -250,6 +250,89 @@ fn guarded_controls_reject_malformed_nonmatching_or_mixed_input_before_effects()
 }
 
 #[test]
+fn direct_input_never_falls_back_to_an_unguarded_write_or_pipe() -> Result<()> {
+    let host = Host::open()?;
+    let pipe = host.request("terminal:open", launch("hold", true))?;
+    let mut keys = guarded(&pipe, "terminal:write");
+    keys["input_mode"] = "keys".into();
+    keys["data"] = "x".into();
+    for missing in [
+        &[][..],
+        &["expected_revision"],
+        &["expected_pid"],
+        &["expected_pid", "expected_revision"],
+    ] {
+        let mut message = keys.clone();
+        for name in missing {
+            message.as_object_mut().unwrap().remove(*name);
+        }
+        assert_eq!(host.send(&message)?["type"], "terminal:rejected");
+    }
+    let snapshot = host.request("terminal:get", json!({"terminal_id":pipe["id"]}))?;
+    assert_eq!(snapshot["revision"], pipe["revision"]);
+    assert_eq!(snapshot["input_writes"], json!([]));
+    assert_eq!(
+        host.send(&guarded(&pipe, "terminal:close"))?["type"],
+        "terminal:accepted"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn guarded_pty_keys_and_reviewed_paste_chain_exact_revisions() -> Result<()> {
+    let host = Host::open()?;
+    let mut fixture = launch("copy", true);
+    fixture["force_pipe_fallback"] = false.into();
+    let opened = host.request("terminal:open", fixture)?;
+    assert_eq!(opened["capabilities"]["true_pty"], true);
+    let mut keys = guarded(&opened, "terminal:write");
+    keys["input_mode"] = "keys".into();
+    keys["data"] = "\x1b[A".into();
+    let mut bad = keys.clone();
+    bad["data"] = "\x1b]52;hidden\x07".into();
+    assert_eq!(host.send(&bad)?["type"], "terminal:rejected");
+    let written = host.send(&keys)?;
+    assert_eq!(written["type"], "terminal:accepted");
+    assert_eq!(host.send(&keys)?["reason_code"], "ExecutionConflict");
+    let mut paste = guarded(&written["result"], "terminal:write");
+    paste["input_mode"] = "paste".into();
+    paste["data"] = "first\rsecond\r".into();
+    assert_eq!(host.send(&paste)?["type"], "terminal:rejected");
+    paste["approved"] = true.into();
+    let pasted = host.send(&paste)?;
+    assert_eq!(pasted["type"], "terminal:accepted");
+    assert_eq!(
+        pasted["result"]["input_writes"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(host.send(&paste)?["reason_code"], "ExecutionConflict");
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let page = host.request("terminal:read", json!({"terminal_id":opened["id"]}))?;
+        let text = page["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["text"].as_str())
+            .collect::<String>();
+        if text.contains("first") && text.contains("second") {
+            break;
+        }
+        ensure!(
+            Instant::now() < until,
+            "synthetic fixture did not receive the paste"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        host.send(&guarded(&pasted["result"], "terminal:close"))?["type"],
+        "terminal:accepted"
+    );
+    Ok(())
+}
+
+#[test]
 fn guarded_terminal_input_is_consumed_once_and_receipts_chain() -> Result<()> {
     let host = Host::open()?;
     host.request("terminal:open", launch("copy", true))?;

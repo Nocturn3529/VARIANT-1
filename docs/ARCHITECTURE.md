@@ -916,10 +916,20 @@ running against an inactive connection.
 
 ### Installer composition
 
+[Native release packaging](RELEASING.md) stages the Rust host, bundled Rust
+desktop, frozen CPython worker, pinned desktop driver and managed browser.
+The stage record identifies the installed tree. A separate manifest pins the
+archive, stage record, platform receipt and external verifier. Platform
+qualification runs the frozen worker from a fresh extraction. The Linux job
+also checks disposable XDG installation and removal. Graphical tests and
+Windows registration use separate on-device procedures.
+
+### Legacy Electron packages
+
 Windows and Linux preview packages are unsigned. On macOS, the development launcher
 and packager ad-hoc sign Electron and its nested code. The packaged app seals the
 frozen Python runtime and preserves CuaDriver's vendor signature.
-CI builds and checks packaged startup and installation/removal on those platforms.
+Legacy installers have their own startup, update and removal procedures.
 Release notes record the exact build source and qualification limits; a current
 source checkout can be newer than a published binary.
 
@@ -933,7 +943,7 @@ than duplicated in production `node_modules`. Personal configuration and plugins
 are excluded from installer defaults. The build retains both frozen Python
 runtimes, the native CPU/CUDA fallback, and browser provisioning. Retaining these
 components is not a claim that every hardware combination has been qualified.
-Release freezing requires matching Electron and backend handshake versions.
+The fallback build requires matching Electron and backend handshake versions.
 
 The baseline dependency lock and both frozen runtimes exclude offline speech
 engines. Kokoro voice enumeration and WAV synthesis use a configured, user-owned

@@ -6,6 +6,7 @@ mod chrome_tests;
 mod downloads;
 mod find;
 pub(crate) mod manual;
+mod popup;
 pub(crate) mod preferences;
 mod store;
 mod tabs;
@@ -73,6 +74,7 @@ fn target(address: &str) -> Option<String> {
 struct Tab {
     meta: bridge::Meta,
     downloads: downloads::Local,
+    popup: popup::Local,
     find: Option<find::Find>,
     viewport: viewport::Viewport,
     loading: Rc<Cell<bool>>,
@@ -100,6 +102,7 @@ impl Tab {
 
     fn show(&mut self, bounds: Option<wry::Rect>) {
         if bounds.is_none() {
+            self.popup.close();
             self.find = None;
             self.viewport.dismiss();
             self.downloads.invalidate();
@@ -111,6 +114,7 @@ impl Tab {
             && self.bounds != Some(bounds)
         {
             if view.set_bounds(bounds).is_err() {
+                self.popup.close();
                 let _ = view.set_visible(false);
                 self.visible = false;
                 return;
@@ -123,6 +127,9 @@ impl Tab {
             if !visible {
                 let _ = view.focus_parent();
             }
+        }
+        if visible {
+            self.popup.layout(view);
         }
     }
 
@@ -137,6 +144,9 @@ impl Tab {
         let main = MainThreadMarker::new().expect("WebKit views run on the app thread");
         let config = unsafe {
             let config = WKWebViewConfiguration::new(main);
+            config
+                .preferences()
+                .setJavaScriptCanOpenWindowsAutomatically(false);
             config.setWebsiteDataStore(
                 storage.get_or_init(|| WKWebsiteDataStore::nonPersistentDataStore(main)),
             );
@@ -176,6 +186,7 @@ impl Tab {
             .build_as_child(frame)?;
         self.downloads
             .install(&view, self.document.clone(), ctx, main);
+        self.popup.install(&view, self.document.clone(), ctx, main);
         view.load_url(url)?;
         self.view = Some(view);
         Ok(())
@@ -466,7 +477,7 @@ impl Browser {
             ui,
             guest,
             &tab.meta.id,
-            idle && !tab.loading.get() && !tab.downloads.controls_active(),
+            idle && !tab.popup.active() && !tab.loading.get() && !tab.downloads.controls_active(),
             tab.view.as_ref(),
         );
         if tab.view.is_none() || !group.error.is_empty() {

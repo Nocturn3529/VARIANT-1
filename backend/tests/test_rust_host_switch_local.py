@@ -156,10 +156,16 @@ def test_live_limit_or_cancel_restores_previous_model_before_publishing(tmp_path
                 ack = result(owner, sid)
                 assert ack["status"] == "rejected" and ack["code"] == "context_compaction_failed"
             else:
-                deadline = time.monotonic() + 5
-                while wanted.name not in starts.read_text() and time.monotonic() < deadline:
+                deadline = time.monotonic() + 16
+                while time.monotonic() < deadline:
+                    launch = starts.read_text().splitlines()[-1].split("\t")
+                    if len(launch) == 3 and launch[2] == wanted.name:
+                        child = directory / f"{launch[0]}.child"
+                        if child.is_file() and child.read_text().isdecimal():
+                            break
                     time.sleep(.01)
-                assert wanted.name in starts.read_text()
+                else:
+                    pytest.fail("The loading simulator did not record its child before disconnect")
         deadline = time.monotonic() + 7
         while time.monotonic() < deadline:
             current = local(observer, "get", "after")["runtime"]

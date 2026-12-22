@@ -72,13 +72,18 @@ impl Native {
                 .then(|| Arc::downgrade(&socket.review_scope))
         };
         let resizing = execution_ws::guarded_resize(msg);
-        let (reservation, scope) = if resizing {
+        let typing = execution_ws::guarded_input(msg);
+        let (reservation, scope) = if resizing || typing {
             let Some((claim, scope)) = self.claim_window(chat, &peer.id).zip(viewer()) else {
                 return send(
                     &peer.out,
                     reply(
                         "window_not_owner",
-                        "terminal resize requires the current chat owner",
+                        if typing {
+                            "terminal input requires the current chat owner"
+                        } else {
+                            "terminal resize requires the current chat owner"
+                        },
                     )?,
                 )
                 .await;
@@ -129,6 +134,10 @@ impl Native {
         } else {
             let mut response = match task.await {
                 Ok(Ok(response)) => response,
+                _ if typing => reply(
+                    "ExecutionOutcomeUnconfirmed",
+                    "terminal input outcome unconfirmed",
+                )?,
                 _ if resizing => reply(
                     "ExecutionOutcomeUnconfirmed",
                     "terminal resize outcome unconfirmed",
@@ -138,7 +147,9 @@ impl Native {
             };
             drop(reservation);
             if response["type"] == "execution:snapshot" {
-                response["guarded_resize"] = viewer().is_some().into();
+                let owner = viewer().is_some();
+                response["guarded_resize"] = owner.into();
+                response["guarded_input"] = owner.into();
             }
             send(&peer.out, response).await
         }

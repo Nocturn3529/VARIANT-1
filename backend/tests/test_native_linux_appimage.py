@@ -549,6 +549,33 @@ def test_installer_appimage_digest_and_verify_appimage_safety(tmp_path: Path) ->
         inst.verify_appimage(appimage, app_sha, record, inspector, extract_check=False)
 
 
+def test_relative_inspector_runs_the_verified_copy(tmp_path: Path, monkeypatch) -> None:
+    inst = _load("inst_linux_native", "install-linux-native.py")
+    monkeypatch.chdir(tmp_path)
+    image = tmp_path / "candidate.AppImage"
+    sha = _write_app(image, b"appimage")
+    stage = _stage("0.1.1-preview.5")
+    stage["host_sha256"] = _write_app(tmp_path / "linux-verifier", b"verifier")
+    record = tmp_path / "stage.json"
+    record.write_text(json.dumps(stage), encoding="utf-8")
+    called = []
+
+    def fake_run(argv, **options):
+        if argv[1] == "--appimage-extract":
+            root = options["cwd"] / "squashfs-root"
+            root.mkdir()
+            (root / "AppRun").touch()
+            (root / f"{inst.DESKTOP_ID}.desktop").touch()
+            return subprocess.CompletedProcess(argv, 0)
+        called.append(argv[0])
+        reply = dict(stage, schema="variant1.installation-verification.v1", status="ok")
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(reply).encode())
+
+    monkeypatch.setattr(inst.subprocess, "run", fake_run)
+    assert inst.verify_appimage(image, sha, record, Path("./linux-verifier")) == stage
+    assert called == [str(Path.cwd() / "linux-verifier")]
+
+
 def test_packager_security_checks_reject_unsafe_inputs(tmp_path: Path) -> None:
     pkg = _load("pkg_linux_appimage", "package-linux-appimage.py")
     exe = tmp_path / "tool"

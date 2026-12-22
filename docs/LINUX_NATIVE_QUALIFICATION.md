@@ -1,5 +1,11 @@
 # Linux x64 native qualification
 
+For the current candidate, follow the [native release process](RELEASING.md).
+Use the verified `native-linux` artifact for the upgrade from preview.4 to
+preview.5. Check the download before restoring executable permissions on
+working copies of the AppImage and `linux-verifier`. Keep the results separate
+from the earlier runs below.
+
 **Native AppImage delivery (21 December 2026):** [21 December 2026 delivery](linux-native/2026-12-21/README.md) · [Builds](linux-native/2026-12-21/builds.json) · [Installer lifecycle](linux-native/2026-12-21/lifecycle.json) · [Desktop](linux-native/2026-12-21/desktop.json) · [Rollout](linux-native/2026-12-21/rollout.json) · [Supplemental](linux-native/2026-12-21/supplemental.json) · [Rust](linux-native/2026-12-21/rust.json) · [Backend](linux-native/2026-12-21/backend.json)
 
 **Follow-up (18 December 2026):** [18 December 2026 follow-up & private `#31 + #32 + #33` integration](linux-native/2026-12-18/README.md) · [Builds](linux-native/2026-12-18/builds.json) · [Rust](linux-native/2026-12-18/rust.json) · [Backend](linux-native/2026-12-18/backend.json) · [Desktop](linux-native/2026-12-18/desktop.json) · [Handoffs](linux-native/2026-12-18/handoff.json)
@@ -8,7 +14,7 @@ The [21 December 2026 delivery](linux-native/2026-12-21/README.md) targets branc
 
 The Linux team tested [c50ba9d7](https://github.com/Nocturn3529/VARIANT-1/commit/c50ba9d7bc286bca8d51e05e6ad8a040398abc52) (tip of [PR #32](https://github.com/Nocturn3529/VARIANT-1/pull/32), descended from [PR #31](https://github.com/Nocturn3529/VARIANT-1/pull/31) commit [8ae702c2](https://github.com/Nocturn3529/VARIANT-1/commit/8ae702c2ce9b476907583cdd57c2934524b6b604)) on branch `antigravity/linux-verification` (for draft PR #33), then completed the [18 December 2026 follow-up](linux-native/2026-12-18/README.md) stacked on updated PR #32 ([b69c3262](https://github.com/Nocturn3529/VARIANT-1/commit/b69c3262da4af845138afd08e2ce5ef36729a62b)) and privately combined with PR #31 ([e7f3bcfe](https://github.com/Nocturn3529/VARIANT-1/commit/e7f3bcfef73ddce258bed2372abfa50e30808dab), tree `b6aa4d4c656ae5e7e14563ae0faeaba1d656d87a`). The baseline results below apply to the untouched checkout at `c50ba9d7`. All measurements are local to Linux x86_64 on 16–18 December 2026.
 
-## Decision for the migration owners
+## Decision recorded on 21 December 2026
 
 Keep the `codex/linux-native-delivery` branch as a draft targeting `codex/pr31-rust-migration` until the remaining release gaps are closed. On the 21 December 2026 branch, the Rust default launcher, worker-only setup, native AppImage packaging for the Rust desktop/host and frozen CPython worker, user-space install/upgrade/rollback/recovery/uninstall lifecycle, `.desktop` entry, icons, launcher symlink, live Linux system tray, Wayland and XWayland launches, managed Chromium, project files, attachments and regression suites all pass. Publisher signing, a release feed, automatic updater, unattended interrupted-update recovery, CI/release packaging for the native AppImage, and native Linux desktop-control action sessions remain open; the legacy Electron explicit fallback is preserved (`npm start -- --electron`). Existing Electron packaging (`package.json` `build.linux` and CI `linux-package` / `linux-qualify`) still builds only Electron plus frozen Python `Variant1Backend`. No release or merge was performed.
 

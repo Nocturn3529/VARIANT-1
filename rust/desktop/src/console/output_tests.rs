@@ -10,6 +10,31 @@ fn page(start: u64, stream: &str, bytes: &[u8]) -> Value {
 }
 
 #[test]
+fn split_pty_frames_apply_to_the_grid_only_after_the_whole_page_is_validated() {
+    let mut output = Output {
+        screen: Some(Screen::new(super::super::Dimensions { cols: 12, rows: 4 })),
+        ..Output::default()
+    };
+    for byte in "\x1b[?1049h\x1b[3;4H\x1b[31m東京\x1b]52;c;skip\x1b\\".as_bytes() {
+        output
+            .append(&page(output.cursor, "terminal", &[*byte]), "terminal", "A")
+            .unwrap();
+    }
+    let cursor = output.cursor;
+    let mut invalid = page(cursor, "terminal", b"\x1b[?1049l");
+    invalid["frames"]
+        .as_array_mut()
+        .unwrap()
+        .push(page(0, "terminal", b"x")["frames"][0].clone());
+    assert!(output.append(&invalid, "terminal", "A").is_none());
+    let screen = output.screen.as_ref().unwrap();
+    assert_eq!(output.cursor, cursor);
+    assert!(screen.alternate_screen());
+    assert_eq!(screen.selection((2, 3), (2, 11)), "東京");
+    assert_eq!(screen.cursor(), Some((7, 2)));
+}
+
+#[test]
 fn utf8_and_control_sequences_survive_split_frame_boundaries_as_plain_output() {
     let mut output = Output::default();
     let input = "progress 1\rprogress 2\r\n\x1b[37m東京\x1b[0m\n\x1b]52;c;fake data\x07text\x08t\n\x1b]0;hidden\x1b\\abc\u{202e}d";

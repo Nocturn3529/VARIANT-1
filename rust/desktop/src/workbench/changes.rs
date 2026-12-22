@@ -1,4 +1,5 @@
 mod git;
+pub(crate) mod history;
 #[cfg(any(test, windows))]
 mod names;
 mod source;
@@ -28,10 +29,12 @@ const MAX_PATCH: usize = 512 * 1024;
 const PREVIEW: &str =
     "Preview requires a regular UTF-8 text file with no hidden controls and a diff up to 512 KiB.";
 
+fn printable(c: char) -> bool {
+    !c.is_control() && !matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
 fn plain(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    text.chars().all(printable)
 }
 
 fn valid_path(path: &str) -> bool {
@@ -50,6 +53,7 @@ fn valid_path(path: &str) -> bool {
 pub(crate) enum Side {
     Working,
     Staged,
+    Committed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -177,7 +181,11 @@ impl Patch {
         } else {
             git.patch(&file)?
         };
-        let text = std::str::from_utf8(&raw).map_err(|_| PREVIEW)?;
+        Self::parse(file, &raw, untracked)
+    }
+
+    fn parse(file: Change, raw: &[u8], untracked: bool) -> Check<Self> {
+        let text = std::str::from_utf8(raw).map_err(|_| PREVIEW)?;
         if !untracked
             && text
                 .lines()
@@ -233,6 +241,7 @@ impl Patch {
 enum View {
     List(List),
     Patch(Patch),
+    History(Box<history::History>),
 }
 
 fn run(root: &Path, requested: Option<(Stamp, Change)>, cancel: &AtomicBool) -> Check<View> {
@@ -284,6 +293,7 @@ pub(crate) struct Changes {
     job: Option<Job>,
     pub list: Option<List>,
     pub patch: Option<Patch>,
+    pub history: Option<Box<history::History>>,
     pub error: Option<&'static str>,
 }
 
@@ -315,11 +325,30 @@ impl Changes {
             self.list = None;
             None
         };
+        self.history = None;
         self.epoch = epoch;
         self.owner = Some(owner.clone());
         self.patch = None;
         self.error = None;
         let root = owner.root.clone();
+        self.spawn(move |abort| run(&root, requested, abort));
+    }
+
+    pub fn browse(&mut self, owner: &Owner, epoch: u64, action: history::Action) {
+        if self.busy() || epoch == 0 || !self.active(owner, epoch) {
+            return;
+        }
+        let root = owner.root.clone();
+        let mut history = self.history.take().unwrap_or_default();
+        self.patch = None;
+        self.error = None;
+        self.spawn(move |abort| {
+            history.load(&root, action, abort);
+            Ok(View::History(history))
+        });
+    }
+
+    fn spawn(&mut self, work: impl FnOnce(&AtomicBool) -> Check<View> + Send + 'static) {
         let (tx, rx) = channel();
         let job = Job {
             cancel: Arc::default(),
@@ -329,7 +358,7 @@ impl Changes {
         if std::thread::Builder::new()
             .name("project-changes".into())
             .spawn(move || {
-                let _ = tx.send(run(&root, requested, &abort));
+                let _ = tx.send(work(&abort));
             })
             .is_ok()
         {
@@ -353,6 +382,7 @@ impl Changes {
             return;
         };
         match job.rx.try_recv() {
+            Ok(Ok(View::History(history))) => self.history = Some(history),
             Ok(Ok(View::List(list))) => self.list = Some(list),
             Ok(Ok(View::Patch(patch))) => self.patch = Some(patch),
             Ok(Err(issue)) => self.error = Some(issue),

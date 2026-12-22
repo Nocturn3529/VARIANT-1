@@ -71,6 +71,7 @@ impl Desktop {
                 let typed = ready
                     && chat.files.is_empty()
                     && chat.mentions.is_empty()
+                    && crate::goals::shortcut(&chat.draft).is_none()
                     && !chat.draft.trim().is_empty();
                 if button(row, &mut self.manager, "Steer", typed) {
                     action = Some(Action::Steer);
