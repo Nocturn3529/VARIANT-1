@@ -816,8 +816,13 @@ fn script(root: &Path, name: &str, source: &str) -> Result<Option<std::path::Pat
 }
 
 #[cfg(unix)]
-async fn wait_until(mut condition: impl FnMut() -> bool) -> Result<()> {
-    timeout(WAIT, async {
+async fn wait_until(condition: impl FnMut() -> bool) -> Result<()> {
+    wait_for_process(WAIT, condition).await
+}
+
+#[cfg(unix)]
+async fn wait_for_process(limit: Duration, mut condition: impl FnMut() -> bool) -> Result<()> {
+    timeout(limit, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -832,7 +837,7 @@ mod discovery;
 
 #[cfg(unix)]
 const WHISPER: &str = r#"
-import argparse, http.server, json, os, pathlib, time
+import argparse, http.server, json, os, pathlib, socketserver, time
 p=argparse.ArgumentParser()
 p.add_argument("-m")
 p.add_argument("--port",type=int)
@@ -851,6 +856,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
     def do_POST(self):
         assert self.path=="/inference"
+        retire=pathlib.Path("retire").exists()
         data=self.rfile.read(int(self.headers["Content-Length"]))
         assert b'name="response_format"\r\n\r\njson' in data
         assert b'name="temperature"\r\n\r\n0' in data
@@ -861,8 +867,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        if pathlib.Path("retire").exists(): self.server.done=True
-server=http.server.HTTPServer((args.host,args.port),Handler)
+        if retire: self.server.done=True
+server=socketserver.TCPServer((args.host,args.port),Handler)
 server.done=False
 while not server.done: server.handle_request()
 "#;
@@ -887,6 +893,9 @@ async fn whisper(root: &Path) -> Result<Option<Speech>> {
 #[tokio::test]
 async fn whisper_coalesces_startup_survives_cancelled_waiter_and_reaps_before_restart() -> Result<()>
 {
+    use anyhow::Context;
+    const STARTUP: Duration = Duration::from_secs(15);
+
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let Some(speech) = whisper(root).await? else {
@@ -895,16 +904,25 @@ async fn whisper_coalesces_startup_survives_cancelled_waiter_and_reaps_before_re
     let launches = root.join("launches");
     let first = speech.clone();
     let waiter = tokio::spawn(async move { first.transcribe_audio(WAV.to_vec(), None).await });
-    wait_until(|| launches.exists()).await?;
+    wait_for_process(STARTUP, || launches.exists())
+        .await
+        .context("waiting for the first Whisper fixture process")?;
     waiter.abort();
     assert!(waiter.await.is_err());
     let next = speech.clone();
     let simultaneous =
         tokio::spawn(async move { next.transcribe_audio(WAV.to_vec(), Some("en")).await });
     fs::write(root.join("start"), [])?;
-    let result = timeout(WAIT, speech.transcribe_audio(WAV.to_vec(), None)).await??;
+    let result = timeout(STARTUP, speech.transcribe_audio(WAV.to_vec(), None))
+        .await
+        .context("waiting for initial Whisper transcription")??;
     assert_eq!(result, "es");
-    assert_eq!(simultaneous.await??, "en");
+    assert_eq!(
+        timeout(WAIT, simultaneous)
+            .await
+            .context("waiting for concurrent Whisper transcription")???,
+        "en"
+    );
     assert_eq!(fs::read_to_string(&launches)?.lines().count(), 1);
     assert_eq!(speech.state()["stt"]["local_ready"], true);
     for generation in 1..=3 {
@@ -915,15 +933,18 @@ async fn whisper_coalesces_startup_survives_cancelled_waiter_and_reaps_before_re
                 .await?,
             "auto"
         );
-        wait_until(|| speech.state()["stt"]["local_ready"] == false).await?;
+        wait_until(|| speech.state()["stt"]["local_ready"] == false)
+            .await
+            .with_context(|| format!("waiting for Whisper generation {generation} to exit"))?;
         fs::remove_file(root.join("retire"))?;
-        let (first, second) = timeout(WAIT, async {
+        let (first, second) = timeout(STARTUP, async {
             tokio::try_join!(
                 speech.transcribe_audio(WAV.to_vec(), None),
                 speech.transcribe_audio(WAV.to_vec(), Some("fr")),
             )
         })
-        .await??;
+        .await
+        .with_context(|| format!("restarting Whisper after generation {generation}"))??;
         assert_eq!((first.as_str(), second.as_str()), ("es", "fr"));
         assert_eq!(
             fs::read_to_string(&launches)?.lines().count(),
@@ -932,7 +953,9 @@ async fn whisper_coalesces_startup_survives_cancelled_waiter_and_reaps_before_re
     }
     let ports = fs::read_to_string(&launches)?;
     assert_eq!(ports.lines().count(), 4);
-    timeout(WAIT, speech.shutdown()).await??;
+    timeout(WAIT, speech.shutdown())
+        .await
+        .context("stopping the final Whisper fixture process")??;
     assert_eq!(speech.state()["stt"]["local_ready"], false);
     for port in ports.lines() {
         assert!(tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))

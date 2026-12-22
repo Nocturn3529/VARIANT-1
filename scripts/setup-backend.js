@@ -25,32 +25,7 @@ function run(file, args, options = {}) {
 const playwrightBrowsersDir = path.join(root, 'backend', '.playwright-browsers');
 let setupPhase;
 
-function setup(args, env = process.env) {
-  setupPhase = 'option selection';
-  const native = args.length === 1 && args[0] === '--native';
-  if ((args.length && !native) || Object.keys(env).some(key => /^npm_config_native$/i.test(key))) {
-    throw new Error('Use npm run setup:backend -- --native for the Rust worker or npm run setup:backend for the full environment.');
-  }
-  setupPhase = 'Python environment';
-  if (!fs.existsSync(venvDir)) {
-    const [command, ...args] = findPython(root);
-    run(command, [...args, '-m', 'venv', venvRel]);
-  }
-  if (!supportedPython(venvPy)) {
-    const command = native ? 'npm run setup:backend -- --native' : 'npm run setup:backend';
-    throw new Error('Move backend/.venv aside and rerun ' + command + ' with CPython 3.13 for ' + process.arch + '.');
-  }
-
-  if (native) {
-    setupPhase = 'native worker dependencies';
-    run(venvPy, ['-I', '-m', 'pip', 'install', '-r', path.join('backend', 'requirements-native-source.txt')]);
-    run(venvPy, ['-I', '-m', 'pip', 'check']);
-    setupPhase = 'native worker verification';
-    run(venvPy, ['-I', '-B', path.join('scripts', 'verify-backend-data.py')]);
-    console.log('Worker ready. Fetch both Cargo workspaces as described in docs/SETUP.md, then run `npm start -- --check`.');
-    return;
-  }
-
+function installFullDependencies() {
   try {
     run(venvPy, ['-m', 'pip', 'install', '--upgrade', 'pip']);
   } catch (e) {
@@ -78,9 +53,38 @@ function setup(args, env = process.env) {
   console.log('installing from ' + depsFile);
   setupPhase = 'Python dependencies';
   run(venvPy, ['-m', 'pip', 'install', '-r', depsFile]);
+}
 
-  setupPhase = 'Python data runtime verification';
+function setup(args, env = process.env) {
+  setupPhase = 'option selection';
+  const native = args.length === 1 && args[0] === '--native';
+  if ((args.length && !native) || Object.keys(env).some(key => /^npm_config_native$/i.test(key))) {
+    throw new Error('Use npm run setup:backend -- --native for the Rust worker or npm run setup:backend for the full environment.');
+  }
+  setupPhase = 'Python environment';
+  if (!fs.existsSync(venvDir)) {
+    const [command, ...args] = findPython(root);
+    run(command, [...args, '-m', 'venv', venvRel]);
+  }
+  if (!supportedPython(venvPy)) {
+    const command = native ? 'npm run setup:backend -- --native' : 'npm run setup:backend';
+    throw new Error('Move backend/.venv aside and rerun ' + command + ' with CPython 3.13 for ' + process.arch + '.');
+  }
+
+  if (native) {
+    setupPhase = 'native worker dependencies';
+    run(venvPy, ['-I', '-m', 'pip', 'install', '-r', path.join('backend', 'requirements-native-source.txt')]);
+    run(venvPy, ['-I', '-m', 'pip', 'check']);
+  } else {
+    installFullDependencies();
+  }
+
+  setupPhase = native ? 'native worker verification' : 'Python data runtime verification';
   run(venvPy, ['-I', '-B', path.join('scripts', 'verify-backend-data.py')]);
+  if (native) {
+    console.log('Worker ready. Fetch both Cargo workspaces as described in docs/SETUP.md, then run `npm start -- --check`.');
+    return;
+  }
 
   try {
     fs.mkdirSync(playwrightBrowsersDir, {recursive: true});

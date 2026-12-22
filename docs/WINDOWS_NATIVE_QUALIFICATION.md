@@ -50,9 +50,9 @@ host and JSON record outside the stage. Stop at any nonzero command exit.
 $verifier = "$work\host\release\variant1-host.exe"
 $app = "$work\app"
 $record = "$work\stage.json"
-& $verifier --stage-installation --out $app `
+& $verifier --stage-installation `
   --desktop "$work\desktop\release\variant1-desktop.exe" `
-  --worker "$work\worker\bin\variant1-worker.exe" `
+  --worker "$work\worker\bin\variant1-worker.exe" --out $app `
   --managed-browser-from C:\v1-clean-browser --desktop-driver-from C:\v1-clean-driver > $record
 & $verifier --verify-installation $app --record $record
 $hostHash = (Get-FileHash $verifier -Algorithm SHA256).Hash.ToLowerInvariant()

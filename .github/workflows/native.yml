@@ -54,6 +54,21 @@ jobs:
             backend/requirements-build.lock
             backend/requirements-native-source.txt
             backend/requirements-worker-build.lock
+      - name: Use canonical Windows paths for native test projects
+        if: runner.os == 'Windows'
+        shell: python -I {0}
+        run: |
+          import os
+          from pathlib import Path
+          from tempfile import mkdtemp
+
+          root = Path(mkdtemp(prefix="v1-", dir=os.environ["RUNNER_TEMP"])).resolve(strict=True)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for key in ("TMP", "TEMP", "TMPDIR"):
+                  print(f"{key}={root}", file=env)
+      - name: Check Windows installer generation without registering a package
+        if: runner.os == 'Windows'
+        run: python -IB scripts/test-native-windows-package.py
       - name: Install native Linux build prerequisites
         if: runner.os == 'Linux'
         run: |
@@ -136,5 +151,5 @@ jobs:
           node -e 'require("node:fs").accessSync(process.argv[1], require("node:fs").constants.X_OK)' "$host"
           VARIANT1_RUST_HOST="$host" node ../scripts/test-python.js tests/test_rust_host*.py \
             tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py \
-            tests/test_native_macos_install.py \
+            tests/test_native_macos_install.py tests/test_native_linux_install.py tests/test_native_linux_appimage.py \
             -q --tb=short -o faulthandler_timeout=300

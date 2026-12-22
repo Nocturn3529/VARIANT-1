@@ -136,6 +136,11 @@ test('the full setup still installs the server, managed browser and desktop driv
   setup([], {});
   const deps = calls.find(args => args.includes('-r'));
   assert.match(path.basename(deps.at(-1)), /^requirements(?:-linux-x86_64|-macos-arm64)?\.(?:lock|txt)$/);
-  assert.ok(calls.some(args => args.join(' ') === '-m playwright install chromium'));
+  const verify = ['-I', '-B', path.join('scripts', 'verify-backend-data.py')];
+  assert.deepEqual(calls.filter(args => args.includes(verify.at(-1))), [verify]);
+  assert.deepEqual(calls.slice(calls.indexOf(deps) + 1, -1), [
+    verify,
+    ['-m', 'playwright', 'install', 'chromium'],
+  ]);
   assert.deepEqual(calls.at(-1), [path.join('scripts', 'install-cua-driver.js')]);
 });
