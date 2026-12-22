@@ -215,7 +215,7 @@ impl Desktop {
                 self.files.open = open.contains(&Pane::Files);
                 self.files.changes.open = open.contains(&Pane::Changes);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             {
                 self.browser.open = open.contains(&Pane::Browser);
             }

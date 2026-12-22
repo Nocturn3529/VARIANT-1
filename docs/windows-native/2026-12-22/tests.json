@@ -1,0 +1,68 @@
+{
+  "desktop": {
+    "clippy-smoke": {
+      "log_sha256": "5452f23cc495b13275ca99911a672abaa48c5ead89342b7e4914a236b8257bfd",
+      "seconds": 11.32,
+      "exit": 0
+    },
+    "test-smoke": {
+      "log_sha256": "08d5c227bf7206be3dcdbf8360b6592486f37c94bcf0153c8f6db59fab7a1975",
+      "seconds": 73.16,
+      "exit": 0,
+      "passed": 767,
+      "failed": 0,
+      "ignored": 0
+    },
+    "clippy-bundled-smoke": {
+      "log_sha256": "56e2ebad2ddea0941466026dd37f41df4e2d96c5b193f9344e3e934213f92ae4",
+      "seconds": 29.5,
+      "exit": 0
+    },
+    "test-bundled-smoke": {
+      "log_sha256": "91b8484eb0b07540b5e666f24b0aeb046aff6a57a69f4d3e5c12c6b287f7a554",
+      "seconds": 54.54,
+      "exit": 0,
+      "passed": 745,
+      "failed": 0,
+      "ignored": 0
+    },
+    "clippy-bundled": {
+      "log_sha256": "ef1fc05b40e3993cfdedd2180e88fcf63d9bd3367dd91d2f43742939df381497",
+      "seconds": 22.39,
+      "exit": 0
+    },
+    "test-bundled": {
+      "log_sha256": "6f6c47897fbb92e9102adeb5ef8ea3dac03c145dfb27f01d5571ec27ac03fd03",
+      "seconds": 48.66,
+      "exit": 0,
+      "passed": 734,
+      "failed": 0,
+      "ignored": 0
+    },
+    "clippy-default": {
+      "log_sha256": "c3ddd1193e8ba060076e2033072e4dd194bae3c07378953578918cb16dd687f8",
+      "seconds": 21.66,
+      "exit": 0
+    },
+    "test-default": {
+      "log_sha256": "3502b6fae781c45d48a0eac18fa42970a2ab91f19fa82e5c4eff46150c309a61",
+      "seconds": 52.19,
+      "exit": 0,
+      "passed": 756,
+      "failed": 0,
+      "ignored": 0
+    }
+  },
+  "node": {
+    "npm-start": {
+      "log_sha256": "62f36bce620a3ddfac167a18ea160f29bd009b873d94a5a0b8ea414055832209",
+      "seconds": 1.11,
+      "exit": 0
+    },
+    "regression": {
+      "log_sha256": "daf394f076c00fc870fddcf668b9bbcc99db6d3450a00cd606a0c01f1b28f677",
+      "seconds": 2.35,
+      "exit": 0
+    }
+  }
+}

@@ -283,7 +283,17 @@ With the native Rust service, open **Chats and windows → Tool catalog** or cho
 
 Each confirmation lasts 30 seconds. Escape or **Cancel** dismisses it. Switching chats, a changed revision or a disconnect invalidates it. Refresh after an uncertain result. The desktop never retries a change automatically.
 
+## Browse in a Windows chat
+
+In the connected main window, select the globe (**Browser**) beside the other workbench controls. Enter an HTTP or HTTPS address, then press Enter or **Go**. A bare host uses HTTPS. Use **+** to open a tab, select its title to switch, and use its **×** to close it. The toolbar provides Back, Forward and Reload or Stop. Closing the pane hides its tabs. It does not grant the agent access to them.
+
+The pane needs the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Tabs within a chat share one private session. Other chats have separate cookies and site storage. Closing the last tab, deleting the chat or disconnecting ends that session. Restarting does not reopen these pages. The pane is unavailable in trial profiles and detached chat windows.
+
+When **Save download?** appears, check the filename and site. Choose **Save…** and a new file on a local drive, or **Cancel**. Progress and cancellation stay with the originating tab. Return to that tab to check the result. **Done** dismisses the notice. The pane accepts one active transfer per tab up to 256 MiB. It refuses existing destinations and files inside the app or its profile. Closing the tab cancels an unfinished transfer.
+
 ## Choose a browser on Windows or Linux
+
+On Windows these settings control the agent's separate managed Chromium session. They do not expose pages in the visible Browser pane.
 
 In the main window, open **Settings → Tools → Browser** to check the current chat’s access. This page appears when the native host confirms managed browser support. **Refresh** checks the installation and the chat’s saved choice without starting a browser. If the managed browser is missing, the page reports it as unavailable.
 

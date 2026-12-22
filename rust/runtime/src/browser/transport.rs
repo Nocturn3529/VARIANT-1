@@ -141,6 +141,8 @@ impl Session {
 
 pub(crate) struct Driver {
     session: Option<Session>,
+    #[cfg(windows)]
+    pub(super) chromium: Option<String>,
     pending: VecDeque<u8>,
     failed: bool,
 }
@@ -167,10 +169,32 @@ impl Driver {
             .ok()
     }
 
-    pub(crate) async fn start(app_root: &Path, installed: bool, home: &Path) -> Result<Self> {
-        let (root, base) = (app_root.to_owned(), home.to_owned());
+    pub(super) async fn start(
+        config: &super::core::Config,
+        home: &Path,
+        _options: &Value,
+    ) -> Result<Self> {
+        let (root, installed) = (config.app.clone(), config.installed);
+        #[cfg(windows)]
+        let bundled = layout::bundled_chromium(installed, _options);
+        // Chromium stages downloads under TEMP before moving them into Playwright's artifacts.
+        #[cfg(windows)]
+        let home = if bundled.is_some() || (!installed && _options["mode"] == "managed") {
+            &config.profiles
+        } else {
+            home
+        };
+        let base = home.to_owned();
         task::spawn_blocking(move || {
-            let (spec, directory) = Runtime::discover(&root, installed)?.prepare(&base)?;
+            let runtime = Runtime::discover(&root, installed)?;
+            let (spec, directory) = runtime.prepare(&base)?;
+            #[cfg(windows)]
+            if let Some(headless) = bundled {
+                let path = runtime.copy_chromium(directory.path(), headless)?;
+                let mut driver = Self::spawn(spec, directory)?;
+                driver.chromium = Some(path);
+                return Ok(driver);
+            }
             Self::spawn(spec, directory)
         })
         .await
@@ -182,6 +206,8 @@ impl Driver {
         let process = Process::spawn(spec)?;
         Ok(Self {
             session: Some(Session { process, directory }),
+            #[cfg(windows)]
+            chromium: None,
             pending: VecDeque::new(),
             failed: false,
         })

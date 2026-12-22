@@ -9,6 +9,17 @@ use std::{
 use tokio::time::timeout;
 use variant1_execution_hosts::Transport;
 
+fn source_config(app: &Path, root: &Path) -> crate::browser::core::Config {
+    crate::browser::core::Config {
+        app: app.to_owned(),
+        installed: false,
+        profiles: root.to_owned(),
+        db: root.join("browser.sqlite3"),
+        lookup: None,
+        local_only: true,
+    }
+}
+
 const MODE: &str = "VARIANT1_TEST_DRIVER_PIPE";
 const READY: &[u8] = b"\0driver-ready\0";
 const TIMEOUT: Duration = Duration::from_secs(6);
@@ -315,7 +326,12 @@ async fn pinned_playwright_initializes_without_a_browser() -> Result<()> {
     };
     let home = tempfile::tempdir()?;
     ensure!(Driver::availability(&root, false).is_some());
-    let mut driver = Driver::start(&root, false, home.path()).await?;
+    let mut driver = Driver::start(
+        &source_config(&root, home.path()),
+        home.path(),
+        &Value::Null,
+    )
+    .await?;
     let init = json!({"id":1,"guid":"","method":"initialize","params":{"sdkLanguage":"python"},
         "metadata":{"wallTime":0,"apiName":"initialize","internal":true}});
     timeout(Duration::from_secs(25), async {
@@ -335,6 +351,38 @@ async fn pinned_playwright_initializes_without_a_browser() -> Result<()> {
     .await??;
     driver.shutdown().await?;
     assert_eq!(fs::read_dir(home.path())?.count(), 0);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to the pinned local driver"]
+async fn source_managed_drivers_isolate_short_scratch_without_copying_chromium() -> Result<()> {
+    let app =
+        PathBuf::from(env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT").context("Missing app root")?);
+    let temp = tempfile::tempdir()?;
+    let config = source_config(&app, &temp.path().join("profiles"));
+    let home = config.profiles.join("native/chat/runtime");
+    let managed = json!({"mode":"managed","headed":false});
+    let mut first = Driver::start(&config, &home, &managed).await?;
+    let mut second = Driver::start(&config, &home, &managed).await?;
+    let scratch = |driver: &Driver| driver.session.as_ref().unwrap().directory.path().to_owned();
+    let left = scratch(&first);
+    let right = scratch(&second);
+    assert_eq!(left.parent(), Some(config.profiles.as_path()));
+    assert_eq!(right.parent(), left.parent());
+    assert_ne!(left, right);
+    assert!(first.chromium.is_none() && second.chromium.is_none());
+    first.shutdown().await?;
+    assert!(!left.exists() && right.is_dir());
+    second.shutdown().await?;
+    assert!(!right.exists());
+    for mode in ["personal", "cdp", "cloud"] {
+        let mut driver = Driver::start(&config, &home, &json!({"mode":mode})).await?;
+        assert_eq!(scratch(&driver).parent(), Some(home.as_path()));
+        assert!(driver.chromium.is_none());
+        driver.shutdown().await?;
+    }
     Ok(())
 }
 
@@ -565,8 +613,128 @@ fn no_linked_package_browser_or_home_is_accepted() -> Result<()> {
 async fn absent_driver_errors_hide_local_settings() -> Result<()> {
     let app = tempfile::tempdir()?;
     let path = app.path().join("private-name");
-    let error = Driver::start(&path, false, &path).await.err().unwrap();
+    let error = Driver::start(&source_config(&path, &path), &path, &Value::Null)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(format!("{error:#}"), UNAVAILABLE);
     assert!(!path.exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn installed_default_is_local_and_respects_an_explicit_executable() {
+    for mode in ["managed", "personal"] {
+        let defaults = json!({"mode":mode});
+        assert_eq!(layout::bundled_chromium(false, &defaults), None);
+        assert_eq!(layout::bundled_chromium(true, &defaults), Some(false));
+        assert_eq!(
+            layout::bundled_chromium(true, &json!({"mode":mode,"headed":false})),
+            Some(true)
+        );
+    }
+    for mode in ["cdp", "cloud", "embedded"] {
+        assert_eq!(layout::bundled_chromium(true, &json!({"mode":mode})), None);
+    }
+    let custom = json!({"mode":"managed","executable_path":r"C:\Program Files\Google\Chrome\Application\chrome.exe"});
+    assert_eq!(layout::bundled_chromium(true, &custom), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn private_chromium_copies_only_the_selected_executable_tree() -> Result<()> {
+    let app = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_, browsers) = layout(app.path(), true)?;
+    let runtime = Runtime::discover(app.path(), true)?;
+    let [chrome, shell] = layout::browser_locations()?;
+    let mut sources = Vec::new();
+    for (dir, relative) in [
+        ("chromium-1228", chrome),
+        ("chromium_headless_shell-1228", shell),
+    ] {
+        let folder = browsers.join(dir);
+        let executable = folder.join(relative);
+        binary(&executable)?;
+        fs::write(&executable, dir)?;
+        fs::write(folder.join("INSTALLATION_COMPLETE"), [])?;
+        let here = executable.parent().unwrap();
+        fs::create_dir_all(here.join("locales/empty"))?;
+        fs::write(here.join("locales/el.pak"), vec![42; 131073])?;
+        fs::write(here.join("other.dll"), dir)?;
+        sources.push(executable);
+    }
+    let mut staged = Vec::new();
+    for (i, original) in sources.iter().enumerate() {
+        let (_, dir) = runtime.prepare(home.path())?;
+        let copied = PathBuf::from(runtime.copy_chromium(dir.path(), i == 1)?);
+        let location = copied.parent().unwrap();
+        assert!(copied
+            .canonicalize()?
+            .starts_with(dir.path().canonicalize()?));
+        assert_eq!(copied.file_name(), original.file_name());
+        assert_eq!(fs::read(&copied)?, fs::read(original)?);
+        assert_ne!(fs::read(&copied)?, fs::read(&sources[1 - i])?);
+        assert_eq!(fs::read(location.join("other.dll"))?, fs::read(original)?);
+        assert!(location.join("locales/empty").is_dir());
+        assert_eq!(fs::read(location.join("locales/el.pak"))?, vec![42; 131073]);
+        assert_eq!(fs::read_dir(location)?.count(), 3);
+        fs::write(location.join("other.dll"), "session-only")?;
+        fs::write(location.join("debug.log"), "session-only")?;
+        assert_eq!(
+            fs::read(original.with_file_name("other.dll"))?,
+            fs::read(original)?
+        );
+        assert!(!original.with_file_name("debug.log").exists());
+        staged.push((dir, copied));
+    }
+    assert_ne!(staged[0].0.path(), staged[1].0.path());
+    for (dir, path) in staged {
+        dir.close()?;
+        assert!(!path.exists());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn private_chromium_rejects_linked_siblings_and_overlong_paths() -> Result<()> {
+    let app = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_, browsers) = layout(app.path(), true)?;
+    let runtime = Runtime::discover(app.path(), true)?;
+    let revision = browsers.join("chromium_headless_shell-1228");
+    let executable = revision.join(layout::browser_locations()?[1]);
+    binary(&executable)?;
+    fs::write(revision.join("INSTALLATION_COMPLETE"), [])?;
+    let parent = executable.parent().unwrap();
+    let foreign = app.path().join("external.dll");
+    fs::write(&foreign, "outside")?;
+    let rejected = || -> Result<()> {
+        let (_, dir) = runtime.prepare(home.path())?;
+        assert!(runtime.copy_chromium(dir.path(), true).is_err());
+        dir.close()?;
+        assert_eq!(fs::read_dir(home.path())?.count(), 0);
+        assert_eq!(fs::read(&foreign)?, b"outside");
+        Ok(())
+    };
+    let dll = parent.join("sibling.dll");
+    fs::hard_link(&foreign, &dll)?;
+    rejected()?;
+    fs::remove_file(&dll)?;
+    match std::os::windows::fs::symlink_dir(home.path(), parent.join("redirect")) {
+        Ok(()) => {
+            rejected()?;
+            fs::remove_dir(parent.join("redirect"))?;
+        }
+        Err(err) if err.raw_os_error() == Some(1314) => {}
+        Err(err) => return Err(err.into()),
+    }
+    // Windows limits use UTF-16 units, including both halves of each supplementary character.
+    let deep = parent.join("𐐀".repeat(75));
+    fs::create_dir_all(&deep)?;
+    fs::write(deep.join("p".repeat(120)), b"x")?;
+    rejected()?;
     Ok(())
 }

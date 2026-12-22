@@ -1,0 +1,338 @@
+{
+  "checked_at": "2026-12-21T18:20:50.805891+00:00",
+  "source": "61b544bf48730c472c551709f196948ca85b97c1",
+  "tree": "ce7cce88f6e54947f726a78d1acc1af4df545e95",
+  "inputs_sha256": "0ddc85c8ccf442b4ec7a692522b80a0218822e2a833c196b99552d5c8a506294",
+  "binaries": {
+    "smoke": "b706fed1ed7d8091d21f6b7c5387ada859a8397f934a6701448daa3066eaea9f",
+    "bundled-smoke": "a2a42d4b38ce396a8da6dcba9219a7fa859c0f8588e3eff1091467482ac5c09e"
+  },
+  "host": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+  "worker": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+  "stage": "00fbaf860c10ebb88903dbc6a488ca2fd0cac1089c791a58eee30c66834d3719",
+  "profiles": "disposable Windows only",
+  "cases": {
+    "r01-source-quit": {
+      "mode": "windows-browser",
+      "bundled": false,
+      "exit": "quit",
+      "seconds": 14.12,
+      "screenshots": 6,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "242ca7213d19ad02f61eda7152fe9831036a7e776f087e592d0120a0236600db",
+      "observations": 20,
+      "raw_sha": "9185ebf9143bce7a99fec1b7cd27a361a5e2cc045d7b5246c15c56c8b5b7631a",
+      "minimum_gib": {
+        "physical": 2.7,
+        "commit": 1.18
+      }
+    },
+    "r01-source-abrupt": {
+      "mode": "windows-browser",
+      "bundled": false,
+      "exit": "abrupt",
+      "seconds": 13.6,
+      "screenshots": 6,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "cleanup": {
+        "userData": 1,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {
+        "v1-web-81aWaj": 168
+      },
+      "sha256": "05134dd5cb0bbb14db3f2213b719723b64770e03a8164699bac14825778535ae",
+      "observations": 21,
+      "raw_sha": "c4ef6d42ec315ef8e699bc9f68bb67ba544b611882d790062c20fb1dee957bfc",
+      "minimum_gib": {
+        "physical": 2.58,
+        "commit": 0.85
+      }
+    },
+    "r01-source-managed": {
+      "mode": "managed-browser",
+      "bundled": false,
+      "exit": "quit",
+      "seconds": 8.21,
+      "screenshots": 2,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "3105f0966be1cf541afea9f3b9e6b2a981db3e93692f3af14b62e2671c95e252",
+      "observations": 11,
+      "raw_sha": "7963232d72b78c8da2ed7a63375ed7f6e53f548cd537b7bed73ee64bd004856c",
+      "minimum_gib": {
+        "physical": 2.83,
+        "commit": 1.37
+      }
+    },
+    "r01-source-chats": {
+      "mode": "chat-actions",
+      "bundled": false,
+      "exit": "quit",
+      "seconds": 9.54,
+      "screenshots": 5,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "a572bf5dc10aa7e9ecd7337df502700a770ef9c3b8ed78e62429310eb49ae7fe",
+      "observations": 10,
+      "raw_sha": "649131ac650bd7a41c8eabbfe721ab425842e75847f3ec293f71085bc2a56fbd",
+      "minimum_gib": {
+        "physical": 2.77,
+        "commit": 1.3
+      }
+    },
+    "r01-source-git": {
+      "mode": "changes",
+      "bundled": false,
+      "exit": "quit",
+      "seconds": 11.34,
+      "screenshots": 6,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "b843c423a631e61311d101754cad0c240514d3f90b43e00b262824ccf2c296e9",
+      "observations": 12,
+      "raw_sha": "ff315b95a32669a9da1536113c061d5c354b54f80b9624b75bcb42a342e6b3f1",
+      "minimum_gib": {
+        "physical": 3.52,
+        "commit": 2.67
+      }
+    },
+    "r01-source-linked": {
+      "mode": "changes",
+      "bundled": false,
+      "exit": "quit",
+      "seconds": 9.24,
+      "screenshots": 6,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "faaafd2bfd6ac5c3ec9b4773dc1b625d39069f6a8ac925f90395bc776ed9a7a4",
+      "observations": 12,
+      "raw_sha": "96689bbff503756b5e77e0d38bb46e438330dcb436591aed12982ab3de6d4825",
+      "minimum_gib": {
+        "physical": 3.55,
+        "commit": 2.7
+      }
+    },
+    "r01-moved-quit": {
+      "mode": "windows-browser",
+      "bundled": true,
+      "exit": "quit",
+      "seconds": 15.47,
+      "screenshots": 6,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "16c4f9967b3990eece2ffae05cf006d3f13e1af6872cfbae0cb947cf5091bdcc",
+      "observations": 24,
+      "raw_sha": "a99f20e936793ba772857ac2150258766ddea3d8ff6b34830e3be4d610a87ae9",
+      "minimum_gib": {
+        "physical": 3.43,
+        "commit": 2.46
+      }
+    },
+    "r01-moved-abrupt": {
+      "mode": "windows-browser",
+      "bundled": true,
+      "exit": "abrupt",
+      "seconds": 13.83,
+      "screenshots": 6,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "cleanup": {
+        "userData": 1,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {
+        "v1-web-xJgea9": 168
+      },
+      "sha256": "6670134f4c7fd84493f285f67621c9c6ae4f5e0883136ebfd7384d9fb2877902",
+      "observations": 24,
+      "raw_sha": "a82e526ab01bdddf70eb856d2f97a989a2b8ddec95585ed7a2614d75b8f6acc3",
+      "minimum_gib": {
+        "physical": 3.37,
+        "commit": 2.19
+      }
+    },
+    "r01-moved-managed": {
+      "mode": "managed-browser",
+      "bundled": true,
+      "exit": "quit",
+      "seconds": 8.31,
+      "screenshots": 2,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "c9d48d2e84d8d15cf35480c97054e428a8043e189ef7d62c01944da7662295bc",
+      "observations": 12,
+      "raw_sha": "75103e18c285d42eb3c1caee1972d8955a5bd09eff9cb9c725ada38ef37450cd",
+      "minimum_gib": {
+        "physical": 3.59,
+        "commit": 2.74
+      }
+    },
+    "r01-moved-windows": {
+      "mode": "chat-windows",
+      "bundled": true,
+      "exit": "quit",
+      "seconds": 10.2,
+      "screenshots": 5,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "30dffec4aad4c242de439459b4d3ab44f015fb6c4b7af55dcea70b980094b736",
+      "observations": 12,
+      "raw_sha": "20613e259daffffacccdff5e1d35b116a3615285837dc22fba007abe4cb93c91",
+      "minimum_gib": {
+        "physical": 3.46,
+        "commit": 2.53
+      }
+    },
+    "r01-moved-linked": {
+      "mode": "changes",
+      "bundled": true,
+      "exit": "quit",
+      "seconds": 9.5,
+      "screenshots": 6,
+      "browser": null,
+      "cleanup": {
+        "userData": 0,
+        "staging": 0,
+        "partial": 0,
+        "unreleasedProfiles": 0
+      },
+      "abrupt_profiles": {},
+      "sha256": "2fde6d9df722882e5d801483ff92fc07770870fc934fa95cfb940c253a6dab60",
+      "observations": 13,
+      "raw_sha": "c48bea4e36f2423e8e5f989a27199a085bd837be3bbbf04b16dae414e463d3a7",
+      "minimum_gib": {
+        "physical": 3.52,
+        "commit": 2.72
+      }
+    }
+  },
+  "case_count": 11,
+  "screenshot_count": 56,
+  "identities": 188,
+  "survivors": 0
+}

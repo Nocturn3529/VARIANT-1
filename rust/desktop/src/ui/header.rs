@@ -183,6 +183,10 @@ impl Desktop {
         };
         #[cfg(target_os = "macos")]
         pane_button(self, "Browser", Pane::Browser, Icon::Globe);
+        #[cfg(windows)]
+        if self.browser_available() {
+            pane_button(self, "Browser", Pane::Browser, Icon::Globe);
+        }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         pane_button(self, "Review changes", Pane::Changes, Icon::Changes);
         if self.config.runtime == Runtime::Native {

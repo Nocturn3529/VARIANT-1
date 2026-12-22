@@ -1,0 +1,76 @@
+{
+  "commit": "61b544bf48730c472c551709f196948ca85b97c1",
+  "tree": "ce7cce88f6e54947f726a78d1acc1af4df545e95",
+  "source_fix": "9dda57eabb40104f1c0f1fbf26e326e92d76f07b",
+  "platform": "Windows 11 x64 build 26300",
+  "rust": "1.100.1",
+  "desktop_sha256": {
+    "smoke": "b706fed1ed7d8091d21f6b7c5387ada859a8397f934a6701448daa3066eaea9f",
+    "bundled-smoke": "a2a42d4b38ce396a8da6dcba9219a7fa859c0f8588e3eff1091467482ac5c09e",
+    "bundled": "c066c470402fff46b0f034f3434c75db6d1bd5464d29385a622dd0db6bc8962d",
+    "default": "68f0118562637c91da0ef982a671948b1f207757abd47b28eb90faa2cb5d65f7"
+  },
+  "verification_report_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+  "release_steps": {
+    "build-smoke": {
+      "log_sha256": "8c41940a8c79cfd3e293b22c0f0e32f03197225de4d4038dee209db13adfe550",
+      "seconds": 163.36,
+      "exit": 0
+    },
+    "build-bundled-smoke": {
+      "log_sha256": "397309e2d59e8889bbad0e2dfa1c7da3b9672c0d7d3be82eaf9adf98cf0625db",
+      "seconds": 145.29,
+      "exit": 0
+    },
+    "build-bundled": {
+      "log_sha256": "e4ef5901778f7aa0e659ec6c54434757d70ef3c7933baa2bcef1b89eaf3cb2a0",
+      "seconds": 138.66,
+      "exit": 0
+    },
+    "build-default": {
+      "log_sha256": "727a9f0578139662e09179ae91e67a56ee4aef185f8e941506af4dbfce75a0c8",
+      "seconds": 158.5,
+      "exit": 0
+    }
+  },
+  "installer": {
+    "schema": "variant1.windows-msi.v1",
+    "identity": {
+      "AppName": "VARIANT-1 Native",
+      "Version": "0.1.105",
+      "Family": "A4C5ABED-033E-49C3-BDE3-A79BABE0C60D",
+      "ProductCode": "9E5374B5-3765-5A33-B391-B7389D3DC308",
+      "Registration": "5C1FB447-F20A-5B82-ABC3-5D1DCEF4EF68",
+      "RecordId": "3D8D80BE-43DE-5E00-B17C-7D19E5C5CCD1",
+      "Registry": "Software\\Nocturn3529\\VARIANT-1 Native"
+    },
+    "test_id": "",
+    "stage": {
+      "arch": "x86_64",
+      "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+      "desktop_sha256": "c066c470402fff46b0f034f3434c75db6d1bd5464d29385a622dd0db6bc8962d",
+      "desktop_verified": true,
+      "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "platform": "windows",
+      "resources": 8,
+      "runtime_sha256": "788a04c2c4f1f8d3d6a8e337d7b3715df63cafbc21c01896bc5a9114712fee8f",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763"
+    },
+    "files": 1986,
+    "worker_manifest_sha256": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc",
+    "record_sha256": "5ccb010f56047a73bc1d6dba9b7a93b35265fc6cce0d42e8f4e4154879e44192",
+    "msi_sha256": "6c07b9de40e459be80fa8daa1df9d4ce8d22ae561d3ab7290a754720ff9b923e",
+    "msi_bytes": 516738541,
+    "tools": {
+      "candle.exe": "a464676e2a2191d58e6ca643e89505bfb9628d3e721873a14994d3f4667987e5",
+      "light.exe": "8ee3d7fa5592511152a4d1fc605780eae1b27ac7b41d75d518c958515de39529",
+      "WixUIExtension.dll": "c6b8227782a7268b54c0c161ca300fae869a53ce9889d19c16b6b900ac468dc3"
+    }
+  }
+}

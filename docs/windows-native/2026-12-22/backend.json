@@ -1,0 +1,331 @@
+{
+  "scope": "Windows x64 managed browser and Windows download destinations. Disposable profiles, pinned Chromium, synthetic provider, loopback only.",
+  "runtime_commit": "9dda57eabb40104f1c0f1fbf26e326e92d76f07b",
+  "files_sha256": {
+    "rust/runtime/src/browser/transport.rs": "c29cc9ed8d19bf7a41f03c5a6c5ec012ec3ce0669aec30890ff71cadfdfebb35",
+    "rust/runtime/src/browser/transport/tests.rs": "36de27794c9fdcf9434a4ddea0944087d6cc4d5c7edd7de2bbcc9ee1e6701e4f",
+    "rust/runtime/tests/browser_managed/windows.rs": "ed550ed87a0b82d39aa0a24c34dfd21f1288bf48b0386698a5b4d8bb26969b43",
+    "rust/desktop/src/windows_browser/engine/output.rs": "f181d1d0bd82e2c66683164752d7d7c0f0bc47de03c465ea8b816245efe9a27f"
+  },
+  "rust": {
+    "runtime": {
+      "browser_units": 63,
+      "managed": 8,
+      "delayed_downloads": 4
+    },
+    "all_targets_clippy": "passed",
+    "desktop_output_isolated": 10,
+    "desktop_output_clippy_fmt": "passed"
+  },
+  "python_release": {
+    "suites": {
+      "16-host": {
+        "passed": 8,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      },
+      "22-controls": {
+        "passed": 121,
+        "failures": 0,
+        "errors": 0,
+        "skips": 0
+      }
+    },
+    "passed_including_repeats": 129,
+    "distinct_passed": 128,
+    "repeated": [
+      "tests.test_rust_host_browser_history::test_selection_changes_hide_records_and_deletion_only_retires_one_chat"
+    ],
+    "modules": {
+      "tests.test_rust_host_browser_aliases": 13,
+      "tests.test_rust_host_browser_arguments": 20,
+      "tests.test_rust_host_browser_availability": 2,
+      "tests.test_rust_host_browser_capture": 5,
+      "tests.test_rust_host_browser_controls": 21,
+      "tests.test_rust_host_browser_focus": 12,
+      "tests.test_rust_host_browser_history": 6,
+      "tests.test_rust_host_browser_revoke": 3,
+      "tests.test_rust_host_browser_settings": 6,
+      "tests.test_rust_host_managed_browser": 1,
+      "tests.test_rust_host_managed_capture": 2,
+      "tests.test_rust_host_managed_downloads": 4,
+      "tests.test_rust_host_managed_hover": 2,
+      "tests.test_rust_host_managed_html": 2,
+      "tests.test_rust_host_managed_navigation": 2,
+      "tests.test_rust_host_managed_observations": 2,
+      "tests.test_rust_host_managed_only": 5,
+      "tests.test_rust_host_managed_preview": 3,
+      "tests.test_rust_host_managed_traces": 9,
+      "tests.test_rust_host_managed_viewport": 4,
+      "tests.test_rust_host_managed_waits": 4
+    }
+  },
+  "direct_layout_fixture": {
+    "reference_payload_sha256": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+    "verified_unchanged": true
+  },
+  "source_pre_change": {
+    "host_sha256": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+    "transfer": [
+      {
+        "profile_utf16": 109,
+        "driver_units": 219,
+        "extended": false,
+        "reply": {
+          "state": "unknown_effect",
+          "error_class": "Variant1CapabilityError",
+          "elapsed_ms": 133
+        },
+        "counts": {
+          "click": 1,
+          "get": 1,
+          "page": 1,
+          "prefix": 1
+        },
+        "driver_retired": true,
+        "tool_outcomes": {
+          "ok": 3,
+          "unknown_effect": 1
+        },
+        "private_path_retired": null,
+        "chromium_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+        "tracked_processes_retired": 11
+      },
+      {
+        "profile_utf16": 109,
+        "driver_units": 219,
+        "extended": true,
+        "reply": {
+          "state": "unknown_effect",
+          "error_class": "Variant1CapabilityError",
+          "elapsed_ms": 1081
+        },
+        "counts": {
+          "click": 1,
+          "get": 1,
+          "page": 1,
+          "prefix": 1
+        },
+        "driver_retired": true,
+        "tool_outcomes": {
+          "ok": 3,
+          "unknown_effect": 1
+        },
+        "private_path_retired": null,
+        "chromium_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+        "tracked_processes_retired": 11
+      }
+    ]
+  },
+  "source_candidate": {
+    "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+    "transfer": [
+      {
+        "profile_utf16": 109,
+        "driver_units": 139,
+        "extended": false,
+        "reply": {
+          "state": "unknown_effect",
+          "error_class": "Variant1CapabilityError",
+          "elapsed_ms": 6034
+        },
+        "counts": {
+          "click": 1,
+          "get": 1,
+          "page": 1,
+          "prefix": 1
+        },
+        "driver_retired": true,
+        "tool_outcomes": {
+          "ok": 3,
+          "unknown_effect": 1
+        },
+        "private_path_retired": null,
+        "chromium_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+        "tracked_processes_retired": 11
+      },
+      {
+        "profile_utf16": 109,
+        "driver_units": 139,
+        "extended": true,
+        "reply": {
+          "state": "completed",
+          "bytes": 131072,
+          "sha256": "fefcd068b3bb9c48d47e0bae503624b679a585ad864be1fae89714242802b67e",
+          "elapsed_ms": 7240
+        },
+        "counts": {
+          "click": 1,
+          "get": 1,
+          "page": 1,
+          "prefix": 1
+        },
+        "driver_retired": true,
+        "tool_outcomes": {
+          "ok": 5
+        },
+        "private_path_retired": null,
+        "chromium_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+        "tracked_processes_retired": 11
+      }
+    ]
+  },
+  "two_live_chats": {
+    "profile_utf16": 109,
+    "workers": 2,
+    "driver_unit_lengths": [
+      139,
+      139
+    ],
+    "cookie_observations": [
+      [
+        "/A",
+        ""
+      ],
+      [
+        "/B",
+        ""
+      ],
+      [
+        "/checkA",
+        "lab=A"
+      ],
+      [
+        "/checkB",
+        "lab=B"
+      ],
+      [
+        "/lastB",
+        "lab=B"
+      ]
+    ],
+    "released_first_while_second_ready": true,
+    "tool_receipts": {
+      "ok": 15
+    },
+    "all_tracked_processes_retired": 24
+  },
+  "probe_notes": [
+    "17-two asked about the inactive chat without viewing it. The host rejected the read. 18-two verified that rejection and selected each chat before querying it.",
+    "19-edge expected the internal PROFILE_UNAVAILABLE code at 110 units, outside the supported 109-unit bound. The host maps this to unknown_effect on both candidate and reference (20-edge-pin). Neither created a Chromium Default profile or left a driver.",
+    "Direct Rust managed tests include relocated browser files from the verified reference tree. Release-host runs are reported separately.",
+    "The four checkout-bound Rust integration binaries for CDP, legacy reopening, popup scope and shutdown were deferred by the integration owner.",
+    "The final release proof used an independent, hash-checked relocated production stage with its own frozen worker. It did not launch the UI, modify an MSI registration or use a personal installation.",
+    "Chromium added a 306-byte debug.log in the independent writable source mirror. All 726 inventoried browser and driver files remained identical. The added file was captured and retired. This path does not use the installed-only private copy."
+  ],
+  "evidence_sha256": {
+    "02-verify-before.log": "5cb9ef08d39820f789dcf8565202e7bc2aef97697c40aa953580a95e92727bc0",
+    "04-verify-after.log": "5cb9ef08d39820f789dcf8565202e7bc2aef97697c40aa953580a95e92727bc0",
+    "08-verify-final.log": "5cb9ef08d39820f789dcf8565202e7bc2aef97697c40aa953580a95e92727bc0",
+    "14-output-clippy.log": "35ee6ccb651966f1a5bbae8800625e9ca56c5fc3190a768c04a9f4cba429fd76",
+    "15-output-fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "21-clippy.log": "1337848018458054392f1be66a745597add24215e3415acb5fab8d028015fb82",
+    "18-two.log": "07377e56d3fe754fc55660e484e8614528c245402607bbeb5c4bab3e8ca98fd0",
+    "20-edge-pin.log": "d7eef41338fced2d16bfdcbd9d0a94a8c0e7f2afac85116c11b7d410e20c76d1",
+    "17-two.log": "fdfa9f0a3407b4dc09087ba8757e1c1c47ba140a044d4c04e1fc30b2095a7b4e",
+    "19-edge.log": "e0d853ba673e977dc6397fc890743e13fcfe8067f1f62be2046ff82abdf3ae53",
+    "stage.json": "adbada6a0aa2f96da774433eca60829ea1720873752d1dc8f44c1b5bef9b376e",
+    "09-after/result.json": "1bd1d5aa3931c196a98ffbac7746f9a3de803b96182932a7933bc46830529c44",
+    "17-two/result.json": "669ec93c5ec999bd6f300203ea1ea63163ccc4cdf648f5be8697da194db4ccc7",
+    "18-two/result.json": "98c72dc26b1e24fa08a981ca302f3889c99af82c41b117b7d51b0bfd15e01b46",
+    "19-edge/result.json": "4b49c52322c4fc75ffdd00407f63082a391c82f63163eb1bd100e9e7c725e0b4",
+    "20-edge-pin/result.json": "fa93b943d2ef0c2280d81a3b98665301252450e62fe27f347121534ed5083fea",
+    "release-proof.py": "197462ac1e89d3d5758f4518b387e405df7e57b9859c2b14d699c1694ff505bf",
+    "at-boundary.py": "7ba02adcb9e5eede3d161f8248f499daf8ac59465c0ca27f9dd13ac6e6e4ad62",
+    "two-chats.py": "842d441fd8b153f16cdbcbd3ff59bb65332c267d4eefb8f3818cc34391f33a11",
+    "output.json": "c0c9b1c4a2ec3c90d36959d5afec1df96d66899292ab607e762e37f045697f88",
+    "tests.json": "454453d1499580df9486440118e1fe603734570282600dbd8f67a4a7acd8ba21",
+    "production.json": "d86d78ecc4c9c90d3ee806e934a1bd72a1518b356201c7a49b1b0601941bd164",
+    "runtime-archive.json": "195408d017298ef5fddd8402d2b3458358261181ea7d13df6e0dc79870a338ca",
+    "05-browser-units.log": "6fe11e6125b2dfb514c13fb18a66d245d20b718c802680433e5c652c198ba76c",
+    "07-managed-regression.log": "ddbc680057c8ccad024d5b22c2fa60163a3e6e5788929f4cf179915613de1df8",
+    "03-source-and-installed.log": "d60c046baffbad47fd79fdab59c54bf956bc3319ac191737f2aea3da94651601",
+    "13-output-edges.log": "39bd14fa04fe9c68b62f4b7bf793eaf42177e560cbacaad4307155950a53cb60",
+    "16-host/test.xml": "eb9acc2bec93e6830e6dad8a5b783a5012c03eb84e78223eda83d428194bd4a5",
+    "16-host.log": "d9ae85481d2c50753f0c3d7e6dcca6291008a317819c6f3031431ff4f9b9597e",
+    "22-controls/test.xml": "ec927675abaf5dbe24c7481c47b028baf9557d8d3b406b7f6380282cc9f6f965",
+    "22-controls.log": "5be8dba6c57f612b564620f9c463916c76ecc7cdd193aa6e4cc506ad934347b4",
+    "06-before/result.json": "ba590ad486687c377a61b26eaf7fc0d181705b5ad85b0ef7167e48c26c102c7d",
+    "24-relocated/result.json": "073e82ed5626e240a6a15e6ed47a44fc858e7d71887ac72dfca2b7a4d2d530c7",
+    "24-relocated/before.json": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+    "24-relocated/after.json": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+    "new-stage-proof.py": "8629f17199a9442f4f98e10bd1817b8b51d8c1465838bf5f7187d618dc39e131",
+    "new-stage.json": "5ccb010f56047a73bc1d6dba9b7a93b35265fc6cce0d42e8f4e4154879e44192",
+    "copy-candidate.py": "d7c14486122cd89aa4761923590377b0527af576e4e820075b2acadd964d0a36",
+    "Candidate Ω.inventory.json": "f6ebab0b5443615ac8f439078a8315260d7a1a8b1c53c393d754d76c81670664",
+    "23-copy.log": "592a05af9a50a2baeca00f3c71d8891add35da8ecaba459806e994bca7261e58",
+    "source-shape.json": "1cb6bd1cba8a3f36f6dfa45378a39e1286b5704e465715b5f737db50bf0c5ffc",
+    "source-diagnostic.log": "8636fd16a916d1d611061bd8a597500fa90c1aebedff80c4aa558941a5c16631",
+    "source.inventory.json": "d23737ace7e9f6045d5e1ecf2a0fda42a90653a2a36912f268561103315b62ea"
+  },
+  "relocated_candidate": {
+    "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+    "transfer": [
+      {
+        "profile_utf16": 109,
+        "driver_units": 139,
+        "extended": false,
+        "reply": {
+          "state": "unknown_effect",
+          "error_class": "Variant1CapabilityError",
+          "elapsed_ms": 6086
+        },
+        "counts": {
+          "click": 1,
+          "get": 1,
+          "page": 1,
+          "prefix": 1
+        },
+        "driver_retired": true,
+        "tool_outcomes": {
+          "ok": 3,
+          "unknown_effect": 1
+        },
+        "private_path_retired": true,
+        "chromium_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+        "tracked_processes_retired": 10
+      },
+      {
+        "profile_utf16": 109,
+        "driver_units": 139,
+        "extended": true,
+        "reply": {
+          "state": "completed",
+          "bytes": 131072,
+          "sha256": "fefcd068b3bb9c48d47e0bae503624b679a585ad864be1fae89714242802b67e",
+          "elapsed_ms": 7903
+        },
+        "counts": {
+          "click": 1,
+          "get": 1,
+          "page": 1,
+          "prefix": 1
+        },
+        "driver_retired": true,
+        "tool_outcomes": {
+          "ok": 5
+        },
+        "private_path_retired": true,
+        "chromium_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+        "tracked_processes_retired": 10
+      }
+    ],
+    "verified_before_and_after": {
+      "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+      "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+      "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2"
+    },
+    "file_count": 1986,
+    "desktop_sha256": "c066c470402fff46b0f034f3434c75db6d1bd5464d29385a622dd0db6bc8962d",
+    "installed_debug_log_count": 0
+  },
+  "writable_source_browser": {
+    "unchanged": 726,
+    "additional_count": 1,
+    "relative": "backend/.playwright-browsers/chromium_headless_shell-1228/chrome-headless-shell-win64/debug.log",
+    "bytes": 306,
+    "sha256": "8636fd16a916d1d611061bd8a597500fa90c1aebedff80c4aa558941a5c16631"
+  }
+}

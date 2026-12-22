@@ -99,6 +99,8 @@ unset.
   Recheck the installed tree after browsing and a slow download. Exercise
   the native installer, shortcuts, upgrade, interrupted rollback and
   uninstall. Repeat the project file, CRLF and attachment checks below.
+  Exercise [manual WebView2 tabs](NATIVE_DESKTOP.md#browse-in-a-windows-chat)
+  and managed Chromium separately, including chat isolation and download cancellation.
 - **Linux x64** — Exercise the native package, desktop entry, icon and tray
   on Wayland and X11. Include the managed browser if shipping it. Check
   installation, upgrade, interruption in both directions, rollback and
@@ -126,8 +128,8 @@ unset.
 
 The fixtures cover loopback providers and disposable data. Record separate
 results for signing, platform key storage, live services and device permissions
-before claiming support for them. The [Windows installer process](RELEASING.md)
-still packages the Electron app.
+before claiming support for them. The [Windows x64 qualification guide](WINDOWS_NATIVE_QUALIFICATION.md)
+describes the local native MSI. The [release process](RELEASING.md) still packages the Electron app.
 
 ### Check Windows project files
 

@@ -41,9 +41,9 @@ impl Pane {
             Self::Changes => Icon::Changes,
             #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
             Self::Changes => Icon::Layout,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Browser => Icon::Globe,
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             Self::Browser => Icon::Windows,
             Self::Terminal => Icon::Terminal,
         }
@@ -238,7 +238,7 @@ impl Desktop {
                 }
             }
             Pane::Browser => {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 {
                     self.browser.open = show;
                 }
