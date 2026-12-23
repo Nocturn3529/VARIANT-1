@@ -3,6 +3,7 @@
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from core_invariants import canonical_digest
 from tests.artifact_fixture import ContentAddressedArtifactStore
 from tests.host.test_host import ROOT, frame, native_session, provider, running, submit
 from tests.chat.test_continuity import command, release
@@ -24,7 +26,7 @@ def _stopped_copy(source, target):
             db.backup(copy)
 
 
-def _handoff(source, target, sid):
+def _handoff(source, target, sid, workspace):
     """Build a new pre-native profile with one completed cell and an older catalog.
 
     Reuse the current worker's actual value encoding and platform description. The
@@ -60,6 +62,13 @@ def _handoff(source, target, sid):
     manifest = docs["kernel_capsule_manifest"]
     assert manifest["kernel_generation"] == 1 and manifest["runtime_chat_id"] == sid
     assert len(manifest["values"]) == 1
+    if os.name == "nt":
+        # The historical Python writer hashed abspath. The native seed uses
+        # a verbatim Windows path for this same synthetic project.
+        manifest["workspace_digest"] = canonical_digest({
+            "schema": "variant1.kernel-workspace-context.v1",
+            "roots": [os.path.abspath(workspace)],
+        })
     # Historical catalog v5 predates the active host's v6 slot layout.
     document = '{"schema":"variant1.astb.catalog.v1","schema_revision":"5","categories":[]}'
     digest = sha256(document.encode()).hexdigest()
@@ -124,7 +133,7 @@ def seed_profile(profile, marker, *, close=True):
             if close:
                 release(ws, sid, 1)
             host.shutdown()
-        _handoff(source, profile, sid)
+        _handoff(source, profile, sid, workspace)
     return sid
 
 

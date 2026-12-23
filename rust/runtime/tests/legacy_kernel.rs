@@ -98,8 +98,9 @@ impl Fixture {
         let db = Connection::open(self.astb.join("astb.sqlite3"))?;
         db.execute_batch(include_str!("fixtures/legacy/kernel_runtime.sql"))?;
         let mut data: Value = serde_json::from_str(include_str!("fixtures/legacy/kernel.json"))?;
+        let identity = self.bind_checkpoint(&mut data["kernel_capsule_manifest"])?;
         let env = match mode {
-            "interactive" | "rebased" => self.environment(mode)?,
+            "interactive" | "rebased" => self.environment(mode, &identity)?,
             "seed" => "legacy-environment".into(),
             _ => bail!("unknown synthetic profile"),
         };
@@ -151,7 +152,6 @@ impl Fixture {
         let manifest = &mut data["kernel_capsule_manifest"];
         assert_eq!(manifest["values"][0]["artifact_ref"], value);
         manifest["environment_digest"] = env.into();
-        manifest["workspace_digest"] = self.workspace_digest()?.into();
         let capsule = store.put_json(manifest, "kernel_capsule_manifest", scope)?;
         for role in [
             "kernel_capsule_pointer",
@@ -167,32 +167,61 @@ impl Fixture {
         Ok(data)
     }
 
-    fn environment(&self, mode: &str) -> Result<String> {
+    fn bind_checkpoint(&self, manifest: &mut Value) -> Result<String> {
+        // The sample was captured on Darwin arm64. Model a same-machine upgrade
+        // using the local worker's platform and the disposable workspace.
+        let python = std::process::Command::new(&self.config.command[0])
+            .current_dir(&self.root)
+            .env_clear()
+            .envs(
+                ["SYSTEMROOT", "WINDIR", "PATH", "TMPDIR", "TEMP", "TMP"]
+                    .into_iter()
+                    .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+            )
+            .env("HOME", &self.root)
+            .env("USERPROFILE", &self.root)
+            .args([
+                "-IBS",
+                "-c",
+                r#"
+import json, os, platform, sys
+info = dict(system=platform.system(), release=platform.release(), machine=platform.machine(),
+            python_executable_name=os.path.basename(sys.executable))
+python = dict(implementation=platform.python_implementation(), version=platform.python_version(),
+              major_minor=f"{sys.version_info.major}.{sys.version_info.minor}")
+identity = "\0".join((info["system"], info["machine"], str(sys.version_info[:3])))
+print(json.dumps([python, info, identity]))
+"#,
+            ])
+            .output()?;
+        ensure!(python.status.success(), "worker identity unavailable");
+        let (interpreter, platform, identity): (Value, Value, String) =
+            serde_json::from_slice(&python.stdout)?;
+        manifest["workspace_digest"] = Self::digest(json!({
+            "schema":"variant1.kernel-workspace-context.v1","roots":[self.root]
+        }))?
+        .into();
+        manifest["python_digest"] = Self::digest(interpreter.clone())?.into();
+        manifest["python"] = interpreter;
+        manifest["platform_digest"] = Self::digest(platform.clone())?.into();
+        manifest["platform"] = platform;
+        Ok(identity)
+    }
+
+    fn environment(&self, mode: &str, identity: &str) -> Result<String> {
         let package: Value = serde_json::from_str(include_str!("../../../package.json"))?;
         let app = package["version"].as_str().unwrap();
         let input = if mode == "interactive" {
-            let python=std::process::Command::new(&self.config.command[0])
-                .current_dir(&self.root).env_clear()
-                .envs(["SYSTEMROOT","WINDIR","PATH","TMPDIR","TEMP","TMP"].into_iter().filter_map(|k|std::env::var_os(k).map(|v|(k,v))))
-                .env("HOME",&self.root).env("USERPROFILE",&self.root)
-                .args(["-IBS","-c","import platform,sys; print(platform.system(),platform.machine(),sys.version_info[:3],sep=chr(0))"])
-                .output()?;
-            ensure!(python.status.success(), "worker version unavailable");
-            format!("{}\0{app}", std::str::from_utf8(&python.stdout)?.trim_end())
+            format!("{identity}\0{app}")
         } else {
             format!("{app}\0legacy-release\0worker.ipython.v2")
         };
         Ok(format!("{:x}", Sha256::digest(input)))
     }
 
-    fn workspace_digest(&self) -> Result<String> {
-        let mut workspace =
-            json!({"schema":"variant1.kernel-workspace-context.v1","roots":[self.root]});
-        canonicalize(&mut workspace)?;
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&workspace)?)
-        ))
+    fn digest(mut value: Value) -> Result<String> {
+        canonicalize(&mut value)?;
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
     }
 
     fn open(&self) -> Result<KernelManager> {
@@ -487,7 +516,7 @@ fn append_legacy_checkpoint(f: &Fixture) -> Result<()> {
     manifest["kernel_generation"] = 8.into();
     manifest["cell_cursor"] = json!({"sequence":cells.last_insert_rowid(),"execution_id":"later"});
     manifest["capsule_id"] = "capsule_later".into();
-    manifest["workspace_digest"] = f.workspace_digest()?.into();
+    f.bind_checkpoint(manifest)?;
     manifest["artifact_refs"] = json!([value]);
     manifest["values"][0]["artifact_ref"] = value.clone().into();
     manifest["values"][0]["sha256"] = value.rsplit('/').next().unwrap().into();

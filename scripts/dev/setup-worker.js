@@ -92,7 +92,7 @@ function setup(args, env = process.env) {
   } catch (e) {
     console.warn('Playwright Chromium install skipped (' + e.message +
       '). Development browser automation stays unavailable until you rerun ' +
-      '`npm run setup:dev`; packaged VARIANT-1 provisions it on first use.');
+      '`npm run setup:dev`. The release installer already includes Chromium.');
   }
 
   setupPhase = 'pinned desktop driver download/install';

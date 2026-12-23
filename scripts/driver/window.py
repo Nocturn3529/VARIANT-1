@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import struct
 import subprocess
+import sys
 import time
 
 from .cua_client import CuaDriverClient, CuaDriverError, CuaToolError
@@ -107,7 +108,16 @@ class OwnedWindow:
             rect = state.get("window_bounds") if state.get("screenshot_frame_valid") is True else None
             left, top, right, bottom = bounds(rect or row.get("bounds") or row)
             if (width, height) != (right - left, bottom - top):
-                raise CuaDriverError("the smoke form and PNG must have the same pixel scale")
+                # The Windows driver can inset DWM bounds by one physical pixel
+                # per side. This shifts the PNG origin without rescaling it.
+                if (sys.platform != "win32"
+                        or (width, height) != (right - left - 2, bottom - top - 2)
+                        or (state.get("screenshot_width"), state.get("screenshot_height")) != (width, height)
+                        or bounds(state.get("window_bounds")) != bounds(row.get("bounds") or row)):
+                    raise CuaDriverError("the smoke form and PNG must have the same pixel scale")
+                left += 1
+                top += 1
+                state["capture_inset"] = 1
             state["capture"] = (left, top, width, height)
         return state
 

@@ -61,14 +61,18 @@ def exercise_form(window: OwnedWindow, lines: list[str]) -> None:
     def act(action: str, value: str, event: str, *, point: bool = False) -> str:
         state = window.observe(capture=True)
         edit, button = controls(state)
+        x0, y0, width, height = state["capture"]
+        left, top, right, bottom = bounds(button.get("frame") or button.get("bounds"))
+        local = (left - x0, top - y0, right - x0, bottom - y0)
+        if state.get("capture_inset") or "screenshot_frame" in button:
+            if bounds(button.get("screenshot_frame")) != local:
+                raise SystemExit("Confirm frame does not match the window PNG")
         if action == "type_text":
             args = {"text": value, "element_token": token(edit)}
         elif action == "set_value":
             args = {"value": value, "element_token": token(edit)}
         elif point:
-            left, top, right, bottom = bounds(button.get("frame") or button.get("bounds"))
-            x0, y0, width, height = state["capture"]
-            x, y = (left + right) // 2 - x0, (top + bottom) // 2 - y0
+            x, y = (local[0] + local[2]) // 2, (local[1] + local[3]) // 2
             if not 0 <= x < width or not 0 <= y < height:
                 raise SystemExit("Confirm frame falls outside the window PNG")
             args = {"x": x, "y": y}

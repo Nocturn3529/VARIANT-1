@@ -34,6 +34,8 @@ class Fixture:
         self.value = ""
         self.lines = []
         self.inputs = []
+        self.capture = {}
+        self.button = {}
         self.window.bind(1)
 
     def call_tool(self, name, args):
@@ -50,6 +52,8 @@ class Fixture:
             ]}
             if args.get("include_screenshot"):
                 state.update(_image_base64=PNG, screenshot_width=1, screenshot_height=1)
+                state.update(self.capture)
+                state["elements"][1].update(self.button)
             return state
         self.inputs.append((name, args))
         if name == "click":
@@ -73,6 +77,44 @@ class DriverChecks(unittest.TestCase):
         self.assertNotIn("delivery_mode", semantic[1])
         self.assertEqual(button[1]["element_token"], "button")
         self.assertEqual((point[1]["x"], point[1]["y"]), (0, 0))
+
+    @staticmethod
+    def inset_fixture():
+        fixture = Fixture()
+        fixture.row["bounds"] = [-4, 20, -1, 23]
+        fixture.capture["window_bounds"] = {"x": -4, "y": 20, "w": 3, "h": 3}
+        fixture.button.update(frame=[-3, 21, -2, 22], screenshot_frame={"x": 0, "y": 0, "w": 1, "h": 1})
+        return fixture
+
+    def test_windows_inset_translates_the_png_origin_once(self):
+        fixture = self.inset_fixture()
+        with patch("driver.window.sys", SimpleNamespace(platform="win32")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fixture.window.observe(capture=True)["capture"], (-3, 21, 1, 1))
+            script("windows")["exercise_form"](fixture.window, fixture.lines)
+        self.assertEqual(len(fixture.inputs), 4)
+        point = fixture.inputs[-1][1]
+        self.assertEqual((point["x"], point["y"]), (0, 0))
+
+    def test_ambiguous_inset_blocks_input(self):
+        exercise = script("windows")["exercise_form"]
+        for platform, bounds, metadata, button in (
+            ("linux", [-4, 20, -1, 23], {}, {}),
+            ("win32", [-4, 20, -1, 21], {"window_bounds": [-4, 20, -1, 21]}, {}),
+            ("win32", [-4, 20, 0, 24], {"window_bounds": [-4, 20, 0, 24]}, {}),
+            ("win32", [-4, 20, -1, 23], {"window_bounds": [-3, 20, 0, 23]}, {}),
+            ("win32", [-4, 20, -1, 23], {"screenshot_width": None}, {}),
+            ("win32", [-4, 20, -1, 23], {}, {"screenshot_frame": None}),
+            ("win32", [-4, 20, -1, 23], {}, {"screenshot_frame": [1, 1, 2, 2]}),
+        ):
+            with self.subTest(platform=platform, bounds=bounds, metadata=metadata, button=button):
+                fixture = self.inset_fixture()
+                fixture.row["bounds"] = bounds
+                fixture.capture.update(metadata)
+                fixture.button.update(button)
+                with patch("driver.window.sys", SimpleNamespace(platform=platform)):
+                    with self.assertRaises((CuaDriverError, SystemExit)):
+                        exercise(fixture.window, fixture.lines)
+                self.assertFalse(fixture.inputs)
 
     def test_absent_replaced_or_exited_windows_receive_no_input(self):
         for change in ({"pid": 17}, {"title": "another"}, {"window_id": 19}, {}):
