@@ -142,6 +142,64 @@ fn hidden_cleanup_retains_shown_marked_and_user_pages_and_original_openers() {
 }
 
 #[test]
+fn run_cleanup_requires_an_untargeted_command_and_exact_chat_and_run() {
+    let mut h = Harness::new();
+    for (owner, run, name) in [
+        ("a", "r", "ephemeral"),
+        ("a", "r2", "other-run"),
+        ("b", "r", "other-chat"),
+    ] {
+        let opened = h.call(
+            owner,
+            json!({
+                "action":"new_page","tab_id":name,"run_id":run,"internal":true
+            }),
+        );
+        assert_eq!(opened["ok"], true);
+    }
+    let group = h.browser.groups.get_mut("a").unwrap();
+    group.add();
+    let selected = group.tabs[group.current].meta.id.clone();
+    for (id, owner, fields) in [
+        ("missing", "a", json!({})),
+        ("null", "a", json!({"run_id":null})),
+        ("wrong-type", "a", json!({"run_id":7})),
+        ("empty", "a", json!({"run_id":""})),
+        ("space", "a", json!({"run_id":" r"})),
+        ("control", "a", json!({"run_id":"r\n"})),
+        ("long", "a", json!({"run_id":"r".repeat(257)})),
+        ("bad\nid", "a", json!({"run_id":"r"})),
+        ("target", "a", json!({"run_id":"r","tab_id":"ephemeral"})),
+        (
+            "foreign",
+            "a",
+            json!({"run_id":"r","target_id":"other-chat"}),
+        ),
+        ("empty-owner", "", json!({"run_id":"r"})),
+        ("unknown", "unknown", json!({"run_id":"r"})),
+    ] {
+        let mut cmd = fields;
+        cmd["owner_chat_id"] = json!(owner);
+        cmd["action"] = json!("cleanup_run");
+        h.browser
+            .receive(&json!({"id":id,"type":"browser:host:command","command":cmd}));
+        assert_eq!(h.step()[0]["result"]["ok"], false, "{id}");
+        assert_eq!(h.browser.groups["a"].tabs.len(), 3);
+        assert_eq!(h.browser.groups["b"].tabs.len(), 1);
+    }
+    let reply = h.call("a", json!({"action":"cleanup_run"}));
+    assert_eq!(reply["closed"], json!(["ephemeral"]));
+    assert_eq!(reply["tabs"][0]["id"], "other-run");
+    assert_eq!(reply["tabs"][1]["id"], selected);
+    assert_eq!(reply["tabs"][1]["active"], true);
+    assert_eq!(h.browser.groups["b"].tabs[0].meta.id, "other-chat");
+    assert_eq!(
+        h.call("a", json!({"action":"cleanup_run"}))["closed"],
+        json!([])
+    );
+}
+
+#[test]
 fn ignore_duplicates_disconnected_and_expired_requests_without_replay() {
     let mut h = Harness::new();
     let msg = json!({"type":"browser:host:command","id":"new","command":{"action":"new_page","owner_chat_id":"a","internal":true,"run_id":"one"}});

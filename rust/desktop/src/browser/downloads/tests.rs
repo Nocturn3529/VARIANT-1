@@ -574,6 +574,79 @@ fn bridge_inventory_and_automatic_polls_never_share_the_download_or_select_its_p
 }
 
 #[test]
+fn run_cleanup_keeps_the_selected_users_download_until_navigation_or_close() {
+    use super::super::Browser;
+    use crate::deck::Deck;
+    use serde_json::json;
+
+    let ctx = Context::default();
+    let frame = eframe::Frame::_new_kittest();
+    let mut deck = Deck::default();
+    deck.active = "one".into();
+    for saving in [false, true] {
+        let root = download_dir();
+        let mut browser = Browser::new(root.path());
+        browser.open = true;
+        browser.register(false);
+        browser.receive(&json!({"type":"browser:host:registered","available":true}));
+        browser.receive(&json!({"type":"browser:host:command","id":"open","command":{
+            "owner_chat_id":"one","action":"new_page","internal":true,"run_id":"r","tab_id":"temp"
+        }}));
+        browser.prepare(&ctx, &frame, &deck);
+        assert_eq!(browser.finish(&ctx)[0]["result"]["ok"], true);
+        let group = browser.groups.get_mut("one").unwrap();
+        group.add();
+        let tab = &mut group.tabs[group.current];
+        tab.meta.id = "tab-1".into();
+        let signals = tab.downloads.signals.clone();
+        let gate = &signals.gate;
+        let log = Rc::new(Log::default());
+        gate.bind(Some(page()));
+        assert!(gate.accept(request(), log.transfer(ID)));
+        gate.offer(ID, FILE, "report.txt", 12, log.answer());
+        let destination = root.path().join("report.txt");
+        if saving {
+            log.stage(gate, &destination);
+        }
+        browser.receive(
+            &json!({"type":"browser:host:command","id":"finish","command":{
+                "owner_chat_id":"one","action":"cleanup_run","run_id":"r"
+            }}),
+        );
+        assert!(!browser.has_work("one"));
+        browser.prepare(&ctx, &frame, &deck);
+        // Inspect dispatch before the frame's live WebKit identity check.
+        let group = &browser.groups["one"];
+        assert_eq!(group.tabs.len(), 1);
+        assert_eq!(group.tabs[group.current].meta.id, "tab-1");
+        assert!(browser.open);
+        if saving {
+            assert!(matches!(gate.display(), Some(Display::Saving)));
+            assert_eq!(log.stops.get(), 0);
+        } else {
+            log.offer(gate);
+        }
+        let action = if saving { "close_page" } else { "navigate" };
+        browser.receive(&json!({"type":"browser:host:command","id":"leave","command":{
+            "owner_chat_id":"one","action":action,"tab_id":"tab-1","url":"about:blank","run_id":"next"
+        }}));
+        browser.prepare(&ctx, &frame, &deck);
+        assert!(!gate.busy());
+        if saving {
+            assert_eq!(log.stops.get(), 1);
+            assert!(browser.groups["one"].tabs.is_empty());
+        } else {
+            assert_eq!(*log.decisions.borrow(), [None]);
+        }
+        let replies = browser.finish(&ctx);
+        assert_eq!(replies[0]["result"]["closed"], json!(["temp"]));
+        assert_eq!(replies[1]["result"]["ok"], true);
+        assert!(!replies[0].to_string().contains("report.txt"));
+        assert!(!destination.exists());
+    }
+}
+
+#[test]
 fn disconnect_or_removing_the_owning_group_releases_the_pending_reply_only_once() {
     use super::super::{Browser, Group};
     for disconnect in [true, false] {

@@ -55,6 +55,8 @@ impl Gate {
 pub(super) struct Local {
     gate: Rc<Gate>,
     delegate: Option<Retained<native::Delegate>>,
+    #[cfg(test)]
+    simulated_child: Cell<bool>,
 }
 
 impl Local {
@@ -80,12 +82,18 @@ impl Local {
 
     pub(super) fn close(&self) {
         self.cancel();
+        #[cfg(test)]
+        self.simulated_child.set(false);
         if let Some(delegate) = &self.delegate {
             delegate.close();
         }
     }
 
     pub(super) fn active(&self) -> bool {
+        #[cfg(test)]
+        if self.simulated_child.get() {
+            return true;
+        }
         self.delegate.as_ref().is_some_and(|d| d.active())
     }
 
@@ -189,5 +197,67 @@ mod tests {
         tab.popup.gate.arm(PAGE, 17, now);
         tab.show(None);
         assert!(!tab.popup.gate.take(PAGE, 17, now, NEXT, true));
+    }
+
+    #[test]
+    fn run_cleanup_preserves_a_local_permit_or_child_and_blocks_ordinary_commands() {
+        use crate::{browser::Browser, deck::Deck};
+        use serde_json::json;
+
+        let ctx = Context::default();
+        let frame = eframe::Frame::_new_kittest();
+        let mut deck = Deck::default();
+        deck.active = "chat".into();
+        for active in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut browser = Browser::new(root.path());
+            browser.register(false);
+            browser.receive(&json!({"type":"browser:host:registered","available":true}));
+            let command = |id: &str, action: &str| {
+                json!({
+                    "type":"browser:host:command","id":id,
+                    "command":{"action":action,"owner_chat_id":"chat","run_id":"run"}
+                })
+            };
+            browser.receive(&command("open", "new_page"));
+            browser.prepare(&ctx, &frame, &deck);
+            let opened = browser.finish(&ctx);
+            let scratch = &opened[0]["result"]["target"]["tab_id"];
+            assert!(scratch.is_string());
+            let group = browser.groups.get_mut("chat").unwrap();
+            group.add();
+            let popup = &group.tabs[group.current].popup;
+            let now = Instant::now();
+            if active {
+                popup.simulated_child.set(true);
+            } else {
+                popup.gate.arm(PAGE, 17, now);
+            }
+            browser.receive(&command("cleanup", "cleanup_run"));
+            assert!(!browser.has_work("chat"));
+            browser.prepare(&ctx, &frame, &deck);
+            let replies = browser.finish(&ctx);
+            assert_eq!(replies[0]["result"]["closed"], json!([scratch]));
+            let group = &browser.groups["chat"];
+            let popup = &group.tabs[group.current].popup;
+            assert_eq!(popup.active(), active);
+            assert_eq!(popup.gate.pending(PAGE, 17, now), !active);
+            browser.receive(&command("read", "tabs"));
+            assert!(browser.has_work("chat"));
+            browser.prepare(&ctx, &frame, &deck);
+            let replies = browser.finish(&ctx);
+            if active {
+                assert_eq!(replies[0]["result"]["code"], "GUEST_NOT_READY");
+                assert!(browser.groups["chat"].tabs[0].popup.active());
+            } else {
+                assert_eq!(replies[0]["result"]["ok"], true);
+                assert!(
+                    !browser.groups["chat"].tabs[0]
+                        .popup
+                        .gate
+                        .pending(PAGE, 17, now)
+                );
+            }
+        }
     }
 }

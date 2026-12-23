@@ -332,6 +332,23 @@ struct Envelope {
     received: Instant,
 }
 
+impl Envelope {
+    // Both hosts send only the action, chat and completed run. A targeted
+    // close or a malformed request must never inherit the cleanup exemption.
+    fn cleanup_run(&self) -> Option<&str> {
+        let run = self.body["run_id"].as_str()?;
+        (self.body["action"] == "cleanup_run"
+            && self.body.as_object()?.len() == 3
+            && self.id.bytes().all(|b| b.is_ascii_graphic())
+            && !self.owner.is_empty()
+            && self.owner.trim() == self.owner
+            && !self.owner.chars().any(char::is_control)
+            && (1..=256).contains(&run.len())
+            && run.bytes().all(|b| b.is_ascii_graphic()))
+        .then_some(run)
+    }
+}
+
 struct Job {
     envelope: Envelope,
     tab: String,
@@ -359,7 +376,10 @@ impl Browser {
     }
 
     pub(crate) fn has_work(&self, chat: &str) -> bool {
-        self.bridge.queue.iter().any(|entry| entry.owner == chat)
+        self.bridge
+            .queue
+            .iter()
+            .any(|entry| entry.owner == chat && entry.cleanup_run().is_none())
             || self
                 .bridge
                 .jobs
@@ -526,34 +546,48 @@ impl Browser {
                 self.bridge.replies.push(result(&envelope.id, missing()));
                 continue;
             }
-            let group = self
-                .groups
-                .entry(owner.clone())
-                .or_insert_with(|| Group::new(&self.profile, owner));
             let action = field(command, "action");
-            if group.tabs.iter().any(|tab| tab.popup.active()) {
+            let cleanup = envelope.cleanup_run();
+            if action == "cleanup_run" && cleanup.is_none() {
                 self.bridge.replies.push(result(
                     &envelope.id,
                     failure(
-                        "GUEST_NOT_READY",
-                        "Close the local pop-up before using this browser.",
+                        "INVALID_BROWSER_COMMAND",
+                        "Invalid browser cleanup request.",
                     ),
                 ));
                 continue;
             }
-            for tab in &group.tabs {
-                tab.popup.cancel();
-            }
-            if !matches!(action, "tabs" | "state" | "downloads" | "drain_downloads") {
+            let group = self
+                .groups
+                .entry(owner.clone())
+                .or_insert_with(|| Group::new(&self.profile, owner));
+            // Run cleanup is local bookkeeping. Drop only the matching tabs,
+            // leaving the user's page, pop-up permit and transfer intact.
+            if cleanup.is_none() {
+                if group.tabs.iter().any(|tab| tab.popup.active()) {
+                    self.bridge.replies.push(result(
+                        &envelope.id,
+                        failure(
+                            "GUEST_NOT_READY",
+                            "Close the local pop-up before using this browser.",
+                        ),
+                    ));
+                    continue;
+                }
                 for tab in &group.tabs {
-                    tab.downloads.invalidate();
+                    tab.popup.cancel();
+                }
+                if !matches!(action, "tabs" | "state" | "downloads" | "drain_downloads") {
+                    for tab in &group.tabs {
+                        tab.downloads.invalidate();
+                    }
                 }
             }
-            if matches!(action, "close_page" | "cleanup_run") {
-                let run = field(command, "run_id");
-                let closed = group.remove_matching(|meta| match action {
-                    "close_page" => meta.id == requested,
-                    _ => meta.temporary() && meta.touched_run == run,
+            if action == "close_page" || cleanup.is_some() {
+                let closed = group.remove_matching(|meta| match cleanup {
+                    Some(run) => meta.temporary() && meta.touched_run == run,
+                    None => meta.id == requested,
                 });
                 if !closed.is_empty() && group.tabs.is_empty() && displayed {
                     self.open = false;
