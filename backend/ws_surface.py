@@ -2,6 +2,19 @@
 
 from __future__ import annotations
 
+import re
+
+
+async def _reject_native_pairing_review(websocket, msg) -> bool:
+    if not any(field in msg for field in ("expected_pairing_guard", "confirmed", "client_request_id")):
+        return False
+    reply = {"type": "messaging:error", "error": "This pairing review requires the native host."}
+    client = msg.get("client_request_id")
+    if isinstance(client, str) and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", client):
+        reply["client_request_id"] = client
+    await websocket.send_json(reply)
+    return True
+
 
 async def _messaging_write(
     srv, websocket, msg, *, operation: str, adapter: str, field: str = "",
@@ -94,20 +107,38 @@ def register(on):
             refresh=srv.gateway.restart, error_key="credential_error",
         )
 
-    @on("messaging:pairing:approve")
-    async def _messaging_pairing_approve(srv, websocket, session, msg):
-        changed = srv.gateway.approve_pairing(
-            str(msg.get("platform") or ""), str(msg.get("request_id") or ""))
+    async def _pairing(srv, websocket, msg, decide):
+        platform = msg.get("platform")
+        request = msg.get("request_id")
+        changed = False
+        if isinstance(platform, str) and isinstance(request, str):
+            if "user_id" not in msg:
+                changed = decide(platform, request)
+            elif msg["user_id"] is not None:
+                changed = decide(platform, request, user_id=msg["user_id"])
         if not changed:
             await websocket.send_json({"type": "messaging:error",
                 "error": "pairing request is no longer pending"})
             return
         await srv.hub.broadcast(srv.gateway.public_state())
 
+    @on("messaging:pairing:approve")
+    async def _messaging_pairing_approve(srv, websocket, session, msg):
+        if await _reject_native_pairing_review(websocket, msg):
+            return
+        await _pairing(srv, websocket, msg, srv.gateway.approve_pairing)
+
+    @on("messaging:pairing:deny")
+    async def _messaging_pairing_deny(srv, websocket, session, msg):
+        if await _reject_native_pairing_review(websocket, msg):
+            return
+        await _pairing(srv, websocket, msg, srv.gateway.deny_pairing)
+
     @on("messaging:pairing:revoke")
     async def _messaging_pairing_revoke(srv, websocket, session, msg):
-        changed = srv.gateway.revoke_pairing(
-            str(msg.get("platform") or ""), str(msg.get("user_id") or ""))
+        if await _reject_native_pairing_review(websocket, msg):
+            return
+        changed = srv.gateway.revoke_pairing(msg.get("platform"), msg.get("user_id"))
         if not changed:
             await websocket.send_json({"type": "messaging:error",
                 "error": "approved user was not found"})

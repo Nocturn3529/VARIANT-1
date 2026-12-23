@@ -1,3 +1,4 @@
+import {getPluginsState, registerPluginsPanel} from "../frontend/main-deck/src/pluginsStore";
 import {setChatProjectContext,setChatProject,ingestChatProjects,getChatProjects} from "../frontend/main-deck/src/state/chatProjectStore";
 import {traceSummary} from "../frontend/main-deck/src/chat/traceModel";
 import assert from "node:assert/strict";
@@ -448,6 +449,24 @@ async function testDeckRuntimeHydration(): Promise<void> {
     [...INITIAL_DECK_COMMANDS],
     "a new connection generation receives one fresh hydration burst",
   );
+  runtime.setSettingsCategory("plugins");
+  const start = sockets[1].sent.length;
+  registerPluginsPanel(runtime);
+  registerPluginsPanel(runtime);
+  const list = JSON.parse(sockets[1].sent[start]);
+  assert.equal(list.type, "extension-v2:list");
+  assert.equal(list.guarded_activation, true);
+  assert.equal(sockets[1].sent.length, start + 1);
+  sockets[1].message({
+    type: "extension-v2:accepted", schema: "variant1.extension-command.v2",
+    request_id: list.request_id, operation: "list", result: [{package_id: "test.plugin"}],
+  });
+  assert.equal(getPluginsState().connected, true);
+  assert.equal(getPluginsState().loading, false);
+  assert.equal(getPluginsState().plugins[0]?.package_id, "test.plugin");
+  sockets[1].disconnect();
+  assert.equal(getPluginsState().connected, false);
+  assert.deepEqual(getPluginsState().plugins, []);
   runtime.stop();
   runtime.stop();
   assert.equal(lifecycle.filter(item=>item==="stop").length,1,"module cleanup runs once per active runtime lifetime");

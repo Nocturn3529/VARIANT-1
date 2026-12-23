@@ -66,6 +66,7 @@ export type SessionContextState = Readonly<{
   modelProviders: ComposerModelProvider[];
   newChatModel?: NewChatModel;
   localModel?: string;
+  localDefaultGuard?: boolean;
   settingsPending: Readonly<{requestId:string;operation:"mode:set"|"reasoning:effort:set";label:string;checking:boolean}> | null;
   settingsError: string;
   settingsErrorLabel: string;
@@ -211,6 +212,7 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
     modelProviders: existing.modelProviders,
     newChatModel: existing.newChatModel,
     localModel: existing.localModel,
+    localDefaultGuard: existing.localDefaultGuard,
     settingsPending: existing.settingsPending,
     settingsError: existing.settingsError,
     settingsErrorLabel: existing.settingsErrorLabel,
@@ -462,6 +464,7 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
       modelProviders: failed ? existing.modelProviders : parseModelProviders(message.providers),
       newChatModel: failed ? existing.newChatModel : defaultRoute && {...defaultRoute, automatic: message.default_source === "fallback"},
       localModel: failed ? existing.localModel : typeof message.local_model === "string" ? message.local_model : "",
+      localDefaultGuard: failed ? existing.localDefaultGuard : message.local_default_guard === true,
     };
     cache.set(sessionId, next);
     if (store.getState().sessionId === sessionId) store.replaceState(next);

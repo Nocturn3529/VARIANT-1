@@ -13,6 +13,8 @@ from core_invariants import cancellation_is_requested
 from observability.activity import clip as _clip
 from run_context import current_run_context
 
+from .child_checkpoint import ChildCheckpoint
+
 
 @dataclass
 class ChildWorkerPorts:
@@ -23,6 +25,7 @@ class ChildWorkerPorts:
     active_session: Callable[[], Any]
     template_dirs: tuple[str, ...]
     bind_execution_run: Callable[[str],None] | None = None
+    checkpoint: ChildCheckpoint | None = None
 
 
 class ChildWorkerResult(str):
@@ -134,16 +137,21 @@ async def run_child_worker(
         subagent_thread_id,
     )
 
-    parent_thread_id = str((ctx.metadata or {}).get("parent_thread_id") or "")
-    thread_id = subagent_thread_id(
-        parent_thread_id=parent_thread_id,
-        task=task,
-        instructions=instructions,
-    )
-    prior_run = prior_incomplete_run_for_thread(
-        thread_id,
-        expected_revision=worker_config.graph_revision,
-    )
+    checkpoint = ports.checkpoint
+    if checkpoint is not None:
+        thread_id = checkpoint.thread_id
+        prior_run = checkpoint.head.state if checkpoint.head is not None else None
+    else:
+        parent_thread_id = str((ctx.metadata or {}).get("parent_thread_id") or "")
+        thread_id = subagent_thread_id(
+            parent_thread_id=parent_thread_id,
+            task=task,
+            instructions=instructions,
+        )
+        prior_run = prior_incomplete_run_for_thread(
+            thread_id,
+            expected_revision=worker_config.graph_revision,
+        )
     resume_snapshot = None
     if prior_run:
         resume_snapshot = dict(prior_run)
@@ -199,7 +207,7 @@ async def run_child_worker(
 
     from agent_engine.executor import execute_headless_worker
     run_state = await execute_headless_worker(
-        snapshot_store=ports.agent.snapshot_store,
+        snapshot_store=checkpoint if checkpoint is not None else ports.agent.snapshot_store,
         config=worker_config,
         title=task,
         goal=task,

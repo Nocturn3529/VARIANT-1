@@ -1,0 +1,2 @@
+[alias]
+native = "run --locked --offline --quiet --package variant1-native-dev --"

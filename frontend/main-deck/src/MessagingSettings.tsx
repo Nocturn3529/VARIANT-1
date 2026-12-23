@@ -2,15 +2,53 @@ import {useEffect, useMemo, useRef, useState, type FormEvent} from "react";
 import {
   refresh,
   onMessagingWriteResult,
+  getPlatformState,
   send,
-  setMessagingAdapterEnabled,
-  setMessagingGatewayEnabled,
+  sendMessagingToggle,
   usePlatformState,
 } from "./store";
+import {notifyToast} from "./state/toastStore";
+import {detachedChatId} from "./runtime/viewIdentity";
 import type {GatewayAdapter, MessagingPairingUser} from "./types";
 import {selectSettingsCategory} from "./state/appStore";
 import {Button} from "./ui/Button";
 import {Switch} from "./ui/Switch";
+
+function setMessagingGatewayEnabled(enabled: boolean) {
+  const {gateway} = getPlatformState();
+  if (!sendMessagingToggle({type: "messaging:set", enabled}, gateway && {...gateway, enabled})) {
+    notifyToast("Could not update messaging gateway — backend offline");
+  }
+}
+
+function setMessagingAdapterEnabled(adapterId: string, enabled: boolean) {
+  const {gateway} = getPlatformState();
+  const adapter = gateway?.adapters.find(item => item.id === adapterId);
+  if (!gateway || !adapter) return;
+  const adapters = gateway.adapters.map(item => item === adapter
+    ? {...item, config: {...item.config, enabled}}
+    : item);
+  if (!sendMessagingToggle({type: "messaging:set", adapter: adapterId, config: {enabled}}, {...gateway, adapters})) {
+    notifyToast(`Could not update ${adapter.display_name} — backend offline`);
+  }
+}
+
+function decidePairing(user: MessagingPairingUser, action: "approve" | "deny" | "revoke") {
+  const {connected, gateway, pairingReady} = getPlatformState();
+  if (!connected || !pairingReady || !gateway || gateway.config_error || detachedChatId()) return;
+  const {platform, user_id, request_id} = user;
+  const pending = action !== "revoke";
+  const users = pending ? gateway.pairing.pending : gateway.pairing.approved;
+  if (!users.includes(user) || ![platform, user_id, ...(pending ? [request_id] : [])]
+    .every(value => typeof value === "string" && value.trim() === value && value.length > 0)) return;
+  if (action === "deny" && (gateway.pairing_deny_supported !== true || gateway.config_error !== "")) return;
+  const reviewed = gateway.pairing_guard_required === true
+    ? {expected_pairing_guard: gateway.pairing_guard, confirmed: true, client_request_id: crypto.randomUUID()}
+    : {};
+  send(action === "revoke"
+    ? {type: "messaging:pairing:revoke", platform, user_id, ...reviewed}
+    : {type: action === "approve" ? "messaging:pairing:approve" : "messaging:pairing:deny", platform, user_id, request_id, ...reviewed});
+}
 
 function pairingLabel(user: MessagingPairingUser): string {
   return user.user_name || user.user_id;
@@ -37,14 +75,20 @@ function PairingRows({title, rows, pending}: {
   rows: MessagingPairingUser[];
   pending?: boolean;
 }) {
+  const {connected, gateway, pairingReady} = usePlatformState();
   if (!rows.length) return null;
+  const available = connected && pairingReady && !gateway?.config_error;
+  const deny = pending && available && gateway?.pairing_deny_supported === true && gateway.config_error === "";
   return <section className="messaging-pairing">
     <h4>{title}</h4>
-    {rows.map(user => <div className="messaging-pairing-row" key={`${user.platform}:${user.user_id}`}>
-      <span><strong>{pairingLabel(user)}</strong><small>{user.user_id}</small></span>
-      <Button tone="quiet" onClick={() => send(pending
-        ? {type: "messaging:pairing:approve", platform: user.platform, request_id: user.request_id}
-        : {type: "messaging:pairing:revoke", platform: user.platform, user_id: user.user_id})}>
+    {gateway?.pairing_guard_required && !available && <p>Refresh Messaging to review the current list.</p>}
+    {rows.map(user => <div className="messaging-pairing-row" key={JSON.stringify([user.platform,user.user_id,user.request_id])}>
+      <span><strong>{pairingLabel(user)}</strong><small>{user.user_id}</small>
+        {user.conversation_id && <small>Conversation {user.conversation_id}</small>}</span>
+      {deny && <Button tone="quiet" disabled={!user.request_id || !user.user_id}
+        onClick={() => decidePairing(user, "deny")}>Deny</Button>}
+      <Button tone="quiet" disabled={!available || !user.user_id || (pending && !user.request_id)}
+        onClick={() => decidePairing(user, pending ? "approve" : "revoke")}>
         {pending ? "Approve" : "Revoke"}
       </Button>
     </div>)}
@@ -198,7 +242,7 @@ function PlatformDetail({adapter}: {adapter: GatewayAdapter}) {
       <span><strong>Accept anyone</strong><small>When off, new senders appear above for approval.</small></span>
       <Switch checked={!!adapter.config?.allow_all} aria-label="Accept anyone"
         onChange={allow_all => send({type: "messaging:set", adapter: adapter.id,
-          config: {...adapter.config, allow_all}})}/>
+          config: {allow_all}})}/>
     </section>
     <footer>{feedback[""] && <p role="status">{feedback[""]}</p>}<Button type="submit" tone="primary">Save changes</Button></footer>
   </form>;

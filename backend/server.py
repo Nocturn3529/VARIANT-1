@@ -54,6 +54,12 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--extension-
 
     raise SystemExit(_extension_worker_main(sys.argv[2:]))
 
+_adapter_startup = None
+if __name__ == "__main__" and sys.argv[1:] == ["--host-adapter"]:
+    import host_adapter
+
+    _adapter_startup = host_adapter.bootstrap()
+
 if __name__ == "__main__":
     from lifecycle import protect_desktop_log_pipes
 
@@ -78,13 +84,18 @@ from observability.activity import (
 
 from paths import APP_ROOT
 
-VERSION = "0.1.1-preview.4"
+VERSION = "0.1.1-preview.5"
 START_TIME = time.time()
 
 DATA_DIR = os.path.abspath(os.environ.get("VARIANT1_DATA_DIR") or APP_ROOT)
 CONFIG_DIR = os.path.join(DATA_DIR, "config")
 
-AUTH_TOKEN = secrets.token_hex(24)
+if __name__ == "__main__":
+    from host_profile_owner import acquire
+
+    acquire(DATA_DIR, adapter=_adapter_startup is not None)
+
+AUTH_TOKEN = _adapter_startup[1]["token"] if _adapter_startup else secrets.token_hex(24)
 INSTANCE_ID = (
     os.environ.get("VARIANT1_BACKEND_INSTANCE_ID", "").strip()
     or secrets.token_hex(16)
@@ -249,6 +260,7 @@ def _bind_server_socket(port: int = 0) -> socket.socket:
         else:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((BACKEND_HOST, port))
+        sock.listen(2048)
         sock.set_inheritable(True)
         return sock
     except Exception:
@@ -256,6 +268,11 @@ def _bind_server_socket(port: int = 0) -> socket.socket:
         raise
 
 def main() -> int:
+    if _adapter_startup is not None:
+        return host_adapter.serve(
+            _adapter_startup, app=app, host=APP, runtime=_RUNTIME,
+            bind_socket=_bind_server_socket, publish_bridge=publish_bridge,
+        )
     parser = argparse.ArgumentParser(description="VARIANT-1 backend")
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--port", type=int, default=0)
@@ -263,7 +280,7 @@ def main() -> int:
 
     _RUNTIME["ui_pid"] = lifecycle.desktop_ui_pid(os.environ)
     config = uvicorn.Config(
-        app, host=BACKEND_HOST, port=args.port, log_level="warning", access_log=False,
+        app, host=BACKEND_HOST, port=args.port, workers=1, log_level="warning", access_log=False,
         timeout_graceful_shutdown=3 if _RUNTIME["ui_pid"] else None,
     )
     server_socket = _bind_server_socket(args.port)

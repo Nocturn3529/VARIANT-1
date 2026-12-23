@@ -324,9 +324,9 @@ class SessionRuntimeRegistry:
         )
         return record
 
-    def advance_kernel_generation(self, chat_id: str) -> int:
+    def advance_kernel_generation(self, chat_id: str, *, generation_floor: int = 0) -> int:
         clean = self._chat_id(chat_id)
-        record = self.repository.advance_kernel_generation(clean)
+        record = self.repository.advance_kernel_generation(clean, generation_floor=generation_floor)
         self._emit(
             "runtime:kernel_generation",
             status="ok",
@@ -538,12 +538,17 @@ class SessionRuntimeRegistry:
             tickets = self.repository.list_tickets(
                 record.chat_id,
                 states=(
-                    "queued", "selected", "preparing",
+                    "queued", "resume_queued", "selected", "preparing",
                     "transcript_committing", "running",
                 ),
             )
+            native = [t for t in tickets if t.delivery != "initial" and "native_ledger" in t.proof]
+            if any(t.run_id for t in native):
+                self.repository.native_reply_owner(record.chat_id)
+            if any(t.state in {"queued", "resume_queued"} for t in native):
+                self.repository.park_native_inputs(record.chat_id)
             for ticket in tickets:
-                if ticket.delivery == "initial":
+                if ticket.delivery == "initial" or ticket.state == "resume_queued" or "native_ledger" in ticket.proof:
                     continue
                 has_proof = False
                 checker = getattr(sessions, "has_message_ticket", None)
@@ -764,7 +769,10 @@ class SessionRuntimeRegistry:
             park_reason = self._live[clean].queue_park_reason
         if park_reason:
             self.park_queued_input_tickets(clean, reason=park_reason)
-        if not self._budget_allows(record):
+        if not self._budget_allows(record) or (
+            any(float(limit or 0) > 0 for limit in record.budget_limits.values())
+            and self.repository.native_usage_pending(clean)
+        ):
             raise BudgetExhausted(
                 "chat continuation is paused because its admitted budget is exhausted"
             )
@@ -1314,6 +1322,8 @@ class SessionRuntimeRegistry:
         for ticket in self.repository.list_tickets(
             clean, states=("resume_queued",)
         ):
+            if "native_ledger" in ticket.proof:
+                continue
             already_delivered = ticket.ticket_id in delivered_ids
             if not already_delivered and not include_undelivered:
                 continue
@@ -1782,7 +1792,7 @@ class SessionRuntimeRegistry:
         with self._guard:
             return self._live.setdefault(clean, _LiveRuntime(clean)).writer_lock
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, *, defer_to_kernel_manager: Any = None) -> None:
         tasks: list[asyncio.Task] = []
         kernels: list[Any] = []
         with self._guard:
@@ -1791,8 +1801,15 @@ class SessionRuntimeRegistry:
                 if admission and admission.task and not admission.task.done():
                     admission.task.cancel()
                     tasks.append(admission.task)
-                if live.kernel_lease is not None:
-                    kernels.append(live.kernel_lease)
+                kernel = live.kernel_lease
+                if kernel is None:
+                    continue
+                if (
+                    defer_to_kernel_manager is not None
+                    and getattr(kernel, "manager", None) is defer_to_kernel_manager
+                ):
+                    continue
+                kernels.append(kernel)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for kernel in kernels:

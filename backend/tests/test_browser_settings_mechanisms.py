@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from browser_fabric.adapters import ManagedPlaywrightAdapter
-from browser_fabric.cloud import CloudBrowserLease
+from browser_fabric.cloud import CloudBrowserLease, PROVIDERS
 from browser_fabric.models import BrowserUnavailable, BrowserValidationError
 from browser_fabric.preferences import BrowserPreferences
 from browser_fabric.settings import is_private_url
@@ -115,9 +115,11 @@ async def test_private_browser_policy_recognizes_local_and_lan():
 @pytest.mark.parametrize('provider', ['browserbase', 'browser-use', 'firecrawl'])
 async def test_cloud_browser_uses_cdp_and_releases_without_persisting_signed_url(tmp_path, provider):
     requests = []
-    signed = 'wss://fixture.test/cdp?token=private-cdp-token'
+    signed = PROVIDERS[provider]['base'].replace('https://api.', 'wss://fixture.') + '/cdp?token=private-cdp-token'
     def respond(request):
         requests.append(request)
+        if request.url.path.endswith('/session-1'):
+            return httpx.Response(204)
         return httpx.Response(200, json={'id': 'session-1', 'cdpUrl': signed, 'connectUrl': signed})
     factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(respond), **kwargs)
     resolver = AsyncMock(return_value=SimpleNamespace(secret='private-provider-key', base_url=''))
@@ -156,12 +158,12 @@ async def test_cloud_reconnect_uses_list_for_firecrawl_and_does_not_create_again
     def respond(request):
         requests.append(request)
         assert request.method == 'GET' and request.url.path == '/v2/interact'
-        return httpx.Response(200, json={'sessions': [{'id': 'known', 'status': 'active', 'cdpUrl': 'wss://fixture.test/cdp'}]})
+        return httpx.Response(200, json={'sessions': [{'id': 'known', 'status': 'active', 'cdpUrl': 'wss://fixture.firecrawl.dev/cdp'}]})
     factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(respond), **kwargs)
     resolver = AsyncMock(return_value=SimpleNamespace(secret='fixture', base_url=''))
     lease = CloudBrowserLease({'cloud_provider': 'firecrawl'}, str(tmp_path), resolver, client_factory=factory)
     lease._save({'state': 'active', 'id': 'known'})
-    assert await lease.connect() == 'wss://fixture.test/cdp'
+    assert await lease.connect() == 'wss://fixture.firecrawl.dev/cdp'
     assert len(requests) == 1
 
 
@@ -171,11 +173,11 @@ async def test_rejected_cloud_allocation_can_retry_after_correcting_credentials(
     def respond(_request):
         nonlocal count
         count += 1
-        return httpx.Response(401) if count == 1 else httpx.Response(200, json={'id': 'new', 'cdpUrl': 'wss://fixture.test/cdp'})
+        return httpx.Response(401) if count == 1 else httpx.Response(200, json={'id': 'new', 'cdpUrl': 'wss://fixture.firecrawl.dev/cdp'})
     factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(respond), **kwargs)
     resolver = AsyncMock(return_value=SimpleNamespace(secret='fixture', base_url=''))
     lease = CloudBrowserLease({'cloud_provider': 'firecrawl'}, str(tmp_path), resolver, client_factory=factory)
     with pytest.raises(BrowserUnavailable, match='401'):
         await lease.connect()
     assert lease.lease['state'] == 'closed'
-    assert await lease.connect() == 'wss://fixture.test/cdp'
+    assert await lease.connect() == 'wss://fixture.firecrawl.dev/cdp'

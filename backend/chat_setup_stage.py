@@ -20,6 +20,9 @@ from chat_turn_plan import (
     build_attachment_plan,
     build_resume_plan,
     check_engine_ready,
+    recovery_input,
+    requests_resume,
+    UNVERIFIED_INPUT,
     resolve_session_id,
 )
 from model_runtime.context import projection_budget_tokens
@@ -129,7 +132,7 @@ async def prepare_chat_turn_stage(
         session_id=session_id,
         attachments=attachment,
         resume=ResumePlan(requested=(
-            bool(resume) or (not goal_turn and bool(is_resume_request(attachment.model_text)))
+            requests_resume(source, resume, attachment.model_text, is_resume_request)
         )),
     )
     apply_chat_turn_plan(session, plan)
@@ -182,6 +185,7 @@ async def prepare_chat_turn_stage(
     resume_plan = build_resume_plan(
         text=attachment.model_text,
         resume_flag=resume,
+        source=source,
         session_busy=bool(session.busy),
         reserved=reserved,
         snapshot_resume_state=_scoped_resume_state,
@@ -203,10 +207,9 @@ async def prepare_chat_turn_stage(
         not str(text or "").strip() or is_terminal_commit_only_state(resume_plan.resume_state)
     ):
         resume_state = dict(resume_plan.resume_state or {})
-        resume_task = dict(resume_state.get("task") or {})
-        original_text = str(
-            resume_task.get("goal") or resume_state.get("goal") or ""
-        ).strip()
+        original_text = recovery_input(resume_state, session_id, getattr(ports.io, "runtime_registry", None))
+        if original_text is None:
+            return ChatStageDone(_done(mood="neutral", text=UNVERIFIED_INPUT))
         display_text, labels = display_user_message(original_text)
         plan = replace(
             plan,

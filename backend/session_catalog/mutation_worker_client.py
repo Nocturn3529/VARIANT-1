@@ -13,6 +13,7 @@ import tempfile
 import time
 from typing import Any, Awaitable, Callable
 
+from child_environment import filter_environment
 from kernel_runtime.job_object import KernelJobObject
 from kernel_runtime.worker_path import packaged_kernel_executable
 from process_tree import CREATE_SUSPENDED, resume_owned_process_and_reap
@@ -136,7 +137,7 @@ class MutationWorkerClient:
 
     @staticmethod
     def _environment(root: str, gate: str, token: str) -> dict[str, str]:
-        result = dict(os.environ)
+        result = filter_environment(os.environ)
         result.pop("PYTHONNOUSERSITE", None)
         result.update({
             "VARIANT1_KERNEL_GATE_FILE": gate,
@@ -215,6 +216,7 @@ class MutationWorkerClient:
         named_pids = list(named_pids or ())
         async def cleanup():
             errors = []
+            group_denied = None
             try:
                 try:
                     if process.stdin is not None:
@@ -223,6 +225,11 @@ class MutationWorkerClient:
                     errors.append(exc)
                 try:
                     job.terminate()
+                except PermissionError as exc:
+                    if sys.platform == "darwin":
+                        group_denied = exc
+                    else:
+                        errors.append(exc)
                 except Exception as exc:
                     errors.append(exc)
                 try:
@@ -243,6 +250,9 @@ class MutationWorkerClient:
                     await asyncio.wait_for(process.wait(), timeout=5.0)
                 except Exception as exc:
                     errors.append(exc)
+                else:
+                    if group_denied is not None and not job.confirm_group_exit(process.pid):
+                        errors.append(group_denied)
                 if named_pids:
                     try:
                         alive = await _wait_for_pids_to_exit(

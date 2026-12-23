@@ -3,12 +3,16 @@ name: CI
 on:
   push:
     branches: [master, main]
-    # A v* tag builds every platform and drafts a prerelease (job: release).
     tags: ['v*']
   pull_request:
     branches: [master, main]
 
 jobs:
+  native:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native.yml
+
   backend:
     runs-on: windows-latest
     defaults:
@@ -143,483 +147,72 @@ jobs:
         run: node scripts/test-python.js tests -vv -o faulthandler_timeout=300
 
   macos-package:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-          cache: npm
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Install npm dependencies
-        run: npm ci
-      - name: Backend setup, including pinned cua-driver
-        run: npm run setup:backend
-      - name: Pinned CuaDriver.app is installed with trycua's signature
-        run: |
-          test -x bin/cua-driver/CuaDriver.app/Contents/MacOS/cua-driver
-          grep -qx "$(node -p "require('./scripts/install-cua-driver').VERSION")" bin/cua-driver/VERSION
-          file bin/cua-driver/CuaDriver.app/Contents/MacOS/cua-driver
-          codesign --verify --deep --strict bin/cua-driver/CuaDriver.app
-          codesign -dv bin/cua-driver/CuaDriver.app 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
-          grep -qx 'Identifier=com.trycua.driver' "$RUNNER_TEMP/codesign.txt"
-          grep -qE '^TeamIdentifier=(4YEC26S9KF|YCK386LBJ7)$' "$RUNNER_TEMP/codesign.txt"
-          # Informational: Gatekeeper's view of trycua's notarization.
-          spctl --assess -vv --type execute bin/cua-driver/CuaDriver.app || true
-      - name: CuaDriver.app starts through LaunchServices and serves MCP
-        run: backend/.venv/bin/python scripts/ci-macos-desktop.py
-      # These three steps were missing here while linux-package had them. The
-      # app packaged without a Deck bundle and without a frozen backend, so
-      # macos-qualify launched an app that could never reach a connected
-      # workbench: "Timed out waiting for connected workbench".
-      - name: Build the main deck
-        run: npm run build:deck
-      - name: Build the frozen backend
-        run: npm run build:backend
-      - name: Exercise the freshly frozen backend and kernel
-        run: npm run test:frozen
-      - name: Check native runtime inputs
-        run: node scripts/check-native-runtime.js
-      - name: Build DMG and ZIP with ad-hoc app signing
-        env:
-          CSC_FOR_PULL_REQUEST: "true"
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --mac --publish never
-      - name: Package artifacts exist
-        run: |
-          ls -lh dist
-          find dist -name '*.dmg' -o -name '*.zip' | grep -q .
-      - name: Verify the packaged macOS app signature and frozen backend
-        run: |
-          set -eu
-          for app in dist/mac*/VARIANT-1.app; do
-            /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
-            test -x "$app/Contents/Resources/backend/Variant1Backend"
-          done
-      - name: Package size report
-        if: ${{ always() && !cancelled() }}
-        run: node scripts/package-size-report.js
-      - name: Upload macOS packages
-        uses: actions/upload-artifact@v6
-        with:
-          name: macos-packages
-          path: |
-            dist/*.dmg
-            dist/*.zip
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload macOS update metadata
-        uses: actions/upload-artifact@v6
-        with:
-          name: macos-update-metadata
-          # electron-updater channel files (preview*.yml for prerelease
-          # versions) and differential-download blockmaps. A separate artifact,
-          # so qualify jobs only ever see the installers.
-          path: |
-            dist/latest*.yml
-            dist/preview*.yml
-            dist/*.blockmap
-          if-no-files-found: error
-          retention-days: 14
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-package.yml
+    with:
+      platform: macos
+      runner: macos-latest
+
+  windows-package:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-package.yml
+    with:
+      platform: windows
+      runner: windows-latest
 
   linux-package:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-          cache: npm
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Install npm dependencies
-        run: npm ci
-      - name: Backend setup, including pinned cua-driver
-        run: npm run setup:backend
-      - name: Pinned cua-driver is installed
-        run: |
-          test -x bin/cua-driver/cua-driver
-          grep -qx "$(node -p "require('./scripts/install-cua-driver').VERSION")" bin/cua-driver/VERSION
-      - name: Build the main deck
-        run: npm run build:deck
-      - name: Build the frozen backend
-        run: npm run build:backend
-      - name: Exercise the freshly frozen backend and kernel
-        run: npm run test:frozen
-      - name: Check native runtime inputs
-        run: node scripts/check-native-runtime.js
-      - name: Unsigned AppImage and deb
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --linux --publish never
-      - name: Package artifacts exist
-        run: |
-          ls -lh dist
-          find dist -name '*.AppImage' | grep -q .
-          find dist -name '*.deb' | grep -q .
-      - name: Check the static AppImage runtime and packaged entry points
-        run: |
-          set -eu
-          image="$(realpath dist/*.AppImage)"
-          test -x "$image"
-          headers="$(readelf -lW "$image")"
-          if grep -q INTERP <<< "$headers"; then
-            echo "::error::Expected the static AppImage runtime"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          (cd "$work" && "$image" --appimage-extract >/dev/null)
-          test -x "$work/squashfs-root/AppRun"
-          test -x "$work/squashfs-root/variant1"
-          test -f "$work/squashfs-root/variant1.desktop"
-      - name: Package size report
-        if: ${{ always() && !cancelled() }}
-        run: node scripts/package-size-report.js
-      - name: Upload Linux packages
-        uses: actions/upload-artifact@v6
-        with:
-          name: linux-packages
-          path: |
-            dist/*.AppImage
-            dist/*.deb
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload Linux update metadata
-        uses: actions/upload-artifact@v6
-        with:
-          name: linux-update-metadata
-          # electron-updater channel files (preview*.yml for prerelease
-          # versions) and differential-download blockmaps. A separate artifact,
-          # so qualify jobs only ever see the installers.
-          path: |
-            dist/latest*.yml
-            dist/preview*.yml
-            dist/*.blockmap
-          if-no-files-found: error
-          retention-days: 14
-
-  linux-qualify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    needs: linux-package
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - name: Download built Linux packages
-        uses: actions/download-artifact@v7
-        with:
-          name: linux-packages
-          path: dist
-      - name: Install the deb on the runner host
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ./dist/*.deb
-      - name: Installed payload is complete
-        run: |
-          # electron-builder derives the deb package name and the installed
-          # executable from package.json "name" (variant1), not productName
-          # (VARIANT-1). Assert the names the package actually produces.
-          test -x /opt/VARIANT-1/variant1
-          # llama.cpp is installed in the app, never shipped.
-          test ! -e /opt/VARIANT-1/resources/bin/llama-server
-          test -x /opt/VARIANT-1/resources/bin/cua-driver/cua-driver
-          CUA_DRIVER_RS_TELEMETRY_ENABLED=0 DO_NOT_TRACK=1 /opt/VARIANT-1/resources/bin/cua-driver/cua-driver --version
-          test "$(cat /opt/VARIANT-1/resources/bin/cua-driver/VERSION)" = "$(node -p "require('./scripts/install-cua-driver').VERSION")"
-      - name: Display server libraries for Electron
-        run: |
-          # libasound2 is a virtual package on Ubuntu 24.04 (noble) after the
-          # 64-bit time_t transition; the real package is libasound2t64.
-          # Asking for the old name aborts the job with
-          # "E: Package 'libasound2' has no installation candidate" before any
-          # display assertion runs. libasound2t64 has provided it since 24.04.
-          sudo apt-get install -y --no-install-recommends \
-            fuse3 xvfb x11-utils libgtk-3-0 libnotify4 libnss3 libxss1 \
-            libxtst6 libxrandr2 libasound2t64 libatspi2.0-0 libsecret-1-0
-      - name: Packaged Main Deck smoke (installed binary, Xvfb)
-        env:
-          VARIANT1_E2E_EXECUTABLE: /opt/VARIANT-1/variant1
-        run: xvfb-run -a node scripts/test-deck-electron-smoke.js
-      - name: Restore downloaded AppImage permissions
-        run: |
-          # The artifact ZIP does not carry Unix executable permissions.
-          chmod +x dist/*.AppImage
-          echo "VARIANT1_E2E_EXECUTABLE=$(realpath dist/*.AppImage)" >> "$GITHUB_ENV"
-      - name: Mounted AppImage starts and reopens saved chats (Xvfb)
-        run: |
-          test -c /dev/fuse || sudo modprobe fuse
-          env -u APPIMAGE_EXTRACT_AND_RUN xvfb-run -a node scripts/test-packaged-chat-restart.js
-      - name: AppImage extraction fallback starts (Xvfb)
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: xvfb-run -a node scripts/test-deck-electron-smoke.js
-      - name: Uninstall removes the payload
-        if: ${{ always() }}
-        run: |
-          # Purge rather than remove so packaged conffiles cannot survive, and
-          # never mask the package name: `apt-get remove -y variant-1 || true`
-          # silently matched nothing and left the whole payload in place.
-          if ! sudo apt-get purge -y variant1; then
-            echo "::error::apt-get purge variant1 failed - wrong package name?"
-          fi
-          if [ -e /opt/VARIANT-1 ]; then
-            echo "::error::uninstall left /opt/VARIANT-1 behind"
-            ls -la /opt/VARIANT-1 || true
-            exit 1
-          fi
-
-  macos-qualify:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    needs: macos-package
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - name: Download built macOS packages
-        uses: actions/download-artifact@v7
-        with:
-          name: macos-packages
-          path: dist
-      # The macOS counterpart of the Linux qualification bar: unpack the shipped
-      # artifact, prove the payload is complete and runnable, exercise the
-      # packaged Main Deck, then remove the app and prove nothing is left.
-      #
-      # The bundle and its executable are DISCOVERED, never hardcoded. The Linux
-      # job failed twice because it assumed names electron-builder derives from
-      # package.json; the same trap applies to the .app payload, and the exact
-      # spelling cannot be confirmed from a Windows host.
-      - name: Unpack the app bundle
-        run: |
-          set -eu
-          # find -print -quit, not `find | head -1`: under pipefail the early
-          # close gives find a SIGPIPE and fails the step.
-          zip="$(find dist -name '*.zip' -print -quit)"
-          test -n "$zip"
-          mkdir -p unpacked
-          ditto -x -k "$zip" unpacked
-          app="$(find unpacked -maxdepth 2 -name '*.app' -print -quit)"
-          test -n "$app"
-          exe="$(find "$app/Contents/MacOS" -maxdepth 1 -type f -print -quit)"
-          test -n "$exe"
-          test -x "$exe"
-          printf 'APP=%s\nEXE=%s\n' "$app" "$exe" >> "$GITHUB_ENV"
-          echo "app=$app"
-          echo "exe=$exe"
-      - name: Installed payload is complete
-        run: |
-          set -eu
-          test -x "$EXE"
-          # llama.cpp is installed in the app, never shipped.
-          test ! -e "$APP/Contents/Resources/bin/llama-server"
-          # Packaging must not re-sign trycua's app: macOS grants belong to it.
-          CUA="$APP/Contents/Resources/bin/cua-driver/CuaDriver.app"
-          test -x "$CUA/Contents/MacOS/cua-driver"
-          codesign --verify --deep --strict "$CUA"
-          codesign -dv "$CUA" 2>&1 | grep -qE '^TeamIdentifier=(4YEC26S9KF|YCK386LBJ7)$'
-          CUA_DRIVER_RS_TELEMETRY_ENABLED=0 DO_NOT_TRACK=1 "$CUA/Contents/MacOS/cua-driver" --version
-          test "$(cat "$APP/Contents/Resources/bin/cua-driver/VERSION")" = "$(node -p "require('./scripts/install-cua-driver').VERSION")"
-      - name: Packaged Main Deck smoke (unpacked app)
-        env:
-          VARIANT1_E2E_EXECUTABLE: ${{ env.EXE }}
-        run: node scripts/test-deck-electron-smoke.js
-      - name: Removal leaves nothing behind
-        if: ${{ always() }}
-        run: |
-          set -eu
-          rm -rf "$APP"
-          if [ -e "$APP" ]; then
-            echo "::error::removal left $APP behind"
-            exit 1
-          fi
-          echo "removed $APP"
-
-  # The Windows installer had been produced and checked by hand, so no run in this
-  # workflow ever built it. That is why the 0.1.1-preview.1 release shipped three
-  # platforms from three different commits: Linux and macOS were rebuilt here
-  # while Windows was not rebuilt at all. A version bump is only meaningful if all
-  # three come out of the same tree, so Windows is packaged and qualified here on
-  # the same bar as the other two.
-  windows-package:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-          cache: npm
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Install npm dependencies
-        run: npm ci
-      - name: Backend setup, including pinned cua-driver
-        run: npm run setup:backend
-      - name: Pinned cua-driver is installed
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path bin\cua-driver\cua-driver.exe)) { throw 'cua-driver.exe missing' }
-          if ((Get-Content bin\cua-driver\VERSION -Raw).Trim() -ne (node -p "require('./scripts/install-cua-driver').VERSION")) { throw 'unexpected cua-driver VERSION' }
-      - name: Build the main deck
-        run: npm run build:deck
-      - name: Build the frozen backend
-        run: npm run build:backend
-      - name: Exercise the freshly frozen backend and kernel
-        run: npm run test:frozen
-      - name: Check native runtime inputs
-        run: node scripts/check-native-runtime.js
-      - name: Unsigned NSIS installer
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --win --x64 --publish never
-      - name: Package artifacts exist
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-ChildItem dist | Format-Table Name, Length
-          $setup = Get-ChildItem dist -Filter *.exe
-          if (-not $setup) { throw 'no installer produced in dist' }
-      - name: Frozen backend is in the packaged payload
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # The frozen backend has to be inside the installed payload, not merely
-          # built on the runner, or the packaged app cannot start a backend. The
-          # macOS job shipped an .app without it and the Deck smoke could never
-          # reach a connected workbench.
-          $payload = Get-ChildItem dist -Recurse -Filter 'Variant1Backend*' -ErrorAction SilentlyContinue
-          if (-not $payload) { throw 'Variant1Backend not found in the packaged payload' }
-          $payload | ForEach-Object { Write-Host "frozen backend: $($_.FullName)" }
-      - name: Package size report
-        if: ${{ always() && !cancelled() }}
-        run: node scripts/package-size-report.js
-      - name: Upload Windows packages
-        uses: actions/upload-artifact@v6
-        with:
-          name: windows-packages
-          path: |
-            dist/*.exe
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload Windows update metadata
-        uses: actions/upload-artifact@v6
-        with:
-          name: windows-update-metadata
-          # electron-updater channel files (preview*.yml for prerelease
-          # versions) and differential-download blockmaps. A separate artifact,
-          # so qualify jobs only ever see the installers.
-          path: |
-            dist/latest*.yml
-            dist/preview*.yml
-            dist/*.blockmap
-          if-no-files-found: error
-          retention-days: 14
-
-  windows-qualify:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    needs: windows-package
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - name: Download built Windows installer
-        uses: actions/download-artifact@v7
-        with:
-          name: windows-packages
-          path: dist
-      - name: Silent install
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $installed = ./scripts/test-nsis-lifecycle.ps1 -Mode Install | ConvertFrom-Json
-          if (-not $installed.first_install -or -not $installed.install_directory -or -not $installed.app_executable) {
-            throw 'missing verified NSIS install receipt'
-          }
-          "INSTALL=$($installed.install_directory)" >> $env:GITHUB_ENV
-          "APPEXE=$($installed.app_executable)" >> $env:GITHUB_ENV
-          Write-Host "app: $($installed.app_executable)"
-      - name: Installed payload is complete
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path $env:APPEXE)) { throw "missing $env:APPEXE" }
-          $bin = Join-Path (Split-Path $env:APPEXE -Parent) 'resources\bin'
-          # llama.cpp is installed in the app, never shipped.
-          if (Get-ChildItem $bin -Filter 'llama-server*' -ErrorAction SilentlyContinue) { throw "llama.cpp must not ship under $bin" }
-          $cua = Join-Path $bin 'cua-driver\cua-driver.exe'
-          if (-not (Test-Path $cua)) { throw "cua-driver.exe missing under $bin" }
-          $env:DO_NOT_TRACK = '1'
-          $env:CUA_DRIVER_RS_TELEMETRY_ENABLED = '0'
-          & $cua --version
-          if ($LASTEXITCODE -ne 0) { throw "cua-driver exited $LASTEXITCODE" }
-          if ((Get-Content (Join-Path $bin 'cua-driver\VERSION') -Raw).Trim() -ne (node -p "require('./scripts/install-cua-driver').VERSION")) { throw 'unexpected cua-driver VERSION' }
-          $frozen = Get-ChildItem (Split-Path $env:APPEXE -Parent) -Recurse -Filter 'Variant1Backend*' -ErrorAction SilentlyContinue
-          if (-not $frozen) { throw 'frozen backend missing from the installed payload' }
-      - name: Packaged Main Deck smoke (installed binary)
-        env:
-          VARIANT1_E2E_EXECUTABLE: ${{ env.APPEXE }}
-        run: node scripts/test-deck-electron-smoke.js
-      - name: Uninstall removes the payload
-        if: ${{ always() }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:INSTALL) {
-            ./scripts/test-nsis-lifecycle.ps1 -Mode Uninstall -InstallDirectory $env:INSTALL
-          }
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-package.yml
+    with:
+      platform: linux
+      runner: ubuntu-latest
 
   release:
-    # Only a v* tag drafts a release, and only after every check and installer
-    # qualification passed. The owner reviews and publishes the draft; the
-    # installed app sees an update only once it is published.
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [backend, backend-linux, backend-macos, frontend-scripts, linux-qualify, macos-qualify, windows-qualify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [native, backend, backend-linux, backend-macos, frontend-scripts, macos-package, windows-package, linux-package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - name: Collect installers and update metadata
-        uses: actions/download-artifact@v7
         with:
-          pattern: '*-{packages,update-metadata}'
-          path: release
-          merge-multiple: true
-      - name: Draft the prerelease
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13.15"
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: native-*
+          path: inbox
+      - name: Bind each qualified package to this tag
+        env:
+          MAC: ${{ needs.macos-package.outputs.manifest }}
+          WINDOWS: ${{ needs.windows-package.outputs.manifest }}
+          LINUX: ${{ needs.linux-package.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$MAC" inbox/native-macos/native-macos.json \
+            "$WINDOWS" inbox/native-windows/native-windows.json \
+            "$LINUX" inbox/native-linux/native-linux.json | sha256sum --strict -c -
+          python -IB scripts/native-release.py collect --revision "$GITHUB_SHA" --input inbox --out release
+          (cd release && sha256sum --strict -c SHA256SUMS)
+      - name: Draft a native release for manual review
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::tag $TAG does not match package.json version $version"
-            exit 1
-          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::release $TAG already exists; published bytes are never replaced"
+            echo "::error::release $TAG already exists"
             exit 1
           fi
-          cd release
-          ls -l
-          test -n "$(ls ./*.yml 2>/dev/null)" || { echo "::error::no update metadata"; exit 1; }
-          sha256sum ./*.exe ./*.dmg ./*.zip ./*.AppImage ./*.deb | sed 's# \./# #' > SHA256SUMS
-          cat SHA256SUMS
           prerelease=()
-          case "$version" in *-*) prerelease=(--prerelease) ;; esac
-          gh release create "$TAG" --draft "${prerelease[@]}" \
-            --title "VARIANT-1 $version" \
-            --notes "Draft created by CI from $GITHUB_SHA. Review the installers, then publish." \
-            ./*
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --verify-tag --draft "${prerelease[@]}" \
+            --title "VARIANT-1 $TAG" \
+            --notes "Rust desktop from $GITHUB_SHA. Manual installation. Check SHA256SUMS and review platform results before publishing." \
+            release/*

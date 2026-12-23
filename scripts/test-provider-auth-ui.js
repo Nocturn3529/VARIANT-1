@@ -19,7 +19,15 @@ function openActions(name){
 dom.window.HTMLDialogElement.prototype.showModal = function () {this.open = true;};
 dom.window.HTMLDialogElement.prototype.close = function () {this.open = false;};
 const React = require("react"), {createRoot} = require("react-dom/client");
-const output = buildSync({stdin: {contents: 'export * from "./store"; export {ProviderAccounts, ProviderKeys} from "./ProviderCenter"; export {Overlay} from "./ui/Overlay";', resolveDir: path.join(root, "frontend/main-deck/src"), loader: "ts"},
+const output = buildSync({stdin: {contents: `
+  export * from "./store";
+  export {ProviderAccounts, ProviderKeys, LocalRuntimePanel} from "./ProviderCenter";
+  export {LocalSetup} from "./onboarding/LocalSetup";
+  export {CloudSetup} from "./onboarding/CloudSetup";
+  export {setModelSetup} from "./state/modelSetup";
+  export * from "./localModelsStore";
+  export {Overlay} from "./ui/Overlay";
+`, resolveDir: path.join(root, "frontend/main-deck/src"), loader: "ts"},
   bundle: true, platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react-dom"], write: false, logLevel: "silent"}).outputFiles[0].text;
 const compiled = new Module(__filename + ".bundle", module); compiled.filename = __filename; compiled.paths = module.paths; compiled._compile(output, __filename);
 const api = compiled.exports, sent = [];
@@ -288,10 +296,161 @@ function checkGoogleAccounts() {
   assert.equal(document.querySelector(".provider-account-guidance"), null);
 }
 
+function checkLocalEngineRequests() {
+  const ids = new Set();
+  const job = {id: "install-one", runtime_id: "llamacpp", status: "running", progress: 40};
+  const update = (jobs, installed = false) => React.act(() => api.ingest({type: "inference:platform",
+    local_runtime: {supported: true, installed, managed_installed: installed, update_available: installed},
+    install_jobs: jobs}));
+  const click = text => {
+    const button = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === text);
+    assert.ok(button && !button.disabled, text);
+    React.act(() => button.click());
+  };
+  const request = (text, expected) => {
+    const before = sent.length;
+    click(text);
+    assert.equal(sent.length, before + 1);
+    const {request_id, ...body} = sent.at(-1);
+    assert.deepEqual(body, expected);
+    assert.equal(typeof request_id, "string");
+    assert.match(request_id, /^[a-zA-Z0-9_-]{1,128}$/);
+    assert.ok(!ids.has(request_id));
+    ids.add(request_id);
+  };
+  const start = {type: "inference:install", runtime_id: "llamacpp", target_id: "managed-binary:llamacpp",
+    operation: "install", backend: "auto"};
+  const cancel = {type: "inference:install:cancel", id: job.id};
+  update([]);
+  React.act(() => mount.render(React.createElement(api.LocalRuntimePanel)));
+  request("Install the local engine", start);
+  update([job]);
+  request("Cancel", cancel);
+  update([], true);
+  request("Update the local engine", {...start, operation: "update"});
+  update([]);
+  api.setLocalModelsContext({send: payload => {sent.push(payload); return true;}});
+  api.setLocalModelsConnection("connected");
+  api.setModelSetup({open: true});
+  React.act(() => mount.render(React.createElement(api.LocalSetup)));
+  const get = sent.findLast(value => value.type === "local-models:get");
+  React.act(() => api.ingestLocalModels({type: "local-models:result", operation: "get", request_id: get.request_id,
+    ok: true, result: {revision: 1, installed: [{id: "one", name: "Demo.gguf", path: "Demo.gguf"}],
+      jobs: [], supported_actions: []}}));
+  React.act(() => document.querySelector('input[name="setup-model"]').click());
+  click("Use installed model");
+  request("Install llama.cpp", start);
+  update([job]);
+  request("Cancel installation", cancel);
+  React.act(() => api.setLocalModelsConnection("offline"));
+}
+
+function checkLmStudioReview() {
+  const address = "http://127.0.0.1:1234/v1";
+  const provider = {name: "lmstudio", display_name: "LM Studio", origin: {kind: "builtin"}, custom: false,
+    auth_methods: ["external"], auth_style: "optional", api_style: "openai", configured: true, base_url: address,
+    base_url_editable: false, models_url: "", credential_count: 1, api_key_configured: true};
+  const key = {id: "fixture", enabled: true, base_url: ""};
+  function update(revision, changes = {}, keys = [key]) {
+    React.act(() => api.ingest({type: "config", mode: "cloud", model_ready: false, providers: [{...provider, ...changes}],
+      credentials_by_provider: {lmstudio: keys}, credential_revision_by_provider: {lmstudio: revision}}));
+  }
+  const dialog = () => document.querySelector("dialog.deck-confirm-dialog[open]");
+  const click = button => React.act(() => { assert.ok(button && !button.disabled); button.click(); });
+  const requests = () => sent.filter(value => value.type === "cloud:provider:check" && value.provider === "lmstudio");
+  const ids = new Set();
+  function receive(expected) {
+    const request = requests().at(-1);
+    assert.match(request.request_id, /^[a-zA-Z0-9_.:-]{1,128}$/);
+    assert.ok(!ids.has(request.request_id));
+    ids.add(request.request_id);
+    assert.deepEqual(request, {type: "cloud:provider:check", provider: "lmstudio", request_id: request.request_id,
+      check_desktop: true, ...expected});
+    React.act(() => api.ingest({type: "cloud:provider:checked", provider: "lmstudio", request_id: request.request_id,
+      connection: {state: "unavailable", checked_at: 100 + ids.size, detail: "Fixture only"}}));
+  }
+
+  React.act(() => { api.setPlatformConnection("offline"); api.setPlatformConnection("connected"); });
+  let revision = 0;
+  for (const view of [api.ProviderAccounts, api.CloudSetup]) {
+    const count = requests().length;
+    update(revision);
+    React.act(() => mount.render(React.createElement(view)));
+    if (view === api.CloudSetup) click(document.querySelector("button.setup-row"));
+    const check = () => click(document.querySelector(view === api.ProviderAccounts
+      ? '[aria-label="Check LM Studio connection"]' : "button.setup-primary"));
+    assert.equal(api.checkProviderConnection("lmstudio"), false);
+    check();
+    assert.ok(dialog().textContent.includes(address));
+    assert.match(dialog().textContent, /Use saved key/);
+    assert.equal(document.activeElement, dialog().querySelector("[data-confirm-cancel]"));
+    click(document.activeElement);
+    assert.equal(dialog(), null);
+    check();
+    update(++revision);
+    assert.equal(dialog(), null);
+    check();
+    React.act(() => { api.setPlatformConnection("offline"); api.setPlatformConnection("connected"); });
+    assert.equal(dialog(), null);
+    update(undefined);
+    check();
+    assert.equal(dialog(), null);
+    for (const changes of [{base_url: address + "/"}, {origin: {kind: "plugin"}}, {models_url: "https://example.invalid"},
+        {credential_count: 2}, {api_key_configured: false}]) {
+      update(revision, changes);
+      check();
+      assert.equal(dialog(), null);
+    }
+    update(revision, {}, [{...key, enabled: false}]);
+    check();
+    assert.equal(dialog(), null);
+    update(revision, {}, [{...key, base_url: "http://127.0.0.1:1235/v1"}]);
+    check();
+    assert.equal(dialog(), null);
+    update(revision);
+    check();
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 121_000;
+      click(dialog().querySelector(".deck-button--danger"));
+    } finally {
+      Date.now = now;
+    }
+    assert.equal(dialog(), null);
+    window.history.replaceState({}, "", "?detached_chat=fixture");
+    check();
+    assert.equal(dialog(), null);
+    window.history.replaceState({}, "", "/");
+    check();
+    assert.equal(requests().length, count);
+    click(dialog().querySelector(".deck-button--danger"));
+    assert.equal(requests().length, count + 1);
+    assert.equal(dialog(), null);
+    receive({use_saved_key: true, expected_revision: revision});
+    update(++revision, {api_key_configured: false, credential_count: 0}, []);
+    check();
+    assert.equal(dialog(), null);
+    assert.equal(requests().length, count + 2);
+    receive({});
+    revision++;
+  }
+  React.act(() => mount.render(React.createElement(api.ProviderAccounts)));
+  update(revision);
+  click(document.querySelector('[aria-label="Check LM Studio connection"]'));
+  click(dialog().querySelector(".deck-button--danger"));
+  const pending = requests().at(-1);
+  update(++revision);
+  React.act(() => api.ingest({type: "cloud:provider:checked", provider: "lmstudio", request_id: pending.request_id,
+    connection: {state: "ready", checked_at: Date.now()/1000, detail: "Stale check"}}));
+  assert.equal(api.getPlatformState().config.providers[0].connection, undefined);
+}
+
 try {
   checkOpenCodeGo();
   checkGoogleAccounts();
-  console.log("Provider sign-in, Antigravity and retired Google accounts, API keys, cancellation, retries and credential pools passed.");
+  checkLocalEngineRequests();
+  checkLmStudioReview();
+  console.log("LM Studio review in Settings and onboarding, local engine request IDs, provider sign-in, Antigravity and retired Google accounts, API keys, cancellation, retries and credential pools passed.");
 } finally {
   React.act(() => {api.setPlatformConnection("offline"); mount.unmount();});
   dom.window.close();

@@ -54,7 +54,7 @@ async def test_nous_live_thought_survives_reconnect_and_reopening(tmp_path, monk
     host = _host_with_stream([])
     host.router.mode = "cloud"
     async def stream(messages, **kwargs):
-        async for token in cloud.call_openai(router, messages, {"max_tokens": 64}, "fixture",
+        async for token in cloud.call_openai(router, messages, {"max_tokens": 64}, "",
                 model="tencent/hy4-flash:free", label="hermes", reasoning_sink=kwargs["reasoning_sink"],
                 tool_call_sink=kwargs.get("tool_call_sink")):
             yield token
@@ -123,7 +123,8 @@ async def test_only_enabled_plaintext_carriers_are_displayed(tmp_path, monkeypat
     events = []
     monkeypatch.setattr(router, "prepare_cloud_payload", lambda value, **_: {**value, **policy})
     sink = ReasoningBuffer(SimpleNamespace(summary_event=events.append))
-    reply = [part async for part in cloud.call_openai(router, [], {"max_tokens": 64}, "fixture",
+    key = "" if provider == "hermes" else "fixture"
+    reply = [part async for part in cloud.call_openai(router, [], {"max_tokens": 64}, key,
              label=provider, model="tencent/hy4-flash:free", reasoning_sink=sink)]
     await sink.finish("done")
     assert reply == ["Answer"]

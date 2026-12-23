@@ -15,6 +15,8 @@ def register(on):
         try:
             if not correlation:
                 raise settings.SettingsValidation("A request ID is required.")
+            if operation == "set" and any(key in message for key in ("edit_id", "approved", "review_id", "review")):
+                raise settings.SettingsValidation("Review provider recovery settings in the current app.")
             result = settings.snapshot(host.router) if operation == "get" else settings.save(host.router, message)
             response.update(ok=True, result=result)
         except settings.SettingsConflict as exc:

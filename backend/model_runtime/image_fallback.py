@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 from typing import Any
 
 from core_invariants import cancellation_is_requested
@@ -60,17 +61,25 @@ def _decode_observation(value: Any) -> bytes:
         return b""
 
 
-def _cached_description(value: Any) -> str:
-    if not isinstance(value, dict):
+def _description_key(router, raw: bytes) -> str:
+    current = getattr(router, "recovery_scope", None)
+    scope = current() if callable(current) else None
+    binding = str(getattr(scope, "authority", "") or "")
+    return hashlib.sha256(binding.encode() + b"\x00" + raw).hexdigest()
+
+
+def _cached_description(value: Any, key: str) -> str:
+    if not isinstance(value, dict) or value.get("_variant1_visual_description_key") != key:
         return ""
     return str(value.get("_variant1_visual_description") or "").strip()
 
 
-def _cache_description(value: Any, description: str, route: str) -> None:
+def _cache_description(value: Any, description: str, route: str, key: str) -> None:
     if not isinstance(value, dict):
         return
     value["_variant1_visual_description"] = str(description or "").strip()
     value["_variant1_visual_description_route"] = str(route or "")
+    value["_variant1_visual_description_key"] = key
 
 
 async def describe_for_text_retry(
@@ -84,26 +93,33 @@ async def describe_for_text_retry(
     from model_runtime.vision import VisionUnavailable, available_vision_routes, describe
 
     selected = list(images) if isinstance(images, (list, tuple)) else [images]
-    selected = [item for item in selected if item]
-    if not selected:
+    if not selected or not all(selected):
         return ""
-    routes = available_vision_routes(
-        router,
-        exclude=(str(rejected_route or ""),),
-    )
+    excluded = (str(rejected_route or ""),)
+    routes = available_vision_routes(router, exclude=excluded)
     if not routes:
         return ""
 
+    keys = []
+    for item in selected:
+        raw = _decode_observation(item)
+        if not raw or cancellation_is_requested(should_stop):
+            return ""
+        keys.append(_description_key(router, raw))
+
     descriptions: list[str] = []
+    pending = []
     for index, item in enumerate(selected, start=1):
         if cancellation_is_requested(should_stop):
             return ""
-        cached = _cached_description(item)
-        if cached:
-            descriptions.append(cached)
-            continue
         raw = _decode_observation(item)
-        if not raw:
+        key = keys[index - 1]
+        if not raw or _description_key(router, raw) != key:
+            return ""
+        label = f"Image {index}: " if len(selected) > 1 else ""
+        cached = _cached_description(item, key)
+        if cached:
+            descriptions.append(label + cached)
             continue
         description = ""
         used_route = ""
@@ -120,14 +136,21 @@ async def describe_for_text_retry(
             if description:
                 used_route = route
                 break
-        if not description:
-            continue
-        _cache_description(item, description, used_route)
-        label = f"Image {index}: " if len(selected) > 1 else ""
+        if (not description or cancellation_is_requested(should_stop)
+                or available_vision_routes(router, exclude=excluded) != routes
+                or _description_key(router, _decode_observation(item)) != key):
+            return ""
+        pending.append((item, description, used_route, key))
         descriptions.append(label + description)
 
-    if not descriptions:
+    current = images if isinstance(images, (list, tuple)) else [images]
+    if len(current) != len(keys) or any(
+        _description_key(router, _decode_observation(item)) != key
+        for item, key in zip(current, keys)
+    ):
         return ""
+    for item, description, used_route, key in pending:
+        _cache_description(item, description, used_route, key)
     return "[Visual observation]\n" + "\n".join(descriptions)
 
 

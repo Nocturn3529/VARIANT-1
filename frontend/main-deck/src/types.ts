@@ -23,7 +23,7 @@ export type ProviderInfo = {
   auth_methods?: Array<"oauth" | "api_key" | "external" | "custom">;
   base_url_editable?: boolean;
   custom?: boolean;
-  origin?: string;
+  origin?: string | {kind: string};
 };
 
 export type CredentialInfo = {
@@ -106,6 +106,11 @@ export type MessagingPairingUser = {
 };
 
 export type GatewayState = {
+  pairing_guard_required?: boolean;
+  pairing_guard?: string;
+  client_request_id?: string;
+  pairing_deny_supported?: boolean;
+  config_error?: string;
   enabled: boolean;
   adapters: GatewayAdapter[];
   stats: Record<string, number>;
@@ -173,6 +178,7 @@ export type ConfigState = {
 export type ToolsState = Record<string, unknown>;
 
 export type PlatformState = {
+  pairingReady?: boolean;
   connected: boolean;
   configLoaded?: boolean;
   config: ConfigState;
@@ -200,6 +206,7 @@ export type PlatformState = {
 };
 
 export type WebSearchProvider =
+  | "disabled"
   | "variant1" | "ddgs" | "brave-free" | "exa" | "firecrawl"
   | "keenable" | "parallel" | "searxng" | "tavily" | "xai";
 
@@ -230,6 +237,7 @@ export type AgentToolsState = {
   variant1SearchCacheHit: boolean;
   variant1SearchError: string;
   variant1EngineHealth: Record<string, string>;
+  searxngReview: boolean;
   searxngBaseUrl: string;
   searxngAutostart: boolean;
   searxngManaged: boolean;

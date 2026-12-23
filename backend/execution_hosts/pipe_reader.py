@@ -13,8 +13,9 @@ import time
 
 
 class PipeReader:
-    def __init__(self, stream, on_output, *, name: str) -> None:
+    def __init__(self, stream, on_output, *, name: str, nonblocking=False) -> None:
         self.stream = stream
+        self._nonblocking = nonblocking
         self.on_output = on_output
         self.eof = stream is None
         self.error = ""
@@ -28,7 +29,8 @@ class PipeReader:
         if stream is None:
             return
         try:
-            os.set_blocking(stream.fileno(), False)
+            if not self._nonblocking:
+                os.set_blocking(stream.fileno(), False)
             while time.monotonic() < self._deadline:
                 try:
                     data = stream.read(65536)
@@ -84,8 +86,9 @@ def stop_readers(readers, timeout: float = 1.0) -> bool:
 class PipeInput:
     """Serialize stdin writes without letting an idle child block closure."""
 
-    def __init__(self, stream) -> None:
+    def __init__(self, stream, *, nonblocking=False) -> None:
         self.stream = stream
+        self._nonblocking = nonblocking
         self._lock = threading.Lock()
         self._closed = threading.Event()
 
@@ -93,7 +96,8 @@ class PipeInput:
         with self._lock:
             if self.stream is None or self._closed.is_set():
                 raise BrokenPipeError("process stdin is closed")
-            os.set_blocking(self.stream.fileno(), False)
+            if not self._nonblocking:
+                os.set_blocking(self.stream.fileno(), False)
             data = memoryview(data)
             written = 0
             while written < len(data) and not self._closed.is_set():
@@ -109,8 +113,8 @@ class PipeInput:
                     self._closed.wait(0.02)
             return written
 
-    def close(self) -> None:
+    def close(self, *, close_stream=True) -> None:
         self._closed.set()
         with self._lock:
-            if self.stream is not None and not self.stream.closed:
+            if close_stream and self.stream is not None and not self.stream.closed:
                 self.stream.close()

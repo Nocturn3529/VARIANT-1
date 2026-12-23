@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
+from child_environment import filter_environment
 from core_invariants import canonical_json as _stable, request_fingerprint
 from process_tree import (
     OwnedProcessTree,
@@ -246,7 +247,7 @@ class _WorkerProcess:
                 | CREATE_SUSPENDED
             )
         inherited = {
-            key: value for key, value in os.environ.items()
+            key: value for key, value in filter_environment(os.environ).items()
             if not any(
                 marker in key.upper()
                 for marker in (

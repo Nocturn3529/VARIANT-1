@@ -54,7 +54,7 @@ let guestGeneration = 0;
 let referenceEpoch = 0;
 
 function state(handle: BrowserHandle) {
-  return {...handle.page(), viewport: measureBrowserViewport(handle.webview), document_ready:handle.ready,
+  return {...handle.page(), document_epoch: handle.epoch, viewport: measureBrowserViewport(handle.webview), document_ready:handle.ready,
     recovery_actions:handle.ready ? [] : ["navigate", "reload", "new_page"], downloads:downloadsForTab(handle.id), download_dialog_pending:false};
 }
 
@@ -85,7 +85,14 @@ export function registerWorkbenchBrowser(
       if (guestId) void window.variant1Deck?.bindWorkbenchBrowser?.(id, guestId).catch(() => {});
     } catch {  }
   };
-  const ready = () => { handle.ready = true; handle.failure = ""; handle.committedUrl=page().url; bind(); mark(); };
+  const ready = () => {
+    if (!handle.epoch) handle.epoch = ++referenceEpoch;
+    handle.ready = true;
+    handle.failure = "";
+    handle.committedUrl = page().url;
+    bind();
+    mark();
+  };
   const stopped = () => {
     if (handle.ready || !handle.committedUrl || !webview.executeJavaScript) return;
     const document = handle.document;
@@ -93,11 +100,11 @@ export function registerWorkbenchBrowser(
       if (handles.get(id) !== handle || !webview.isConnected || handle.document !== document) return;
       const retained = value as {url?:string;ready?:string} | null;
       if (retained?.url === handle.committedUrl && ["interactive", "complete"].includes(String(retained.ready))) {
-        handle.ready=true;handle.failure="";mark();
+        if (!handle.ready) ready();
       }
     }).catch(() => {  });
   };
-  const gone = () => { handle.ready = false; handle.epoch = 0; handle.failure = "Browser renderer stopped; reload the tab"; mark(); };
+  const gone = () => { handle.document++; handle.ready = false; handle.epoch = 0; handle.failure = "Browser renderer stopped; reload the tab"; mark(); };
   webview.addEventListener("did-start-navigation", navigate);
   webview.addEventListener("did-navigate", committed);
   webview.addEventListener("did-navigate-in-page", committed);
@@ -129,11 +136,11 @@ export function activateWorkbenchBrowser(id: string): void {
   if (handles.has(id)) activeId = id;
 }
 
-export function workbenchBrowserTargets(ownerChatId?: string) {
+export function workbenchBrowserTargets(ownerChatId?: string, tabId?: string) {
   const preview = getPreviewState();
   const tabs = preview.tabs.filter(t => t.target.kind === "url" && (ownerChatId === undefined || (t.ownerChatId || "") === ownerChatId));
   const selections = new Map<string, string | undefined>();
-  return tabs.map(tab => {
+  return (tabId ? tabs.filter(tab => tab.id === tabId) : tabs).map(tab => {
     const owner = tab.ownerChatId || "";
     if (!selections.has(owner)) selections.set(owner, selectedBrowserId(tabs.filter(t => (t.ownerChatId || "") === owner)));
     const handle = handles.get(tab.id);
@@ -147,7 +154,7 @@ export function workbenchBrowserTargets(ownerChatId?: string) {
     return {
       ...(preview.pages[tab.id] || {title:tab.target.label,url:tab.target.url,canGoBack:false,canGoForward:false,loading:false}),
       ...(handle ? state(handle) : {}),
-      id:tab.id, active:tab.id === selections.get(owner), owner_chat_id:owner, shown,
+      id:tab.id, tab_id:tab.id, active:tab.id === selections.get(owner), owner_chat_id:owner, shown,
       opened_by:tab.origin === "agent" || tab.openedRunId ? "agent" as const : "user" as const,
       ...(tab.openedRunId ? {opened_run_id:tab.openedRunId} : {}),
       ...(owner && partition === browserPartition(owner) ? {storage_scope:"chat_until_quit" as const} : {}),
@@ -180,10 +187,19 @@ export function browserCommandDiagnostics(command: Record<string, unknown>) {
     visibility: handle?.webview.getBrowserPresentation ? (handle.webview.getBrowserPresentation().visible ? "visible" : "hidden") : handle?.webview.ownerDocument.visibilityState};
 }
 
+function checkOwnership(id: string, command: Record<string, unknown>): void {
+  if (command.owner_chat_id === undefined) return;
+  const tab = getPreviewState().tabs.find(item => item.id === id);
+  if (!tab || tab.target.kind !== "url" || (tab.ownerChatId || "") !== command.owner_chat_id) {
+    throw new BrowserCommandError("TAB_NOT_FOUND", "Requested browser tab is not in this chat", "guest");
+  }
+}
+
 function selectedHandle(command: Record<string, unknown>): BrowserHandle {
   const requested = String(command.tab_id || command.target_id || "");
   const handle = requested ? handles.get(requested) : handles.get(activeId) || [...handles.values()].at(-1);
   if (!handle) throw new BrowserCommandError("TAB_NOT_FOUND", requested ? "Requested browser tab is not open" : "No browser tab is open");
+  checkOwnership(handle.id, command);
   activeId = handle.id;
   return handle;
 }
@@ -339,10 +355,17 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   const valid = (sameDocument = true) => {
     checkBrowserRequest(signal);
     if (handles.get(handle.id) !== handle || !handle.webview.isConnected) throw new BrowserCommandError("GUEST_REPLACED", "Browser guest moved or closed; read the current tab again", "guest");
+    checkOwnership(handle.id, command);
     if (sameDocument && documentGeneration !== handle.document) throw new BrowserCommandError("DOCUMENT_CHANGED", "Browser document changed during the request; read the page again", "document");
     if (requiresDocument && !handle.ready) throw new BrowserCommandError(handle.failure ? "GUEST_STOPPED" : "GUEST_NOT_READY", handle.failure || "Browser document is not ready; navigate or reload this tab to recover", "ready");
   };
   valid();
+  if (command.document_epoch !== undefined) {
+    if (!handle.epoch || command.document_epoch !== handle.epoch) {
+      throw new BrowserCommandError("STALE_ELEMENT_REFERENCE", "The document changed. Read the page again.", "element");
+    }
+    if (["click", "fill", "keys"].includes(action)) targetRef(command.target || command.backend_ref, handle.epoch);
+  }
   if (handle.webview.lease && handle.webview.getBrowserPresentation && !handle.webview.getBrowserPresentation().visible && !["state", "tabs"].includes(action)) {
     await browserDeadline(handle.webview.lease(), 3000, "ready", signal);
     valid();
@@ -373,7 +396,11 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   if(webview.flushLayout && action!=="state" && action!=="tabs"){
     await browserDeadline(webview.flushLayout(action==="screenshot"),2000,"viewport",signal);valid();
   }
-  const current = () => ({...state(handle), tab_id: handle.id});
+  const current = () => {
+    valid(false);
+    const owner = typeof command.owner_chat_id === "string" ? command.owner_chat_id : undefined;
+    return workbenchBrowserTargets(owner, handle.id)[0] ?? {...state(handle), tab_id: handle.id};
+  };
   if (action === "set_visible") return {ok: true, state: current()};
   if (action === "set_bounds" || action === "set_viewport") {
     let requested;
@@ -439,7 +466,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   }
   if (action === "read") {
     if (!webview.executeJavaScript) throw new Error("Browser tab is not ready");
-    if (!handle.epoch) handle.epoch = ++referenceEpoch;
     const result = await execute(pageSnapshotScript(
       handle.epoch,
       Number(command.max_elements ?? 1000),

@@ -14,6 +14,9 @@ import platform
 import sys
 from urllib.parse import urlparse
 
+from child_environment import is_host_setting
+from model_runtime.context import LocalModelMismatch
+
 
 RUNTIME_MANIFESTS = {
     "llamacpp": {
@@ -132,12 +135,23 @@ def runtime_config(cfg: dict, runtime_id: str) -> dict:
     }
 
 
+def check_credential_name(name: str | None) -> None:
+    if is_host_setting(str(name or "").strip()):
+        raise LocalModelMismatch("API key environment variable uses a reserved name")
+
+
+def check_destination_change(prior: str, selected: str, updates: dict) -> None:
+    if (prior or selected) and updates.get("api_key_env") != "":
+        raise ValueError("Clear the credential before changing the address, then select it separately.")
+
+
 def configure_runtime(cfg: dict, runtime_id: str, updates: dict) -> dict:
     runtime_id = normalize_runtime_id(runtime_id)
     if runtime_id == "llamacpp":
         raise ValueError("llama.cpp is configured by VARIANT-1's local model controls")
     updates = updates if isinstance(updates, dict) else {}
     current = runtime_config(cfg, runtime_id)
+    original = current.copy()
     if "endpoint" in updates:
         current["endpoint"] = validate_endpoint(updates.get("endpoint"))
     if "model" in updates:
@@ -149,7 +163,12 @@ def configure_runtime(cfg: dict, runtime_id: str, updates: dict) -> dict:
         env_name = str(updates.get("api_key_env") or "").strip()
         if env_name and not env_name.replace("_", "A").isalnum():
             raise ValueError("API key environment variable must contain only letters, numbers, and underscores")
+        check_credential_name(env_name)
         current["api_key_env"] = env_name[:120]
+    stored = (cfg.get("inference") or {}).get("runtimes") or {}
+    if "endpoint" in updates and stored.get(runtime_id) and updates.get("api_key_env") != "":
+        if validate_endpoint(original["endpoint"]) != current["endpoint"]:
+            check_destination_change(original["api_key_env"], current["api_key_env"], updates)
     inference = cfg.setdefault("inference", {})
     if not isinstance(inference, dict):
         inference = {}
@@ -207,7 +226,8 @@ def runtime_catalog(cfg: dict, engine=None) -> dict:
             "native_install_supported": native["supported"],
             "native_install_detail": native["detail"],
             "credential_available": bool(
-                configured["api_key_env"] and os.getenv(configured["api_key_env"])),
+                configured["api_key_env"] and not is_host_setting(configured["api_key_env"])
+                and os.getenv(configured["api_key_env"])),
         })
         items.append(item)
     return {

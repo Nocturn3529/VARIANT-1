@@ -85,7 +85,7 @@ export function LocalSetup({back, finish}: PathProps) {
   function installEngine() {
     setError("");
     setEngineRequest(latest?.id || "");
-    if (!send({type: "inference:install", runtime_id: "llamacpp", target_id: "managed-binary:llamacpp",
+    if (!send({type: "inference:install", request_id: crypto.randomUUID(), runtime_id: "llamacpp", target_id: "managed-binary:llamacpp",
       operation: "install", backend: "auto"})) {
       setError("The engine request could not be sent.");
       setEngineRequest(null);
@@ -133,7 +133,7 @@ export function LocalSetup({back, finish}: PathProps) {
       {problem && <p role="alert">{problem}</p>}
       {verifyJob && <p role="status">{pending.get ? "Checking download…" : "Refresh the library to check the download status."}</p>}
       <footer>
-        {install ? <button type="button" className="setup-plain" onClick={() => send({type: "inference:install:cancel", id: install.id})}>Cancel installation</button>
+        {install ? <button type="button" className="setup-plain" onClick={() => send({type: "inference:install:cancel", request_id: crypto.randomUUID(), id: install.id})}>Cancel installation</button>
           : working && job ? <button type="button" className="setup-plain" disabled={busy || !can("cancel")}
             onClick={() => requestLocalModels("cancel", {job_id: job.id})}>Cancel download</button>
           : <Back disabled={busy || waitingForEngine} onClick={() => {

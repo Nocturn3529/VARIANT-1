@@ -1,0 +1,63 @@
+{
+  "runs": [
+    {
+      "chooser": {
+        "application_sha256": "c066c470402fff46b0f034f3434c75db6d1bd5464d29385a622dd0db6bc8962d",
+        "direct_dialog": true,
+        "expected_name": true,
+        "destination_verified_before_save": true,
+        "bytes": 131072,
+        "sha256": "02c9a68f567b8ec215d893cde67ae2da41ba3c9b838d0ba4d3d04ab3cdc58da6"
+      },
+      "resources": {
+        "observed": 12,
+        "reaped": [],
+        "survivors": [],
+        "record_absent": true,
+        "temp": []
+      },
+      "fixture": {
+        "requests": [
+          "page",
+          "file"
+        ],
+        "calls": 0,
+        "fileMatches": true
+      },
+      "wrapper_exit": 1,
+      "reason": "The first lab wrapper incorrectly expected the host to remain running until the UI exited. File and process checks passed independently."
+    },
+    {
+      "chooser": {
+        "application_sha256": "c066c470402fff46b0f034f3434c75db6d1bd5464d29385a622dd0db6bc8962d",
+        "direct_dialog": true,
+        "expected_name": true,
+        "destination_verified_before_save": true,
+        "bytes": 131072,
+        "sha256": "02c9a68f567b8ec215d893cde67ae2da41ba3c9b838d0ba4d3d04ab3cdc58da6"
+      },
+      "resources": {
+        "observed": 11,
+        "reaped": [],
+        "survivors": [],
+        "record_absent": true,
+        "temp": []
+      },
+      "fixture": {
+        "requests": [
+          "page",
+          "file"
+        ],
+        "calls": 0,
+        "fileMatches": true
+      },
+      "wrapper_exit": 0,
+      "desktop_exit": 0
+    }
+  ],
+  "screenshots_sha256": {
+    "progress.jpeg": "58e2da84b9e70a8debbbe1643309564a9b7deb72c688dc7aeb4d63a466400125",
+    "review.jpeg": "ac88171188c70ebe4d965477ffb43c360d0a60c05eb77eb7d77963564b374a2f",
+    "saved.jpeg": "8a1b2bd76144e65c8663c4c454d89cd92f0e7120493106d2cdd34d0cabdc16fd"
+  }
+}

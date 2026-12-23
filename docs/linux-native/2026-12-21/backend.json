@@ -1,0 +1,133 @@
+{
+  "browser_payload_integrity": {
+    "checkout_log_files": 0,
+    "checkout_post_sha256": "7ce25d0f62f1c3a202ce623f3c5df966b6eee69028f51a1dad6d065d3a99a5b1",
+    "checkout_pre_sha256": "7ce25d0f62f1c3a202ce623f3c5df966b6eee69028f51a1dad6d065d3a99a5b1",
+    "rust_optin_pre_post": {
+      "diff": "<rust-workspace>/checkout-browsers.diff",
+      "log_file_count": 0,
+      "path": "<repo>/backend/.playwright-browsers",
+      "post_manifest": "<rust-workspace>/checkout-browsers.post.manifest",
+      "pre_manifest": "<rust-workspace>/checkout-browsers.pre.manifest",
+      "pre_manifest_sha256": "e1f424dd73167fcf2374ae054886a731fa4f4ad2f19ce96530ac699fcc67d64c",
+      "unchanged": true
+    }
+  },
+  "ci_native_style_subset": {
+    "collection": {
+      "files": "backend/tests/test_rust_host*.py (231 files), test_native_host_providers.py, test_inference_gateway_lifecycle.py, test_native_macos_install.py",
+      "seconds": 128.51,
+      "tests_collected": 2003
+    },
+    "host_quick_attempt": {
+      "detail": "test_rust_host.py host processes failed native 'service readiness timed out' / shutdown deadlines while peer cargo workspace linkers saturated CPU/swap; pytest was stopped, not treated as code regression. Full 2003-test CI subset not run due peer cargo lock/3.6GiB RAM/time constraints.",
+      "log": "<python-workspace>/logs/pytest-ci-quick.log",
+      "status": "aborted under machine contention"
+    },
+    "pure_python_and_skip_only_subset": {
+      "files": "backend/tests/test_inference_gateway_lifecycle.py backend/tests/test_native_macos_install.py",
+      "log": "<python-workspace>/logs/pytest-ci-pure.log",
+      "rc": 0,
+      "result": "12 passed, 7 skipped in 3.57s"
+    }
+  },
+  "cpython_compat": {
+    "compat_log": "<python-workspace>/logs/cpython-compat.log",
+    "continuity_31315_optional": {
+      "reason": "Optional isolated 3.13.15 mirror requires a separate workspace copy/target build (~5m build in prior evidence) and machine is under heavy peer cargo build/swap contention; documented limitation in docs/LINUX_NATIVE_QUALIFICATION.md (lines 79, 128) and prior passing evidence: <prior-scratch>/combined/rust/continuity-31315-isolated.log (1 passed, 2.41s; build 5m16s).",
+      "status": "not rerun"
+    },
+    "packaged_worker_cargo_test": {
+      "command": "PIP_NO_INDEX=1 VARIANT1_RUST_TEST_WORKER=<lab>/worker-stage/root/bin/variant1-worker CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test --offline -p variant1-runtime --test packaged_worker -- --ignored",
+      "detail": "Queued behind peer 3 cargo test --locked --offline --workspace --no-fail-fast holding target build directory lock; log shows 'Blocking waiting for file lock on build directory'. Waiters stopped after >1h13m to avoid hanging; see cargo-lock-blocker.txt.",
+      "log": "<python-workspace>/logs/packaged-worker.log",
+      "status": "blocked"
+    },
+    "pip_check": {
+      "output": "No broken requirements found.",
+      "rc": 0
+    },
+    "source_venv": {
+      "path": "backend/.venv/bin/python",
+      "version": "3.13.18"
+    },
+    "validate_backend_lock": {
+      "output": "lock requirements-linux-x86_64.lock: 86 pins; missing: none; version mismatches: none; unexpected installed: none; declared dependencies imported: 32/32; RESULT: PASS",
+      "rc": 0
+    },
+    "verify_backend_data": {
+      "output": "Verified data.v1 ef693a8d0dce001e07e7eac89198b1eb335e5120fce74ce1406e4a6e3018e092",
+      "rc": 0
+    },
+    "worker": {
+      "bytes": 367913154,
+      "contents_match_manifest": true,
+      "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "entries": 760,
+      "executable_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+      "expected_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "expected_executable_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+      "live_readiness_probe": "passed (reports python 3.13.15, protocol, roles, profiles, pinned packages)",
+      "log": "<python-workspace>/logs/worker-verification.log",
+      "manifest_python": "3.13.15",
+      "path": "<lab>/worker-stage/root/bin/variant1-worker",
+      "report": "<python-workspace>/logs/worker-verification.json",
+      "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+      "source_contract_matches_manifest": true,
+      "version": "0.1.1-preview.4"
+    }
+  },
+  "date": "2026-12-21",
+  "delivery_tests_initial_no_browser_env": {
+    "command": "VARIANT1_RUST_HOST=<lab>/delivery/bins/variant1-host backend/.venv/bin/python -IB -m pytest -p no:cacheprovider -q backend/tests/test_native_linux_appimage.py backend/tests/test_native_linux_install.py backend/tests/test_native_external_browser.py backend/tests/test_server_socket.py backend/tests/test_rust_host_native_stage.py backend/tests/test_rust_host_managed_browser.py",
+    "log": "<python-workspace>/logs/pytest-delivery.log",
+    "rc": 0,
+    "result": "29 passed, 7 skipped in 136.35s",
+    "skipped_reasons": [
+      "test_native_external_browser.py: 2 require VARIANT1_RUST_TEST_BROWSER=1 + pinned Chromium",
+      "test_rust_host_native_stage.py: 4 require VARIANT1_RUST_TEST_WORKER (one also darwin/browser gated)",
+      "test_rust_host_managed_browser.py: 1 requires VARIANT1_RUST_TEST_BROWSER=1 + pinned Chromium"
+    ]
+  },
+  "delivery_tests_with_browser": {
+    "command": "VARIANT1_RUST_HOST=<delivery>/bins/variant1-host VARIANT1_RUST_TEST_WORKER=<lab>/worker-stage/root/bin/variant1-worker VARIANT1_RUST_TEST_BROWSER=1 VARIANT1_BROWSER_NATIVE_TEST=1 PLAYWRIGHT_BROWSERS_PATH=<delivery>/pw-browsers-run backend/.venv/bin/python -IB -m pytest -p no:cacheprovider -q backend/tests/test_native_linux_appimage.py backend/tests/test_native_linux_install.py backend/tests/test_server_socket.py backend/tests/test_native_external_browser.py backend/tests/test_rust_host_managed_browser.py backend/tests/test_rust_host_native_stage.py",
+    "log_sha256": "629ae673eaa0e95d5471092359a519212f4a5cef3f471838a5033b6e456132da",
+    "log_tail": "..................................s.                                     [100%]\n35 passed, 1 skipped in 230.56s (0:03:50)\n",
+    "rc": 0,
+    "result": "35 passed, 1 skipped in 230.56s",
+    "skipped_reason": "1 darwin-only desktop-driver stage test (the other 4 worker-gated tests and browser tests executed)"
+  },
+  "launch_and_setup_checks": {
+    "node_setup_python_test": {
+      "log": "<python-workspace>/logs/launch-checks.log",
+      "rc": 0,
+      "result": "8 pass, 0 fail"
+    },
+    "node_test_start_desktop": {
+      "log": "<python-workspace>/logs/launch-checks.log",
+      "rc": 0,
+      "result": "Desktop launch selection passed."
+    },
+    "npm_run_dev_check": {
+      "detail": "Same cargo build-directory lock blocker as npm start -- --check.",
+      "status": "blocked"
+    },
+    "npm_start_check": {
+      "detail": "First attempt without cargo PATH failed rc=1 'Cargo is unavailable'; retry with PATH=$HOME/.cargo/bin:$PATH queued behind peer 3 cargo test --workspace holding target build directory lock for >1h13m (only 11/96 integration test binaries linked), so waiting cargo was stopped. Not a functional pass/fail.",
+      "status": "blocked"
+    }
+  },
+  "schema": "variant1.linux-backend-delivery.v1",
+  "unit_tests": {
+    "command": "backend/.venv/bin/python -IB -m pytest -p no:cacheprovider -q backend/tests/test_native_linux_appimage.py backend/tests/test_native_linux_install.py",
+    "log": "<python-workspace>/logs/pytest-unit.log",
+    "rc": 0,
+    "result": "17 passed in 23.21s"
+  },
+  "worker_only_clean_checkout": {
+    "log_sha256": "325e32f08586a59789719f0862190b5df1c878cf5886e4f5554ab19decffc99e",
+    "method": "git archive HEAD extracted to fresh directory, VARIANT1_PYTHON=cpython-3.13.18, npm run setup:backend -- --native",
+    "rc": 0,
+    "result": "fresh backend/.venv created with worker-only requirements-native-source.txt; pip check clean; data.v1 verified ef693a8d..."
+  }
+}

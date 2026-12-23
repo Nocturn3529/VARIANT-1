@@ -38,6 +38,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from durable_document import DocumentLoadError, load_document
+from model_runtime.context import worker_model_route_allowed
 
 try:
     from croniter import croniter
@@ -49,6 +50,11 @@ except Exception:
 _DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 MISFIRE_POLICIES = {"latest", "skip"}
 SCHEDULE_GRACE_SECONDS = 60
+
+
+def _claim_route_allowed(task: dict, claim: dict) -> bool:
+    snapshot = claim.get("task_snapshot") or task
+    return isinstance(snapshot, dict) and worker_model_route_allowed(snapshot.get("model_route"))
 
 
 def execution_task_snapshot(task: dict) -> dict:
@@ -68,6 +74,16 @@ def cancellation_epoch(task: dict | None) -> int:
 
 class AutomationPersistenceError(RuntimeError):
     pass
+
+
+class AutomationModelRouteUnavailable(ValueError):
+    def __init__(self):
+        super().__init__("automation_model_route_unavailable")
+
+
+def require_worker_route(route: dict | None) -> None:
+    if not worker_model_route_allowed(route):
+        raise AutomationModelRouteUnavailable()
 
 
 class AutomationCreateConflict(ValueError):
@@ -398,6 +414,7 @@ class AutomationStore:
                     return copy.deepcopy(previous)
                 receipt = {"create_request_id": create_request_id, "create_fingerprint": fingerprint}
 
+            require_worker_route(model_route)
             if trigger.get("type") == "webhook" and not trigger.get("token"):
                 trigger["token"] = secrets.token_hex(8)
             task = {
@@ -418,6 +435,7 @@ class AutomationStore:
             t = next((row for row in next_tasks if row.get("id") == tid), None)
             if not t:
                 return False
+            require_worker_route(fields.get("model_route"))
             if "trigger" in fields:
                 _validate_trigger(fields["trigger"])
             for k in ("name", "prompt", "enabled", "trigger", "durable_checkpoints",
@@ -444,6 +462,7 @@ class AutomationStore:
 
     def pin_model_route(self, tid: str, route: dict) -> dict:
         """One-time upgrade for saved definitions that predate route capture."""
+        require_worker_route(route)
         with self._lock:
             tasks = copy.deepcopy(self.tasks)
             task = next((row for row in tasks if row.get("id") == tid), None)
@@ -498,7 +517,10 @@ class AutomationStore:
                     or str(prior.get("source") or "") != str(source or "trigger")[:40]
                 ):
                     raise RuntimeError("automation trigger claim identity conflict")
+                if not _claim_route_allowed(task, prior):
+                    raise AutomationModelRouteUnavailable()
                 return copy.deepcopy(prior)
+            require_worker_route(task.get("model_route"))
             if len(claims) >= 100:
                 raise RuntimeError("automation has too many uncompleted trigger claims")
             claim = {
@@ -604,6 +626,8 @@ class AutomationStore:
                 for claim in list(task.get("trigger_claims") or ()):
                     if not isinstance(claim, dict) or not claim.get("claim_id"):
                         continue
+                    if not _claim_route_allowed(task, claim):
+                        continue
                     rows.append({
                         "claim_id": str(claim["claim_id"]),
                         "payload": str(claim.get("payload") or ""),
@@ -624,7 +648,7 @@ class AutomationStore:
             for task in next_tasks:
                 if isinstance(task.get("scheduled_claim"), dict):
                     continue
-                if not is_due(task, now_ts):
+                if not worker_model_route_allowed(task.get("model_route")) or not is_due(task, now_ts):
                     continue
                 task_id = str(task.get("id") or "")
                 if not task_id:
@@ -673,7 +697,7 @@ class AutomationStore:
                 if not isinstance(claim, dict):
                     continue
                 claim_id = str(claim.get("claim_id") or "").strip()
-                if not claim_id:
+                if not claim_id or not _claim_route_allowed(task, claim):
                     continue
                 claims.append({
                     "claim_id": claim_id,

@@ -1,10 +1,9 @@
 """User Settings projection over the canonical provider recovery policy."""
 from __future__ import annotations
 
-import hashlib
-import json
 import threading
 
+from model_runtime import recovery_authority
 from model_runtime.provider_recovery import PROFILES, normalize_recovery_config
 
 _LOCK = threading.RLock()
@@ -21,8 +20,13 @@ class SettingsValidation(ValueError):
 
 def _snapshot(router):
     config = normalize_recovery_config(router.provider_recovery_policy())
-    revision = hashlib.sha256(json.dumps(config, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"config": config, "revision": revision, "profiles": sorted(PROFILES)}
+    result = {"config": config, "revision": recovery_authority.digest(config), "profiles": sorted(PROFILES)}
+    if hasattr(router, "cfg"):
+        result["revision"] = recovery_authority.revision(router, config)
+        result["activation"] = recovery_authority.status(router, config)
+        if result["activation"] != "automatic":
+            config["enabled"] = False
+    return result
 
 
 def snapshot(router):
@@ -43,6 +47,9 @@ def save(router, message):
         except ValueError as exc:
             raise SettingsValidation(str(exc)) from exc
         routes = normalized["fallback_routes"] + [route for chain in normalized["auxiliary_routes"].values() for route in chain]
+        clearing = not normalized["enabled"] and normalized == current["config"]
+        if clearing:
+            routes.clear()
         for route in routes:
             if route["mode"] == "cloud" and router.provider_profile(route["provider"]) is None:
                 raise SettingsValidation("A routing chain names an unavailable provider. Choose a supported provider.")
@@ -54,5 +61,8 @@ def save(router, message):
                 options = router.model_reasoning_options(route["provider"], route["model"])
                 if route["mode"] != "cloud" or not options.get("reasoning_toggle"):
                     raise SettingsValidation("This model does not offer a reasoning switch.")
-        router.configure_provider_recovery(normalized)
+        try:
+            router.configure_provider_recovery(normalized)
+        except ValueError as exc:
+            raise SettingsValidation(recovery_authority.REVIEW) from exc
         return _snapshot(router)

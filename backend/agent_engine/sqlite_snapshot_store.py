@@ -20,6 +20,7 @@ import zlib
 from contextlib import closing
 from typing import Any, Optional, Sequence, cast
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     canonical_json_bytes as _canonical_json,
     sqlite_wal_connection,
@@ -310,13 +311,13 @@ class SQLiteRunSnapshotStore(RunSnapshotStore):
     """Append-only, full-state SQLite implementation of RunSnapshotStore."""
 
     def __init__(self, path: Optional[str] = None) -> None:
-        self.path = os.path.abspath(path or default_snapshot_path())
+        selected = os.path.abspath(path or default_snapshot_path())
+        self.path = checked_database_path(selected, create_parent=True)
         self._lock = threading.RLock()
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite_wal_connection(self.path)
+        return sqlite_wal_connection(checked_database_path(self.path))
 
     def _init_db(self) -> None:
         with self._lock, closing(self._connect()) as conn:

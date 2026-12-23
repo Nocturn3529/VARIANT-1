@@ -1,0 +1,246 @@
+{
+  "paired_verifier": {
+    "target": "windows-x86_64",
+    "version": "0.1.1-preview.4",
+    "runs": 76,
+    "captures": 332,
+    "sha256": "27b05f2c9bfcde718ce667f856a7342378456b16693198ad002018a20f703a32",
+    "handoff": {
+      "sha256": "5dd8e2dee8d54afb3ebe6b7255395f392459b78728fb5c19188c9212d01666b1",
+      "production_desktop_sha256": "780046c6c9bb707bd7e1dfad4984211f61b49a38bc100fed14f08ac08ee9e795",
+      "previous_host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "previous_tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "previous_worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "production_starts": 6,
+      "second_launches": 6
+    }
+  },
+  "report": {
+    "schema": "variant1.native-handoff.v1",
+    "staged": {
+      "arch": "x86_64",
+      "desktop_sha256": "780046c6c9bb707bd7e1dfad4984211f61b49a38bc100fed14f08ac08ee9e795",
+      "desktop_verified": true,
+      "host_sha256": "0726769c8b41bcc2706d9c9089735285bc7e95a06a3b94b848214d16f70e8fc3",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "platform": "windows",
+      "resources": 8,
+      "runtime_sha256": "788a04c2c4f1f8d3d6a8e337d7b3715df63cafbc21c01896bc5a9114712fee8f",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "7bd46b0767303f89118695369a22fa09330db72cacc45eca146a0554cadd3314",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763"
+    },
+    "runs": [
+      {
+        "layout": "source",
+        "turns": 3,
+        "messages": 6,
+        "provider_calls": 4,
+        "cell_executions": 1,
+        "rejected_duplicates": 5,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        },
+        "original_unchanged": true
+      },
+      {
+        "layout": "relocated",
+        "turns": 3,
+        "messages": 6,
+        "provider_calls": 4,
+        "cell_executions": 1,
+        "rejected_duplicates": 5,
+        "verified_receipts": {
+          "budget_charges": 2,
+          "budget_events": 2,
+          "run_settlements": 2,
+          "tool_admissions": 1,
+          "tool_outcomes": 1
+        },
+        "original_unchanged": true
+      }
+    ],
+    "desktop_check": "conflicting_profiles_refused",
+    "previous_native": {
+      "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "runs": [
+        {
+          "layout": "source",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        },
+        {
+          "layout": "relocated",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 4,
+          "cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        }
+      ]
+    },
+    "previous_packaged": {
+      "tree_sha256": "19b1aa0f8d6ea314d2f6014f5edab7766758d279416e620637e087aaee777e3a",
+      "host_sha256": "22db4cd3301695ab71731fd42f31665c824f25c630131b98aa9635151c65380f",
+      "worker_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+      "runs": [
+        {
+          "layout": "source",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 5,
+          "cell_executions": 1,
+          "rollback_cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        },
+        {
+          "layout": "relocated",
+          "turns": 3,
+          "messages": 6,
+          "provider_calls": 5,
+          "cell_executions": 1,
+          "rollback_cell_executions": 1,
+          "rejected_duplicates": 5,
+          "verified_receipts": {
+            "budget_charges": 2,
+            "budget_events": 2,
+            "run_settlements": 2,
+            "tool_admissions": 1,
+            "tool_outcomes": 1
+          },
+          "original_unchanged": true
+        }
+      ]
+    },
+    "desktop_starts": [
+      {
+        "profile": "regular",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "regular",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "trial",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "trial",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "default",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "previous_profiles_unchanged": true,
+        "chat": "created",
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "default",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "previous_profiles_unchanged": true,
+        "chat": "retained",
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      }
+    ]
+  },
+  "processes": {
+    "source": "ee2e5423126e0a0115692ec7a9ff20503205f51c",
+    "task": "handoff",
+    "start_epoch": 1797827324.7296236,
+    "elapsed": 162.3658742904663,
+    "exit_code": 0,
+    "observed": 115,
+    "survivors": 0,
+    "log_sha256": "fb4b4966ce3c01182cb2f053519f26c9fc057b6df2e984936824fe40cdf95642",
+    "result_sha256": "5dd8e2dee8d54afb3ebe6b7255395f392459b78728fb5c19188c9212d01666b1"
+  }
+}

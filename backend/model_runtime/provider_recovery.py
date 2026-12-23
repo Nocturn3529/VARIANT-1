@@ -214,6 +214,7 @@ class RouteScope:
     effective_identity: dict | None = None
     force_portable: bool = False
     restored_run_id: str = ""
+    authority: str | None = None
 
 
 ROUTE_SCOPE: ContextVar[RouteScope | None] = ContextVar("variant1_provider_route_scope", default=None)

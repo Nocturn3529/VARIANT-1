@@ -1,0 +1,155 @@
+name: Native desktop
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Rust on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            lock: requirements-macos-arm64.lock
+            python: backend/.venv/bin/python
+          - os: ubuntu-latest
+            lock: requirements-linux-x86_64.lock
+            python: backend/.venv/bin/python
+          - os: windows-latest
+            lock: requirements.lock
+            python: backend/.venv/Scripts/python.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUST_TEST_THREADS: "1"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "none"
+      CARGO_PROFILE_TEST_STRIP: "none"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13.15"
+          cache: pip
+          cache-dependency-path: |
+            backend/${{ matrix.lock }}
+            backend/requirements-build.lock
+            backend/requirements-native-source.txt
+            backend/requirements-worker-build.lock
+      - name: Use canonical Windows paths for native test projects
+        if: runner.os == 'Windows'
+        shell: python -I {0}
+        run: |
+          import os
+          from pathlib import Path
+          from tempfile import mkdtemp
+
+          root = Path(mkdtemp(prefix="v1-", dir=os.environ["RUNNER_TEMP"])).resolve(strict=True)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for key in ("TMP", "TEMP", "TMPDIR"):
+                  print(f"{key}={root}", file=env)
+      - name: Check Windows installer generation without registering a package
+        if: runner.os == 'Windows'
+        run: python -IB scripts/test-native-windows-package.py
+      - name: Install native Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev fonts-noto-cjk
+      - name: Prepare both Rust workspaces
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustc -Vv
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path rust/desktop/Cargo.toml -- --check
+      - name: Prepare only the Python worker
+        run: |
+          python -m venv backend/.venv
+          npm run setup:backend -- --native
+      - name: Check both default launch commands without opening a profile
+        run: |
+          node --test scripts/setup-python.test.js
+          node scripts/test-start-desktop.js
+          npm start -- --check
+          npm run dev -- --check
+      - name: Add the full test dependencies
+        env:
+          PY: ${{ matrix.python }}
+          LOCK: ${{ matrix.lock }}
+        run: |
+          "$PY" -I -m pip install -r "backend/$LOCK"
+          "$PY" -I -m pip check
+      - name: Check the host and runtime
+        run: |
+          cargo clippy --frozen --workspace --all-targets -- -D warnings
+          cargo test --frozen --workspace --no-fail-fast
+          cargo build --frozen --release -p variant1-host
+          cargo build --frozen --release -p variant1-host-services
+      - name: Exercise file services and model streaming through the native libraries
+        run: |
+          bin="$(node -p 'require("node:path").resolve("target/release")')"
+          case "$RUNNER_OS" in
+            macOS)   prefix=lib; ext=dylib ;;
+            Linux)   prefix=lib; ext=so ;;
+            Windows) prefix=""; ext=dll ;;
+            *) exit 1 ;;
+          esac
+          export VARIANT1_RUST_MODEL_STREAM="$bin/${prefix}variant1_host.$ext"
+          export VARIANT1_RUST_HOST_SERVICES="$bin/${prefix}variant1_host_services.$ext"
+          node scripts/test-python.js tests/test_rust_host_models.py tests/test_rust_host_services.py \
+            tests/test_builtin_file_spine.py tests/test_native_bridge_codec.py tests/test_rust_kernel_bridge.py \
+            -q --tb=short
+      - name: Check all four desktop configurations
+        run: |
+          for features in "" bundled smoke bundled,smoke; do
+            args=(--frozen --manifest-path rust/desktop/Cargo.toml)
+            if [[ -n "$features" ]]; then args+=(--features "$features"); fi
+            cargo clippy "${args[@]}" --all-targets -- -D warnings
+            cargo test "${args[@]}"
+          done
+      - name: Freeze a separate CPython worker and verify the macOS ZIP
+        if: runner.os == 'macOS'
+        run: |
+          work="$(cd "$RUNNER_TEMP" && pwd -P)/native"
+          mkdir "$work"
+          python -m venv "$work/env"
+          "$work/env/bin/python" -I -m pip install -r backend/requirements-build.lock -r backend/requirements-worker-build.lock
+          "$work/env/bin/python" -I -m pip check
+          (
+            cd backend
+            PYINSTALLER_CONFIG_DIR="$work/cache" "$work/env/bin/python" -IB -m PyInstaller --clean \
+              --workpath "$work/build" --distpath "$work/root" variant1_worker.spec
+          )
+          cargo native --archive-macos "$work/package" --worker "$work/root/bin/variant1-worker"
+          worker="$work/package/VARIANT-1 Native.app/Contents/Resources/bin/variant1-worker"
+          PIP_NO_INDEX=1 VARIANT1_RUST_TEST_WORKER="$worker" cargo test --frozen -p variant1-runtime --test packaged_worker -- --ignored
+          echo "VARIANT1_RUST_TEST_WORKER=$worker" >> "$GITHUB_ENV"
+      - name: Run the integration suite against the built Rust host
+        working-directory: backend
+        run: |
+          host="$(node -p 'require("node:path").resolve("../target/release/variant1-host" + (process.platform === "win32" ? ".exe" : ""))')"
+          node -e 'require("node:fs").accessSync(process.argv[1], require("node:fs").constants.X_OK)' "$host"
+          VARIANT1_RUST_HOST="$host" node ../scripts/test-python.js tests/test_rust_host*.py \
+            tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py \
+            tests/test_native_macos_install.py tests/test_native_linux_install.py tests/test_native_linux_appimage.py \
+            -q --tb=short -o faulthandler_timeout=300

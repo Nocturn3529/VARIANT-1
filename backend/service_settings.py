@@ -60,7 +60,13 @@ def public_row(router, definition):
 
 
 def snapshot(host):
+    from browser_fabric.lease_guard import editable
+
     rows = [public_row(host.router, definition) for definition in definitions()]
+    with editable(host) as idle:
+        for row in rows:
+            if row['service'] == 'browser' and row['provider'] not in idle:
+                row['editable'] = False
     gateway = getattr(host, 'gateway', None)
     if gateway is not None:
         for adapter in gateway.public_state().get('adapters', []):
@@ -81,10 +87,21 @@ class SettingsConflict(SettingsValidation):
 
 
 def mutate(host, operation, message):
+    from browser_fabric.lease_guard import editable
+
     definition = next((item for item in definitions()
                        if item['service'] == message.get('service') and item['provider'] == message.get('provider')), None)
     if definition is None or definition.get('auth') not in {'api_key', 'optional', 'shared'}:
         raise SettingsValidation('Choose a service that accepts an API key.')
+    if definition['service'] == 'browser':
+        with editable(host) as idle:
+            if definition['provider'] not in idle:
+                raise SettingsConflict('Confirm the cloud browser session has closed before changing its key.')
+            return _change(host, operation, message, definition)
+    return _change(host, operation, message, definition)
+
+
+def _change(host, operation, message, definition):
     before = public_row(host.router, definition)
     if message.get('expected_revision') != before['revision']:
         raise SettingsConflict('This credential changed. Refresh and review it before saving.')

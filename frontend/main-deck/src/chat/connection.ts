@@ -1,3 +1,4 @@
+import {handoffReview} from "./nativeHandoff";
 import {pushWireStatus,createReconnectRefresh} from "../connectionUi";
 import {
   emit,
@@ -35,6 +36,7 @@ export function setChatConnection(status: string) {
   executionConnection(status === "connected");
   traceAnnotationConnection(status === "connected");
   if(status!=="connected") {
+    handoffReview?.cancel();
     disconnectSubmissionOrigin();
     invalidateRecoveryNotices();
     const chats=new Map([getChatState(),...cachedChatStates()].map(chat=>[chat.sessionId,chat]));

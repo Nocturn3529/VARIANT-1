@@ -2,6 +2,7 @@ import type {
   ChatWsMessage,
   StreamErrorMessage,
 } from "../protocol";
+import {handoffReview} from "./nativeHandoff";
 import {CHAT_STREAM_TYPES} from "../protocol";
 import {isGoalTurnSource} from "../protocol/goals";
 import {
@@ -96,7 +97,9 @@ export function ingestChat(message: ChatWsMessage) {
     const stop = message.type === "cancelling" && message.accepted === false ? "Stop was not accepted. " : "";
     notifyChat(`${stop}Could not pause the Goal${chat ? ` in ${chat}` : ""}. It may continue running.${detail ? " " + detail : ""}`);
   }
-  if (message.type === "chat:runtime:action:done") return;
+  if (message.type === "chat:session" && handoffReview?.id === message.session.id) handoffReview?.cancel();
+  if (message.type === "chat:runtime" || message.type === "chat:runtime:action:done" || message.type === "chat:runtime:action:rejected") handoffReview?.receive(message);
+  if (message.type === "chat:runtime:action:done" || message.type === "chat:runtime:action:rejected") return;
   if(message.type==="chat:execution"){ingestExecutionState(message);return;}
   if(message.type==="children:changed"){ingestAgentChanged(message);return;}
   if(message.type==="work:event")ingestAgentWorkEvent(message);

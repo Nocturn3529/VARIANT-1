@@ -12,7 +12,7 @@ fs.writeFileSync(path.join(temp,'preload.cjs'),`const {contextBridge,ipcRenderer
 fs.writeFileSync(path.join(temp,'main.cjs'),`
 const {app,BrowserWindow,ipcMain,dialog}=require('electron'),fs=require('node:fs'),assert=require('node:assert/strict');
 app.setPath('userData',${JSON.stringify(path.join(temp,'profile'))});app.disableHardwareAcceleration();
-let win,policy={enabled:false,max_attempts:4,max_wait_seconds:60,fallback_routes:[],auxiliary_routes:{}},revision='r1';
+let win,activation,capabilities,saves=0,policy={enabled:false,max_attempts:4,max_wait_seconds:60,fallback_routes:[],auxiliary_routes:{}},revision='r1';
 const status={view_id:'frozen-view',counts:{message:1,cell:1,snapshot:0},coverage:{messages:'retained canonical text',cells:'source and result',snapshots:'metadata only'},watermarks:{ledger_upper_sequence:7}};
 const pause=ms=>new Promise(r=>setTimeout(r,ms)),run=code=>win.webContents.executeJavaScript(code);
 async function wait(code){for(let i=0;i<160;i++){if(await run(code))return;await pause(40);}throw new Error('Timeout '+code);}
@@ -22,7 +22,7 @@ app.whenReady().then(async()=>{
  dialog.showSaveDialog=async()=>({canceled:false,filePath:${JSON.stringify(path.join(temp,'context.jsonl'))}});
  require(${JSON.stringify(path.join(root,'electron-deck-ipc.js'))}).registerDeckIpc({app,appRoot:${JSON.stringify(root)},getDeckWindow:()=>win,getMonitorWindow:()=>null,isTrustedIpcSender:(event,target)=>!!target && event.sender===target.webContents,readSettings:()=>({}),log:()=>{}});
  ipcMain.on('fixture:send',(event,message)=>{
-   if(message.type.startsWith('provider-recovery:')){const operation=message.type.split(':')[1];if(operation==='set'){assert.equal(message.expected_revision,revision);policy=message.config;revision='r2';}event.sender.send('fixture:response',{type:'provider-recovery:result',request_id:message.request_id,operation,ok:true,result:{config:policy,revision,profiles:['internal_json','internal_prose','vision']}});return;}
+   if(message.type.startsWith('provider-recovery:')){const operation=message.type.split(':')[1];if(operation==='set'){assert.equal(message.expected_revision,revision);policy=message.config;revision='r2';saves++;activation='automatic';}event.sender.send('fixture:response',{type:'provider-recovery:result',request_id:message.request_id,operation,ok:true,result:{config:policy,revision,activation,capabilities,profiles:['internal_json','internal_prose','vision']}});return;}
    if(message.type!=='external-context:request')return;
    const operation=message.operation;let result;
    if(operation==='children')result={items:[{child_id:'fixture-child',name:'Goal analysis worker',status:'completed'}],truncated:false};
@@ -51,14 +51,30 @@ app.whenReady().then(async()=>{
  await run('[...document.querySelectorAll("button")].find(x=>x.textContent==="Export view").click()');
  await wait('document.body.textContent.includes("Context export saved.")');
  assert.equal(JSON.parse(fs.readFileSync(${JSON.stringify(path.join(temp,'context.jsonl'))},'utf8')).view_id,'frozen-view');
+ activation='manual';
  await run('window.fixturePage("provider-routing")');await wait('!!document.querySelector(".provider-routing-settings [role=switch]")');
  assert.equal(await run('document.querySelector(".provider-routing-settings [role=switch]").getAttribute("aria-checked")'),"false");
+ await wait('document.body.textContent.includes("saved these backups for manual use")');
+ const refresh=()=>run('[...document.querySelectorAll("button")].find(x=>x.textContent==="Refresh saved settings").click()');
+ for(const [mode,text] of [['changed','recovery destination or account changed'],['unverified','no record of approved destinations']]){
+   activation=mode;
+   await refresh();
+   await wait('document.body.textContent.includes('+JSON.stringify(text)+')');
+   assert.equal(await run('document.querySelector(".provider-routing-settings [role=switch]").getAttribute("aria-checked")'),"false");
+ }
+ capabilities={manual_offers:true,automatic_retry:false};activation=undefined;
+ await refresh();await wait('document.body.textContent.includes("Each switch needs confirmation")');
+ capabilities=undefined;activation='manual';
+ await refresh();await wait('document.body.textContent.includes("saved these backups for manual use")');
+ assert.equal(saves,0,'passive refresh cannot authorize automatic use');
  await run('document.querySelector(".provider-routing-settings [role=switch]").click()');
  await wait('document.querySelector(".provider-routing-settings [role=switch]").getAttribute("aria-checked")==="true"');
  await run('window.fixtureRoutingDraft({enabled:true,max_attempts:4,max_wait_seconds:60,fallback_routes:[{mode:"cloud",provider:"openrouter",model:"stealth/space-bunny-alpha",reasoning_effort:"max"},{mode:"local",provider:"local",model:"local-worker.gguf"}],auxiliary_routes:{internal_prose:[{mode:"cloud",provider:"openrouter",model:"stealth/space-bunny-alpha",reasoning_effort:"minimal"}]}})');
  await wait('document.querySelectorAll(".routing-route").length===3');
  await run('[...document.querySelectorAll("button")].find(x=>x.textContent==="Save routing").click()');await wait('document.body.textContent.includes("Routing settings saved.")');await capture('model-routing.png');
  assert.equal(policy.enabled,true,'enabled draft was durably acknowledged');
+ assert.equal(saves,1);
+ assert.equal(await run('document.body.textContent.includes("Automatic recovery is off.")'),false);
  assert.equal(await run('document.querySelector(".provider-routing-settings [role=switch]").getAttribute("aria-checked")'),"true");
  win.setSize(700,820);await pause(100);await capture('model-routing-narrow.png');
  assert.equal(await run('(()=>{const p=document.querySelector(".settings-page-body");return p.scrollWidth<=p.clientWidth;})()'),true,'routing page fits narrow settings');

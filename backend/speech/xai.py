@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from speech.destination import SpeechProviderError, xai_candidates
+
 
 DEFAULT_VOICE_ID = "eve"
 DEFAULT_LANGUAGE = "auto"
@@ -34,21 +36,16 @@ def _v1_url(base: str, path: str) -> str:
     return f"{base}/{clean}" if base.endswith("/v1") else f"{base}/v1/{clean}"
 
 
-async def _candidates(router):
-    await router.ensure_oauth_fresh("xai")
-    leases = router._credential_leases("xai")
-    if not leases:
+async def _candidates(router, capability):
+    try:
+        candidates = await xai_candidates(router, capability)
+    except SpeechProviderError as error:
+        raise SpeechUnavailable(str(error)) from None
+    if not candidates:
         raise SpeechUnavailable(
             "xAI cloud speech needs an xAI API key or connected subscription."
         )
-    out = []
-    for lease in leases:
-        base = router.provider_base_url("xai", lease)
-        if base:
-            out.append((lease, base))
-    if not out:
-        raise SpeechUnavailable("xAI cloud speech has no usable API endpoint.")
-    return out
+    return candidates
 
 
 def _mark_success(router, lease) -> None:
@@ -99,7 +96,7 @@ async def transcribe(router, wav_bytes: bytes, *, language: str | None = None) -
         raise SpeechUnavailable("no audio captured")
     form_data = _stt_form_data(language)
     failures = []
-    for lease, base in await _candidates(router):
+    for lease, base in await _candidates(router, "stt"):
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_STT, trust_env=False) as client:
                 response = await client.post(
@@ -149,7 +146,7 @@ async def synthesize(
         payload["speed"] = speed
 
     failures = []
-    for lease, base in await _candidates(router):
+    for lease, base in await _candidates(router, "tts"):
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_TTS, trust_env=False) as client:
                 response = await client.post(
@@ -175,7 +172,7 @@ async def synthesize(
 async def list_voices(router) -> list[dict]:
     """Fetch the current built-in xAI voice roster."""
     failures = []
-    for lease, base in await _candidates(router):
+    for lease, base in await _candidates(router, "tts"):
         try:
             async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
                 response = await client.get(

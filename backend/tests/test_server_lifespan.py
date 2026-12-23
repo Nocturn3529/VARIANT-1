@@ -9,6 +9,7 @@ import pytest
 import lifecycle
 import server_http
 import server_lifespan
+from session_runtime import SessionRuntimeRegistry, SessionRuntimeRepository
 
 
 @pytest.mark.asyncio
@@ -224,6 +225,72 @@ async def test_shutdown_stops_grok_adapter_before_peers_and_execution():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_failure", [False, True])
+async def test_shutdown_drains_turn_before_manager_closes_its_lease(tmp_path, cleanup_failure):
+    sessions = SessionRuntimeRegistry(SessionRuntimeRepository(str(tmp_path / "runtime.db")))
+    kernel = SimpleNamespace(registry=sessions)
+    runtime = SimpleNamespace(session_runtimes=sessions, kernel=kernel)
+    host = SimpleNamespace(require_runtime=lambda: runtime)
+    owned = SimpleNamespace(manager=kernel, close=AsyncMock())
+    foreign = SimpleNamespace(manager=object(), shutdown=AsyncMock())
+    if cleanup_failure:
+        foreign.shutdown.side_effect = OSError("cleanup failed")
+    sessions.install_kernel_lease("owned", owned)
+    sessions.install_kernel_lease("foreign", foreign)
+    admission = sessions.try_reserve_run("owned")
+    started = asyncio.Event()
+    order = []
+
+    async def run():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            order.append("turn drained")
+
+    async def shutdown_kernel():
+        order.append("checkpoint")
+        await owned.close(reason="backend_shutdown", hard=True)
+        sessions.remove_kernel_lease("owned", owned)
+
+    kernel.shutdown = shutdown_kernel
+    turn = asyncio.create_task(run())
+    sessions.bind_admission_task(admission, turn)
+    await started.wait()
+    result = await server_lifespan.shutdown(host)
+    assert result["ok"] is (not cleanup_failure)
+    if cleanup_failure:
+        assert [failure["service"] for failure in result["failures"]] == ["session_runtimes"]
+    assert turn.cancelled()
+    assert order == ["turn drained", "checkpoint"]
+    foreign.shutdown.assert_awaited_once_with()
+    owned.close.assert_awaited_once_with(reason="backend_shutdown", hard=True)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_retains_failed_manager_lease_and_standalone_cleanup(tmp_path):
+    sessions = SessionRuntimeRegistry(SessionRuntimeRepository(str(tmp_path / "runtime.db")))
+    kernel = SimpleNamespace(
+        registry=sessions, shutdown=AsyncMock(return_value={"ok": False, "failures": ["busy"]}),
+    )
+    runtime = SimpleNamespace(session_runtimes=sessions, kernel=kernel)
+    host = SimpleNamespace(require_runtime=lambda: runtime, router=SimpleNamespace(stop=AsyncMock()))
+    lease = SimpleNamespace(manager=kernel, close=AsyncMock())
+    sessions.install_kernel_lease("retry", lease)
+
+    result = await server_lifespan.shutdown(host)
+    assert not result["ok"]
+    assert [failure["service"] for failure in result["failures"]] == ["kernel"]
+    host.router.stop.assert_awaited_once_with()
+    assert sessions.kernel_lease("retry") is lease
+    lease.close.assert_not_awaited()
+
+    await sessions.shutdown()
+    lease.close.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
 async def test_optional_startup_retries_only_failed_service_after_other_steps():
     spawned = []
     def spawn(coro, *, name, reporter):
@@ -236,7 +303,7 @@ async def test_optional_startup_retries_only_failed_service_after_other_steps():
         kernel=SimpleNamespace(),
         lifecycle=SimpleNamespace(
             check_orphaned_task=AsyncMock(side_effect=RuntimeError("orphan error")),
-            detect_hardware=lambda: {"tier": "test"},
+            detect_hardware=AsyncMock(return_value={"tier": "test"}),
         ),
     )
     host = SimpleNamespace(

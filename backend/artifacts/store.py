@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any, BinaryIO, Iterator
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import (
     cancellation_is_requested,
     canonical_digest,
@@ -73,17 +74,17 @@ class ContentAddressedArtifactStore:
     def __init__(self, root: str) -> None:
         self.root = os.path.abspath(root)
         self._lock = threading.RLock()
-        self._grant_path = os.path.join(self.root, "artifact-grants.sqlite3")
+        grant_path = os.path.join(self.root, "artifact-grants.sqlite3")
+        self._grant_path = checked_database_path(grant_path, create_parent=True)
         self._initialize_grants()
 
     @contextmanager
     def _grant_connection(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._grant_path, timeout=10.0)) as conn, conn:
+        with closing(sqlite3.connect(checked_database_path(self._grant_path), timeout=10.0)) as conn, conn:
             yield conn
 
     def _initialize_grants(self) -> None:
         with self._lock:
-            os.makedirs(self.root, exist_ok=True)
             with self._grant_connection() as conn:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=FULL")

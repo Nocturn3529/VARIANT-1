@@ -282,3 +282,54 @@ async def test_gate_refuses_worker_missing_from_job(
         )
     assert report.value.code == "worker_cleanup"
     assert "not in its Job Object before the gate" in str(report.value.__cause__ or report.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group retirement")
+@pytest.mark.parametrize("after_reap", [ProcessLookupError, PermissionError, OSError, None])
+async def test_mac_exit_race_requires_absent_group_after_reap(monkeypatch, after_reap):
+    from kernel_runtime.job_object import KernelJobObject
+
+    events = []
+    denied = PermissionError("cannot signal group")
+
+    class Process:
+        stdin = None
+        returncode = None
+        pid = 1101
+
+        def kill(self):
+            events.append("kill")
+
+        async def wait(self):
+            events.append("reap")
+            self.returncode = 0
+            return 0
+
+    def signal_group(group, sig):
+        assert group == Process.pid
+        if sig:
+            events.append("signal")
+            if len(events) == 1:
+                raise denied
+            return
+        events.append("probe")
+        if after_reap:
+            raise after_reap
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(os, "killpg", signal_group)
+    job = KernelJobObject()
+    job.assign_pid(Process.pid)
+    monkeypatch.setattr(job, "active_process_count", lambda: 0)
+    assert not job.confirm_group_exit(Process.pid + 1)
+    if after_reap is ProcessLookupError:
+        await MutationWorkerClient._retire(Process(), job)
+        assert events == ["signal", "kill", "reap", "probe"]
+    else:
+        with pytest.raises(MutationWorkerError) as caught:
+            await MutationWorkerClient._retire(Process(), job)
+        assert caught.value.__cause__ is denied
+        assert events == ["signal", "kill", "reap", "probe", "signal"]
+    assert not job.active

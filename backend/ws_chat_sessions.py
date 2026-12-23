@@ -45,6 +45,99 @@ def _refresh_request(msg: dict) -> dict:
     return {"request_id": request_id[:200]} if isinstance(request_id, str) and request_id else {}
 
 
+def _handoff_review(srv, websocket, session, msg, runtime=None):
+    from session_catalog.profiles import is_action_surface
+
+    sid, request_id = msg.get("id"), msg.get("request_id")
+    if (not isinstance(sid, str) or not sid or sid != sid.strip()
+            or not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 200
+            or getattr(session, "view_role", None) != "main"
+            or getattr(session, "viewed_session_id", None) != sid
+            or not any(ws is websocket for ws in getattr(getattr(srv, "hub", None), "active", ()))):
+        return None
+
+    def blocked(reason):
+        return {"required": True, "recoverable": False, "reason": reason}
+
+    installed = srv.require_runtime()
+    runtimes = installed.session_runtimes
+    try:
+        if (not installed.sessions.has_session(sid)
+                or not any(ws is websocket for ws in runtimes.attached_transports(sid))):
+            return None
+        status = installed.catalog.native_handoff_status(sid)
+        if status["required"] is not True:
+            return None
+        if status["chat_id"] != sid or status["matches"] is not True:
+            return blocked("witness_mismatch")
+        if runtime is None:
+            runtime = runtimes.snapshot(sid)
+        if (runtime.get("chat_id") != sid or runtime.get("lifecycle_state") != "active"
+                or not is_action_surface(runtime.get("action_surface"))
+                or runtime.get("trust_profile") != "trusted-local.v1"
+                or runtime.get("catalog_release_id") != status["catalog_release_id"]
+                or runtime.get("version") != status["runtime_version"]
+                or type(status["runtime_version"]) is not int
+                or not 0 < status["runtime_version"] < 2 ** 53
+                or not isinstance(status["catalog_release_id"], str)
+                or not status["clear_nonce"]):
+            return blocked("unavailable")
+        if runtimes.is_busy(sid) or runtimes.configuration_pending(sid) or runtimes.chat_closing(sid):
+            return blocked("runtime_busy")
+        kernel = runtime.get("kernel") or installed.kernel.status(sid)
+        if (runtimes.kernel_lease(sid) is not None or kernel.get("state") != "absent"
+                or kernel.get("pid") is not None):
+            return blocked("kernel_open")
+        return {
+            "required": True, "recoverable": True, "reason": "",
+            "clear_nonce": status["clear_nonce"],
+            "catalog_release_id": status["catalog_release_id"],
+            "runtime_version": status["runtime_version"],
+        }
+    except Exception:
+        return blocked("unavailable")
+
+
+async def _recover_native_handoff(srv, websocket, session, msg):
+    sid = msg.get("id") if isinstance(msg.get("id"), str) else ""
+    reply = {
+        "type": "chat:runtime:action:rejected", "action": "recover_native_handoff",
+        "id": sid, "request_id": _refresh_request(msg).get("request_id", ""),
+    }
+    if msg.get("action") != reply["action"] or msg.get("confirm") is not True:
+        reply["error"] = "confirmation_required"
+    elif (set(msg) - {"type", "action", "confirm", "id", "request_id",
+                      "expected_release_id", "expected_runtime_version", "expected_native_clear_nonce"}
+          or type(msg.get("expected_runtime_version")) is not int
+          or not isinstance(msg.get("expected_release_id"), str)
+          or not isinstance(msg.get("expected_native_clear_nonce"), str)
+          or not msg["expected_native_clear_nonce"]):
+        reply["error"] = "invalid_request"
+    else:
+        review = _handoff_review(srv, websocket, session, msg)
+        if not review or not review["recoverable"]:
+            reply["error"] = review["reason"] if review else "handoff_unavailable"
+        elif (msg["expected_native_clear_nonce"] != review["clear_nonce"]
+              or msg["expected_runtime_version"] != review["runtime_version"]
+              or msg["expected_release_id"] != review["catalog_release_id"]):
+            reply["error"] = "witness_mismatch"
+        else:
+            try:
+                outcome = await srv.require_runtime().catalog.structural_rebase(
+                    sid, expected_native_clear_nonce=review["clear_nonce"],
+                    expected_runtime_version=review["runtime_version"],
+                    expected_release_id=review["catalog_release_id"],
+                )
+                reply["outcome"] = {key: outcome[key] for key in (
+                    "native_clear_acknowledged", "mutation_state_discarded", "catalog_release_id",
+                    "mount_revision", "kernel_generation",
+                )}
+                reply["type"] = "chat:runtime:action:done"
+            except Exception:
+                reply["error"] = "handoff_unconfirmed"
+    await websocket.send_json(reply)
+
+
 def _context_payload(srv, sid: str) -> dict:
     from model_runtime.context import model_route_configured, session_model_route
     from session_context import context_limit_for_router, latest_session_context
@@ -95,6 +188,9 @@ def _runtime_payload(srv, sid: str, installed) -> dict:
                     mutation = catalog.mutation_authority.mutation_toggle_status(
                         sid, **_mutation_route(srv, sid)
                     )
+                    if any(isinstance(item, dict) and item.get("code") == "native_handoff_required"
+                           for item in mutation.get("blockers") or ()):
+                        runtime["native_handoff_required"] = True
                     runtime["mutation_enabled"] = bool(mutation.get("enabled"))
                     runtime["mutation_effective_enabled"] = bool(
                         mutation.get("effective_enabled")
@@ -225,6 +321,10 @@ def register(on):
             "project": None,
         }
         try:
+            if "expected_project_revision" in msg:
+                error = ValueError("This project review requires the native host.")
+                error.code = "project_review_stale"
+                raise error
             if not chat_id or not _sessions(srv).has_session(chat_id):
                 error = ValueError("unknown chat session")
                 error.code = "unknown_chat"
@@ -268,6 +368,7 @@ def register(on):
                 "error": "Could not load the model catalog.",
             })
             return
+        payload["local_default_guard"] = getattr(session, "view_role", "main") == "main"
         await websocket.send_json(payload)
 
     @on("reasoning:effort:set")
@@ -402,6 +503,14 @@ def register(on):
     async def _chat_session_delete(srv, websocket, session, msg):
         sid = str(msg.get("id") or "").strip()
         request_id = str(msg.get("request_id") or "")[:512]
+        if any(key in {"review_id", "approved", "review", "confirmed", "affected", "scope"}
+               or key.startswith("expected_") for key in msg):
+            await websocket.send_json({
+                "type": "chat:session:error", "operation": "chat:session:delete",
+                "session_id": sid, "request_id": request_id,
+                "error": "Could not delete this conversation. Refresh the chat list.",
+            })
+            return
         installed = srv.require_runtime()
         sessions = installed.sessions
         fallback = ""
@@ -501,6 +610,10 @@ def register(on):
         sid = str(msg.get("id") or "") or _chat_runtime(srv).viewed_session_id(session)
         installed = srv.require_runtime()
         runtime = _runtime_payload(srv, sid, installed) if installed.sessions.has_session(sid) else {}
+        if runtime:
+            review = _handoff_review(srv, websocket, session, msg, runtime)
+            if review:
+                runtime["native_handoff"] = review
         await websocket.send_json({
             "type": "chat:runtime",
             "id": sid,
@@ -547,8 +660,11 @@ def register(on):
 
     @on("chat:runtime:action")
     async def _chat_runtime_action(srv, websocket, session, msg):
-        sid = str(msg.get("id") or "") or _chat_runtime(srv).viewed_session_id(session)
         action = str(msg.get("action") or "").strip()
+        if action == "recover_native_handoff":
+            await _recover_native_handoff(srv, websocket, session, msg)
+            return
+        sid = str(msg.get("id") or "") or _chat_runtime(srv).viewed_session_id(session)
         try:
             if action == "stop_cell":
                 runtimes = srv.require_runtime().session_runtimes
@@ -697,9 +813,16 @@ def register(on):
             limit = max(1, min(30, int(msg.get("limit") or 12)))
         except (TypeError, ValueError):
             limit = 12
-        items = await asyncio.to_thread(_sessions(srv).search, query, limit=limit) if query.strip() else []
-        await websocket.send_json({"type": "chat:search:results",
-                                   "query": query, "items": items})
+        pinned = (str(session.viewed_session_id or "")
+                  if getattr(session, "view_role", "main") == "detached_chat" else None)
+        items = await asyncio.to_thread(
+            _sessions(srv).search, query, limit=limit, pinned_chat_id=pinned,
+        ) if query.strip() else []
+        reply = {"type": "chat:search:results", "query": query, "items": items}
+        key = msg.get("request_id")
+        if isinstance(key, str) and 0 < len(key) <= 512:
+            reply["request_id"] = key
+        await websocket.send_json(reply)
 
     @on("chat:history:around")
     async def _history_around(srv, websocket, session, msg):
@@ -708,5 +831,9 @@ def register(on):
         node = str(msg.get("node_id") or "")
         window = (await asyncio.to_thread(_sessions(srv).history_window, sid, node, query=msg.get("query"))
                   if sid and request and 0 < len(node) <= 512 else None)
+        if window and "expected_branch_id" in msg:
+            branch = msg["expected_branch_id"]
+            if not isinstance(branch, str) or not branch or branch != window["branch_id"]:
+                window = None
         await websocket.send_json({"type": "chat:history:window", "session_id": sid, "request_id": request,
             "node_id": node[:512], **(window or {"messages": [], "error": "history_node_unavailable"})})

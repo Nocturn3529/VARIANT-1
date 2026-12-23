@@ -753,7 +753,7 @@ def model_request_event_hooks(
     prompt_cache: dict[str, Any] | None = None,
     output_budget: dict[str, Any] | None = None,
 ) -> ModelRequestEventHooks:
-    """Return a fail-open HTTPX hook for one finalized provider payload."""
+    """Keep manifest recording optional while enforcing any active recovery approval."""
 
     request_ref = PhysicalRequestRef(manifest_id="")
 
@@ -810,4 +810,15 @@ def model_request_event_hooks(
         except Exception:
             return
 
-    return ModelRequestEventHooks(on_request, request_ref)
+    from model_runtime.recovery_authority import request_check
+
+    check = request_check(router)
+    if check is None:
+        return ModelRequestEventHooks(on_request, request_ref)
+
+    async def reviewed_request(request: Any) -> None:
+        check()
+        await on_request(request)
+        check()
+
+    return ModelRequestEventHooks(reviewed_request, request_ref)

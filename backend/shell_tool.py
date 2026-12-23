@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import tools
+from child_environment import expand_user_path
 from project_context import ProjectBindingError, current_project_context
 from run_context import current_run_context
 
@@ -195,7 +196,7 @@ def resolve_cwd(cwd: str | None) -> str:
     """Resolve command cwd from the current project context."""
     candidate = str(cwd or "")
     if not os.path.isabs(candidate):
-        candidate = os.path.expandvars(os.path.expanduser(candidate))
+        candidate = expand_user_path(candidate)
     if os.path.isabs(candidate):
         resolved = os.path.realpath(os.path.abspath(candidate))
         if not os.path.isdir(resolved):

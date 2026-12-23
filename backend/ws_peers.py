@@ -4,6 +4,13 @@ from __future__ import annotations
 import inspect
 
 
+_NATIVE_GROK_FIELDS = frozenset({
+    "review", "review_id", "confirmed", "approved", "disconnect",
+    "expected_profile_id", "expected_controller_id", "expected_connection_epoch",
+    "expected_review_id", "expected_revision",
+})
+
+
 def _text(value, field, *, optional=False):
     if not isinstance(value, str) or (not optional and not value.strip()):
         raise ValueError(f"{field} must be a nonempty string")
@@ -37,6 +44,8 @@ def register(on):
             _text(message.get("request_id"), "request_id")
             if len(request_id) > 512:
                 raise ValueError("request_id exceeds 512 characters")
+            if operation.startswith("grok:") and not _NATIVE_GROK_FIELDS.isdisjoint(message):
+                raise ValueError("This Grok operation requires the native host.")
             runtime = host.require_runtime()
             if not runtime.sessions.has_session(chat_id):
                 raise ValueError("Unknown chat")

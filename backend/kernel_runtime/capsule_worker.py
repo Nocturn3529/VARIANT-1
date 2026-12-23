@@ -8,6 +8,7 @@ and can reference an unchanged prior CAS value without returning its body.
 from __future__ import annotations
 
 import base64
+from contextlib import suppress
 import dataclasses
 import functools
 import hashlib
@@ -839,23 +840,24 @@ class KernelCapsuleWorker:
     def resource_snapshot(self, *, limit: int = 20) -> dict[str, Any]:
         """Return bounded worker/process pressure and shallow namespace sizes."""
 
+        measurement = {}
         try:
             import psutil
 
             process = psutil.Process()
-            memory = process.memory_info()
-            cpu = process.cpu_times()
-            rss_bytes = int(memory.rss)
-            virtual_bytes = int(memory.vms)
-            cpu_user_s = float(cpu.user)
-            cpu_system_s = float(cpu.system)
-            threads = int(process.num_threads())
         except Exception:
-            rss_bytes = 0
-            virtual_bytes = 0
-            cpu_user_s = 0.0
-            cpu_system_s = 0.0
-            threads = 0
+            pass
+        else:
+            with suppress(Exception):
+                memory = process.memory_info()
+                measurement["rss_bytes"] = int(memory.rss)
+                measurement["virtual_bytes"] = int(memory.vms)
+            with suppress(Exception):
+                cpu = process.cpu_times()
+                measurement["cpu_user_s"] = float(cpu.user)
+                measurement["cpu_system_s"] = float(cpu.system)
+            with suppress(Exception):
+                measurement["threads"] = int(process.num_threads())
 
         contributors: list[dict[str, Any]] = []
         namespace = self.context.namespace
@@ -907,13 +909,7 @@ class KernelCapsuleWorker:
         cap = max(1, min(int(limit or 20), 100))
         return {
             "schema": "variant1.kernel-resource-snapshot.v1",
-            "process": {
-                "rss_bytes": rss_bytes,
-                "virtual_bytes": virtual_bytes,
-                "cpu_user_s": cpu_user_s,
-                "cpu_system_s": cpu_system_s,
-                "threads": threads,
-            },
+            "process": measurement,
             "namespace": {
                 "values": len(contributors),
                 "estimated_bytes": sum(

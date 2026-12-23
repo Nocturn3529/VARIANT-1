@@ -9,6 +9,7 @@ import threading
 import time
 from typing import Any
 
+from execution_hosts.storage_ownership import checked_database_path
 from core_invariants import canonical_json
 from .profiles import ACTION_SURFACE
 
@@ -17,14 +18,13 @@ class ControlPlane:
     """Durable kernel-boot and operator mutation kill switches."""
 
     def __init__(self, database_path: str, initial: dict[str, Any] | None = None):
-        self.path = os.path.abspath(database_path)
+        self.path = checked_database_path(os.path.abspath(database_path), create_parent=True)
         self._lock = threading.RLock()
         cfg = dict(initial or {})
         defaults = {
             "stop_new_kernels": bool(cfg.get("stop_new_kernels", False)),
             "freeze_mutation": bool(cfg.get("freeze_mutation", False)),
         }
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=FULL")
@@ -59,7 +59,7 @@ class ControlPlane:
                 )
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=10.0)
+        conn = sqlite3.connect(checked_database_path(self.path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
         return conn

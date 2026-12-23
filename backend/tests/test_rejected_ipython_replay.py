@@ -44,9 +44,11 @@ async def _provider_step(monkeypatch, router, messages, delta, finish, *, provid
     requests = _install_transport(monkeypatch, cloud, f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
     calls = tool_calling.ToolCallAccumulator()
     diagnostics = StreamDiagnostics()
+    key = "" if provider == "hermes" else "test-key"
+    url = "http://127.0.0.1:8645/v1" if provider == "hermes" else "https://fixture.test/v1"
     text = "".join([part async for part in cloud.call_openai(
-        router, messages, {"max_tokens": 16_000}, "test-key", label=provider, model=model,
-        profile=_profile(provider, "https://fixture.test/v1", model), tools=[SPEC],
+        router, messages, {"max_tokens": 16_000}, key, label=provider, model=model,
+        profile=_profile(provider, url, model), tools=[SPEC],
         tool_call_sink=calls, stream_diagnostics=diagnostics,
     )])
     return (

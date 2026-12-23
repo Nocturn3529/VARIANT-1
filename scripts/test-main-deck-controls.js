@@ -240,9 +240,22 @@ assert.doesNotMatch(platformSettings, /RuntimeEndpointPanel|RemoteNodeSettings|I
 assert.match(read('frontend/main-deck/src/ui/Overlay.tsx'), /showModal\(\)/, 'native modal stacking must support nested editors');
 assert.doesNotMatch(voiceSettings, /fields\.voice|const \[voice, setVoice\]/);
 assert.match(agentToolsStore, /searxng:status/);
-assert.doesNotMatch(agentToolsSettings, /type: "web_search:set", provider: "searxng"/);
+assert.doesNotMatch(agentToolsSettings, /type: "web_search:set",[^}]*provider: "searxng"/);
+assert.equal((agentToolsSettings.match(/type: "web_search:set", request_id: crypto\.randomUUID\(\)/g) || []).length, 3,
+  'Provider, endpoint and autostart edits each need a fresh request ID');
+const searxngControls = read('frontend/main-deck/src/searxngControls.ts');
+for (const operation of ['check', 'start', 'stop']) {
+  assert.ok(agentToolsSettings.includes('controls.review("' + operation + '")'));
+  assert.ok(searxngControls.includes('type: "searxng:status", review: action'));
+}
+assert.doesNotMatch(agentToolsSettings, /sendAgentTools\(\{type: "searxng:/);
+assert.match(agentToolsSettings, /preinstalled image[\s\S]*controls\.decide\(review, false\)[\s\S]*controls\.decide\(review, true\)/);
+assert.match(searxngControls, /expected_base_url: base, request_id: next.request/);
+assert.match(searxngControls, /review_id: row.id/);
 assert.match(messagingSettings, /<PlatformDetail key=\{selected\.id\}/);
-assert.match(pluginsStore, /package_id[\s\S]*plugins\.map[\s\S]*active/);
+assert.match(pluginsStore, /activation_review: review/);
+assert.match(pluginsStore, /payload\.package_id !== review\.package_id[\s\S]*payload\.active !== enabled[\s\S]*refreshPlugins\(\)/,
+  'Plugin changes need a matching receipt followed by an authoritative list');
 
 // The update IPC replies from the update service's state: available while an
 // update is found, downloading or downloaded, otherwise up to date, and the

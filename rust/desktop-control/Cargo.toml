@@ -1,0 +1,11 @@
+[package]
+name = "variant1-desktop-control"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+tempfile = "3"

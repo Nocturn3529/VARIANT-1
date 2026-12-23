@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const {
   validPortRecord,
+  resolveBackendLaunch,
   backendIdentityMatches,
   backendSpawnEnv,
   createBackendManager,
@@ -43,6 +44,12 @@ function assertIdentityContracts() {
   assert.strictEqual(validPortRecord(record, '0.2.0'), false);
 
   assert.strictEqual(backendIdentityMatches(record, health, VERSION), true);
+  const rustRecord = {...record,host_runtime:'rust'};
+  const rustHealth = {...health,host_runtime:'rust'};
+  assert.equal(backendIdentityMatches(rustRecord,rustHealth),true);
+  assert.equal(backendIdentityMatches(rustRecord,{...rustHealth,ready:false}),false);
+  assert.equal(backendIdentityMatches(record,rustHealth),false);
+  assert.equal(backendIdentityMatches(rustRecord,health),false);
   assert.strictEqual(
     backendIdentityMatches(record, {...health, status: 'starting'}, VERSION),
     false,
@@ -70,6 +77,14 @@ function assertIdentityContracts() {
   assert.strictEqual(spawnEnv.VARIANT1_BACKEND_INSTANCE_ID, 'launch-a');
   assert.strictEqual(spawnEnv.PYTHONUTF8, '1');
   assert.strictEqual(spawnEnv.PYTHONIOENCODING, 'utf-8');
+  const sourceClient = 'private-client.json';
+  const clientEnv = (mode, rust) => backendSpawnEnv({
+    VARIANT1_RUST_GOOGLE_OAUTH_CLIENT: sourceClient,
+    VARIANT1_RUST_HOST_MODE: mode,
+  }, spawnEnv.VARIANT1_DATA_DIR, 42, '', '', rust).VARIANT1_RUST_GOOGLE_OAUTH_CLIENT;
+  assert.strictEqual(clientEnv('native', true), sourceClient);
+  assert.strictEqual(clientEnv('adapter', true), undefined);
+  assert.strictEqual(clientEnv('native', false), undefined);
   assert.strictEqual(
     spawnEnv.PLAYWRIGHT_BROWSERS_PATH,
     'C:\\VARIANT-1 Data\\runtimes\\playwright',
@@ -143,7 +158,81 @@ function managerFor(portFile, overrides = {}) {
   return {manager, logs, killed};
 }
 
-async function testProfileSearchCleanup(tempDir) {
+async function testDevelopmentHost(tempDir) {
+  const previous = process.env.VARIANT1_RUST_HOST;
+  const previousMode = process.env.VARIANT1_RUST_HOST_MODE;
+  const portFile = path.join(tempDir,'rust-host.json');
+  const args = ['--port-file',portFile];
+  const binary = process.execPath;
+  try {
+    const dev = resolveBackendLaunch(tempDir,null,args,binary);
+    assert.equal(dev.command,binary);
+    assert.deepEqual(dev.args,[...args,'--app-root',tempDir]);
+    for (const flag of ['--check-backend-owner','--check-backend-group','--engine-identity']) {
+      const call = resolveBackendLaunch(tempDir,null,[flag,'123'],binary);
+      assert.equal(call.command,binary);
+      assert.deepEqual(call.args,[flag,'123']);
+    }
+    for (const input of [
+      ['--cleanup-searxng', tempDir],
+      ['--workbench-file', 'rename', tempDir, tempDir],
+      ['--workbench-file', 'metadata', tempDir, tempDir],
+    ]) {
+      const native = resolveBackendLaunch(tempDir, null, input, binary, 'native');
+      assert.equal(native.command, binary);
+      assert.deepEqual(native.args, input);
+      assert.throws(() => resolveBackendLaunch(tempDir, null, input, 'relative', 'native'), /absolute/);
+      for (const mode of [undefined, 'adapter', 'native-trial']) {
+        const call = resolveBackendLaunch(tempDir, null, input, binary, mode);
+        assert.equal(path.basename(call.args[0]), 'server.py');
+      }
+      assert.equal(path.basename(resolveBackendLaunch(tempDir, null, input, undefined, 'native').args[0]), 'server.py');
+    }
+    const other = resolveBackendLaunch(tempDir, null, ['--extension-worker'], binary, 'native');
+    assert.equal(path.basename(other.args[0]), 'server.py');
+    assert.throws(()=>resolveBackendLaunch(tempDir,null,args,'relative-path'),/absolute/);
+    assert.throws(()=>resolveBackendLaunch(tempDir,null,args,tempDir),/executable/);
+    assert.throws(()=>resolveBackendLaunch(tempDir,tempDir,args,binary),/Packaged backend executable is missing/);
+    assert.equal(backendSpawnEnv({VARIANT1_RUST_HOST:binary},tempDir,123).VARIANT1_RUST_HOST,undefined);
+    process.env.VARIANT1_RUST_HOST_MODE = 'native';
+    process.env.VARIANT1_RUST_HOST='invalid';
+    const {workbenchFileOperations} = require('../electron-workbench-files');
+    const files = workbenchFileOperations(tempDir, null);
+    let spawned = 0;
+    const invalid = managerFor(portFile,{deps:{spawnProcess:()=>{spawned++;}}});
+    await invalid.manager.startBackend();
+    assert.equal(spawned,0,'An invalid opt-in must not fall back to the default backend');
+    process.env.VARIANT1_RUST_HOST=binary;
+    await assert.rejects(files('rename', portFile, portFile), /absolute/);
+    await testProfileSearchCleanup(path.join(tempDir, 'rust helpers'), true);
+    for(const rust of [false,true]) {
+      const checked = [];
+      writeRecord(portFile,{pid:process.pid,port:12345,instance_id:'other',version:VERSION,token:'other',
+        ...(rust && {host_runtime:'rust'})});
+      const other = managerFor(portFile,{deps:{
+        runFile:async(command,argv)=>{
+          checked.push({command,argv});
+          return {stdout:JSON.stringify({ui_pid:process.pid+10,ui_alive:true})};
+        },
+        spawnProcess:()=>{spawned++;},
+      }});
+      await other.manager.startBackend();
+      assert.equal(checked.length,1);
+      assert.equal(checked[0].command===binary,rust,'Verify the existing process using its own runtime');
+      assert.equal(checked[0].argv.includes('--check-backend-owner'),true);
+      assert.deepEqual(other.killed,[]);
+      assert.equal(spawned,0);
+    }
+  } finally {
+    if (previous===undefined) delete process.env.VARIANT1_RUST_HOST;
+    else process.env.VARIANT1_RUST_HOST=previous;
+    if (previousMode === undefined) delete process.env.VARIANT1_RUST_HOST_MODE;
+    else process.env.VARIANT1_RUST_HOST_MODE = previousMode;
+    fs.rmSync(portFile,{force:true});
+  }
+}
+
+async function testProfileSearchCleanup(tempDir, native = false) {
   for (const runtime of ['external', 'docker', 'podman']) {
     const profile = path.join(tempDir, 'search ' + runtime);
     const receipts = path.join(profile, 'data', 'searxng');
@@ -167,8 +256,17 @@ async function testProfileSearchCleanup(tempDir) {
           return {stdout:''};
         }
         assert.deepEqual(args.slice(-2), ['--cleanup-searxng', profile]);
-        if (packaged) assert.equal(command, binary);
-        else assert.equal(path.basename(args[0]), 'server.py');
+        if (packaged) {
+          assert.equal(command, binary);
+          assert.equal(options.env, undefined);
+        } else if (native) {
+          assert.equal(command, process.execPath);
+          assert.equal(args.length, 2);
+          assert.equal(options.env.VARIANT1_RUST_PACKAGED, '0');
+        } else {
+          assert.equal(path.basename(args[0]), 'server.py');
+          assert.equal(options.env, undefined);
+        }
         assert.ok(options.windowsHide);
         await Promise.resolve();
         calls.push('cleanup');
@@ -652,7 +750,16 @@ async function testOwnedCompletionsProtectWorkButOrdinaryOutputDoesNot(tempDir) 
     assert.ok(await result.manager.getInfo(),'fresh completed work survives an expired health grace interval');
     assert.deepEqual(killed,[]);
     assert.ok(result.logs.some(line=>line.includes('owned work still completing')));
+    const {watchdog} = require('./fixtures/desktop-host.json');
+    for (const line of watchdog.completed) {
+      clock += 21;
+      const bytes = Buffer.from(line + ' chat_id=fixture\n');
+      child.stdout.emit('data', bytes.subarray(0, 26));
+      child.stdout.emit('data', bytes.subarray(26));
+      assert.ok(await result.manager.getInfo(), 'progress on the current launch should defer retirement: ' + line);
+    }
     clock+=21;
+    child.stderr.emit('data', watchdog.insufficient.join('\n') + '\n');
     child.stdout.emit('data','ordinary output\n'+start+'\n');
     assert.equal(await result.manager.getInfo(),null,'expired progress retains bounded hung-backend recovery');
     assert.deepEqual(killed,[child.pid]);
@@ -1462,6 +1569,7 @@ async function main() {
       return;
     }
     await testShutdownHttpContract();
+    await testDevelopmentHost(tempDir);
     await testAdoptedBackendLivenessAndQuitOwnership(tempDir);
     await testLiveBackendGetsHealthMissGraceBeforeTermination(tempDir);
     await testStaleRecordNeedsIndependentOwnership(tempDir);

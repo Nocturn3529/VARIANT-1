@@ -1,0 +1,506 @@
+{
+  "synthetic_ntfs_control": {
+    "base_tree": "62b4bd1fd12ed3d6cda3a6c90bc4ac821ca2d698",
+    "label": "Synthetic bit 127 set after successful FileIdInfo query, before the production conversion. NTFS. No ReFS volume.",
+    "injected_statement": "id.FileId.Identifier[15] |= 0x80;",
+    "path": "rust/runtime/src/files/disk.rs",
+    "original_sha256": "2407b49f52b7ffaea025f9473d098db4627572e71683ce3f45637d1ff4bce60d",
+    "model_sha256": "5573b4202727235cd6221f343c44fe8928da089e70abf87709fb2d06890c019c"
+  },
+  "runs": {
+    "combined-desktop": {
+      "build-smoke": {
+        "start": "2026-12-17T19:09:56.1405298Z",
+        "elapsed": 136.8409919,
+        "code": 0,
+        "log_sha256": "d3b638b954d9a4eba5860c057d073d885182324971ef695e17e7b9650107c0b3"
+      },
+      "build-bundled-smoke": {
+        "start": "2026-12-17T19:12:13.3756327Z",
+        "elapsed": 130.0005053,
+        "code": 0,
+        "log_sha256": "c041868a4001ccab2de34909df21de3b21ddcc1d9fc52bf2dbe6a77b1978f627"
+      },
+      "build-bundled": {
+        "start": "2026-12-17T19:14:23.8954085Z",
+        "elapsed": 116.9421159,
+        "code": 0,
+        "log_sha256": "76c0d4c2affb11d5991381dda7accfb1b3b12369244a6b973e8f0253a2424f6d"
+      },
+      "build-default": {
+        "start": "2026-12-17T19:16:21.2789767Z",
+        "elapsed": 113.3729035,
+        "code": 0,
+        "log_sha256": "3e627b3e005520ebd4e7ad69a9f4eace37de166c9318f948923f2cac23a9f266"
+      }
+    },
+    "combined-features": {
+      "clippy-smoke": {
+        "start": "2026-12-17T19:18:22.1679858Z",
+        "elapsed": 25.8973856,
+        "code": 0,
+        "log_sha256": "a95114b8ee46d94c89ced2a3d61ff2eda760d1d218573db53fadf71aad7f9157"
+      },
+      "test-smoke": {
+        "start": "2026-12-17T19:18:48.1112459Z",
+        "elapsed": 63.9902348,
+        "code": 0,
+        "log_sha256": "7c95fc79daacadb9ecc0415ce3c1ff10221039425c505febbcc86b3ed58d8c90",
+        "passed": 747,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 0
+      },
+      "clippy-bundled-smoke": {
+        "start": "2026-12-17T19:19:52.1120110Z",
+        "elapsed": 21.1172236,
+        "code": 0,
+        "log_sha256": "5446e299652b6e2f2aa0df087e7fb8e3205bc02aa343e968e4f1ca4a24eedff4"
+      },
+      "test-bundled-smoke": {
+        "start": "2026-12-17T19:20:13.2420676Z",
+        "elapsed": 45.7631893,
+        "code": 0,
+        "log_sha256": "0f9879ee8fca46842107e0f6a85d1cf7afa7950998f61bdefbf4475e29f0737d",
+        "passed": 725,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 0
+      },
+      "clippy-bundled": {
+        "start": "2026-12-17T19:20:59.0206994Z",
+        "elapsed": 19.2805039,
+        "code": 0,
+        "log_sha256": "db4e31bf198be2144d9cfbe8beae0fe73e150f74f1a7624bef66fcfb885a3e6d"
+      },
+      "test-bundled": {
+        "start": "2026-12-17T19:21:18.3139229Z",
+        "elapsed": 42.2576545,
+        "code": 0,
+        "log_sha256": "5e59cfceb6f450b038cf8ce44c34302f208d5257f9abc52b030d9faf38d91d12",
+        "passed": 714,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 0
+      },
+      "clippy-default": {
+        "start": "2026-12-17T19:22:00.5852042Z",
+        "elapsed": 18.4884092,
+        "code": 0,
+        "log_sha256": "d2a7535b40e3718582121dfeefe824ff493601720d9720d4b2c5f1fc2c699117"
+      },
+      "test-default": {
+        "start": "2026-12-17T19:22:19.0806186Z",
+        "elapsed": 46.7256211,
+        "code": 0,
+        "log_sha256": "966ba89422eb6362f47858195d87103e3c2722d4063a6921e40b5e6ebf203576",
+        "passed": 736,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 0
+      }
+    },
+    "combined-host": {
+      "workspace-release": {
+        "start": "2026-12-17T19:10:17.8141849Z",
+        "elapsed": 698.4427836,
+        "code": 0,
+        "log_sha256": "80d2556b39b6ba59a0404004bfbe53a3fdd91bf86e4e41ee81ea3f48d9b39b22"
+      }
+    },
+    "combined-runtime": {
+      "clippy": {
+        "start": "2026-12-17T19:11:46.3314053Z",
+        "elapsed": 152.5249761,
+        "code": 0,
+        "log_sha256": "e6e10a9bc18c7bb30be974802220a522897f114eac71560c38d71d476fbcd2b6"
+      },
+      "test": {
+        "start": "2026-12-17T19:14:18.9074529Z",
+        "elapsed": 1097.6453301,
+        "code": 0,
+        "log_sha256": "04f8218b2bf56c0b65e0f1e4916469f649e0ddea82424f76f710fe072eda7e14",
+        "passed": 1393,
+        "failed": 0,
+        "ignored": 79,
+        "filtered": 0,
+        "ignored_reasons": {
+          "subprocess fixture invoked by run_bounded": 1,
+          "local subprocess fixture": 1,
+          "child process for Windows integration tests": 1,
+          "requires the backend Python interpreter": 2,
+          "subprocess only": 1,
+          "needs the local CPython layout": 2,
+          "requires the backend Python environment with FTS5 and Pillow": 1,
+          "requires the development Python virtual environment": 1,
+          "requires the Python backend environment": 2,
+          "requires the backend Python environment, with FTS5": 10,
+          "uses the desktop Node fixture": 1,
+          "requires backend Python": 2,
+          "requires the backend Python environment": 7,
+          "requires backend Python and croniter": 1,
+          "checks one real 20-second heartbeat interval": 1,
+          "requires the backend Python environment with python-docx, python-pptx, openpyxl": 1,
+          "requires the backend Python environment with httpx": 1,
+          "requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local headless Chromium": 1,
+          "explicit local Playwright driver checkout only": 1,
+          "isolated child used by Playwright transport tests": 1,
+          "private subprocess for terminal transport tests": 1,
+          "requires backend virtual environment and artifact readers": 1,
+          "requires backend virtual environment and artifact libraries": 2,
+          "requires VARIANT1_TEST_PLAYWRIGHT_ROOT pointing to this checkout and pinned headless Chromium": 2,
+          "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT, pinned headless Chromium and ffmpeg": 1,
+          "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium": 2,
+          "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg": 4,
+          "Requires VARIANT1_TEST_PLAYWRIGHT_APP with a relocated pinned driver": 1,
+          "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT at this checkout, pinned Chromium, ffmpeg and the source venv": 1,
+          "requires backend CPython for real worker capture and restore": 1,
+          "check subprocess in disposable repository": 1,
+          "subprocess for execution command tests": 1,
+          "requires the backend CPython environment": 2,
+          "requires an explicitly supplied relocated frozen CPython worker": 1,
+          "requires backend Python virtual environment": 8,
+          "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker": 1,
+          "explicit Rust subprocess fixture for the service tests": 1,
+          "requires the backend Python environment for cross-language storage ownership": 1,
+          "isolated subprocess for environment selectors": 1,
+          "requires the backend Python environment for cross-language SQLite and CAS compatibility": 1,
+          "isolated subprocess for execution WebSocket tests": 1,
+          "requires a packaged CPython worker": 3,
+          "requires a packaged VARIANT-1 worker": 1,
+          "requires VARIANT1_RUST_TEST_WORKER with a packaged CPython worker": 1
+        }
+      }
+    },
+    "focused-desktop": {
+      "check": {
+        "start": "2026-12-17T18:59:33.4260590Z",
+        "elapsed": 19.0927647,
+        "code": 0,
+        "log_sha256": "8b7a294f6a9c6d0c237b827ccec31281eb913a153f6194c28939b22b4960d122"
+      },
+      "test": {
+        "start": "2026-12-17T18:59:52.5650965Z",
+        "elapsed": 28.2936284,
+        "code": 0,
+        "log_sha256": "cab21975a2b71d420390343ded1b3e85b4eac8f36f7c8ce61004a15dded09e35",
+        "passed": 13,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 695,
+        "successful_tests": [
+          "deck::attachments::tests::jpeg_bytes_have_their_own_mime_and_round_trip_exactly",
+          "deck::attachments::tests::one_bad_selection_leaves_previous_files_unchanged",
+          "deck::attachments::tests::rejected_messages_restore_the_reviewed_draft_without_silent_resubmission",
+          "deck::attachments::tests::selected_file_is_read_once_and_only_its_label_goes_on_the_wire",
+          "deck::attachments::tests::serialized_limit_includes_escaped_text_and_the_ticket",
+          "deck::attachments::tests::session_switch_offline_and_local_commands_do_not_leak_files",
+          "deck::attachments::tests::snapshots_are_bound_to_one_message_and_only_metadata_survives",
+          "deck::attachments::tests::windows_drop_uses_only_the_direct_bounded_file",
+          "ui::attachments::paste::tests::mixed_invalid_input_aborts_and_dimension_limits_precede_allocation",
+          "ui::attachments::paste::tests::png_roundtrip_preserves_dimensions_color_and_transparency",
+          "ui::attachments::paste::tests::takes_image_events_once_and_leaves_pasted_text_for_the_editor",
+          "ui::attachments::tests::a_retry_clears_only_the_stale_selection_notice_after_files_are_added",
+          "ui::attachments::tests::delayed_picker_results_cannot_land_after_a_switch_or_reconnect"
+        ]
+      }
+    },
+    "focused-files": {
+      "lib": {
+        "start": "2026-12-17T19:01:43.0972096Z",
+        "elapsed": 40.981088,
+        "code": 0,
+        "log_sha256": "09aafe7721ec00da505d7290aa12aa6beba1912ff20619ee9f7b90054934532e",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 123,
+        "successful_tests": [
+          "files::disk::tests::legacy_volume_must_be_verified_on_the_unchanged_open_file",
+          "files::disk::tests::synthetic_file_ids_with_the_same_low_half_remain_distinct",
+          "files::journal::windows_journal_uses_exact_decimal_file_ids_for_legacy_and_wide_entries",
+          "files::review_diff::tests::context_is_merged_only_when_three_line_windows_touch",
+          "files::review_diff::tests::dense_changes_fall_back_to_full_literal_evidence_or_an_error",
+          "files::review_diff::tests::empty_files_are_distinct_from_unchanged_or_absent",
+          "files::review_diff::tests::limits_count_utf8_headers_and_missing_newline_markers",
+          "files::review_diff::tests::repeated_lines_and_all_short_endings_round_trip",
+          "files::review_diff::tests::sparse_large_insert_delete_and_replacement_reconstruct_exactly"
+        ]
+      },
+      "files": {
+        "start": "2026-12-17T19:02:24.1206077Z",
+        "elapsed": 26.9472173,
+        "code": 0,
+        "log_sha256": "e8c70768423c37f02c2e8134249d1a4f0dcb4f7f00f5a67a268e5b83ab044ada",
+        "passed": 17,
+        "failed": 0,
+        "ignored": 2,
+        "filtered": 0,
+        "ignored_reasons": {
+          "requires backend Python virtual environment": 2
+        },
+        "successful_tests": [
+          "cancellation_after_first_publication_rolls_back_without_harming_later_saves",
+          "complete_reads_and_windows_preserve_line_endings_hashes_and_literal_paths",
+          "crash_recovery_checks_publication_identity_even_before_progress_is_flushed",
+          "glob_and_grep_share_ignore_precedence_and_exclude_the_internal_journal",
+          "grep_distinguishes_literal_regex_fallback_unicode_and_result_limits",
+          "grep_python_anchors_backreferences_and_lookaround_have_explicit_limits",
+          "grep_reports_bounded_omissions_and_requires_exact_path_for_larger_searches",
+          "ignore_rules_match_the_shared_frontend_and_backend_cases",
+          "long_file_projection_spills_the_complete_decoded_payload_to_scoped_cas",
+          "long_reads_directory_traversal_and_contended_patch_lock_honor_cancellation",
+          "malformed_actions_and_ambiguous_source_hashes_cannot_trigger_writes",
+          "missing_project_cannot_redirect_relative_calls_or_recreate_the_project",
+          "posix_absolute_spelling_without_a_drive_stays_relative_to_windows_project",
+          "repeated_path_batch_preserves_exact_utf8_and_its_durable_receipt",
+          "stale_preconditions_match_counts_and_encoding_fail_before_writes",
+          "trailing_double_star_and_multi_segment_globs_match_project_search_rules",
+          "unicode_globs_use_codepoints_and_ignore_patterns_use_casefolding"
+        ]
+      },
+      "review": {
+        "start": "2026-12-17T19:02:51.0767339Z",
+        "elapsed": 10.9250013,
+        "code": 0,
+        "log_sha256": "29408e6916f604c75c38f02220f7a1f5488d0bf28d2dad6b970feb5432b9711e",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 16,
+        "successful_tests": [
+          "approved_patch_links_review_to_receipt_and_enforces_chat_scope",
+          "review::patch_review_cancels_while_waiting_and_never_commits_late",
+          "review::patch_review_never_presents_incomplete_or_unsafe_previews",
+          "review::patch_review_pins_a_complete_batch_and_keeps_diff_out_of_receipts",
+          "review::patch_review_refusal_replay_and_stale_targets_stop_without_any_other_writes",
+          "review::patch_review_two_chats_can_wait_and_only_the_first_can_publish"
+        ]
+      }
+    },
+    "focused-files-final": {
+      "lib": {
+        "start": "2026-12-17T19:04:04.8884504Z",
+        "elapsed": 24.9693351,
+        "code": 0,
+        "log_sha256": "af300ed231c0859b47856c08278580f923b5f33246ac59f31863883b441bb6ec",
+        "passed": 10,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 123,
+        "successful_tests": [
+          "files::disk::tests::legacy_volume_must_be_verified_on_the_unchanged_open_file",
+          "files::disk::tests::synthetic_file_ids_with_the_same_low_half_remain_distinct",
+          "files::journal::recovery_keeps_a_replacement_with_the_same_low_file_id_and_digest",
+          "files::journal::windows_journal_uses_exact_decimal_file_ids_for_legacy_and_wide_entries",
+          "files::review_diff::tests::context_is_merged_only_when_three_line_windows_touch",
+          "files::review_diff::tests::dense_changes_fall_back_to_full_literal_evidence_or_an_error",
+          "files::review_diff::tests::empty_files_are_distinct_from_unchanged_or_absent",
+          "files::review_diff::tests::limits_count_utf8_headers_and_missing_newline_markers",
+          "files::review_diff::tests::repeated_lines_and_all_short_endings_round_trip",
+          "files::review_diff::tests::sparse_large_insert_delete_and_replacement_reconstruct_exactly"
+        ]
+      },
+      "files": {
+        "start": "2026-12-17T19:04:29.8948354Z",
+        "elapsed": 28.8182036,
+        "code": 0,
+        "log_sha256": "d4e1fd4bfb8bcfb85662fa73c84cfd3011dbe7999743ecbf9d0b2f2a1630fabd",
+        "passed": 17,
+        "failed": 0,
+        "ignored": 2,
+        "filtered": 0,
+        "ignored_reasons": {
+          "requires backend Python virtual environment": 2
+        },
+        "successful_tests": [
+          "cancellation_after_first_publication_rolls_back_without_harming_later_saves",
+          "complete_reads_and_windows_preserve_line_endings_hashes_and_literal_paths",
+          "crash_recovery_checks_publication_identity_even_before_progress_is_flushed",
+          "glob_and_grep_share_ignore_precedence_and_exclude_the_internal_journal",
+          "grep_distinguishes_literal_regex_fallback_unicode_and_result_limits",
+          "grep_python_anchors_backreferences_and_lookaround_have_explicit_limits",
+          "grep_reports_bounded_omissions_and_requires_exact_path_for_larger_searches",
+          "ignore_rules_match_the_shared_frontend_and_backend_cases",
+          "long_file_projection_spills_the_complete_decoded_payload_to_scoped_cas",
+          "long_reads_directory_traversal_and_contended_patch_lock_honor_cancellation",
+          "malformed_actions_and_ambiguous_source_hashes_cannot_trigger_writes",
+          "missing_project_cannot_redirect_relative_calls_or_recreate_the_project",
+          "posix_absolute_spelling_without_a_drive_stays_relative_to_windows_project",
+          "repeated_path_batch_preserves_exact_utf8_and_its_durable_receipt",
+          "stale_preconditions_match_counts_and_encoding_fail_before_writes",
+          "trailing_double_star_and_multi_segment_globs_match_project_search_rules",
+          "unicode_globs_use_codepoints_and_ignore_patterns_use_casefolding"
+        ]
+      },
+      "review": {
+        "start": "2026-12-17T19:04:58.7294620Z",
+        "elapsed": 11.2252422,
+        "code": 0,
+        "log_sha256": "11792f784b94aea66d1710aaeda17a040e27e63592993d11a67b338038d77f35",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 16,
+        "successful_tests": [
+          "approved_patch_links_review_to_receipt_and_enforces_chat_scope",
+          "review::patch_review_cancels_while_waiting_and_never_commits_late",
+          "review::patch_review_never_presents_incomplete_or_unsafe_previews",
+          "review::patch_review_pins_a_complete_batch_and_keeps_diff_out_of_receipts",
+          "review::patch_review_refusal_replay_and_stale_targets_stop_without_any_other_writes",
+          "review::patch_review_two_chats_can_wait_and_only_the_first_can_publish"
+        ]
+      },
+      "interoperability": {
+        "start": "2026-12-17T19:05:09.9692235Z",
+        "elapsed": 2.0823919,
+        "code": 0,
+        "log_sha256": "d946b212d10f9adde085f94530d3dfbad76e5b3d9b47923cc34600ca4f6b87db",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 17,
+        "successful_tests": [
+          "python_and_rust_compare_discovery_search_and_window_projections",
+          "rust_recovers_a_python_patch_interrupted_between_publications"
+        ]
+      }
+    },
+    "focused-review-ui": {
+      "review": {
+        "start": "2026-12-17T19:02:45.4532497Z",
+        "elapsed": 22.4646682,
+        "code": 0,
+        "log_sha256": "32afe45a856c3e10b012ca0c3584699f9986630621044501d8e006ef5ed4d66b",
+        "passed": 17,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 692,
+        "successful_tests": [
+          "review::computer::tests::closure_or_lost_receipt_never_sends_another_decision",
+          "review::computer::tests::consent_is_once_per_operation_and_never_carries_the_preview",
+          "review::computer::tests::every_supported_action_identifies_the_effect_and_information_returned",
+          "review::computer::tests::rechecks_owner_generation_and_deadline_on_the_button_frame",
+          "review::computer::tests::rejects_hidden_incomplete_sensitive_and_ambiguous_details_even_when_signed",
+          "review::computer::tests::unsupported_registration_is_scoped_to_the_matching_request",
+          "review::tests::all_files_require_an_explicit_single_decision_bound_to_the_digest",
+          "review::tests::explicit_registration_is_per_connection_and_an_old_request_never_reappears",
+          "review::tests::invalid_previews_are_denied_without_requesting_a_decision",
+          "review::tests::reconnect_and_send_failure_never_carry_a_decision_to_another_connection",
+          "review::tests::repeated_delivery_does_not_replace_a_live_review_or_allow_a_changed_request",
+          "review::tests::review_preserves_full_unsigned_file_identity",
+          "review::tests::stale_or_unreviewed_proposals_cannot_be_approved",
+          "review::tests::timeout_host_cancellation_and_unknown_delivery_never_resend_approval",
+          "ui::review::tests::decisions_fit_the_window_and_require_the_end_of_every_file",
+          "ui::review::tests::long_file_stays_pending_until_the_last_rows_are_exposed",
+          "ui::review::tests::wrapping_keeps_every_byte_and_diff_color_across_utf8_and_long_lines"
+        ]
+      }
+    },
+    "id-model": {
+      "files": {
+        "start": "2026-12-17T19:13:29.6523178Z",
+        "elapsed": 240.9458863,
+        "code": 0,
+        "log_sha256": "6c69733222c65891e57a1aa1958d22c234ee2124d39340aa50f84efb3e504210",
+        "passed": 17,
+        "failed": 0,
+        "ignored": 2,
+        "filtered": 0,
+        "ignored_reasons": {
+          "requires backend Python virtual environment": 2
+        },
+        "successful_tests": [
+          "cancellation_after_first_publication_rolls_back_without_harming_later_saves",
+          "complete_reads_and_windows_preserve_line_endings_hashes_and_literal_paths",
+          "crash_recovery_checks_publication_identity_even_before_progress_is_flushed",
+          "glob_and_grep_share_ignore_precedence_and_exclude_the_internal_journal",
+          "grep_distinguishes_literal_regex_fallback_unicode_and_result_limits",
+          "grep_python_anchors_backreferences_and_lookaround_have_explicit_limits",
+          "grep_reports_bounded_omissions_and_requires_exact_path_for_larger_searches",
+          "ignore_rules_match_the_shared_frontend_and_backend_cases",
+          "long_file_projection_spills_the_complete_decoded_payload_to_scoped_cas",
+          "long_reads_directory_traversal_and_contended_patch_lock_honor_cancellation",
+          "malformed_actions_and_ambiguous_source_hashes_cannot_trigger_writes",
+          "missing_project_cannot_redirect_relative_calls_or_recreate_the_project",
+          "posix_absolute_spelling_without_a_drive_stays_relative_to_windows_project",
+          "repeated_path_batch_preserves_exact_utf8_and_its_durable_receipt",
+          "stale_preconditions_match_counts_and_encoding_fail_before_writes",
+          "trailing_double_star_and_multi_segment_globs_match_project_search_rules",
+          "unicode_globs_use_codepoints_and_ignore_patterns_use_casefolding"
+        ]
+      },
+      "broker": {
+        "start": "2026-12-17T19:17:30.6373090Z",
+        "elapsed": 7.057991,
+        "code": 0,
+        "log_sha256": "b4f4d384b63d9dd254d4108dec321e8350007c9d7f64e7f23cd2b58a9aaec158",
+        "excluded": "Initial harness returned before exercising broker cells. See id-model-with-env for the actual run."
+      }
+    },
+    "id-model-with-env": {
+      "files": {
+        "start": "2026-12-17T19:19:11.9730494Z",
+        "elapsed": 3.0185641,
+        "code": 0,
+        "log_sha256": "b47f3803c37dc4dc8ee62c64f36518fbd5704bf21a55dea97b3f65930668be09",
+        "passed": 17,
+        "failed": 0,
+        "ignored": 2,
+        "filtered": 0,
+        "ignored_reasons": {
+          "requires backend Python virtual environment": 2
+        },
+        "successful_tests": [
+          "cancellation_after_first_publication_rolls_back_without_harming_later_saves",
+          "complete_reads_and_windows_preserve_line_endings_hashes_and_literal_paths",
+          "crash_recovery_checks_publication_identity_even_before_progress_is_flushed",
+          "glob_and_grep_share_ignore_precedence_and_exclude_the_internal_journal",
+          "grep_distinguishes_literal_regex_fallback_unicode_and_result_limits",
+          "grep_python_anchors_backreferences_and_lookaround_have_explicit_limits",
+          "grep_reports_bounded_omissions_and_requires_exact_path_for_larger_searches",
+          "ignore_rules_match_the_shared_frontend_and_backend_cases",
+          "long_file_projection_spills_the_complete_decoded_payload_to_scoped_cas",
+          "long_reads_directory_traversal_and_contended_patch_lock_honor_cancellation",
+          "malformed_actions_and_ambiguous_source_hashes_cannot_trigger_writes",
+          "missing_project_cannot_redirect_relative_calls_or_recreate_the_project",
+          "posix_absolute_spelling_without_a_drive_stays_relative_to_windows_project",
+          "repeated_path_batch_preserves_exact_utf8_and_its_durable_receipt",
+          "stale_preconditions_match_counts_and_encoding_fail_before_writes",
+          "trailing_double_star_and_multi_segment_globs_match_project_search_rules",
+          "unicode_globs_use_codepoints_and_ignore_patterns_use_casefolding"
+        ]
+      },
+      "broker": {
+        "start": "2026-12-17T19:19:15.0306822Z",
+        "elapsed": 9.4620969,
+        "code": 0,
+        "log_sha256": "8f1d8cb11ff598348851acddbc9aa5ea75de40d04abf14c535e67f52ed963012",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 16,
+        "successful_tests": [
+          "approved_patch_links_review_to_receipt_and_enforces_chat_scope",
+          "review::patch_review_cancels_while_waiting_and_never_commits_late",
+          "review::patch_review_never_presents_incomplete_or_unsafe_previews",
+          "review::patch_review_pins_a_complete_batch_and_keeps_diff_out_of_receipts",
+          "review::patch_review_refusal_replay_and_stale_targets_stop_without_any_other_writes",
+          "review::patch_review_two_chats_can_wait_and_only_the_first_can_publish"
+        ]
+      }
+    },
+    "optin": {
+      "extras": {
+        "start": "2026-12-17T19:32:45.4260226Z",
+        "elapsed": 182.5314486,
+        "code": 0,
+        "log_sha256": "5168619b03ab4008b52e310003d0f5c06b617861efd2fe9bd3c6fc6952fcffd8",
+        "passed": 68,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 1404
+      }
+    }
+  }
+}

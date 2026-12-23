@@ -316,7 +316,13 @@ def test_signal_acceptance_is_separate_from_observed_effect(tmp_path, kind, igno
     source = (
         "import signal,time,sys\nfrom pathlib import Path\n"
         "def received(*args):\n"
-        + ("    pass\n" if ignore else f"    Path({str(marker)!r}).write_text('SIGINT')\n    sys.exit(0)\n")
+        + ("    pass\n" if ignore else (
+            f"    marker = Path({str(marker)!r})\n"
+            "    pending = marker.with_suffix('.pending')\n"
+            "    pending.write_text('SIGINT')\n"
+            "    pending.replace(marker)\n"
+            "    sys.exit(0)\n"
+        ))
         + "signal.signal(signal.SIGINT, received)\n"
         "if hasattr(signal, 'SIGBREAK'): signal.signal(signal.SIGBREAK, received)\n"
         "print('HANDLER_READY',flush=True)\nwhile True: time.sleep(.05)\n"

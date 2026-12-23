@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import hashlib
-import os
 import threading
 import time
 import uuid
@@ -18,9 +17,11 @@ import codecs
 import context_index as index
 import context_capture as ingestion
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from core_invariants import sqlite_session_connection
+from execution_hosts.storage_ownership import check_database
 from tools import ToolError
 from work_fabric.handles import remote_handle_envelope
 
@@ -67,11 +68,10 @@ def _visible_messages(messages: list) -> list[dict]:
 
 class SessionContextService:
     def __init__(self, *, database_path: str, sessions, kernel, artifacts, runtimes, children=None):
-        self.path = os.path.abspath(database_path)
+        self.path = str(check_database(Path(database_path).absolute()))
         self.sessions, self.kernel, self.artifacts, self.runtimes = sessions, kernel, artifacts, runtimes
         self.children = children
         self._lock = threading.RLock()
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with self._connect() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS context_view(
@@ -92,7 +92,7 @@ class SessionContextService:
 
     @contextmanager
     def _connect(self):
-        conn = sqlite_session_connection(self.path, autocommit=False)
+        conn = sqlite_session_connection(str(check_database(Path(self.path))), autocommit=False)
         try:
             with conn:
                 yield conn
@@ -466,7 +466,8 @@ def register_context_router(host):
 
 def retire_fact_memory(database_path: str) -> None:
     """Remove only the explicitly retired tables, never the shared ASTB DB."""
-    conn = sqlite_session_connection(database_path, autocommit=False)
+    path = check_database(Path(database_path).absolute(), create_parent=False)
+    conn = sqlite_session_connection(str(path), autocommit=False)
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")

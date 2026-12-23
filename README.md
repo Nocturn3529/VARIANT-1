@@ -8,9 +8,11 @@ Keep variables, imports, and helper functions available across calls within a
 live session, combine tools through Python, and inspect intermediate results.
 
 The current preview is for technically comfortable users who want to inspect
-and adapt multi-step workflows. The source setup guide covers Windows and Linux.
-Preview packages are also available for Apple Silicon macOS. The app uses an
-Electron/React interface and a CPython backend.
+and adapt multi-step workflows. Source launches and new [release builds](docs/RELEASING.md) use the
+[Rust desktop and host](docs/SETUP.md#rust-desktop-and-host).
+The published Electron packages and the optional Electron source launch
+use a separate profile. Both apps keep a persistent CPython interpreter for
+each live chat.
 
 [Website](https://variant-1-silk.vercel.app/) · [Setup](docs/SETUP.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Issues](https://github.com/Nocturn3529/VARIANT-1/issues)
@@ -23,17 +25,20 @@ Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are avai
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
 
-**Linux AppImage.** Keep the download in a directory you can write to for
-in-app updates. In your file manager, allow the file to run as a program, then
+**Native builds.** Choose the macOS arm64 ZIP, the Windows x64 MSI or
+the Linux x86_64 AppImage. Check the file against the release checksums.
+Updates are manual. Keep the previous installer and your profile backup
+until you have checked the new build. See [migration and rollback](docs/NATIVE_MIGRATION.md).
+
+**Linux AppImage.** In your file manager, allow the file to run as a program, then
 open it. From a terminal, use `chmod +x ./VARIANT-1-*.AppImage` and
 `./VARIANT-1-*.AppImage` in a directory containing just that one AppImage.
-Builds from this source support FUSE 3. If an older release reports a missing
-`libfuse.so.2`, or your system blocks FUSE mounts, run
+If FUSE is unavailable and local policy permits extraction, run
 `APPIMAGE_EXTRACT_AND_RUN=1 ./VARIANT-1-*.AppImage`. This mode temporarily
 extracts the application and needs space in your temporary directory.
 
-Mac builds from this source use ad-hoc signatures that verify the app's integrity.
-Gatekeeper can require user approval for these downloads because they lack Apple notarization.
+The native Mac ZIP has no Apple notarization or publisher signature.
+Check the release notes and your system's download policy before installation.
 Current source can contain fixes newer than the latest published installer.
 Use the release notes for the behavior and qualification of a downloaded build.
 
@@ -55,9 +60,9 @@ Use the release notes for the behavior and qualification of a downloaded build.
   cards with line numbers and bounded expansion of unchanged context. Browse
   a branch's complete delta against its detected or chosen base, browse history
   across branches without checkout, or inspect individually selected commits.
-  Branch totals describe net changes; selected-commit totals sum those commits'
-  edits. The Changed files sidebar opens on the right when needed; source-line
-  links are limited to live changes. Request commits, pushes, or pull requests
+  Branch totals describe net changes. Selected-commit totals sum those commits'
+  edits. Use the [Review pane](docs/NATIVE_DESKTOP.md) to compare without
+  changing the checkout. Request commits, pushes, or pull requests
   through the agent.
 - **Choose supported local or cloud inference.** Use local models, your own API
   keys or custom endpoints, or supported provider-account connections. Available
@@ -108,23 +113,36 @@ and limitations before choosing a connection.
 
 ## Run from source
 
-On Windows x64 or Linux x86_64, install CPython **3.13**, Node.js **22.12 or
-later**, and Git. For Linux interpreter discovery and optional components, see
-[the setup guide](docs/SETUP.md).
+On Apple Silicon macOS, Windows x64 or Linux x86_64, install Rust with
+Cargo, CPython **3.13**, Node.js **22.12 or later** and Git. The
+[Cargo-only setup](docs/SETUP.md#set-up-only-the-rust-app) also works
+without Node.js.
 
 ```sh
 git clone https://github.com/Nocturn3529/VARIANT-1.git
 cd VARIANT-1
-npm ci
-npm run setup:backend
+npm run setup:backend -- --native
+cargo fetch --locked
+cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+npm start -- --check
 npm start
 ```
 
-Backend setup installs the pinned cua-driver for computer use. After updating
-an existing checkout, run `node scripts/install-cua-driver.js` to refresh its
-local copy.
+`npm start` and `npm run dev` launch Rust with a dedicated profile. Existing
+native profiles still open. The worker setup skips Electron and the Python
+server. See the [setup guide](docs/SETUP.md#add-managed-browsing-to-the-rust-app)
+for optional managed browsing and speech.
 
-On the first Mac launch, VARIANT-1 opens CuaDriver’s permission guide if desktop
+For computer use, run `node scripts/install-cua-driver.js` to install or
+refresh the pinned driver.
+
+### Electron setup
+
+To open the previous desktop and its own profile, quit Rust, prepare the
+[full environment](docs/SETUP.md#use-the-full-development-environment)
+and run `npm start -- --electron` with Rust host selectors unset.
+
+On its first Mac launch, Electron opens CuaDriver’s permission guide if desktop
 access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
 under **Accessibility** and **Screen & System Audio Recording**. CuaDriver shows a
 separate cursor during desktop actions. To finish setup later, open
@@ -137,13 +155,33 @@ cloud model, VARIANT-1 saves it for new chats and then applies it to the open
 chat. Other chats keep their saved selections.
 
 Provider Settings distinguishes saved accounts from recently checked connections.
-Use **Check** to refresh a service's status; model listing access does not certify
-every model's inference availability. Reconnect Nous Portal in Settings through
+Use **Check** to refresh a service’s status. Some providers allow model listings
+even when you lack access to a particular model. Reconnect Nous Portal in Settings through
 the installed Hermes account. The model picker shows the exact catalog IDs and
 each model's advertised reasoning controls. Signing out in Provider Settings
 also signs Hermes out.
 The Mutation button in the bottom-right footer turns tool authoring on or off for the active chat. Select the build version to open Updates.
 Start with sample files or recoverable copies while learning how a workflow behaves.
+
+### Rust profiles
+
+The [Rust-only setup](docs/SETUP.md#set-up-only-the-rust-app) uses CPython
+for the worker and needs no Node.js, Electron or Python server. If you
+already run Electron from source, keep your [full development environment](docs/SETUP.md#use-the-full-development-environment).
+
+Run `cargo native --check` to load the pinned data packages and build the host
+and desktop without opening a profile. Then run `cargo native` to open the app.
+The earlier `npm start -- --native` spelling still works.
+
+To try existing chats, quit both apps and make a verified copy of the
+[installed Electron profile](docs/NATIVE_HOST.md#copy-data-from-an-installed-electron-app)
+or [development profile](docs/NATIVE_HOST.md#copy-an-electron-development-profile).
+Open the copy with `cargo native --trial-profile "/absolute/path/to/copy"`.
+A trial pauses background jobs. Messages can still run tools or contact a model.
+
+Quit the Rust app and [compare both stopped profiles](docs/NATIVE_DESKTOP.md#compare-an-original-profile-and-a-trial)
+before returning to Electron. Reopen the installed app or run `npm start -- --electron`
+in a full checkout. Changes saved in the trial stay in that copy.
 
 ## Execution and data
 

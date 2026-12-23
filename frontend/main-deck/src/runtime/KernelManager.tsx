@@ -93,7 +93,7 @@ function KernelRow({row, now, current, agentName, open, onToggle}: {
       <span className="python-kernel__metric" title="Owned process tree memory">{bytes(row.treeMemoryBytes ?? row.memoryBytes)}</span>
       <span className="python-kernel__metric" title="Kernel age · idle">{span(row.ageSeconds)}<small>{cell ? "running" : `idle ${span(row.idleSeconds)}`}</small></span>
       <div className="python-kernel__actions">
-        {cell ? <Button tone="quiet" disabled={!inventory.connected || !!action} onClick={() => kernelCommand(row.chatId, "interrupt")}>{action?.kind === "interrupt" ? "Interrupting…" : "Interrupt"}</Button> : null}
+        {cell ? <Button tone="quiet" disabled={!inventory.connected || !inventory.observed || !!action || !cell.executionId} onClick={() => kernelCommand(row, "interrupt")}>{action?.kind === "interrupt" ? "Interrupting…" : "Interrupt"}</Button> : null}
         <Button tone="quiet" disabled={!inventory.connected || !canReleaseKernel(row) || closing} onClick={() => setConfirm(true)}>{closing ? "Closing…" : "Release session"}</Button>
       </div>
     </div>
@@ -123,7 +123,7 @@ function KernelRow({row, now, current, agentName, open, onToggle}: {
           </> : null}
         </dl>
         <div className="python-kernel__buttons">
-          <Button tone="quiet" disabled={!inventory.connected || !!action || row.busy} onClick={() => kernelCommand(row.chatId, "restart")}><Icon name="refresh"/>{action?.kind === "restart" ? "Restarting…" : "Restart kernel"}</Button>
+          <Button tone="quiet" disabled={!inventory.connected || !inventory.observed || !!action || row.busy || !!cell} onClick={() => kernelCommand(row, "restart")}><Icon name="refresh"/>{action?.kind === "restart" ? "Restarting…" : "Restart kernel"}</Button>
           {row.busy ? <Button tone="quiet" disabled={!inventory.connected} onClick={() => chatRuntimeAction(row.chatId, "stop_cell")}><Icon name="stop"/>Stop turn</Button> : null}
           <Button tone="quiet" disabled={!inventory.connected || row.busy} onClick={() => chatRuntimeAction(row.chatId, "reset_session_tools")}>Reset session tools</Button>
         </div>

@@ -2,6 +2,7 @@ import {createModuleStore} from "../state/createModuleStore";
 import type {RuntimeContext} from "../types";
 import {parsePeer,parsePeerMessage,record,type PeerEndpoint,type PeerMessage,type PeerMessageKind} from "./peerModels";
 import {parseGrokSavedSession,type GrokSavedSession} from "./grokSessions";
+import type {DeliveryReview} from "./grokBindings";
 
 export type PeerRequest =
   | {operation:"grok:status"}
@@ -10,7 +11,7 @@ export type PeerRequest =
   | {operation:"grok:launch";session_id?:string;cwd?:string}
   | {operation:"grok:connect";binding_id:string}
   | {operation:"grok:permission";binding_id:string;permission_id:string;option_id:string}
-  | {operation:"grok:delivery";peer_id:string;delivery_mode:"inbox"|"agent_context_prompt";expected_delivery_mode:"inbox"|"agent_context_prompt"}
+  | ({operation:"grok:delivery";peer_id:string;delivery_mode:"inbox"|"agent_context_prompt";expected_delivery_mode:"inbox"|"agent_context_prompt"} & Partial<DeliveryReview>)
   | {operation:"list";query?:string;offset?:number;kind?:string;status?:string;limit?:number}
   | {operation:"get";peer_id:string}
   | {operation:"inbox";newest?:boolean;before?:number;after?:number;limit?:number;direction?:"incoming"|"outgoing"|"all"}
@@ -179,7 +180,10 @@ export function ingestPeers(message:Record<string,unknown>):void {
   if(message.ok && entry.request.operation==="grok:permission" && (result?.viewer_chat_id!==entry.chatId || result?.permission_id!==entry.request.permission_id || result?.accepted!==true)) {
     uncertain(key,"invalid_permission","Permission confirmation is unavailable. Refresh bindings; the answer will not be replayed.");return;
   }
-  if(message.ok && entry.request.operation==="grok:delivery" && (result?.viewer_chat_id!==entry.chatId || result?.peer_id!==entry.request.peer_id || result?.preferred_delivery_mode!==entry.request.delivery_mode)) {
+  if(message.ok && entry.request.operation==="grok:delivery" && (result?.viewer_chat_id!==entry.chatId || result?.peer_id!==entry.request.peer_id || result?.preferred_delivery_mode!==entry.request.delivery_mode
+    || (entry.request.expected_review_id && (result.review_id!==entry.request.expected_review_id || result.profile_id!==entry.request.expected_profile_id
+      || result.connection_epoch!==entry.request.expected_connection_epoch || result.delivery_mode!=="inbox" || result.automatic_wake_available!==false
+      || typeof result.revision!=="number" || !Number.isSafeInteger(result.revision) || result.revision<=(entry.request.expected_revision??0))))) {
     uncertain(key,"invalid_delivery","Delivery preference confirmation is unavailable. Refresh its status before changing it again.");return;
   }
   if(message.ok && entry.operation==="grok:setup" && (result?.viewer_chat_id!==entry.chatId || result?.adapter!=="grok-peer-bridge" || result?.installed!==true || (entry.profileId && result?.profile_id!==entry.profileId))) {
@@ -228,7 +232,7 @@ function matchesOriginal(entry:PeerRequestState,message:PeerMessage):boolean {
       request.operation==="reply" && message.in_reply_to===request.message_id);
 }
 function applyResult(entry:PeerRequestState,result:Record<string,unknown>) {
-  if(entry.operation==="grok:delivery") {
+  if(entry.request.operation==="grok:delivery" && !entry.request.expected_review_id) {
     const statusKey=peerRequestKey(entry.chatId,{operation:"grok:status"}),status=store.getState().requests[statusKey];
     if(Array.isArray(status?.result?.items))update(statusKey,{result:{...status.result,items:status.result.items.map(value=>{
       const row=record(value);return row.viewer_chat_id===entry.chatId && row.peer_id===result.peer_id ? {...row,delivery_mode:result.delivery_mode,preferred_delivery_mode:result.preferred_delivery_mode,automatic_wake_available:result.automatic_wake_available,native_agent_origin:result.native_agent_origin,...(typeof result.live_ingress==="boolean" ? {live_ingress:result.live_ingress} : {}),...(result.capabilities ? {capabilities:result.capabilities} : {})} : value;
@@ -290,6 +294,14 @@ function applyResult(entry:PeerRequestState,result:Record<string,unknown>) {
   if(entry.operation==="grok:status" && Array.isArray(result.items))for(const [key,original] of Object.entries(store.getState().requests)) {
     if(original.chatId===entry.chatId && original.request.operation==="grok:delivery" && original.phase==="unconfirmed") {
       const request=original.request;
+      if(request.expected_review_id){
+        if(result.guarded_delivery===true && result.profile_id===request.expected_profile_id && result.items.some(value=>{
+          const row=record(value);
+          return row.viewer_chat_id===entry.chatId && row.peer_id===request.peer_id && row.status==="connected";
+        }))update(key,{phase:"rejected",error:{code:"unconfirmed_delivery",commitState:"unknown",
+          message:"The previous change was unconfirmed. Check the refreshed preference before making another change."}});
+        continue;
+      }
       const binding=result.items.map(record).find(row=>row.viewer_chat_id===entry.chatId && row.peer_id===request.peer_id && row.preferred_delivery_mode===request.delivery_mode);
       if(binding){clearTimer(key);update(key,{phase:"accepted",result:binding,error:undefined});}
     }

@@ -1,3 +1,4 @@
+export {ChatHandoffStatus} from "../chat/ChatHandoffStatus";
 export {default as SessionRuntimePopover} from "../shell/SessionRuntimePopover";
 export {AgentTeamPanel} from "../chat/AgentTeamPanel";
 export {PeerDialog} from "../peers/PeerDialog";
@@ -15,3 +16,4 @@ export {ComposerTools} from "../chat/ComposerTools";
 export {default as ModelPickerMenu} from "../chat/ModelPickerMenu";
 export {PaneMenu} from "../workbench/PaneMenu";
 export {TerminalPanel} from "../context/TerminalPanel";
+export {ClarificationForm} from "../chat/ClarificationForm";

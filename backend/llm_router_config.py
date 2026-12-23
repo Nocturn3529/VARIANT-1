@@ -97,6 +97,48 @@ def load_llm_config(path: str, *, preserve_invalid: bool = True) -> dict:
         return deepcopy(DEFAULT_LLM_CONFIG)
 
 
+def check_install_selection(path: str, baseline: dict, key: str) -> None:
+    from model_runtime.install_binding import STALE, settings_key
+
+    if baseline is None or settings_key(baseline) != key:
+        raise RuntimeError(STALE)
+    with locked_file(str(path) + ".lock"):
+        if settings_key(load_llm_config(path, preserve_invalid=False)) != key:
+            raise RuntimeError(STALE)
+
+
+def _check_runtime_edits(before: dict, after: dict, current: dict, explicit: dict | None) -> None:
+    original = before.get("inference", {})
+    proposed = after.get("inference", {})
+    reviewed = (explicit or {}).get("inference", {})
+    if original == proposed and not reviewed:
+        return
+    saved = current.get("inference", {})
+    for section in (original, proposed, reviewed, saved):
+        if not isinstance(section, dict) or not isinstance(section.get("runtimes", {}), dict):
+            raise RuntimeError("Invalid inference settings. Reload before editing.")
+    previous = original.get("runtimes", {})
+    updated = proposed.get("runtimes", {})
+    on_disk = saved.get("runtimes", {})
+    touched = set(reviewed.get("runtimes", {}))
+    touched.update(key for key in previous.keys() | updated.keys() if previous.get(key) != updated.get(key))
+    conflict = "Saved inference settings changed. Reload before editing."
+    if "runtime" in reviewed or original.get("runtime") != proposed.get("runtime"):
+        if saved.get("runtime", "llamacpp") != original.get("runtime", "llamacpp"):
+            raise RuntimeError(conflict)
+        touched.add(reviewed.get("runtime") or proposed.get("runtime") or "llamacpp")
+    if any(on_disk.get(key) != previous.get(key) for key in touched):
+        raise RuntimeError(conflict)
+
+
+def check_runtime_selection(config_path: str | None, baseline: dict | None, runtime_id: str) -> None:
+    if not config_path or baseline is None:
+        return
+    with locked_file(str(config_path) + ".lock"):
+        current = load_llm_config(config_path, preserve_invalid=False)
+        _check_runtime_edits(baseline, baseline, current, {"inference": {"runtime": runtime_id}})
+
+
 def _merge_config_changes(before: dict, after: dict, current: dict) -> None:
     for key in before.keys() - after.keys():
         current.pop(key, None)
@@ -134,11 +176,30 @@ def save_config(
         with locked_file(str(target) + ".lock"):
             snapshot = deepcopy(cfg)
             value = snapshot
-            if baseline is not None and target.is_file():
-                value = load_llm_config(config_path, preserve_invalid=False)
-                _merge_config_changes(baseline, snapshot, value)
-                if explicit:
-                    _merge_config_changes({}, explicit, value)
+            existing = baseline is not None and target.is_file()
+            if baseline is not None and (existing or snapshot.get("inference") or explicit):
+                current = load_llm_config(config_path, preserve_invalid=False)
+                if explicit and "runtime_tag" in explicit.get("local", {}):
+                    from model_runtime.install_binding import STALE, settings_key
+
+                    if settings_key(current) != settings_key(baseline):
+                        raise RuntimeError(STALE)
+                _check_runtime_edits(baseline, snapshot, current, explicit if existing else snapshot)
+                if explicit and "cloud" in explicit:
+                    from model_runtime.recovery_authority import LEGACY_FIELD, verify_legacy_write
+
+                    if LEGACY_FIELD in explicit["cloud"] and (existing or (baseline.get("cloud") or {}).get(LEGACY_FIELD)):
+                        verify_legacy_write(baseline, current, explicit["cloud"])
+                if explicit and "provider_recovery" in explicit:
+                    from model_runtime.recovery_authority import verify_write
+                    verify_write(baseline, current, explicit["provider_recovery"])
+                if existing:
+                    value = current
+                    _merge_config_changes(baseline, snapshot, value)
+                    if explicit:
+                        _merge_config_changes({}, explicit, value)
+                        if "provider_recovery" in explicit:
+                            value["provider_recovery"] = snapshot["provider_recovery"]
             temporary = None
             try:
                 with tempfile.NamedTemporaryFile(

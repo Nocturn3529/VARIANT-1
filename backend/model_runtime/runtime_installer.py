@@ -24,14 +24,18 @@ import sys
 import time
 from typing import Any, Awaitable, Callable
 
+from child_environment import filter_environment
 from process_tree import (
     OwnedProcessTree,
     attach_process_and_reap,
     dispose_process_tree,
     settle_process,
 )
+from model_runtime import install_binding
+from model_runtime.install_publication import InstallPublication, NOTICE
+from model_runtime.llama_runtime_pins import LLAMA_TAG
 from model_runtime.runtime_catalog import platform_id
-from work_fabric.jobs import JobExecutionContext, JobResult
+from work_fabric.jobs import JobExecutionContext, JobResult, UnknownJobEffect
 from work_fabric.scope import WorkScope
 
 Broadcast = Callable[[dict], Awaitable[None]]
@@ -59,6 +63,7 @@ _SUPPORTED = {
     },
 }
 RUNTIME_INSTALL_JOB = "inference.runtime.install.v1"
+_NATIVE_INSTALL_JOB = "inference.runtime.install.native.v1"
 
 
 def _run_text(args: list[str], timeout: float = 4.0) -> tuple[int, str]:
@@ -66,6 +71,7 @@ def _run_text(args: list[str], timeout: float = 4.0) -> tuple[int, str]:
     try:
         completed = subprocess.run(
             args,
+            env=filter_environment(os.environ),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -195,6 +201,7 @@ class RuntimeInstaller:
             "python": "",
             "installer": "verified upstream release",
             "tag": llama["tag"],
+            "recommended_backend": llama["recommended_backend"],
             "backend": llama["backend"] or llama["recommended_backend"],
             "version": llama["version"],
             "active": llama["managed_active"],
@@ -421,13 +428,29 @@ class RuntimeInstaller:
             running_binary=str(getattr(engine, "running_binary", "") or ""),
         )
 
+    @staticmethod
+    def _native_install(record) -> bool:
+        return (
+            record.kind == _NATIVE_INSTALL_JOB
+            and record.owner_kind == "inference_runtime"
+            and record.owner_id == "managed-binary:llamacpp"
+            and record.scope == WorkScope()
+            and record.input_manifest.get("target_id") == record.owner_id
+            and record.input_manifest.get("runtime_id") == "llamacpp"
+        )
+
     def jobs_snapshot(self) -> dict:
         if self._work is None:
             return {"type": "inference:install:jobs", "items": []}
-        rows = self._work.jobs.list(kind=RUNTIME_INSTALL_JOB, limit=30)
+        rows = list(self._work.jobs.list(kind=RUNTIME_INSTALL_JOB, limit=30))
+        rows.extend(
+            job for job in self._work.jobs.list(kind=_NATIVE_INSTALL_JOB, limit=30)
+            if self._native_install(job)
+        )
+        rows.sort(key=lambda job: job.created_at, reverse=True)
         return {
             "type": "inference:install:jobs",
-            "items": [self._job_projection(row) for row in rows],
+            "items": [self._job_projection(row) for row in rows[:30]],
         }
 
     @staticmethod
@@ -439,7 +462,7 @@ class RuntimeInstaller:
             "failed": "error",
             "unknown_effect": "error",
         }.get(record.status, record.status)
-        return {
+        row = {
             "id": record.job_id,
             "runtime_id": str(manifest.get("runtime_id") or ""),
             "operation": str(manifest.get("operation") or "install"),
@@ -458,17 +481,20 @@ class RuntimeInstaller:
             "started_at": record.started_at or 0.0,
             "finished_at": record.completed_at or 0.0,
         }
+        if record.status == "unknown_effect":
+            row.update(outcome_unconfirmed=True, step=NOTICE, error=NOTICE)
+        return row
 
     @staticmethod
     def _public_job(job: dict) -> dict:
         return {
             key: value for key, value in job.items()
-            if key not in {"task", "process"}
+            if key not in {"task", "process", "_request"}
         }
 
     async def _emit_job(self, job: dict) -> None:
         execution = self._executions.get(str(job.get("id") or ""))
-        if execution is not None:
+        if execution is not None and not execution.job.terminal and not job.get("outcome_unconfirmed"):
             await asyncio.to_thread(execution.progress, self._public_job(job))
         payload = {"type": "inference:install:job", **self._public_job(job)}
         try:
@@ -499,7 +525,8 @@ class RuntimeInstaller:
         if runtime_id == "llamacpp" and operation == "uninstall":
             raise ValueError("the llama.cpp runtime can be replaced or updated, not removed here")
         target = self.target(target_id) if target_id else self.recommended_target(runtime_id, install=True)
-        if not target or target.get("runtime_id") != runtime_id:
+        if (not target or target.get("runtime_id") != runtime_id
+                or (target_id and target.get("id") != target_id)):
             raise ValueError(f"no compatible managed installation target for {runtime_id}")
         if not target.get("manageable"):
             raise ValueError("the selected target is discoverable but not managed by VARIANT-1")
@@ -514,22 +541,24 @@ class RuntimeInstaller:
         ):
             raise RuntimeError("an installation job is already using this target")
 
-        record = self._work.jobs.create(
-            RUNTIME_INSTALL_JOB,
-            owner_kind="inference_runtime",
-            owner_id=str(target["id"]),
-            scope=WorkScope(),
-            input_manifest={
+        plan = {
             "runtime_id": runtime_id,
             "operation": operation,
             "target_id": target["id"],
             "target_label": target["label"],
             "backend": str(backend or "auto"),
             "tag": str(target.get("tag") or ""),
-            },
+        }
+        install_binding.bind(self.router, plan, target)
+        record = self._work.jobs.create(
+            RUNTIME_INSTALL_JOB,
+            owner_kind="inference_runtime",
+            owner_id=str(target["id"]),
+            scope=WorkScope(),
+            input_manifest=plan,
             max_attempts=2,
             retry_policy={
-                "on_lease_expiry": "retry",
+                "on_lease_expiry": "unknown_effect",
                 "base_delay_s": 2.0,
                 "max_delay_s": 10.0,
             },
@@ -541,7 +570,12 @@ class RuntimeInstaller:
         if self._work is None:
             return False
         record = self._work.jobs.get(job_id)
-        if record is None or record.kind != RUNTIME_INSTALL_JOB or record.terminal:
+        if record is None or record.terminal:
+            return False
+        if self._native_install(record):
+            self._work.jobs.cancel(job_id, reason="cancelled by user")
+            return True
+        if record.kind != RUNTIME_INSTALL_JOB:
             return False
         self._work.jobs.cancel(job_id, reason="cancelled by user")
         process = self._processes.get(job_id)
@@ -567,11 +601,20 @@ class RuntimeInstaller:
                     process.terminate()
 
     async def _work_job(self, execution: JobExecutionContext) -> JobResult:
-        manifest = dict(execution.job.input_manifest or {})
-        target = self.target(str(manifest.get("target_id") or ""))
-        if target is None:
-            raise RuntimeError("installation target is no longer available")
-        job = self._job_projection(execution.job)
+        if execution.job.attempt != 1:
+            raise UnknownJobEffect("An earlier runtime installation could not be confirmed.")
+        if execution.cancellation_requested():
+            raise asyncio.CancelledError
+        record = execution.job
+        install_binding.require_assignment(record, RUNTIME_INSTALL_JOB, {*_SUPPORTED, "llamacpp"})
+        manifest = dict(record.input_manifest)
+        install_binding.require_selection(self.router, manifest)
+        target = self.target(manifest["target_id"])
+        install_binding.require_target(manifest, target)
+        job = self._job_projection(record)
+        job["_request"] = manifest
+        job["backend"] = manifest.get("backend") or "auto"
+        job["tag"] = manifest.get("tag") or ""
         job["status"] = "running"
         job["started_at"] = time.time()
         self._executions[execution.job.job_id] = execution
@@ -589,6 +632,9 @@ class RuntimeInstaller:
         try:
             if job["runtime_id"] == "llamacpp":
                 await self._run_llama_job(job)
+                if job.get("outcome_unconfirmed"):
+                    self._event("error", NOTICE, {"job_id": job["id"]})
+                    return
             elif job["operation"] == "uninstall":
                 await self._uninstall(job, target)
             else:
@@ -614,6 +660,9 @@ class RuntimeInstaller:
             job["step"] = "Cancelled"
             self._event("info", f"{job['runtime_id']} installation cancelled", {"job_id": job["id"]})
             raise
+        except UnknownJobEffect:
+            job.update(status="error", step=NOTICE, error=NOTICE, outcome_unconfirmed=True)
+            raise
         except Exception as exc:
             job["status"] = "error"
             job["step"] = "Failed"
@@ -622,11 +671,26 @@ class RuntimeInstaller:
             self._event("error", f"{job['runtime_id']} {job['operation']} failed: {exc}", {"job_id": job["id"]})
             raise
         finally:
-            job["finished_at"] = time.time()
+            if not job.get("finished_at"):
+                job["finished_at"] = time.time()
             self._processes.pop(job["id"], None)
             await self._emit_job(job)
 
     async def _run_llama_job(self, job: dict) -> None:
+        publication = InstallPublication()
+        execution = self._executions.get(job["id"])
+        try:
+            await self._stage_llama(job, publication)
+        except (asyncio.CancelledError, Exception) as error:
+            result = await publication.finish(execution, self._public_job(job), error)
+            if result is None:
+                raise
+        else:
+            result = await publication.finish(execution, self._public_job(job))
+        if result is not None:
+            job.update(result)
+
+    async def _stage_llama(self, job: dict, publication: InstallPublication) -> None:
         from model_runtime.llama_runtime import install_runtime
 
         execution = self._executions.get(job["id"])
@@ -634,14 +698,33 @@ class RuntimeInstaller:
         last_emit = 0.0
         transfer = {"label": None, "banked": 0, "asset_total": 0}
 
+        plan = job.get("_request")
+        engine = getattr(self.router, "engine", None)
+
         def cancelled() -> bool:
-            try:
-                return bool(execution and execution.cancellation_requested())
-            except Exception:
-                return False
+            return publication.closed.is_set() or (execution is not None and execution.cancellation_requested())
+
+        def check_install(*, restarted=False):
+            if cancelled():
+                raise asyncio.CancelledError
+            if execution is None:
+                if self.router is not None:
+                    raise RuntimeError(install_binding.STALE)
+                return
+            current = execution.job
+            install_binding.require_assignment(current, RUNTIME_INSTALL_JOB, {"llamacpp"})
+            if (current.job_id != job["id"] or current.attempt != 1
+                    or current.input_manifest != plan or getattr(self.router, "engine", None) is not engine):
+                raise RuntimeError(install_binding.STALE)
+            if not restarted:
+                install_binding.require_selection(self.router, plan)
+            elif install_binding.current_selection(self.router) != original_settings:
+                raise RuntimeError(install_binding.STALE)
 
         def progress(stage: str, done: int, total: int, label: str) -> None:
             nonlocal last_emit
+            if publication.closed.is_set():
+                return
             match = re.fullmatch(r"(\d+)/(\d+)", label or "")
             index, count = (int(match[1]), max(1, int(match[2]))) if match else (1, 1)
             base = 94 * (index - 1) / count
@@ -676,14 +759,24 @@ class RuntimeInstaller:
                     loop,
                 )
 
+        check_install()
+        original_settings = install_binding.settings_key(self.router.cfg) if self.router is not None else ""
         backend = str(job.get("backend") or "auto")
         result = await asyncio.to_thread(
             install_runtime,
             self.data_dir,
+            tag=LLAMA_TAG,
             backend=backend,
             progress=progress,
             cancelled=cancelled,
+            publication=publication.publish,
         )
+        check_install()
+        if execution is not None and (
+            result.get("tag") != LLAMA_TAG or not result.get("binary")
+            or not result.get("backend") or backend not in ("auto", result["backend"])
+        ):
+            raise RuntimeError("The runtime receipt did not match the installation request.")
         job["backend"] = str(result.get("backend") or backend)
         job["tag"] = str(result.get("tag") or "")
         job["step"] = "Activating managed runtime"
@@ -691,7 +784,8 @@ class RuntimeInstaller:
         if self.router is not None:
             from model_runtime.engine_manager import activate_llama_binary
             await activate_llama_binary(self.router, binary=str(result["binary"]),
-                backend=str(result.get("backend") or "auto"), tag=str(result.get("tag") or ""))
+                backend=result["backend"], tag=result["tag"], check_install=check_install,
+                mark_activation=publication.mark_activation)
         self._target_cache = (0.0, [])
 
     def _install_commands(self, runtime_id: str, target: dict, *, upgrade: bool) -> list[tuple[str, list[str]]]:
@@ -773,6 +867,7 @@ class RuntimeInstaller:
         try:
             process = await asyncio.create_subprocess_exec(
                 *args,
+                env=filter_environment(os.environ),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 creationflags=_NO_WINDOW,

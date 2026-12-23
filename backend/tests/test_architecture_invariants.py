@@ -140,6 +140,19 @@ def test_websocket_and_bridge_transports_do_not_import_repositories():
     )
 
 
+def _worker_readiness_launch(tree):
+    probe, = (fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "_probe")
+    launch, = (
+        node for node in ast.walk(probe)
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.Popen"
+    )
+    command, = launch.args
+    expected = ast.parse('[str(executable), "--worker-readiness"]', mode="eval").body
+    assert ast.dump(command) == ast.dump(expected)
+    assert {kw.arg for kw in launch.keywords} == {"cwd", "env", "stdin", "stdout", "stderr"}
+    return launch
+
+
 def test_subprocess_launches_remain_in_explicit_drivers():
     allowed = {
         "builtin_tools.py",                    # visible user-open operations
@@ -168,6 +181,7 @@ def test_subprocess_launches_remain_in_explicit_drivers():
     offenders = []
     for path, tree in _production_trees():
         relative = path.relative_to(BACKEND).as_posix()
+        readiness = _worker_readiness_launch(tree) if relative == "worker_bundle.py" else None
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -182,7 +196,7 @@ def test_subprocess_launches_remain_in_explicit_drivers():
                     launched = function.attr in {
                         "create_subprocess_exec", "create_subprocess_shell",
                     }
-            if launched and relative not in allowed:
+            if launched and relative not in allowed and node is not readiness:
                 offenders.append(f"{relative}:{node.lineno}")
     assert offenders == [], (
         "subprocess creation belongs in an approved shared-owner/driver module: "

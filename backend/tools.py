@@ -603,14 +603,32 @@ class ToolsConfig:
         if not isinstance(searx, dict):
             searx = {}
             cfg["searxng"] = searx
-        searx.setdefault("base_url", "http://127.0.0.1:8888")
+        bound = cfg["provider"] == "searxng" and "native_choice" in cfg
+        if "base_url" not in searx and not bound:
+            host = searx.setdefault("host", "127.0.0.1")
+            port = str(searx.setdefault("port", 8888))
+            if (host in ("127.0.0.1", "localhost", "::1")
+                    and port.isascii() and port.isdigit() and len(port) <= 5 and 0 < int(port) <= 65535):
+                address = "[::1]" if host == "::1" else host
+                searx["base_url"] = f"http://{address}:{int(port)}"
+            else:
+                searx["base_url"] = "http://127.0.0.1:8888"
         searx.setdefault("autostart", False)
-        searx.setdefault("managed", True)
-        searx.setdefault("host", "127.0.0.1")
-        searx.setdefault("port", 8888)
+        searx.setdefault("managed", not bound)
         searx.setdefault("docker_image", "docker.io/searxng/searxng:latest")
         searx.setdefault("container_name", "variant1-searxng")
         return cfg
+
+    def web_search_is_current(self) -> bool:
+        with self._lock:
+            try:
+                with open(self.path, "r", encoding="utf-8") as stream:
+                    saved = self._normalized(json.load(stream))
+            except FileNotFoundError:
+                saved = self._normalized({})
+            except (OSError, ValueError):
+                return False
+            return saved["web_search"] == self._persisted_data["web_search"]
 
     def set_web_search_config(self, updates: dict):
         if not isinstance(updates, dict):
@@ -620,18 +638,24 @@ class ToolsConfig:
             if not isinstance(cfg, dict):
                 cfg = {}
                 staged["web_search"] = cfg
+            if "provider" in updates or ("searxng" in updates and cfg.get("provider") == "searxng"):
+                cfg.pop("native_choice", None)
             if "provider" in updates:
+                cfg.pop("enabled", None)
                 cfg["provider"] = str(
                     updates.get("provider") or "variant1"
                 ).strip().lower()
             for key, value in updates.items():
-                if key == "provider" or not isinstance(value, dict):
+                if key in ("provider", "native_choice") or not isinstance(value, dict):
                     continue
                 if isinstance(value, dict):
                     block = cfg.setdefault(key, {})
                     if not isinstance(block, dict):
                         block = {}
                         cfg[key] = block
+                    if key == "searxng" and "base_url" in value:
+                        block.pop("host", None)
+                        block.pop("port", None)
                     for k, v in value.items():
                         sk = str(k)
                         if sk in {"api_key", "token", "secret"}:

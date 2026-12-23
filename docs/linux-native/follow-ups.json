@@ -1,0 +1,578 @@
+{
+  "runs": {
+    "01": "01-linux-python-baseline",
+    "02": "02-linux-python-expanded",
+    "03": "03-frozen-worker-identity",
+    "04": "04-linux-python-expanded-linrel1",
+    "05": "05-linux-python-standard-delta"
+  },
+  "added_since_baseline": [
+    "tests/test_server_socket.py::test_bound_backend_socket_queues_loopback_connections_before_accept"
+  ],
+  "absent_from_final": [],
+  "focused_evidence": {
+    "early-native-ffi-and-supervisor": {
+      "collected": 70,
+      "counts": {
+        "PASSED": 70
+      },
+      "pytest_seconds": 21.25,
+      "log_sha256": "a87160ea4ea6b9459e3a9c80f000657a3b0ba501610f0877b978d2b98df661ad",
+      "junit_sha256": "2bdba741dbf4f9484a9697f582dad9aa233e749292d89f18a00062ad2df7f806",
+      "binaries_sha256": {
+        "libvariant1_execution_hosts.so": "10e63b6ab85694372886885834e24bc21c5f3bf9aad8c6f0e5d738c83df77f94",
+        "libvariant1_host_services.so": "30b0ce4317053e0bdff319d861bd479d9dd43786eb6af6edbfeb7cffff53bd3e",
+        "variant1-kernel-supervisor": "05dbb32635029a595121cd4c79d64c970c6b09a198910df8e54f79e81713e375"
+      },
+      "modules": [
+        "tests/test_rust_execution_hosts.py",
+        "tests/test_rust_host_services.py",
+        "tests/test_rust_kernel_bridge.py",
+        "tests/test_native_bridge_codec.py",
+        "tests/test_rust_kernel_supervisor.py"
+      ]
+    },
+    "early-frozen-worker-identity": {
+      "collected": 1,
+      "counts": {
+        "PASSED": 1
+      },
+      "pytest_seconds": 3.33,
+      "log_sha256": "2bb38c098f2344fcea3517e1e85cfac71bcac32b60c27228062c0842ee2b4d52",
+      "junit_sha256": "87b68055854ade6604b0305d0d032ca31147fff4a998325e8dbda1afe8f1e3d4",
+      "test_id": "tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency",
+      "worker_manifest": {
+        "arch": "x86_64",
+        "bytes": 367913154,
+        "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+        "entries": 760,
+        "executable_sha256": "958610cac726e392ca88b6689551be273d476b459914fbdeee84aa9232de07cf",
+        "platform": "linux",
+        "profiles": [
+          "core.v1",
+          "data.v1"
+        ],
+        "protocol": "variant1.repl-protocol.v1",
+        "python": "3.13.15",
+        "roles": [
+          "repl",
+          "mutation",
+          "extension",
+          "install",
+          "speech"
+        ],
+        "runtime_sha256": "c837137da3de72270c726279dfb59f41d862d73d2bb7720864d1f7cdfcec684d",
+        "schema": "variant1.worker-bundle.v1",
+        "version": "0.1.1-preview.4"
+      }
+    },
+    "early-ci-linux-smoke": {
+      "command": "backend/.venv/bin/python -I -B scripts/ci-linux-smoke.py",
+      "passed": true,
+      "output": "linux_smoke_ok UnsupportedDesktopAdapter 1",
+      "log_sha256": "c623b7e495317fdb6a11cb7af005030842c0d093e44dea5e9727c75d9920f7ee"
+    },
+    "targeted-linux-host-14": {
+      "collected": 108,
+      "exit_code": 1,
+      "counts": {
+        "PASSED": 102,
+        "FAILED": 2,
+        "SKIPPED": 4
+      },
+      "pytest_seconds": 384.868,
+      "wall_seconds": 392.691,
+      "log_sha256": "7a3edee7c7158d17cb00367375b0c70d7df7abca6dff8c3cf5f655a9e1c2eafd",
+      "junit_sha256": "c0e46f61fb47695ac1cba122d61dbdd429d4ef8711c8937903744797b5e21da0",
+      "per_module": {
+        "test_native_external_browser": {
+          "passed": 0,
+          "failed": 2,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_checkpoint_version": {
+          "passed": 1,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_coding": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_copy_destination": {
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 4
+        },
+        "test_rust_host_credentials": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_helpers": {
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_installation": {
+          "passed": 2,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_managed_browser": {
+          "passed": 1,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_onboarding": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_packaged": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_patch": {
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_profile_config_permissions": {
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_profile_copy": {
+          "passed": 24,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_trial_roots": {
+          "passed": 10,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "skip_reasons": {
+        "case-insensitive profile names": 3,
+        "Windows profile layout": 1
+      },
+      "failures": [
+        {
+          "test_id": "tests/test_native_external_browser.py::test_external_element_expiry_screenshot_blob_and_capture_lifetime",
+          "kind": "failure",
+          "message": "TimeoutError: timed out in 12.0s",
+          "traceback": "tests/test_native_external_browser.py:56: in test_external_element_expiry_screenshot_blob_and_capture_lifetime\n    frame(ws, \"run:settled\", run_id=run)\ntests/test_rust_host.py:147: in frame\n    message = json.loads(sock.recv(timeout=max(.1, deadline - time.monotonic())))\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n.venv/lib/python3.13/site-packages/websockets/sync/connection.py:317: in recv\n    return self.recv_messages.get(timeout, decode)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n.venv/lib/python3.13/site-packages/websockets/sync/messages.py:169: in get\n    frame = self.get_next_frame(deadline.timeout(raise_if_elapsed=False))\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n.venv/lib/python3.13/site-packages/websockets/sync/messages.py:89: in get_next_frame\n    raise TimeoutError(f\"timed out in {timeout:.1f}s\") from None\nE   TimeoutError: timed out in 12.0s"
+        },
+        {
+          "test_id": "tests/test_native_external_browser.py::test_external_native_host_exit_retires_the_owned_browser_without_replay",
+          "kind": "failure",
+          "message": "assert False\n +  where False = any(<generator object test_external_native_host_exit_retires_the_owned_browser_without_replay.<locals>.<genexpr> at 0x7efec1dd9150>)",
+          "traceback": "tests/test_native_external_browser.py:88: in test_external_native_host_exit_retires_the_owned_browser_without_replay\n    assert any(\"node\" in name for name in names)\nE   assert False\nE    +  where False = any(<generator object test_external_native_host_exit_retires_the_owned_browser_without_replay.<locals>.<genexpr> at 0x7efec1dd9150>)"
+        }
+      ]
+    },
+    "external-browser-diagnosis": {
+      "module": "backend/tests/test_native_external_browser.py",
+      "git_head": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+      "isolated_retest_counts": {
+        "PASSED": 1,
+        "FAILED": 1
+      },
+      "isolated_retest_log_sha256": "459a3d65c9966f4fbbb986dcadb369ef0c9cc31546f3b43b061182c0182fa82b",
+      "isolated_retest_junit_sha256": "a5c3c72b98fadb40de6e5a40c06eee6f233673fb172e15b10e186d25d377cab1",
+      "cases": [
+        {
+          "test_id": "tests/test_native_external_browser.py::test_external_element_expiry_screenshot_blob_and_capture_lifetime",
+          "initial_batch_outcome": "FAILED (TimeoutError: timed out in 12.0s at line 56 frame(ws, 'run:settled', run_id=run))",
+          "isolated_retest_outcome": "PASSED (12.90s call duration)",
+          "classification": "cpu_contention_tight_test_timeout",
+          "root_cause": "Line 56 uses tests.test_rust_host.frame() which hardcodes a 12.0s deadline (test_rust_host.py:145), whereas test_rust_host_managed_browser.py:70 uses ws.recv(timeout=35) for cold headless Chromium + Playwright driver + navigation + observe + PNG screenshot turns. Under concurrent Cargo compilation on this 3.6 GiB RAM laptop, the turn exceeded 12.0s; isolated without heavy contention it passed cleanly.",
+          "recommended_test_fix": "Wait for run:settled with a 35s deadline (or reuse/match test_rust_host_managed_browser.tool's 35s loop) instead of frame()'s 12s default."
+        },
+        {
+          "test_id": "tests/test_native_external_browser.py::test_external_native_host_exit_retires_the_owned_browser_without_replay",
+          "initial_batch_outcome": "FAILED (AssertionError at line 88: assert any('node' in name for name in names))",
+          "isolated_retest_outcome": "FAILED (reproducible AssertionError at line 88; lines 75-85 browser launch, navigation, observe, and ready state all succeeded in 11.68s)",
+          "classification": "linux_test_assertion_bug_proc_comm_mainthread",
+          "root_cause": "Playwright 1.61.0's bundled Linux x86_64 driver binary (playwright/driver/node running package/cli.js run-driver) sets its main thread name via pthread_setname_np/prctl(PR_SET_NAME) to 'MainThread', writing 'MainThread\\n' to /proc/<pid>/comm. Because len('MainThread') == 10 (< 15), psutil.Process.name() on Linux returns 'MainThread' instead of 'node' (unlike Windows/macOS where psutil.Process.name() returns the executable basename 'node.exe'/'node'), while psutil.Process.exe() resolves to '.../playwright/driver/node'.",
+          "direct_probe_evidence": {
+            "psutil_name": "MainThread",
+            "proc_comm": "MainThread\\n",
+            "psutil_exe": "<repo>/backend/.venv/lib/python3.13/site-packages/playwright/driver/node",
+            "psutil_cmdline": [
+              "backend/.venv/lib/python3.13/site-packages/playwright/driver/node",
+              "backend/.venv/lib/python3.13/site-packages/playwright/driver/package/cli.js",
+              "run-driver"
+            ]
+          },
+          "recommended_test_fix": "At backend/tests/test_native_external_browser.py:87, inspect both p.name().lower() and Path(p.exe()).name.lower() (guarding psutil.Error) when checking descendant process identities."
+        }
+      ]
+    },
+    "rust-host-remaining-35": {
+      "module_count": 35,
+      "collected": 289,
+      "exit_code": 0,
+      "counts": {
+        "PASSED": 288,
+        "SKIPPED": 1
+      },
+      "pytest_seconds": 1245.439,
+      "wall_seconds": 1254.34,
+      "log_sha256": "21994d7b41790b9dd8582b86c697594f885c3fda2a1589188de8a80d5cbb58ff",
+      "junit_sha256": "4a72493bd51b0b80c80b93376b5e169740d0234d134b43443cb35f170eab6f64",
+      "per_module": {
+        "test_inference_gateway_lifecycle": {
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_native_host_providers": {
+          "passed": 22,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host": {
+          "passed": 41,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_auto_speech": {
+          "passed": 11,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_boundaries": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_browser_settings": {
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_budget": {
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_capabilities": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_catalog_controls": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_child_inspection": {
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_context": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_continuity": {
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_desktop_review": {
+          "passed": 9,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_egress": {
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_elements": {
+          "passed": 8,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_execution_paths": {
+          "passed": 1,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_extensions": {
+          "passed": 7,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_goals": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_http": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_http_recipes": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_inference": {
+          "passed": 18,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_input": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_local": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_mcp": {
+          "passed": 2,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_media": {
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_provider_recovery": {
+          "passed": 13,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_recipe_launch": {
+          "passed": 10,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_recipes": {
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 1
+        },
+        "test_rust_host_searxng": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_service_settings": {
+          "passed": 14,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_speech": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_speech_review": {
+          "passed": 5,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_usage": {
+          "passed": 17,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_web": {
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_webhooks": {
+          "passed": 2,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "skip_reasons": {
+        "macOS system temporary directory alias": 1
+      }
+    },
+    "repaired-targeted-5": {
+      "collected": 54,
+      "exit_code": 0,
+      "counts": {
+        "PASSED": 54
+      },
+      "pytest_seconds": 146.031,
+      "wall_seconds": 151.569,
+      "log_sha256": "d10389ff58a0c7f495b4828e8f3ccb0dedd0ed5f568b705a46e1ce55ec0acab2",
+      "junit_sha256": "48c0ad2862931604e9962e192947743812c3a03863a98a0334ad50a400dea27b",
+      "scripts_test_native_linux_install_sha256": "00193fc3058da54c2d756046eea61413cb7ac0325cda08e0d7c5bf369050861d",
+      "per_module": {
+        "test_native_external_browser": {
+          "passed": 2,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_child_rollback": {
+          "passed": 26,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_greeting": {
+          "passed": 4,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_profile_owner": {
+          "passed": 12,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_project_rebind": {
+          "passed": 6,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_rust_host_release_handoff": {
+          "passed": 1,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "test_server_socket": {
+          "passed": 3,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "failures": []
+    }
+  },
+  "cases": {
+    "tests/test_kernel_runtime.py::test_frozen_worker_has_no_system_python_dependency": {
+      "01": "SKIPPED",
+      "02": "SKIPPED",
+      "03": "PASSED",
+      "04": "SKIPPED",
+      "focused_run": "early-frozen-worker-identity",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_external_browser.py::test_external_element_expiry_screenshot_blob_and_capture_lifetime": {
+      "01": "SKIPPED",
+      "02": "PASSED",
+      "04": "PASSED",
+      "05": "SKIPPED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_external_browser.py::test_external_native_host_exit_retires_the_owned_browser_without_replay": {
+      "01": "SKIPPED",
+      "02": "FAILED",
+      "04": "PASSED",
+      "05": "SKIPPED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_child_rollback.py::test_direct_python_after_native_agent_keeps_both_histories_without_replay": {
+      "01": "SKIPPED",
+      "02": "FAILED",
+      "04": "PASSED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_greeting.py::test_direct_python_reconnects_to_same_instance": {
+      "01": "SKIPPED",
+      "02": "FAILED",
+      "04": "PASSED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_project_rebind.py::test_project_survives_moving_a_python_chat_and_returning_to_python": {
+      "01": "SKIPPED",
+      "02": "FAILED",
+      "04": "PASSED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_release_handoff.py::test_direct_python_to_native_and_back": {
+      "01": "SKIPPED",
+      "02": "FAILED",
+      "04": "PASSED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    },
+    "tests/test_server_socket.py::test_bound_backend_socket_queues_loopback_connections_before_accept": {
+      "01": "ABSENT",
+      "02": "ABSENT",
+      "04": "PASSED",
+      "05": "PASSED",
+      "focused_run": "repaired-targeted-5",
+      "focused_result": "PASSED"
+    }
+  }
+}

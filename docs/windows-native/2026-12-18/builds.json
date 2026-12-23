@@ -1,0 +1,159 @@
+{
+  "source": {
+    "upstream": "e7f3bcfef73ddce258bed2372abfa50e30808dab",
+    "windows": "d39ee46c9e37867c7a76890e309ace3c2e56b4ce",
+    "review": "c50ba9d7bc286bca8d51e05e6ad8a040398abc52",
+    "fork": "8ae702c2ce9b476907583cdd57c2934524b6b604",
+    "tree": "62b4bd1fd12ed3d6cda3a6c90bc4ac821ca2d698",
+    "upstream_tree": "9d3e586ae922ae650a6fcc0cde254635ab8dbbd0",
+    "windows_tree": "ae6784acd15ef3ba0632acbee3642022fd422d5b",
+    "linux": "57b97af700c6b81a6a9b93252dc26b5bfbb63ef1"
+  },
+  "tracked_files": 3098,
+  "manifest_sha256": "b52a2f2846342dc42b1206ff5fc11f35dc482691b959724f269071e934bf8a18",
+  "contracts": {
+    "review": {
+      "inputs": 29,
+      "sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13"
+    },
+    "upstream": {
+      "inputs": 29,
+      "sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b"
+    },
+    "windows": {
+      "inputs": 29,
+      "sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13"
+    },
+    "tree": {
+      "inputs": 29,
+      "sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13"
+    }
+  },
+  "worker": {
+    "start": "2026-12-17T19:09:24.6112733Z",
+    "elapsed": 114.1436013,
+    "executable": "d7ebf102d8adf991b34624c4f0eda4c0d4489e0929b847183f0b566e8828ba1e",
+    "manifest": "79b0977f5317d8ea6aec03d39bc4005de2b28b3b24b2bec45bfa5cc25f21bdf5",
+    "source": {
+      "version": "0.1.1-preview.4",
+      "contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13"
+    },
+    "runtime": "865961b5002509a552157228f53cd1ea3778f9577ee7b2960753231d7cb428c2",
+    "tree": "62b4bd1fd12ed3d6cda3a6c90bc4ac821ca2d698"
+  },
+  "python": "6975311631e93d9e28c5c209b4869b66d9283853211fea5acc4eef2b8b018eb9",
+  "binaries": {
+    "variant1-host.exe": "2f8b471bca18b81217013a4175a0d3a30d38fbcb2f73d0e2a84324baa795b0ae",
+    "variant1-kernel-supervisor.exe": "6db116cebdd06d86bc5b7c1a72cc9473cdc0bcf856801c4d8d7243405abcb571",
+    "variant1-native-dev.exe": "98417a5c76b2cb833426c45b7dff70c188489171d9d6884da3c69900f0addccd",
+    "variant1_execution_hosts.dll": "996cf33bdd7b679909e779aea50125ba93fa572a0409a4b3c0fe45124070143c",
+    "variant1_host.dll": "e01b3c18a6252dbfcb4fa19375382556934fc2990cda33f80525ef4464d621cd",
+    "variant1_host_services.dll": "0a8cb232fec06474e68134791aeae4a38f51140ddbd009b7417480816a7f0e4b",
+    "bundled/variant1-desktop.exe": "a62c36a7c7cee69369def57c343859958a4f9b2cbbf5ff7439314f6adaad4879",
+    "bundled-smoke/variant1-desktop.exe": "fb760d18067f1f7dcf985a71b084bb94d582334b2bf5de88cda03363e3169988",
+    "default/variant1-desktop.exe": "d8d07f26f69c8e2eebc53dbee30211b0e44e75e62cc294bd3620b83eb404b45a",
+    "smoke/variant1-desktop.exe": "92ef9c2d6d7f561a82ebdc13a44b20501dcd12f1a349f00717bc711b1e4cb0b8"
+  },
+  "lean": {
+    "stage": {
+      "arch": "x86_64",
+      "desktop_sha256": "a62c36a7c7cee69369def57c343859958a4f9b2cbbf5ff7439314f6adaad4879",
+      "desktop_verified": true,
+      "host_sha256": "2f8b471bca18b81217013a4175a0d3a30d38fbcb2f73d0e2a84324baa795b0ae",
+      "platform": "windows",
+      "resources": 8,
+      "runtime_sha256": "865961b5002509a552157228f53cd1ea3778f9577ee7b2960753231d7cb428c2",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "365441b87f0e1aac3d2eb9edcfd02139973cabb468688252ee6edcc585dc79e5",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "d7ebf102d8adf991b34624c4f0eda4c0d4489e0929b847183f0b566e8828ba1e"
+    },
+    "proof_sha256": {
+      "record": "7bed75936a8582285200e6ebda77fd9672d1fdab8fb0b50b531e3762c7cb4adf",
+      "verified": "b7384dc48e1d8a78dc62a15fe2238316d232412fda5d98e6d890ff9f922d696b",
+      "installed": "889c890ee86b21918fda32fb8ffd3b99730c6e9793b8d1d650e9ffb7e80ac4a5"
+    }
+  },
+  "browser": {
+    "stage": {
+      "arch": "x86_64",
+      "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+      "desktop_sha256": "a62c36a7c7cee69369def57c343859958a4f9b2cbbf5ff7439314f6adaad4879",
+      "desktop_verified": true,
+      "host_sha256": "2f8b471bca18b81217013a4175a0d3a30d38fbcb2f73d0e2a84324baa795b0ae",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "platform": "windows",
+      "resources": 8,
+      "runtime_sha256": "865961b5002509a552157228f53cd1ea3778f9577ee7b2960753231d7cb428c2",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "f5ccc5d9ef18eaf932b108d110495bff3822a4813bdd83476da065adbddcf991",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "d7ebf102d8adf991b34624c4f0eda4c0d4489e0929b847183f0b566e8828ba1e"
+    },
+    "proof_sha256": {
+      "record": "fe02b1c0e5d5a8b16f7a4386a121f383f5ba7ccf113f02b040e5cf38e642cba2",
+      "verified": "891df971ed5d681b462b57d17f65076b164c6e70d09f18e5aecfbcdfdba7749c",
+      "installed": "76a211681a068eeaababb4e09440aaeb7e7c8c89ce722ec741afdffa4debfdaf"
+    }
+  },
+  "opt-browser": {
+    "stage": {
+      "arch": "x86_64",
+      "desktop_driver_sha256": "1dd89b183ab9fe19274b5d24962faf93c8dcabe8d2ee20fb5d3449a1a9336244",
+      "desktop_sha256": "a62c36a7c7cee69369def57c343859958a4f9b2cbbf5ff7439314f6adaad4879",
+      "desktop_verified": true,
+      "host_sha256": "2f8b471bca18b81217013a4175a0d3a30d38fbcb2f73d0e2a84324baa795b0ae",
+      "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2",
+      "platform": "windows",
+      "resources": 8,
+      "runtime_sha256": "865961b5002509a552157228f53cd1ea3778f9577ee7b2960753231d7cb428c2",
+      "schema": "variant1.installation-stage.v1",
+      "status": "staged",
+      "tree_sha256": "f5ccc5d9ef18eaf932b108d110495bff3822a4813bdd83476da065adbddcf991",
+      "version": "0.1.1-preview.4",
+      "worker_contract_sha256": "103e3c0453690ff0ef2441130511c2949f8cc748b42880124ff7a748adc93d13",
+      "worker_sha256": "d7ebf102d8adf991b34624c4f0eda4c0d4489e0929b847183f0b566e8828ba1e"
+    },
+    "proof_sha256": {
+      "record": "fe02b1c0e5d5a8b16f7a4386a121f383f5ba7ccf113f02b040e5cf38e642cba2",
+      "verified": "891df971ed5d681b462b57d17f65076b164c6e70d09f18e5aecfbcdfdba7749c",
+      "installed": "76a211681a068eeaababb4e09440aaeb7e7c8c89ce722ec741afdffa4debfdaf"
+    }
+  },
+  "rejected_worker_control": {
+    "worker": {
+      "arch": "x86_64",
+      "bytes": 216458337,
+      "contract_sha256": "6bb5a91dc8bbaee9817753d02d29d64fc3aaf57141f7ee88b4880b195723790b",
+      "entries": 1415,
+      "executable_sha256": "d14014a314d19c67c1f4693f3db1c820735f1dd5362fbab12f8f927f64533c3d",
+      "platform": "win32",
+      "profiles": [
+        "core.v1",
+        "data.v1"
+      ],
+      "protocol": "variant1.repl-protocol.v1",
+      "python": "3.13.15",
+      "roles": [
+        "repl",
+        "mutation",
+        "extension",
+        "install",
+        "speech"
+      ],
+      "runtime_sha256": "aadd345828fd5c630c102d0012f4abc90ec8ce608c4f6c5710687ea24d098eec",
+      "schema": "variant1.worker-bundle.v1",
+      "version": "0.1.1-preview.4"
+    },
+    "no_publication": true,
+    "record": {
+      "reason": "worker_unverified",
+      "schema": "variant1.installation-stage.v1",
+      "status": "blocked"
+    }
+  }
+}

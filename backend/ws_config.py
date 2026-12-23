@@ -340,7 +340,19 @@ def _default_model_selection(router, msg: dict) -> dict:
     if mode == "local":
         if provider not in {"", "local"} or msg.get("model"):
             raise _DefaultModeError("invalid_local_selection", "Use the local model picker to load a model.")
-        return normalize_model_route(router, mode="local")
+        route = normalize_model_route(router, mode="local")
+        if "expected_local_model" in msg:
+            from model_runtime.new_chat import local_default_model
+
+            expected = msg["expected_local_model"]
+            if not expected or expected != route["model"] or expected != local_default_model(router):
+                raise _DefaultModeError(
+                    "local_model_changed", "The local model changed. Refresh the model list and choose again.",
+                )
+        return route
+
+    if "expected_local_model" in msg:
+        raise _DefaultModeError("invalid_scope", "Choose a local model for this default.")
 
     model = msg.get("model", "")
     if "model" in msg:
@@ -402,6 +414,45 @@ async def _set_default_mode(srv, websocket, msg: dict) -> None:
     await websocket.send_json(srv.require_runtime().models.config_status())
 
 
+_ACCOUNT_REVIEW_FIELDS = frozenset({
+    "approved", "expected_revision", "expected_guard", "expected_client_id",
+    "allow_free_enrollment", "expected_policy", "personal_use_confirmed",
+    "accept_key_fallback", "check_desktop", "use_saved_key",
+})
+_ACCOUNT_REVIEW_ERROR = "This account review requires the native host. Review the current account again."
+
+
+def _supported_account_check(session, provider: str, msg: dict) -> bool:
+    if _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+        return True
+    if (provider != "lmstudio" or msg.get("provider") != provider
+            or getattr(session, "view_role", None) != "main"
+            or msg.get("type") != "cloud:provider:check"
+            or msg.get("check_desktop") is not True):
+        return False
+    if msg.keys() == {"type", "provider", "request_id", "check_desktop"}:
+        request = msg["request_id"]
+        return isinstance(request, str) and bool(request.strip()) and len(request) <= 128
+    from model_runtime.lmstudio import approved_revision
+    try:
+        revision = approved_revision(msg)
+    except ValueError:
+        return False
+    return type(revision) is int and revision >= 0
+
+
+async def _reject_credential_review(websocket, msg, operation: str) -> bool:
+    if _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg) and "base_url" not in msg:
+        return False
+    await websocket.send_json({
+        "type": "cloud:credential:rejected",
+        "request_id": str(msg.get("request_id") or ""),
+        "provider": str(msg.get("provider") or "").strip(),
+        "operation": operation, "error": _ACCOUNT_REVIEW_ERROR,
+    })
+    return True
+
+
 def register(on):
 
     @on("config:get")
@@ -458,6 +509,9 @@ def register(on):
     @session_settings_command("mode:set")
     async def _mode_set(srv, websocket, session, msg):
         if str(msg.get("scope") or "").strip().lower() == "session":
+            if "expected_local_model" in msg:
+                await websocket.send_json({"type": "error", "error": "Choose the local default separately."})
+                return
             mode = str(msg.get("mode") or "").strip().lower()
             if mode not in {"local", "cloud"}:
                 await websocket.send_json({
@@ -466,6 +520,9 @@ def register(on):
                 })
                 return
             from model_runtime.context import (
+                LocalAttachmentUnavailable,
+                explicit_attachment_replacement,
+                local_model_matches,
                 normalize_model_route,
                 projection_budget_tokens,
                 session_model_route,
@@ -490,7 +547,18 @@ def register(on):
                     "error": "Cannot switch the model for an unknown chat session.",
                 })
                 return
-            current = session_model_route(_sessions(srv), sid, srv.router)
+            try:
+                current = session_model_route(_sessions(srv), sid, srv.router)
+            except LocalAttachmentUnavailable as exc:
+                if not explicit_attachment_replacement(msg) or (
+                    mode == "local" and srv.router.inference_runtime_id != "llamacpp"
+                    and not local_model_matches(srv.router, msg["model"].strip())
+                ):
+                    await websocket.send_json({
+                        "type": "error", "code": "model_selection_required", "error": exc.user_message,
+                    })
+                    return
+                current = None
             requested_effort = str(msg.get("reasoning_effort") or "").strip().lower()
             target = normalize_model_route(
                 srv.router,
@@ -534,10 +602,11 @@ def register(on):
                     "error": str(exc),
                 })
                 return
-            from model_runtime.context import local_model_matches
             requested_model = str(msg.get("model") or "").strip()
             # Compaction cannot use a prior local model that another chat unloaded.
-            current_unloaded = current["mode"] == "local" and not local_model_matches(srv.router, current["model"])
+            current_unloaded = current is None or (
+                current["mode"] == "local" and not local_model_matches(srv.router, current["model"])
+            )
             if current_unloaded and not await _activate_picker_model(srv, websocket, target, requested_model):
                 return
             budget = projection_budget_tokens(srv.router, target)
@@ -730,6 +799,13 @@ def register(on):
                 websocket, session, request_id=request_id,
                 session_id=supplied_session, text="",
                 error="chat changed before transcription started",
+            )
+            return
+        if "approved" in msg or "expected_revision" in msg:
+            await voice._send_transcript_terminal(
+                websocket, session, request_id=request_id,
+                session_id=origin_session, text="",
+                error="Reviewed dictation requires the native host. Check voice settings before recording again.",
             )
             return
         b64 = msg.get("audio") or ""
@@ -950,6 +1026,12 @@ def register(on):
                 "error": "Interactive OAuth is not available for this provider",
             })
             return
+        if not _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+            await websocket.send_json({
+                "type": "cloud:oauth:error", "provider": provider,
+                "request_id": request_id, "error": _ACCOUNT_REVIEW_ERROR,
+            })
+            return
         attempts = _oauth_attempts(srv)
         prior = attempts.get(provider) or {}
         prior_task = prior.get("task")
@@ -1161,6 +1243,12 @@ def register(on):
     async def _cloud_oauth_cancel(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "").strip()[:128]
+        if not _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+            await websocket.send_json({
+                "type": "cloud:oauth:cancelled", "provider": provider,
+                "request_id": request_id, "cancelled": False, "error": _ACCOUNT_REVIEW_ERROR,
+            })
+            return
         cancelled = await _cancel_oauth_attempt(srv, provider, request_id)
         await websocket.send_json({
             "type": "cloud:oauth:cancelled", "provider": provider,
@@ -1178,6 +1266,12 @@ def register(on):
                 "provider": provider,
                 "request_id": request_id,
                 "error": "OAuth disconnect is not available for this provider",
+            })
+            return
+        if not _ACCOUNT_REVIEW_FIELDS.isdisjoint(msg):
+            await websocket.send_json({
+                "type": "cloud:oauth:disconnect:error", "provider": provider,
+                "request_id": request_id, "error": _ACCOUNT_REVIEW_ERROR,
             })
             return
         await _cancel_oauth_attempt(srv, provider)
@@ -1210,8 +1304,19 @@ def register(on):
         from model_runtime.provider_accounts import check_account
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "")[:128]
+        if not _supported_account_check(session, provider, msg):
+            await websocket.send_json({
+                "type": "cloud:provider:checked", "provider": provider, "request_id": request_id,
+                "connection": {"state": "unchecked", "checked_at": 0, "detail": _ACCOUNT_REVIEW_ERROR},
+            })
+            return
+
         async def check():
-            result = await check_account(srv.router, provider)
+            if provider == "lmstudio":
+                review = msg if getattr(session, "view_role", None) == "main" else None
+                result = await check_account(srv.router, provider, review=review)
+            else:
+                result = await check_account(srv.router, provider)
             await websocket.send_json({"type": "cloud:provider:checked", "provider": provider,
                 "request_id": request_id, "connection": result})
             await _broadcast_config(srv)
@@ -1219,6 +1324,8 @@ def register(on):
 
     @on("cloud:credential:set")
     async def _cloud_credential_set(srv, websocket, session, msg):
+        if await _reject_credential_review(websocket, msg, "set"):
+            return
         prov = str(msg.get("provider") or srv.router.cloud_provider or "").strip()
         secret = str(msg.get("key") or msg.get("secret") or "")
         request_id = str(msg.get("request_id") or "")
@@ -1246,6 +1353,8 @@ def register(on):
 
     @on("cloud:credential:clear")
     async def _cloud_credential_clear(srv, websocket, session, msg):
+        if await _reject_credential_review(websocket, msg, "clear"):
+            return
         prov = str(msg.get("provider") or srv.router.cloud_provider or "").strip()
         request_id = str(msg.get("request_id") or "")
         if not prov:

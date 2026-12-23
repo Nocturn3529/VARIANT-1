@@ -249,8 +249,8 @@ async def test_provider_fallback_only_happens_after_bounded_pre_output_retry(mon
 
     monkeypatch.setattr(llm_cloud_stream.asyncio, "sleep", no_sleep)
 
-    router = _router({"mode": "cloud", "cloud": {
-        "provider": "openai", "fallback_chain": ["anthropic"]}})
+    router = _router({"mode": "cloud", "cloud": {"provider": "openai"}})
+    router.set_fallback_chain(["anthropic"])
     router._credential_leases = lambda provider: [
         CredentialLease(provider, provider, provider, "key", source="environment")]
     calls = []
@@ -293,8 +293,8 @@ async def test_transient_cloud_retry_reuses_route_and_discards_failed_tool_fragm
 ):
     import llm_cloud_stream
 
-    router = _router({"mode": "cloud", "cloud": {
-        "provider": "openai", "fallback_chain": ["anthropic"]}})
+    router = _router({"mode": "cloud", "cloud": {"provider": "openai"}})
+    router.set_fallback_chain(["anthropic"])
     router._credential_leases = lambda provider: [
         CredentialLease(provider, provider, provider, "key", source="environment")
     ]
@@ -387,8 +387,8 @@ async def test_xai_oauth_request_validation_uses_responses_coordinate(monkeypatc
 async def test_failed_cloud_attempt_cannot_contaminate_tool_calls(monkeypatch):
     import llm_cloud_stream
 
-    router = _router({"mode": "cloud", "cloud": {
-        "provider": "openai", "fallback_chain": ["anthropic"]}})
+    router = _router({"mode": "cloud", "cloud": {"provider": "openai"}})
+    router.set_fallback_chain(["anthropic"])
     router._credential_leases = lambda provider: [
         CredentialLease(provider, provider, provider, "key", source="environment")]
     sink = ToolCallAccumulator()
@@ -427,8 +427,8 @@ async def test_failed_cloud_attempt_cannot_contaminate_tool_calls(monkeypatch):
 async def test_cloud_discards_failed_attempt_reasoning_before_fallback(monkeypatch):
     import llm_cloud_stream
 
-    router = _router({"mode": "cloud", "cloud": {
-        "provider": "openai", "fallback_chain": ["anthropic"]}})
+    router = _router({"mode": "cloud", "cloud": {"provider": "openai"}})
+    router.set_fallback_chain(["anthropic"])
     router._credential_leases = lambda provider: [
         CredentialLease(provider, provider, provider, "key", source="environment")]
     calls = []

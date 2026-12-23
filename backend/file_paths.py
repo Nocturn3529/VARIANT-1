@@ -6,6 +6,8 @@ import os
 import re
 import stat
 
+from child_environment import expand_user_path
+
 
 def is_reparse_or_link(path: str) -> bool:
     """True for symlinks and Windows directory junctions (reparse points)."""
@@ -48,7 +50,7 @@ def remove_tree(path: str) -> None:
 def normalize_path(path: str) -> str:
     value = str(path or "")
     if not os.path.isabs(value):
-        value = os.path.expandvars(os.path.expanduser(value))
+        value = expand_user_path(value)
     return os.path.realpath(os.path.abspath(value))
 
 
@@ -60,7 +62,7 @@ def effective_path(path: str, *, default_cwd: str = "") -> str:
     """
     value = str(path or "")
     if not os.path.isabs(value):
-        value = os.path.expandvars(os.path.expanduser(value))
+        value = expand_user_path(value)
     if os.name == "nt":
         drive, _tail = os.path.splitdrive(value)
         is_unc = value.startswith(("\\\\", "//"))

@@ -1,0 +1,114 @@
+{
+  "runner_commit": "98892790dd2c15724f56cf9b3bd7a8b6c7d7a429",
+  "runner_sha256": "311f8742e117a0b641f36aa2c0c43ff4199bbf6c5d866a41a425fe1aace5f009",
+  "checks": {
+    "source-quit": {
+      "steps": 40,
+      "exit": 0,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "screenshots": 6,
+      "survivors": 0,
+      "log_sha256": "b93a786b431b944689ff56fcadbb5ca0cd2c7654cbb182dd3d0f897454a88bcd",
+      "report_sha256": "e085ced15286a86fc3d45e2b7143948ec151a66c1fc6ac5bd6e2f3e9cc655dcb"
+    },
+    "source-abrupt": {
+      "steps": 40,
+      "exit": 0,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "screenshots": 6,
+      "survivors": 0,
+      "log_sha256": "b93a786b431b944689ff56fcadbb5ca0cd2c7654cbb182dd3d0f897454a88bcd",
+      "report_sha256": "d60c8ca9ad7f307d2785dae2892d7c249f5e8f7971a0fea5770f88b95c5ee967"
+    },
+    "moved-quit": {
+      "steps": 40,
+      "exit": 0,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 45056,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "screenshots": 6,
+      "survivors": 0,
+      "log_sha256": "b93a786b431b944689ff56fcadbb5ca0cd2c7654cbb182dd3d0f897454a88bcd",
+      "report_sha256": "b7164115f2de41f02e382f9fad21f3841a3b683b22b8fa331321db1831f75094"
+    },
+    "moved-abrupt": {
+      "steps": 40,
+      "exit": 0,
+      "browser": {
+        "downloads": [
+          "decline.txt",
+          "cancel.txt",
+          "complete.txt"
+        ],
+        "cancelledAfter": 49152,
+        "verifiedBytes": 131072,
+        "requests": [
+          "one",
+          "two",
+          "next",
+          "two",
+          "next",
+          "next",
+          "other"
+        ],
+        "storage": "shared within chat, isolated between chats"
+      },
+      "screenshots": 6,
+      "survivors": 0,
+      "log_sha256": "b93a786b431b944689ff56fcadbb5ca0cd2c7654cbb182dd3d0f897454a88bcd",
+      "report_sha256": "16762b2d2a8588324d50b44096e2179c17d6710dc4a894f4c8aefb58565b634b"
+    }
+  }
+}

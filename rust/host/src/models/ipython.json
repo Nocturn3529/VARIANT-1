@@ -1,0 +1,22 @@
+{
+  "type": "function",
+  "function": {
+    "name": "ipython",
+    "description": "Select a capability category or execute code in this chat's persistent Python REPL. The persistent Python REPL is trusted same-user host Python, not a sandbox. Async code supports top-level await; the worker already runs an event loop, so use await rather than asyncio.run inside a cell. Use Python to compose workflows. For launching and managing applications, prefer the provided process capability. It records ownership for inspection and Goal cleanup. Processes launched through ordinary Python require their own lifecycle management; the parent kernel is retained. Category mounts govern only host-integrated VARIANT-1 proxies; they do not restrict standard Python. The current project is the starting directory, not an access boundary. Follow explicit user-requested scope or isolated-environment boundaries. Ordinary completion, inspection, history, and code composition are native Python behavior inside the session. Category selection may be combined with execution in one call. Cells have no default wall-clock dea",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "description": "Category ID, title, or documented alias to select."
+        },
+        "code": {
+          "type": "string",
+          "description": "Python code to execute in the persistent session.",
+          "maxLength": 200000
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

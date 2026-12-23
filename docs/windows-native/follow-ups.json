@@ -1,0 +1,2591 @@
+{
+  "runs": {
+    "01": "01-python-baseline",
+    "28": "28-pinned-expanded",
+    "54": "54-pr32-expanded",
+    "109": "109-pr32-default",
+    "117": "117-final-expanded"
+  },
+  "added_since_baseline": [
+    "tests/test_host_adapter_parent.py::test_adapter_shutdown_during_websocket_close[False]",
+    "tests/test_host_adapter_parent.py::test_adapter_shutdown_during_websocket_close[True]",
+    "tests/test_host_adapter_parent.py::test_ready_preserves_read_failure_and_deadline[nt-2]",
+    "tests/test_host_adapter_parent.py::test_ready_preserves_read_failure_and_deadline[posix-1]",
+    "tests/test_host_adapter_parent.py::test_windows_host_waits_for_readable_publication[FileNotFoundError]",
+    "tests/test_host_adapter_parent.py::test_windows_host_waits_for_readable_publication[PermissionError]",
+    "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[wheel_entry-roles]",
+    "tests/test_native_worker_bundle.py::test_frozen_readiness_probes_actual_imports_without_invoking_roles[wheel_loader-roles]",
+    "tests/test_production_desktop.py::test_idle_desktop_accepts_only_its_own_system_console",
+    "tests/test_rust_host.py::test_source_adapter_handles_unicode_profile_with_redirected_legacy_stdio",
+    "tests/test_rust_host_profile_copy.py::test_transfer_reads_nonempty_owner_files_while_holding_their_locks[config/tools.json.lock]",
+    "tests/test_rust_host_profile_copy.py::test_transfer_reads_nonempty_owner_files_while_holding_their_locks[data/.host-lifecycle.lock]",
+    "tests/test_rust_host_profile_copy.py::test_transfer_reads_nonempty_owner_files_while_holding_their_locks[data/astb/kernel-cells.sqlite3.owner.lock]"
+  ],
+  "absent_from_final": [],
+  "focused_evidence": {
+    "46-pr32-default-failures": {
+      "junit_sha256": "3971aa7ce3ba25d5e4afb7024548fd973cbac2256dc99a876e73202e7be04489",
+      "counts": {
+        "PASSED": 42,
+        "SKIPPED": 3
+      }
+    },
+    "47-pr32-native-services": {
+      "junit_sha256": "bfad92e42c1bef9ad7aa93a56c2ad7fed4537bcf62db96df1c4b13d024594a72",
+      "counts": {
+        "PASSED": 106,
+        "FAILED": 1,
+        "SKIPPED": 4
+      }
+    },
+    "50-pr32-host-pty": {
+      "junit_sha256": "67f180caa24b516f38ee1b56911c34c86fdb4b2c6cfb3c07a9a3150731deae9a",
+      "counts": {
+        "PASSED": 50,
+        "SKIPPED": 1
+      }
+    },
+    "51-pr32-acked-effects": {
+      "junit_sha256": "bea73b18665aeebf2fe94597dbb29a5e3362c97c8e6aee49a39ac917544ba35a",
+      "counts": {
+        "PASSED": 4
+      }
+    },
+    "58-pr32-first-native-faults": {
+      "junit_sha256": "d3d5eb2697721dd749b34a44eec2d2fe168dd61ccd39882afce10f456bf271c4",
+      "counts": {
+        "PASSED": 7
+      }
+    },
+    "66-pr32-invocation": {
+      "junit_sha256": "29288bdaf680cd2d1d1547ef29d15f77690ca83d6ba626bfb81412e1debe93f6",
+      "counts": {
+        "PASSED": 6,
+        "FAILED": 1
+      }
+    },
+    "68-pr32-browser-and-extensions": {
+      "junit_sha256": "16ebaa7fe9bfa9f280257b2d7106f0f35c3cb8c4c7914f7bcdedbae218c11512",
+      "counts": {
+        "PASSED": 12
+      }
+    },
+    "69-pr32-connections": {
+      "junit_sha256": "61d403934f0cd46c5e67640dc487f15461d465561f6d6e488aba9b6c1a4c21e4",
+      "counts": {
+        "FAILED": 2,
+        "PASSED": 2
+      }
+    },
+    "host-groups-02": {
+      "junit_sha256": "2ee3c9dea04efa25dda4f384385a63d13b04946330b802113dd058dc0720e0bb",
+      "counts": {
+        "PASSED": 35
+      }
+    },
+    "host-groups-03": {
+      "junit_sha256": "0160f985d55ca911cc09e2a416efdd0e133282533f949d600e90691079d6c1f1",
+      "counts": {
+        "PASSED": 4,
+        "FAILED": 3
+      }
+    },
+    "72-pr32-native-continuity": {
+      "junit_sha256": "f14b11c50913433b376472261d45b815536d190c706a472d3dae4c6a3fdea863",
+      "counts": {
+        "FAILED": 2,
+        "PASSED": 8
+      }
+    },
+    "75-browser-normal-depth": {
+      "junit_sha256": "20fa07a9b419bca6469ede6cb0f13a9c8377d50a6c88b7e12e4a0701801577d6",
+      "counts": {
+        "PASSED": 25
+      }
+    },
+    "76-pr32-boot-and-profile": {
+      "junit_sha256": "e3bbc976c4a2ef19dbd38fa8385df9976c677aea3d72f4895214ac21a861ed80",
+      "counts": {
+        "PASSED": 8,
+        "FAILED": 1
+      }
+    },
+    "77-pr32-goal-gateway": {
+      "junit_sha256": "69a129722313576acd9608bce130ce3cfb805963d759f6de86e74e80b167611b",
+      "counts": {
+        "PASSED": 13,
+        "FAILED": 1
+      }
+    },
+    "host-groups-05": {
+      "junit_sha256": "403b800ce67c744c1a871147fc7fc7e924e05291ce609a417ecd396cd92f2c78",
+      "counts": {
+        "PASSED": 277,
+        "FAILED": 2,
+        "SKIPPED": 4
+      }
+    },
+    "84-final-adapter-and-handoffs": {
+      "junit_sha256": "0d5f810db32d4060be16d82ec29b0affe0173bf7c81196ffdc227f828f9918e3",
+      "counts": {
+        "PASSED": 15
+      }
+    },
+    "86-managed-browser-winrel4": {
+      "junit_sha256": "ce8ec560522710267be6c0105e8b1eb0b5be13373484e12b2213e2cf12dd497b",
+      "counts": {
+        "PASSED": 40
+      }
+    },
+    "88-final-messaging-and-owner": {
+      "junit_sha256": "d7adb9aea3eb5bfbb30af3ec6afbd5324ae1c906936d8664609f0e38ced4e4af",
+      "counts": {
+        "FAILED": 1,
+        "PASSED": 6
+      }
+    },
+    "89-final-publication": {
+      "junit_sha256": "09c3d286f9de094e1c15054aba5b1db97249564364866192bcfc8d11030dfd5a",
+      "counts": {
+        "PASSED": 4,
+        "SKIPPED": 1
+      }
+    },
+    "90-final-packaged-fixtures": {
+      "junit_sha256": "8c345178b286f6902dab76a854835a580f32011eb98d56e1be23ffc3d4557e46",
+      "counts": {
+        "FAILED": 1,
+        "PASSED": 2
+      }
+    },
+    "host-rechecks-08": {
+      "junit_sha256": "584c4a6ae98e6d49a03ff8f26786cd6d1b1974f0d3770d5523838348688ca685",
+      "counts": {
+        "PASSED": 5
+      }
+    },
+    "92-winrel4-packaged": {
+      "junit_sha256": "c887e8643bf683ff042b41185ab321a11296db06f0d8af8ee9fd6277103d63ab",
+      "counts": {
+        "PASSED": 4,
+        "SKIPPED": 1
+      }
+    },
+    "host-rechecks-09": {
+      "junit_sha256": "d5e185d343859d6675bdbafa322f1705b8a15d4a35d8b9fb31be06350ce02cec",
+      "counts": {
+        "FAILED": 1,
+        "PASSED": 11
+      }
+    },
+    "93-final-plugin-review": {
+      "junit_sha256": "6eff7a126efedc619b799f4d5234ab3fd48f4f11693c17786ea14ae6c03dea1e",
+      "counts": {
+        "PASSED": 22
+      }
+    },
+    "host-rechecks-10": {
+      "junit_sha256": "210ead72dde7d499a3a89e566ca68313d017083de44cfcb034a4114bf62ee55b",
+      "counts": {
+        "PASSED": 12
+      }
+    },
+    "94-windows-46": {
+      "junit_sha256": "31713171d5d40cb455b169127120c763c8b0969c6074dcb1f412d70237c61c3a",
+      "counts": {
+        "PASSED": 46
+      }
+    },
+    "host-rechecks-11": {
+      "junit_sha256": "57cb6b6f79ece596f8b44e08f1d2277121b287c83319c03db9a30f034242c7a6",
+      "counts": {
+        "PASSED": 16,
+        "SKIPPED": 1
+      }
+    },
+    "99-winrel4-profile-rerun": {
+      "junit_sha256": "c2b29617f0395590b4182ea302267e02eff65b6c77550e1d58fbdcda62e59e93",
+      "counts": {
+        "PASSED": 10,
+        "FAILED": 1
+      }
+    },
+    "host-rechecks-13": {
+      "junit_sha256": "77c381c1a043697049a0992372cc502fcfb89a66084f5f3f71ebaa6d32014001",
+      "counts": {
+        "PASSED": 30,
+        "SKIPPED": 5
+      }
+    },
+    "101-profile-and-websockets": {
+      "junit_sha256": "30b8b435ff34d8cad8d0ff9c8bc215f63d3570b9f9a9f8a599e3dfadb991f575",
+      "counts": {
+        "PASSED": 32
+      }
+    },
+    "host-rechecks-14": {
+      "junit_sha256": "48e9151465a49f42be6767361998d2bf7230d135a7106dca7821bb912629718e",
+      "counts": {
+        "PASSED": 18
+      }
+    },
+    "102-recovery-and-restore": {
+      "junit_sha256": "bf12d63f553cf46339e0eafa4fd25ed4b2f349413c1ea42d576c3a79c244a3b9",
+      "counts": {
+        "PASSED": 7
+      }
+    },
+    "host-rechecks-16": {
+      "junit_sha256": "da9c8c5ad5acf4e9dcdc5adf875059213d394d71dfdd0f24658adb44d756ddf1",
+      "counts": {
+        "SKIPPED": 1,
+        "PASSED": 32
+      }
+    },
+    "host-rechecks-17": {
+      "junit_sha256": "930e8b795afaf2c122c486805b73a1f8c7b3b72ef85a2724ca18dc81907c6ff5",
+      "counts": {
+        "PASSED": 21
+      }
+    },
+    "120-hard-stop-winrel4": {
+      "junit_sha256": "51cddadf86278d8556e9a7c2af34ac3449270325e9ff3e7636f46e2e03db2350",
+      "counts": {
+        "PASSED": 33
+      }
+    }
+  },
+  "cases": {
+    "tests/test_coding_git_phase2.py::test_unique_commit_count_disambiguates_revisions_in_long_worktree_root": {
+      "01": "FAILED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "46-pr32-default-failures",
+      "focused_result": "PASSED"
+    },
+    "tests/test_command_environment_handoff.py::test_legacy_execution_does_not_persist_host_overrides[terminal]": {
+      "01": "FAILED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "46-pr32-default-failures",
+      "focused_result": "PASSED"
+    },
+    "tests/test_execution_hosts.py::test_conpty_ctrl_c_reaches_raw_tui_without_claiming_exit": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "94-windows-46",
+      "focused_result": "PASSED"
+    },
+    "tests/test_execution_hosts.py::test_signal_acceptance_is_separate_from_observed_effect[False-terminal]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "50-pr32-host-pty",
+      "focused_result": "PASSED"
+    },
+    "tests/test_execution_hosts.py::test_signal_acceptance_is_separate_from_observed_effect[True-terminal]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "50-pr32-host-pty",
+      "focused_result": "PASSED"
+    },
+    "tests/test_execution_hosts.py::test_terminal_shutdown_cancels_pending_spawn_and_reaps_late_child": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "50-pr32-host-pty",
+      "focused_result": "PASSED"
+    },
+    "tests/test_execution_hosts.py::test_windows_conpty_is_real_when_kernel_exports_are_available": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "94-windows-46",
+      "focused_result": "PASSED"
+    },
+    "tests/test_file_review.py::test_detailed_review_observation_returns_reusable_next_baseline": {
+      "01": "FAILED",
+      "28": "PASSED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "46-pr32-default-failures",
+      "focused_result": "PASSED"
+    },
+    "tests/test_kernel_runtime.py::test_late_output_cannot_cross_into_next_cell": {
+      "01": "FAILED",
+      "28": "PASSED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "51-pr32-acked-effects",
+      "focused_result": "PASSED"
+    },
+    "tests/test_kernel_session_edges.py::test_idle_output_is_bounded_and_control_stays_responsive": {
+      "01": "PASSED",
+      "28": "PASSED",
+      "54": "FAILED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "120-hard-stop-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_external_browser.py::test_external_element_expiry_screenshot_blob_and_capture_lifetime": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_external_browser.py::test_external_native_host_exit_retires_the_owned_browser_without_replay": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_external_browser_controls.py::test_direct_driver_controls_are_scoped_even_if_the_renderer_has_none": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_external_browser_controls.py::test_managed_selection_captures_and_retries_only_the_receipt": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_native_host_providers.py::test_native_pinned_reasoning_command_and_context_meter": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_plugin_activation_review.py::test_guarded_settings_cannot_enable_a_newer_package_after_rescan[native]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_plugin_rollback_startup.py::test_native_plugin_review_is_preserved_across_python_restart[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_process_cleanup.py::test_cancel_after_spawn_reaps_exact_child_and_allows_other_starts[process]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_process_cleanup.py::test_cancel_after_spawn_reaps_exact_child_and_allows_other_starts[terminal]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_process_cleanup.py::test_stop_prevents_restart_resurrection[True]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_process_cleanup.py::test_watcher_start_failure_reaps_child_and_removes_all_lifecycle_maps": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "58-pr32-first-native-faults",
+      "focused_result": "PASSED"
+    },
+    "tests/test_reliability_progress_controls.py::test_process_input_reaches_its_pending_wait[terminal-1]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "66-pr32-invocation",
+      "focused_result": "PASSED"
+    },
+    "tests/test_reliability_progress_controls.py::test_process_input_reaches_its_pending_wait[terminal-4]": {
+      "01": "PASSED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "66-pr32-invocation",
+      "focused_result": "PASSED"
+    },
+    "tests/test_repl_cell_semantics.py::test_host_interrupt_preserves_partial_effects_and_reports_origin[stop]": {
+      "01": "PASSED",
+      "28": "PASSED",
+      "54": "FAILED",
+      "109": "PASSED",
+      "117": "PASSED",
+      "focused_run": "120-hard-stop-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_runtime_install_recovery.py::test_upgrade_warns_before_recovery_and_trial_does_not_take_the_lease": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_execution_hosts.py::test_reader_start_failure_does_not_leave_native_child": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "47-pr32-native-services",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_execution_hosts.py::test_single_owner_native_handles_do_not_target_successors[pipe]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "47-pr32-native-services",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_execution_hosts.py::test_single_owner_native_handles_do_not_target_successors[pipe_fallback]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "47-pr32-native-services",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_execution_hosts.py::test_single_owner_native_handles_do_not_target_successors[pty]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "47-pr32-native-services",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_host_auth_identity_and_serial_dispatch": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "89-final-publication",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_host_lifetime[adapter]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "89-final-publication",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_host_lifetime[ui]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "89-final-publication",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_native_clarification_scoped_answer_resume_and_notebook[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "66-pr32-invocation",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_native_clarification_scoped_answer_resume_and_notebook[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "66-pr32-invocation",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_native_installed_connector_effect_is_idempotent_and_exits": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host.py::test_same_port_file_never_starts_another_runtime_or_deletes_replacement": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "89-final-publication",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_automation_handoff.py::test_python_recovery_preserves_interrupted_native_automation_as_unknown[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-02",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_automation_handoff.py::test_python_recovery_preserves_interrupted_native_automation_as_unknown[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-02",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_automation_handoff.py::test_trial_webhook_does_not_reserve_a_key_or_defer_dispatch_to_normal_start": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-02",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_automation_revision.py::test_checked_task_actions_are_regular_main_only": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-02",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_benchmark.py::test_local_benchmark_uses_a_managed_model_lease": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_benchmark.py::test_stream_and_replay_never_store_input_or_response": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_borrowed_server.py::test_default_chat_never_delivers_a_prompt_to_a_replacement_listener[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_borrowed_server.py::test_default_chat_never_delivers_a_prompt_to_a_replacement_listener[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_browser_constraints_checked_before_dispatch": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_browser_positional_read_fill_and_click": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_old_browser_constraints_never_request_images[browser.click(button, None, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_old_browser_constraints_never_request_images[browser.navigate(site + '/draft', None, None, None, None, None, None, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_page_observe_html_flag_cannot_request_an_image": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[browser.click(field, None, False, None, None, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[browser.fill(field, 'hello', True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[browser.navigate(site + '/block', None, None, None, 'managed', None, None, True, True, False, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[browser.read(1000, 5, False, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[browser.read(include_screenshot=True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[field.click(True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[field.fill('local', True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[field.hover(True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[field.keys('End', True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[view.page.fill(field, 'local', True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[view.page.navigate(site + '/block', '', True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[view.page.observe(1200, 20, False, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[view.page.observe(1200, 20, True, True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[view.page.observe(include_screenshot=True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_arguments.py::test_reviewed_browser_image_reaches_only_next_request[view.page.wait('input', state='attached', timeout_ms=1000, include_screenshot=True)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "75-browser-normal-depth",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_revoke.py::test_revoke_closes_only_reviewed_chat_and_keeps_preferences": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_settings.py::test_browser_profile_preferences_are_versioned_scoped_and_python_readable": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_settings.py::test_external_selection_never_dispatches_until_owner_confirms[unavailable]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "69-pr32-connections",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_browser_settings.py::test_native_lists_only_recordings_of_the_requested_owner": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_capabilities.py::test_default_session_detached_and_stale_cloud_capabilities": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_capabilities.py::test_local_snapshot_changes_only_when_runtime_changes": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_catalog_first_use.py::test_python_can_continue_only_the_chosen_unclaimed_ticket": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-03",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_catalog_first_use.py::test_review_belongs_to_the_running_python_host_and_one_chat": {
+      "01": "SKIPPED",
+      "28": "PASSED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "101-profile-and-websockets",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_checkpoint_version.py::test_patch_change_stops_before_admission_and_explains_how_to_start_empty": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_coding.py::test_python_linked_checkout_preserves_dirty_unpushed_work_and_owner_on_native_restart": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-08",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_cold_start.py::test_empty_profile_first_local_cell[packaged]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_cold_start.py::test_empty_profile_first_local_cell[source]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_commands.py::test_commands_without_an_engine_replay_only_the_committed_receipt": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_conclusion.py::test_connector_conclusion_finishes_without_reissuing_effect_or_provider_call": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_continuity.py::test_native_automatic_checkpoint_recovery_never_reruns_original_cell": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_continuity.py::test_native_cold_restore_and_fork_respect_durable_target_occupancy": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "72-pr32-native-continuity",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_continuity.py::test_native_policy_cas_invalid_inputs_and_detached_ownership": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "72-pr32-native-continuity",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_continuity.py::test_native_recovery_is_hidden_from_workers_and_fenced_by_cell_activity": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "72-pr32-native-continuity",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_continuity.py::test_native_recovery_resets_only_reviewed_unsigned_settings[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "72-pr32-native-continuity",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_continuity.py::test_native_recovery_resets_only_reviewed_unsigned_settings[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "72-pr32-native-continuity",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_custom_origins.py::test_legacy_origin_conflict_blocks_restored_and_explicit_selection": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "76-pr32-boot-and-profile",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_development_copy.py::test_real_python_checkout_can_be_tried_separately_without_changing_original": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "76-pr32-boot-and-profile",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_egress.py::test_unrecognized_credential_stops_before_dispatch_and_no_automatic_retry": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "76-pr32-boot-and-profile",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_electron_profile.py::test_relocated_host_copies_a_stopped_python_profile_and_opens_only_the_copy": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_execution_environment.py::test_old_overrides_are_hidden_without_rewriting_earlier_recipes": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_execution_upgrade.py::test_native_boot_preserves_historical_python_health_options": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-08",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_extensions.py::test_lost_native_rollback_receipt_cannot_queue_a_second_change_in_python": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_extensions.py::test_native_dev_mount_scope_snapshot_and_promotion": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_extensions.py::test_native_extension_catalog_controls_match_python_and_isolate_detached_windows": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_extensions.py::test_native_package_jobs_pin_update_rollback_and_reboot": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_extensions.py::test_native_plugin_scoped_context_cancellation_and_durable_effect_receipt": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "68-pr32-browser-and-extensions",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_foundry_interop.py::test_python_unbound_key_requires_explicit_native_replacement": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-08",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_gateway.py::test_local_messaging_adapter_uses_separate_text_only_route_and_never_resends[0.4]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_gateway.py::test_local_messaging_adapter_uses_separate_text_only_route_and_never_resends[0]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_controls.py::test_resume_requires_observed_integer_version[adapter]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_controls.py::test_resume_requires_observed_integer_version[native]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_controls.py::test_returning_to_python_requires_catalog_approval_before_goal_resume": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_handoff.py::test_an_active_goal_needs_an_explicit_decision_after_handoff[adapter-native-trial]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_handoff.py::test_an_active_goal_needs_an_explicit_decision_after_handoff[adapter-native]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_handoff.py::test_an_active_goal_needs_an_explicit_decision_after_handoff[native-adapter]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_handoff.py::test_an_active_goal_needs_an_explicit_decision_after_handoff[native-native-trial]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_goal_handoff.py::test_an_active_goal_needs_an_explicit_decision_after_handoff[native-native]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "77-pr32-goal-gateway",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_http_recipes.py::test_stale_inventory_and_process_cannot_replace_a_new_selection": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_http_recipes.py::test_waiting_evict_cannot_cross_a_concurrent_model_switch": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_hub_review.py::test_hub_review_matches_single_saved_key_authority_without_unsealing": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_inference.py::test_prewarm_managed_cloud_lifecycle_without_a_chat_request": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_inference.py::test_saved_inventory_and_measurement_rankings": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-10",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_inference.py::test_saved_prewarm_eject_stays_stopped_and_model_pin_survives": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_input_handoff.py::test_a_claimed_python_ticket_cannot_be_replayed_from_the_queue": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_input_handoff.py::test_never_claimed_python_inputs_park_until_review_and_continue[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_input_handoff.py::test_never_claimed_python_inputs_park_until_review_and_continue[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_input_handoff.py::test_restart_preserves_reserved_and_uncertain_input_without_queuing_work": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_key_review.py::test_review_expires_when_host_is_replaced_even_at_unchanged_revision": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_key_review.py::test_review_omits_overrides_and_cannot_drop_a_hidden_row": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_key_review.py::test_simultaneous_review_commits_once_and_keeps_a_legacy_primary": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_legacy_interruption.py::test_later_native_reply_excludes_earlier_python_run[command]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_legacy_interruption.py::test_later_native_reply_excludes_earlier_python_run[missing]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_legacy_interruption.py::test_later_native_reply_excludes_earlier_python_run[none]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_legacy_interruption.py::test_later_native_reply_excludes_earlier_python_run[saved]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "84-final-adapter-and-handoffs",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_live_inference.py::test_gateway_and_local_chat_share_counts_then_restart_with_only_bounded_history": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local.py::test_local_model_admission_and_persistence": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-10",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local.py::test_owned_download_history_recovery_and_guarded_deletion": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-10",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_attachment.py::test_a_saved_listener_never_becomes_a_gguf_choice_on_upgrade_or_rollback": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_defaults.py::test_default_guard_rejects_wrong_types_routes_and_detached_writes": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_defaults.py::test_second_window_switch_invalidates_a_reviewed_local_default": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_routing.py::test_missing_local_selection_never_sends_to_a_cloud_account[local0]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_routing.py::test_missing_local_selection_never_sends_to_a_cloud_account[local1]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_routing.py::test_missing_local_selection_never_sends_to_a_cloud_account[local2]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_routing.py::test_missing_local_selection_never_sends_to_a_cloud_account[local3]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_routing.py::test_missing_local_selection_never_sends_to_a_cloud_account[local4]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_local_routing.py::test_model_lost_after_in_app_selection_does_not_restore_the_cloud_fallback": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_browser.py::test_managed_browser_confirm_release_stale_and_restart": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_capture.py::test_inventory_is_passive_and_only_one_preview_can_be_accepted": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_capture.py::test_revalidate_when_document_or_owner_changes_before_add": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_downloads.py::test_attachment_response_does_not_project_a_previous_page": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_downloads.py::test_download_belongs_to_the_original_action_and_chat": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_downloads.py::test_new_tab_attachment_stays_on_its_own_page": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_downloads.py::test_unsolicited_file_is_not_attached_to_a_later_key_action": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_hover.py::test_managed_hover_is_real_scoped_and_replayed_only_as_a_receipt": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_html.py::test_managed_html_is_opt_in_sanitized_bound_and_never_replays": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_navigation.py::test_managed_navigation_keeps_exact_reference_without_reopening[click]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_navigation.py::test_managed_navigation_keeps_exact_reference_without_reopening[keys]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_observations.py::test_form_observations_show_state_and_honor_element_limits": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_observations.py::test_obstructed_click_does_not_replay_or_discard_another_tabs_draft": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_only.py::test_managed_only_opens_loopback_after_confirmation_and_drops_grants_on_disconnect": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_preview.py::test_headless_preview_proof_cannot_be_replayed_or_moved": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_one_direct_admission_consumes_unused_grant": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_private_recording_requires_new_review_of_exact_zip[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_private_recording_requires_new_review_of_exact_zip[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_recording_can_be_stopped_without_exporting_or_rearming": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_replacement_and_discard_remove_permission_without_starting_a_context": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_share_is_revoked_when_an_active_owner_or_run_changes[cancel]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_share_is_revoked_when_an_active_owner_or_run_changes[disconnect]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_share_is_revoked_when_an_active_owner_or_run_changes[navigate]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_traces.py::test_share_is_revoked_when_an_active_owner_or_run_changes[replacement]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_viewport.py::test_managed_size_with_explicit_screenshot_delivers_one_png": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_viewport.py::test_managed_viewport_retires_prior_elements_and_image_reviews": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_viewport.py::test_validation_and_idempotence_preserve_unaffected_reviews": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_waits.py::test_deadlines_ignore_unrelated_tabs_and_child_frames_and_reject_mixed_waits": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_waits.py::test_reference_wait_keeps_the_observed_node_when_a_selector_finds_a_replacement": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_waits.py::test_reference_wait_rejects_changed_observations_and_other_pages": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_managed_waits.py::test_waits_for_the_exact_owned_url_and_load_state_in_the_background": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "86-managed-browser-winrel4",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_messaging_live.py::test_live_review_is_main_only_consumed_and_invalidated_by_other_reads": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "88-final-messaging-and-owner",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_messaging_live.py::test_live_review_is_separate_from_enabled_settings_and_decline_is_passive": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "88-final-messaging-and-owner",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_messaging_policy.py::test_gateway_access_and_enable_are_independent_no_launch_on_save_or_restart": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "88-final-messaging-and-owner",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_messaging_setup.py::test_new_accounts_and_sender_rules_survive_python_rollback_without_activation": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "88-final-messaging-and-owner",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_packaged.py::test_worker_contract_and_payload_are_checked_before_publication": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "92-winrel4-packaged",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_packaged_downloads.py::test_frozen_worker_bound_page_artifact": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "90-final-packaged-fixtures",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_packaged_downloads.py::test_native_stage_preserves_download_binding_after_move": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "90-final-packaged-fixtures",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_patch.py::test_one_time_review_is_bound_to_the_main_connection_and_exact_preview": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-10",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_pending_recipe.py::test_only_fresh_regular_main_can_cancel": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-09",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_performance.py::test_aggregate_counts_without_request_or_model_identity": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-09",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_plugin_review.py::test_review_does_not_enable_a_newer_plugin_after_a_rescan": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "93-final-plugin-review",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_plugin_review.py::test_review_neither_scans_nor_runs_plugins_and_decline_keeps_the_catalog": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "93-final-plugin-review",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_plugin_sources.py::test_disabled_install_preserves_active_digest_and_chat_pins": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "93-final-plugin-review",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_plugin_sources.py::test_folder_inspection_and_decline_are_passive_and_install_needs_distinct_enable": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "93-final-plugin-review",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[binary]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[model]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[projector]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[runtime]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_approval_rechecks_selected_files_and_saved_settings[settings]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_concurrent_edits_cannot_restore_a_stale_approval": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_engine_ejection_and_selection_retire_existing_reviews": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_no_review_in_detached_or_trial_windows": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_proof_is_single_use_exact_and_retired_on_navigation": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_prewarm_review.py::test_review_and_decisions_only_change_next_launch": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_artifacts.py::test_legacy_grants_rehearse_without_upgrading_the_only_copy": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "101-profile-and-websockets",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_browser.py::test_pending_browser_actions_are_inventoried_without_authentication_or_recovery": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_budgets.py::test_upgrade_reports_budget_reasons_without_disclosing_or_changing_rows": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_catalog.py::test_catalog_inventory_and_rehearsal_keep_authoring_records_private": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_catalog.py::test_damaged_layout_cannot_pass_upgrade_on_either_side": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_catalog.py::test_prior_release_and_installed_tool_survive_rehearsal": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_copy.py::test_checkpoint_copy_can_finish_a_reply_without_reissuing_the_request": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_copy.py::test_rehearsal_uses_a_separate_copy_and_cannot_claim_the_stale_backup_matches": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "99-winrel4-profile-rerun",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_execution.py::test_storage_in_use_blocks_checks_without_host_lock": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "101-profile-and-websockets",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_handoff.py::test_relocated_handoff_keeps_transcript_and_admissions": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "101-profile-and-websockets",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_mcp_requests.py::test_prior_calls_and_generation_survive_upgrade_and_trial": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_owner.py::test_crashed_host_does_not_require_deleting_a_stale_lock": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_owner.py::test_lingering_adapter_writer_alone_still_blocks_new_launches": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_projects.py::test_electron_copy_keeps_the_warning_and_the_original_path": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_transition.py::test_prior_job_leases_are_paused_during_a_reviewed_turn": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_transition.py::test_real_trial_keeps_the_original_and_returns_to_python_once": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_work.py::test_preflight_counts_only_goals_that_native_startup_will_pause[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_profile_work.py::test_preflight_counts_only_goals_that_native_startup_will_pause[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-13",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_project_rebind.py::test_project_survives_moving_a_python_chat_and_returning_to_python": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-11",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_queue_rollback.py::test_rollback_does_not_settle_or_replay_a_native_request": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-11",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_cold_owner_cannot_start_a_queued_restart": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_direct_model_switch_revokes_the_previous_recipe": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_failed_launch_restores_a_running_local_model_without_replaying": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_local_recipe_job_replay_restart_and_evict": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_python_pending_launch_blocks_second_owner_until_precise_cancel": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_queued_launch_requires_the_same_second_shard_after_reopening": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_rejected_switch_restores_prior_recipe_controls[abort]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipe_launch.py::test_rejected_switch_restores_prior_recipe_controls[wait]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recipes.py::test_settings_merge_is_private_scoped_and_versioned": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-11",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_record_recovery.py::test_recover_dead_host_by_exact_record_keeps_owner_checks[adapter]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-11",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_record_recovery.py::test_recover_dead_host_by_exact_record_keeps_owner_checks[native]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-11",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_recovery_window.py::test_checkpoint_review_expires_after_transfer_without_running_a_cell": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_release_handoff.py::test_direct_python_to_native_and_back": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_checkpoint_change_invalidates_issued_review[cursor]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_checkpoint_change_invalidates_issued_review[effect]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_checkpoint_change_invalidates_issued_review[proof]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_confirmation_rechecks_settlement_without_recreating_or_recharging[astb_budget_charge-usage_json='{}']": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_confirmation_rechecks_settlement_without_recreating_or_recharging[astb_input_ticket-error='changed']": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_confirmation_rechecks_settlement_without_recreating_or_recharging[astb_run_settlement-final_reply='unrelated reply']": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_confirmation_rechecks_settlement_without_recreating_or_recharging[astb_run_settlement-receipt_json=json_set(receipt_json,'$.llm_calls',71)]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_pending_follow_up_survives_python_startup_before_native_recovery": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_projection_committed_before_cleanup_does_not_offer_another_confirmation": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_reply_recovery.py::test_recovery_retry_requires_fresh_review_of_the_new_boundary": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-14",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_restore_review.py::test_a_newer_durable_generation_revokes_the_checkpoint_before_launch": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "102-recovery-and-restore",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_restore_review.py::test_checkpoint_confirmation_cannot_follow_another_window_or_chat": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "102-recovery-and-restore",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_restore_review.py::test_checkpoint_review_rechecks_catalog_policy_and_workspace": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "102-recovery-and-restore",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_restore_review.py::test_handoff_needs_explicit_checkpoint_review_before_cell_admission": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "102-recovery-and-restore",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_resume_handoff.py::test_explicit_followup_supersedes_the_interruption_and_releases_the_shortcut": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "102-recovery-and-restore",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_resume_handoff.py::test_interrupted_python_resume_is_not_a_new_submission": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "102-recovery-and-restore",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[PYTHONHOME]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-16",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[clean]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-16",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[mac-launcher]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-16",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_source_worker.py::test_adapter_interpreter_uses_the_checkout[paths]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-16",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_speech_credentials.py::test_other_window_changes_transfer_and_key_rotation_invalidate_the_review": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-16",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_speech_sample.py::test_reviewed_unkeyed_loopback_service_excludes_trial": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_speech_sample.py::test_sample_one_exact_phrase_and_one_dedicated_key_only_after_approval": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_switch_local.py::test_impossible_switch_keeps_live_model_and_does_not_summarize": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_switch_local.py::test_live_limit_or_cancel_restores_previous_model_before_publishing[tiny]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_switch_local.py::test_live_limit_or_cancel_restores_previous_model_before_publishing[wait]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_switch_local.py::test_local_activation_waits_for_verified_history_and_exact_files[ready]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_terminal_resize.py::test_concurrent_owners_cannot_both_consume_the_same_terminal_revision": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_terminal_resize.py::test_partial_invalid_and_unchanged_choices_never_fall_through_to_legacy": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_terminal_resize.py::test_resize_follows_committed_owner_and_does_not_stop_the_chat_turn": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_terminal_resize.py::test_resize_storage_failure_after_pty_change_consumes_the_review_once": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_terminal_resize.py::test_reviewed_resize_changes_only_the_live_pty_and_rejects_stale_replay[native-trial]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_terminal_resize.py::test_reviewed_resize_changes_only_the_live_pty_and_rejects_stale_replay[native]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_vision_routing.py::test_native_rejected_image_stays_on_the_local_connection[False]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_vision_routing.py::test_native_rejected_image_stays_on_the_local_connection[True]": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "FAILED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-groups-05",
+      "focused_result": "PASSED"
+    },
+    "tests/test_rust_host_webhooks.py::test_webhook_is_scoped_bounded_and_reuses_the_confirmed_outcome": {
+      "01": "SKIPPED",
+      "28": "FAILED",
+      "54": "PASSED",
+      "109": "SKIPPED",
+      "117": "PASSED",
+      "focused_run": "host-rechecks-17",
+      "focused_result": "PASSED"
+    }
+  }
+}

@@ -49,6 +49,7 @@ def register(on):
                 _runtime(srv).plugins,
                 str(msg.get("query") or ""),
                 limit=max(1, min(int(msg.get("limit") or 100), 500)),
+                guarded_activation=msg.get("guarded_activation") is True,
             )
         await _respond(websocket, msg, "list", action, mutation=False)
 
@@ -57,7 +58,10 @@ def register(on):
         async def action():
             runtime = _runtime(srv)
             scan = await asyncio.to_thread(runtime.rescan)
-            return {"scan": scan, "plugins": runtime.plugins(limit=500)}
+            plugins = await asyncio.to_thread(
+                runtime.plugins, limit=500, guarded_activation=msg.get("guarded_activation") is True,
+            )
+            return {"scan": scan, "plugins": plugins}
         await _respond(websocket, msg, "rescan", action)
 
     @on("extension-v2:set-enabled")
@@ -66,11 +70,18 @@ def register(on):
             package_id = str(msg.get("package_id") or "").strip()
             if not package_id or package_id.startswith("invalid:"):
                 raise ValueError("a valid package_id is required")
-            return await asyncio.to_thread(
-                _runtime(srv).set_enabled,
-                package_id,
-                bool(msg.get("enabled", True)),
-            )
+            enabled = msg.get("enabled", True)
+            if type(enabled) is not bool:
+                raise ValueError("A boolean plugin choice is required")
+            if "activation_review" in msg or "guarded_activation" in msg:
+                reviewed = msg.get("activation_review")
+                if (msg.get("guarded_activation") is not True or not isinstance(reviewed, dict)
+                        or "enabled" not in msg or msg.get("package_id") != package_id):
+                    raise ValueError("Refresh the list and review this plugin again.")
+                return await asyncio.to_thread(
+                    _runtime(srv).set_enabled, package_id, enabled, reviewed=reviewed,
+                )
+            return await asyncio.to_thread(_runtime(srv).set_enabled, package_id, enabled)
         await _respond(websocket, msg, "set-enabled", action)
 
     @on("extension-v2:get")
@@ -109,6 +120,9 @@ def register(on):
             selected = str(msg.get("action") or "")
             if selected not in {"install", "update", "rollback", "promote_dev_mount"}:
                 raise ValueError("unsupported package action")
+            key = msg.get("idempotency_key", "")
+            if not isinstance(key, str):
+                raise ValueError("invalid idempotency key")
             scope = _scope(session)
             work = srv.require_runtime().work
             job = work.jobs.create(
@@ -126,7 +140,7 @@ def register(on):
                     "chat_id": scope.chat_id,
                 },
                 max_attempts=1,
-                idempotency_key=str(msg.get("idempotency_key") or _request_id(msg)),
+                idempotency_key=key.strip() or _request_id(msg),
             )
             return job.to_dict()
         await _respond(websocket, msg, "package", action)

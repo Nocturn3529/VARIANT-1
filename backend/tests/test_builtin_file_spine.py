@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import json
 import hashlib
-import builtins
 import stat
 import subprocess
 import sys
@@ -14,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import builtin_tools
+import file_read
 import tools
 from capability_broker import (
     CapabilityBroker,
@@ -274,30 +274,23 @@ async def test_read_file_detects_in_place_change_during_snapshot(file_scope, mon
     old = b"old snapshot\n"
     new = b"new snapshot expanded\n"
     path.write_bytes(old)
-    real_open = builtins.open
+    identity = file_read._identity
+    calls = []
 
-    class SwapAfterRead:
-        def __init__(self, handle): self.handle = handle
-        def __enter__(self): return self
-        def __exit__(self, *args): return self.handle.__exit__(*args)
-        def __getattr__(self, name): return getattr(self.handle, name)
-        def read(self, *args):
-            value = self.handle.read(*args)
-            with real_open(path, "r+b") as writer:
-                writer.seek(0)
+    def mutate_before_second_check(file):
+        calls.append(file.fileno())
+        if len(calls) == 2:
+            with open(path, "r+b") as writer:
                 writer.write(new)
                 writer.flush()
                 os.fsync(writer.fileno())
-            return value
+        return identity(file)
 
-    def racing_open(target, mode="r", *args, **kwargs):
-        handle = real_open(target, mode, *args, **kwargs)
-        return SwapAfterRead(handle) if os.path.normcase(str(target)) == os.path.normcase(str(path)) and mode == "rb" else handle
-
-    monkeypatch.setattr(builtins, "open", racing_open)
+    monkeypatch.setattr(file_read, "_identity", mutate_before_second_check)
     with pytest.raises(tools.ToolError, match="file changed during read") as exc:
         await builtin_tools.read_file({"path": str(path)})
     assert exc.value.code == "file_changed_during_read"
+    assert len(calls) == 2 and calls[0] == calls[1]
 
 
 @pytest.mark.asyncio

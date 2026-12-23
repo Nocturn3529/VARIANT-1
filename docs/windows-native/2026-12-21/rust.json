@@ -1,0 +1,144 @@
+{
+  "workspace": {
+    "clippy": {
+      "seconds": 227.271,
+      "exit": 0,
+      "sha256": "04dbc0c803296ea4027407a756f414fbec2dc87dd6d692bd224ad73109a87a3b"
+    },
+    "test": {
+      "passed": 1396,
+      "failed": 0,
+      "ignored": 81,
+      "filtered": 0,
+      "seconds": 1411.035,
+      "exit": 0,
+      "sha256": "91457b885e6f491894270fc4e410b8d4bf9fbee252897329e39ce4cd52891456"
+    }
+  },
+  "opt_ins": {
+    "extras": {
+      "passed": 70,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 1407,
+      "seconds": 337.982,
+      "exit": 0,
+      "sha256": "4b8c0e397b8b833fa8041be48cfef9cd018c99b592bcb35a72c21dc6635a0516"
+    }
+  },
+  "desktop": {
+    "clippy-smoke": {
+      "seconds": 47.528,
+      "exit": 0,
+      "sha256": "278477127323db97a5148ac3838b9bacb960ea80b3224f11af426935751841c9"
+    },
+    "test-smoke": {
+      "passed": 747,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 101.939,
+      "exit": 0,
+      "sha256": "60432bd611936090d4f7d1272c8c8d2849f73e885496b8afb55d3e0a4f45c0c6"
+    },
+    "clippy-bundled-smoke": {
+      "seconds": 42.254,
+      "exit": 0,
+      "sha256": "5900664ff68d9babfdc276fc2fa1b799b292ee1946d28d81d64bff08b17ea27d"
+    },
+    "test-bundled-smoke": {
+      "passed": 725,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 75.585,
+      "exit": 0,
+      "sha256": "d13e9f5c813b99405e67b9bc3606a6b7faedb14423a482406b7b167409678340"
+    },
+    "clippy-bundled": {
+      "seconds": 33.596,
+      "exit": 0,
+      "sha256": "86319019c0a2cd1f361e719e8fd4ccad7f4fdfe297ab4894a747e92b2e6ef600"
+    },
+    "test-bundled": {
+      "passed": 714,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 74.151,
+      "exit": 0,
+      "sha256": "816d938b1563af5db1150dc8e53ee16e9e11fa7752d8e6c507dad27a5903004a"
+    },
+    "clippy-default": {
+      "seconds": 37.275,
+      "exit": 0,
+      "sha256": "62fbf4346a094cc8fd42830df7039d754123f77661f4715e142db57c0f140d8a"
+    },
+    "test-default": {
+      "passed": 736,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 74.268,
+      "exit": 0,
+      "sha256": "155b3b553917073c39e2d9580f8a7dfbb78a4e135ec52c37eed134feaf422309"
+    }
+  },
+  "fixtures": [
+    [
+      "tests\\bounded.rs",
+      "child_fixture",
+      "subprocess fixture invoked by run_bounded"
+    ],
+    [
+      "tests\\environment.rs",
+      "verify_environment",
+      "local subprocess fixture"
+    ],
+    [
+      "tests\\windows.rs",
+      "child_fixture",
+      "child process for Windows integration tests"
+    ],
+    [
+      "unittests src\\main.rs",
+      "native::coding::tests::fixture_recipe",
+      "subprocess only"
+    ],
+    [
+      "unittests src\\lib.rs",
+      "browser::transport::tests::pipe_fixture",
+      "isolated child used by Playwright transport tests"
+    ],
+    [
+      "unittests src\\lib.rs",
+      "execution::pty_tests::pipe_child_fixture",
+      "private subprocess for terminal transport tests"
+    ],
+    [
+      "tests\\coding.rs",
+      "coding_fixture_check_process",
+      "check subprocess in disposable repository"
+    ],
+    [
+      "tests\\commands.rs",
+      "command_fixture",
+      "subprocess for execution command tests"
+    ],
+    [
+      "tests\\execution.rs",
+      "child_fixture",
+      "explicit Rust subprocess fixture for the service tests"
+    ],
+    [
+      "tests\\execution_paths.rs",
+      "storage_fixture",
+      "isolated subprocess for environment selectors"
+    ],
+    [
+      "tests\\execution_ws.rs",
+      "ws_fixture",
+      "isolated subprocess for execution WebSocket tests"
+    ]
+  ]
+}

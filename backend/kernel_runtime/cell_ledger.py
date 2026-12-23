@@ -9,14 +9,19 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hmac
 import json
+import math
 import os
 import sqlite3
 import time
 from typing import Any, Iterator
 
-from core_invariants import canonical_json, sqlite_transaction, sqlite_writer_lock
+from execution_hosts.storage_ownership import checked_database_path
+from core_invariants import canonical_json, canonical_json_bytes, sqlite_transaction, sqlite_writer_lock
 from tool_core import json_safe
+
+from .ownership import KernelStorageOwnership
 
 
 CELL_LEDGER_SCHEMA = "variant1.kernel-cell-ledger.v1"
@@ -142,18 +147,25 @@ class KernelCellOutcomeSnapshot:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class _CheckpointHead:
+    established: float
+    watermark: int
+    attempt: str | None
+    outcome: str | None
+
+
 class KernelCellLedgerStore:
     """SQLite-backed append-only execution ledger with monotonic cursors."""
 
     def __init__(self, path: str) -> None:
-        self.path = os.path.abspath(path)
+        self.path = checked_database_path(os.path.abspath(path), create_parent=True)
         self._lock = sqlite_writer_lock(self.path)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
-            self.path,
+            checked_database_path(self.path),
             timeout=30.0,
             isolation_level=None,
         )
@@ -262,6 +274,235 @@ class KernelCellLedgerStore:
             duration_ms=float(row["duration_ms"]),
             error_code=str(row["error_code"]),
         )
+
+    @staticmethod
+    def _native_generation(connection: sqlite3.Connection, chat_id: str) -> int:
+        table = connection.execute(
+            "SELECT type FROM sqlite_master WHERE name='kernel_generation_watermark'"
+        ).fetchone()
+        if table is None:
+            return 0
+        if table[0] != "table":
+            raise RuntimeError("invalid kernel generation watermark")
+        row = connection.execute(
+            "SELECT generation FROM kernel_generation_watermark WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()
+        if row is None:
+            return 0
+        if type(row[0]) is not int or row[0] <= 0:
+            raise RuntimeError("invalid kernel generation watermark")
+        return row[0]
+
+    def native_generation(self, chat_id: str) -> int:
+        with self._transaction() as connection:
+            return self._native_generation(connection, chat_id)
+
+    @staticmethod
+    def _cell_generation(connection: sqlite3.Connection, chat_id: str) -> int:
+        previous = connection.execute(
+            "SELECT COALESCE(MAX(kernel_generation),0) FROM kernel_cell_ledger WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()[0]
+        if type(previous) is not int or previous < 0:
+            raise RuntimeError("invalid kernel cell generation")
+        for row in connection.execute(
+            "SELECT a.payload_json FROM kernel_cell_admission a "
+            "LEFT JOIN kernel_cell_ledger l USING(execution_id) WHERE l.execution_id IS NULL"
+        ):
+            evidence = json.loads(row[0])
+            if evidence.get("chat_id") == chat_id:
+                generation = evidence.get("kernel_generation")
+                if type(generation) is not int or generation <= 0:
+                    raise RuntimeError("invalid kernel admission generation")
+                previous = max(previous, generation)
+        return previous
+
+    def generation_floor(self, chat_id: str) -> int:
+        with self._transaction() as connection:
+            tombstones = connection.execute(
+                "SELECT type FROM sqlite_master WHERE name='kernel_chat_tombstone'"
+            ).fetchone()
+            if tombstones is not None:
+                if tombstones[0] != "table":
+                    raise RuntimeError("invalid kernel tombstone registry")
+                if connection.execute(
+                    "SELECT 1 FROM kernel_chat_tombstone WHERE chat_id=?", (chat_id,)
+                ).fetchone() is not None:
+                    raise RuntimeError("kernel chat tombstoned")
+            return max(
+                self._native_generation(connection, chat_id),
+                self._cell_generation(connection, chat_id),
+            )
+
+    @staticmethod
+    def _native_tag(
+        connection: sqlite3.Connection, ordinal: int, chat_id: str, role: str, reference: str,
+    ) -> bytes:
+        key = connection.execute(
+            "SELECT secret FROM kernel_capsule_authority WHERE singleton=1"
+        ).fetchone()
+        if key is None or not isinstance(key[0], bytes) or len(key[0]) != 32:
+            raise RuntimeError("invalid kernel continuity authority")
+        payload = ["variant1.kernel-continuity-evidence.v1", ordinal, chat_id, role, reference]
+        return hmac.digest(key[0], canonical_json_bytes(payload), "sha256")
+
+    def _native_evidence(
+        self, connection: sqlite3.Connection, chat_id: str, role: str,
+    ) -> str | None:
+        row = connection.execute(
+            "SELECT ordinal,artifact_ref,mac FROM kernel_continuity_evidence "
+            "WHERE chat_id=? AND role=? ORDER BY ordinal DESC LIMIT 1", (chat_id, role),
+        ).fetchone()
+        if row is None:
+            return None
+        if not hmac.compare_digest(
+            row[2], self._native_tag(connection, row[0], chat_id, role, row[1]),
+        ):
+            raise RuntimeError("invalid kernel checkpoint signature")
+        return row[1]
+
+    @staticmethod
+    def _continuity_authority(
+        connection: sqlite3.Connection, chat_id: str,
+    ) -> tuple[float, bool] | None:
+        tables = dict(connection.execute(
+            "SELECT name,type FROM sqlite_master WHERE name IN "
+            "('kernel_capsule_authority','kernel_continuity_evidence','kernel_chat_tombstone')"
+        ))
+        if any(kind != "table" for kind in tables.values()):
+            raise RuntimeError("invalid kernel continuity storage")
+        if "kernel_chat_tombstone" in tables and connection.execute(
+            "SELECT 1 FROM kernel_chat_tombstone WHERE chat_id=?", (chat_id,)
+        ).fetchone():
+            raise RuntimeError("kernel chat tombstoned")
+        if "kernel_capsule_authority" not in tables:
+            if "kernel_continuity_evidence" in tables:
+                raise RuntimeError("missing kernel continuity authority")
+            return None
+        row = connection.execute(
+            "SELECT established FROM kernel_capsule_authority "
+            "WHERE singleton=1 AND typeof(secret)='blob' AND length(secret)=32"
+        ).fetchone()
+        if row is None or not math.isfinite(row[0]) or row[0] <= 0:
+            raise RuntimeError("invalid kernel continuity authority")
+        return row[0], "kernel_continuity_evidence" in tables
+
+    def _policy_head(
+        self, connection: sqlite3.Connection, chat_id: str,
+    ) -> tuple[float, str | None] | None:
+        authority = self._continuity_authority(connection, chat_id)
+        if authority is None:
+            return None
+        established, present = authority
+        head = self._native_evidence(connection, chat_id, "kernel_continuity_policy") if present else None
+        return established, head
+
+    def continuity_policy_head(self, chat_id: str) -> tuple[float, str | None] | None:
+        with self._transaction() as connection:
+            return self._policy_head(connection, chat_id)
+
+    def require_handoff_owner(self, owner: KernelStorageOwnership, instance_id: str) -> None:
+        lock = os.stat(self.path + ".owner.lock", follow_symlinks=False)
+        if (owner.identity["instance_id"] != instance_id or owner.identity["pid"] != os.getpid()
+                or not owner._streams or any(stream.closed for stream in owner._streams)
+                or not any(os.path.samestat(os.fstat(stream.fileno()), lock)
+                           for stream in owner._streams)):
+            raise RuntimeError("stale kernel handoff owner")
+
+    @staticmethod
+    def _ensure_evidence(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS kernel_continuity_evidence("
+            "ordinal INTEGER PRIMARY KEY CHECK(ordinal>0),chat_id TEXT NOT NULL,"
+            "role TEXT NOT NULL,artifact_ref TEXT NOT NULL,mac BLOB NOT NULL CHECK(length(mac)=32),"
+            "UNIQUE(chat_id,role,artifact_ref))"
+        )
+        for operation in ("update", "delete"):
+            connection.execute(
+                f"CREATE TRIGGER IF NOT EXISTS kernel_continuity_evidence_no_{operation} "
+                f"BEFORE {operation} ON kernel_continuity_evidence BEGIN "
+                "SELECT RAISE(ABORT,'kernel continuity evidence is append-only'); END"
+            )
+
+    def _append_evidence(
+        self, connection: sqlite3.Connection, chat_id: str, role: str, reference: str,
+    ) -> None:
+        ordinal = connection.execute(
+            "SELECT COALESCE(MAX(ordinal),0)+1 FROM kernel_continuity_evidence"
+        ).fetchone()[0]
+        tag = self._native_tag(connection, ordinal, chat_id, role, reference)
+        inserted = connection.execute(
+            "INSERT INTO kernel_continuity_evidence(ordinal,chat_id,role,artifact_ref,mac) "
+            "VALUES (?,?,?,?,?)", (ordinal, chat_id, role, reference, tag),
+        )
+        if inserted.rowcount != 1 or self._native_evidence(connection, chat_id, role) != reference:
+            raise RuntimeError("kernel continuity handoff failed")
+
+    def handoff_native_policy(
+        self, owner: KernelStorageOwnership, instance_id: str, chat_id: str,
+        expected: tuple[float, str | None], reference: str,
+    ) -> None:
+        role = "kernel_continuity_policy"
+        with self._transaction(immediate=True) as connection:
+            self.require_handoff_owner(owner, instance_id)
+            if expected is None or self._policy_head(connection, chat_id) != expected:
+                raise RuntimeError("kernel continuity policy changed")
+            self._ensure_evidence(connection)
+            self._append_evidence(connection, chat_id, role, reference)
+
+    def _checkpoint_head(
+        self, connection: sqlite3.Connection, chat_id: str,
+    ) -> _CheckpointHead | None:
+        authority = self._continuity_authority(connection, chat_id)
+        floor = self._native_generation(connection, chat_id)
+        if authority is None:
+            if floor:
+                raise RuntimeError("missing kernel continuity authority")
+            return None
+        established, present = authority
+        return _CheckpointHead(
+            established, floor,
+            self._native_evidence(connection, chat_id, "kernel_checkpoint_attempt") if present else None,
+            self._native_evidence(connection, chat_id, "kernel_checkpoint_outcome") if present else None,
+        )
+
+    def native_checkpoint_head(self, chat_id: str) -> _CheckpointHead | None:
+        with self._transaction() as connection:
+            return self._checkpoint_head(connection, chat_id)
+
+    def handoff_native_checkpoint(
+        self, owner: KernelStorageOwnership, instance_id: str, expected: _CheckpointHead,
+        chat_id: str, generation: int,
+        sequence: int, execution_id: str, attempt_ref: str, outcome_ref: str,
+    ) -> None:
+        with self._transaction(immediate=True) as connection:
+            self.require_handoff_owner(owner, instance_id)
+            if (expected is None or self._checkpoint_head(connection, chat_id) != expected
+                    or not expected.watermark < generation
+                    or self._cell_generation(connection, chat_id) != generation):
+                raise RuntimeError("stale kernel handoff")
+            row = connection.execute(
+                "SELECT l.sequence,l.execution_id,l.kernel_generation,l.status,a.instance_id,a.payload_json "
+                "FROM kernel_cell_ledger l LEFT JOIN kernel_cell_admission a USING(execution_id) "
+                "WHERE l.chat_id=? ORDER BY l.sequence DESC LIMIT 1", (chat_id,),
+            ).fetchone()
+            if (not row or row[0] != sequence or row[1] != execution_id
+                    or row[2] != generation or row[3] == "unknown_effect"
+                    or row[4] != instance_id):
+                raise RuntimeError("invalid kernel handoff cursor")
+            admission = json.loads(row[5])
+            if (admission.get("storage_owner") != owner.identity or admission.get("chat_id") != chat_id
+                    or admission.get("execution_id") != execution_id
+                    or admission.get("kernel_generation") != generation):
+                raise RuntimeError("invalid kernel handoff owner")
+            self._ensure_evidence(connection)
+            self._append_evidence(connection, chat_id, "kernel_checkpoint_attempt", attempt_ref)
+            self._append_evidence(connection, chat_id, "kernel_checkpoint_outcome", outcome_ref)
+            if self._checkpoint_head(connection, chat_id) != _CheckpointHead(
+                expected.established, expected.watermark, attempt_ref, outcome_ref,
+            ):
+                raise RuntimeError("incomplete kernel checkpoint handoff")
 
     def admit(self, instance_id: str, payload: dict[str, Any]) -> None:
         """Persist exact source/owner evidence before a worker can execute it."""

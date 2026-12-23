@@ -1,0 +1,60 @@
+[package]
+name = "variant1-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[build-dependencies]
+sha2 = "0.10"
+
+[dependencies]
+variant1-desktop-control = { path = "../desktop-control" }
+variant1-execution-hosts = { path = "../execution-hosts" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tiff"] }
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+croner = "3"
+flate2 = "1"
+futures-util = "0.3"
+getrandom = "0.3"
+hmac = "0.12"
+glob = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+subtle = "2"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+tar = { version = "0.4.46", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+tower = "0.5"
+unicode-casefold = "0.2"
+variant1-kernel-supervisor = { path = "../kernel-supervisor" }
+variant1-runtime = { path = "../runtime" }
+variant1-workbench-files = { path = "../workbench-files" }
+zeroize = "1"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
+sha2 = { version = "0.10", features = ["asm-aarch64"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "ps"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
+
+[target.'cfg(unix)'.dependencies]
+fernet = { version = "0.2", default-features = false, features = ["rustcrypto"] }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Power"] }

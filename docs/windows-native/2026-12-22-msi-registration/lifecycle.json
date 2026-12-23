@@ -1,0 +1,1240 @@
+{
+  "test_id": "6117bb6997a4",
+  "packages_sha256": "8fab0cef2855e107f204b481bc4fca62d71335e7564ff1fd3ceb8a220b7e0f99",
+  "input_audit": {
+    "original_and_qa_packages": 4,
+    "external_records": 2,
+    "external_hosts": 2,
+    "all_match": true
+  },
+  "read_only_original_account": {
+    "scope": "Only the four exact product IDs, application keys, install folders and shortcuts were checked.",
+    "observed_utc": [
+      "2026-12-22T06:37:11.978192+00:00",
+      "2026-12-22T06:41:08.462153+00:00",
+      "2026-12-22T08:30:51.681220+00:00"
+    ],
+    "unchanged": true,
+    "common_state": {
+      "original-0.1.104": {
+        "state": -1,
+        "directory": false,
+        "desktop": false,
+        "start_menu": false,
+        "application_key": false,
+        "observed_executables": []
+      },
+      "qa-0.1.104": {
+        "state": -1,
+        "directory": false,
+        "desktop": false,
+        "start_menu": false,
+        "application_key": false,
+        "observed_executables": []
+      },
+      "original-0.1.105": {
+        "state": -1,
+        "directory": false,
+        "desktop": false,
+        "start_menu": false,
+        "application_key": false,
+        "observed_executables": []
+      },
+      "qa-0.1.105": {
+        "state": -1,
+        "directory": false,
+        "desktop": false,
+        "start_menu": false,
+        "application_key": false,
+        "observed_executables": []
+      }
+    }
+  },
+  "environment_attempts": [
+    {
+      "step": "Temporary local standard account",
+      "outcome": "Controller exited before readiness. No Windows Installer invocation.",
+      "logs_sha256": "b49b3e4a06096e056db0cab9ea4d2428f4229ea0318d5e58f84a7f1e5e54d192",
+      "installer_transactions": 0,
+      "temporary_profile_removed": true,
+      "temporary_user_removed": true
+    },
+    {
+      "step": "Second local helper",
+      "outcome": "Windows reported cancellation at UAC. The account helper never started.",
+      "installer_transactions": 0
+    },
+    {
+      "step": "Fresh standard user after local UAC consent",
+      "outcome": "Both families completed",
+      "msi_elevated": false,
+      "distinct_account_confirmed": true,
+      "manually_approved_account_setup": true,
+      "logs_sha256": "4deede9ffaf887fe05e91a088211f6e78a6684f5ebfccc1edd5b53fe17f69090",
+      "temporary_profile_removed": true,
+      "temporary_user_removed": true
+    }
+  ],
+  "offline_package_tests_in_test_account": 6,
+  "operations": [
+    {
+      "operation": "preflight",
+      "exit": 0
+    },
+    {
+      "operation": "qa-start",
+      "exit": 0
+    },
+    {
+      "operation": "qa-check",
+      "exit": 0
+    },
+    {
+      "operation": "qa-finish",
+      "exit": 0
+    },
+    {
+      "operation": "standard-start",
+      "exit": 0
+    },
+    {
+      "operation": "standard-check",
+      "exit": 0
+    },
+    {
+      "operation": "standard-finish",
+      "exit": 0
+    },
+    {
+      "operation": "clean",
+      "exit": 0
+    },
+    {
+      "operation": "audit",
+      "exit": 0
+    }
+  ],
+  "worker_manifest_sha256_before_repair": {
+    "qa": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc",
+    "original": "d29acb186dc76be8929900cab85bdd40f94213b8be831f118e5ac6a48a2951bc"
+  },
+  "original": {
+    "status": "passed",
+    "msi_transactions": {
+      "clean": {
+        "action": "/i",
+        "version": "0.1.104",
+        "exit": 0,
+        "log_sha256": "cbc7b89c51705ef922e65a3690a0cfecfc59ea42227c4ea10aac6ce4e0ace0a0"
+      },
+      "reject": {
+        "action": "/i",
+        "version": "0.1.105",
+        "exit": 1603,
+        "log_sha256": "ae7208ee641d1d9fc5c5b2c56390940908215e44b73746b3a4512505413d69da"
+      },
+      "upgrade": {
+        "action": "/i",
+        "version": "0.1.105",
+        "exit": 0,
+        "log_sha256": "108e3e71b46cbbde2b787b0df226e6f7ac99861657a2722d92ce21fc2d659033"
+      },
+      "downgrade": {
+        "action": "/i",
+        "version": "0.1.104",
+        "exit": 1603,
+        "log_sha256": "e489796cb9472e7ff49f7f3704faec6d8696dd5965b326191f373d0d9eb4a209"
+      },
+      "repair": {
+        "action": "/faums",
+        "version": "0.1.105",
+        "exit": 0,
+        "log_sha256": "9b7372090fcbcdf7cc61b3880e9ea76bf929d43f134e23507cbc63cf9a690058"
+      },
+      "uninstall": {
+        "action": "/x",
+        "version": "0.1.105",
+        "exit": 0,
+        "log_sha256": "0f2da9f30036f67af6992dd268f5cbad55bc958fc53aef791291d22daf111974"
+      },
+      "return-to-104": {
+        "action": "/i",
+        "version": "0.1.104",
+        "exit": 0,
+        "log_sha256": "bb2ab701924db6e2c6c6d2aebc7052ee2f1c2d0d18fe45b9a4b3b81e1442a74d"
+      },
+      "remove": {
+        "action": "/x",
+        "version": "0.1.104",
+        "exit": 0,
+        "log_sha256": "d31684f79db73fa38a1db366d829c15f57eb80174dcc0fc15ea020b6010acb99"
+      },
+      "clean-candidate": {
+        "action": "/i",
+        "version": "0.1.105",
+        "exit": 0,
+        "log_sha256": "0f4e8e985b37e62e82b512ff0ba4bdeb945a7e1d166755f3ff2aa5c45413150f"
+      },
+      "final-uninstall": {
+        "action": "/x",
+        "version": "0.1.105",
+        "exit": 0,
+        "log_sha256": "0909b9a8b247da7a5509f5385e8f9c80e36b054c19d19deaec19d5d828b2f371"
+      }
+    },
+    "external_verifications": [
+      {
+        "check": "clean",
+        "version": "0.1.104",
+        "code": 0,
+        "output_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283"
+      },
+      {
+        "check": "after-rejection",
+        "version": "0.1.104",
+        "code": 0,
+        "output_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283"
+      },
+      {
+        "check": "upgrade",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "downgrade-blocked",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "before-use",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "after-links",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "after-browser",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "before-repair",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "repair",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "rollback",
+        "version": "0.1.104",
+        "code": 0,
+        "output_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283"
+      },
+      {
+        "check": "after-rollback-startup",
+        "version": "0.1.104",
+        "code": 0,
+        "output_sha256": "3e874856830059e4801d4a53e86af63007d8ef1f099103352d9130239d886283"
+      },
+      {
+        "check": "fresh-105",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "after-fresh-startup",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      }
+    ],
+    "registration_states": [
+      {
+        "tag": "before",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "pre-qa",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "pre-standard",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "clean",
+        "related": 1,
+        "product_states": [
+          5,
+          -1
+        ],
+        "directories": [
+          true,
+          false
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "rejected",
+        "related": 1,
+        "product_states": [
+          5,
+          -1
+        ],
+        "directories": [
+          true,
+          false
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "upgrade",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "downgrade-blocked",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "active",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "before-repair",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "removed",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "rollback",
+        "related": 1,
+        "product_states": [
+          5,
+          -1
+        ],
+        "directories": [
+          true,
+          false
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "after-104",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "after",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "before-profile-retirement",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "final",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      }
+    ],
+    "shortcut_runs": [
+      {
+        "version": "0.1.105",
+        "primary": "Desktop",
+        "forwarded": "Start Menu",
+        "observed": 3,
+        "method": "ShellExecuteExW",
+        "primary_rc": 0,
+        "forwarded_rc": 0,
+        "record_after": false,
+        "same_owner": true
+      },
+      {
+        "version": "0.1.105",
+        "primary": "Start Menu",
+        "forwarded": "Desktop",
+        "observed": 3,
+        "method": "ShellExecuteExW",
+        "primary_rc": 0,
+        "forwarded_rc": 0,
+        "record_after": false,
+        "same_owner": true
+      }
+    ],
+    "browser": {
+      "frozen_worker": true,
+      "headless_shell_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+      "before": {
+        "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+        "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+        "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+        "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2"
+      },
+      "after": {
+        "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+        "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+        "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+        "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2"
+      },
+      "before_after_verifier_output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+      "installed_debug_logs": 0,
+      "local_delayed_downloads": [
+        {
+          "click_timeout_s": 6,
+          "reply": {
+            "state": "unknown_effect",
+            "error_class": "Variant1CapabilityError",
+            "elapsed_ms": 6018
+          },
+          "counts": {
+            "click": 1,
+            "get": 1,
+            "page": 1,
+            "prefix": 1
+          },
+          "receipts": {
+            "ok": 3,
+            "unknown_effect": 1
+          },
+          "profile_units": 109,
+          "driver_units": 139,
+          "private_shell_verified": true,
+          "log_present_in_private_copy": false,
+          "scratch_removed": true,
+          "processes_observed": 10,
+          "survivors": 0
+        },
+        {
+          "click_timeout_s": 20,
+          "reply": {
+            "state": "completed",
+            "bytes": 131072,
+            "sha256": "fefcd068b3bb9c48d47e0bae503624b679a585ad864be1fae89714242802b67e",
+            "elapsed_ms": 7212
+          },
+          "counts": {
+            "click": 1,
+            "get": 1,
+            "page": 1,
+            "prefix": 1
+          },
+          "receipts": {
+            "ok": 5
+          },
+          "profile_units": 109,
+          "driver_units": 139,
+          "private_shell_verified": true,
+          "log_present_in_private_copy": false,
+          "scratch_removed": true,
+          "processes_observed": 10,
+          "survivors": 0
+        }
+      ]
+    },
+    "clean_and_returned_104": [
+      {
+        "phase": "old",
+        "exit": 0,
+        "second_launch": true,
+        "record_after": false
+      },
+      {
+        "phase": "rollback",
+        "exit": 0,
+        "second_launch": true,
+        "record_after": false
+      }
+    ],
+    "clean_105": [
+      {
+        "profile": "regular",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "regular",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "trial",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "trial",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": false,
+        "host_released": true,
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "default",
+        "launch": 1,
+        "exit": "abrupt",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "previous_profiles_unchanged": true,
+        "chat": "created",
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      },
+      {
+        "profile": "default",
+        "launch": 2,
+        "exit": "quit",
+        "connected": true,
+        "scheduler_running": true,
+        "host_released": true,
+        "previous_profiles_unchanged": true,
+        "chat": "retained",
+        "second_launch": {
+          "forwarded": true,
+          "other_mode_refused": true,
+          "same_owner": true
+        }
+      }
+    ],
+    "verifier_rejection_preserved_previous": true
+  },
+  "qa": {
+    "status": "passed",
+    "harness": {
+      "pause": 0,
+      "finish_startup": 0
+    },
+    "msi_transactions": {
+      "clean": {
+        "exit": 0,
+        "log_sha256": "d3b104fa79c8da11f6b93f253ae2905910855ba867054e9fab86cf51ec5589ba"
+      },
+      "cancel": {
+        "exit": 1602,
+        "log_sha256": "4532b4646434766e869e663f8832272776fb1b50058d92e1ab51b4ab7fdeb873"
+      },
+      "interrupt": {
+        "exit": 1602,
+        "log_sha256": "2428c8e9de849f95f0b7741a2b41f7156bba60e7f3aaf87ad4a7cdb9f64231c6"
+      },
+      "reject": {
+        "exit": 1603,
+        "log_sha256": "fd3f3f2c4a98297c732cb935ce2ab6377f48ace52bfdafe001de5d30148c1ab6"
+      },
+      "upgrade": {
+        "exit": 0,
+        "log_sha256": "0c8b87e5f6cc2de5893e2fa3ee60f561bfe234e14523bba67aec3d7ee59e67fa"
+      },
+      "downgrade": {
+        "exit": 1603,
+        "log_sha256": "ff3cf411f6c3ee4f38a26a6099a6e61bd39d9a18cf5c96c60a12bee88bfc602e"
+      },
+      "repair": {
+        "exit": 0,
+        "log_sha256": "fa897252eebf39d0d575d8489d3dd014e43b50d39a0352e278d7be7976dcdb32"
+      },
+      "uninstall": {
+        "exit": 0,
+        "log_sha256": "75b7fb2a905f1b959520dcac6900b56be9af053f08be876f7c1be8b23ca7f36d"
+      },
+      "rollback": {
+        "exit": 0,
+        "log_sha256": "a485f08bd387ba3e4364e2ffb2f56efd5bf0685cadebac971f3ef402152e07be"
+      },
+      "remove": {
+        "exit": 0,
+        "log_sha256": "8661e469a3d7841801dc1c62ef9cfdc7c8f0cf3c585cdeef8669e1db2fbd9719"
+      },
+      "clean-candidate": {
+        "exit": 0,
+        "log_sha256": "4ff6ba76ba1eca8e0383f7a344fb06105f35ba9b9111836961c1954f3b364195"
+      },
+      "remove-candidate": {
+        "exit": 0,
+        "log_sha256": "5ca5839c1cb39524c702b7981011f9c4a3327b4c8bbeef7a7b8044d8d21383e5"
+      }
+    },
+    "in_flight_record_sha256": "5ccb010f56047a73bc1d6dba9b7a93b35265fc6cce0d42e8f4e4154879e44192",
+    "original_tree_retained": [
+      "cancel",
+      "interrupt",
+      "reject"
+    ],
+    "verified_checks": {
+      "clean": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "cancel_preserved": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "interrupted_rollback": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "failed_upgrade_rollback": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "upgrade": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "downgrade_blocked": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "repair": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "after_app_use": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "uninstall": true,
+      "rollback": "6ad3e44275c3b0a618251cc0f0a602006d219d792c94dbe006ccd55c7019d2e3",
+      "clean_candidate": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "desktop": [
+        {
+          "profile": "regular",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "regular",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "trial",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": false,
+          "host_released": true,
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 1,
+          "exit": "abrupt",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "created",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        },
+        {
+          "profile": "default",
+          "launch": 2,
+          "exit": "quit",
+          "connected": true,
+          "scheduler_running": true,
+          "host_released": true,
+          "previous_profiles_unchanged": true,
+          "chat": "retained",
+          "second_launch": {
+            "forwarded": true,
+            "other_mode_refused": true,
+            "same_owner": true
+          }
+        }
+      ],
+      "after_startup": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+      "removed": true
+    },
+    "independent_inspections": [
+      {
+        "check": "before-use",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "after-links",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      },
+      {
+        "check": "after-browser",
+        "version": "0.1.105",
+        "code": 0,
+        "output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514"
+      }
+    ],
+    "registration_states": [
+      {
+        "tag": "before",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "pre-qa",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "paused",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "active",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "before-finish",
+        "related": 1,
+        "product_states": [
+          -1,
+          5
+        ],
+        "directories": [
+          false,
+          true
+        ],
+        "base_and_links": [
+          true,
+          true,
+          true
+        ],
+        "registry": true
+      },
+      {
+        "tag": "after",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "pre-standard",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "after",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "before-profile-retirement",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      },
+      {
+        "tag": "final",
+        "related": 0,
+        "product_states": [
+          -1,
+          -1
+        ],
+        "directories": [
+          false,
+          false
+        ],
+        "base_and_links": [
+          false,
+          false,
+          false
+        ],
+        "registry": false
+      }
+    ],
+    "shortcut_runs": [
+      {
+        "version": "0.1.105",
+        "primary": "Desktop",
+        "forwarded": "Start Menu",
+        "observed": 3,
+        "method": "ShellExecuteExW",
+        "primary_rc": 0,
+        "forwarded_rc": 0,
+        "record_after": false,
+        "same_owner": true
+      },
+      {
+        "version": "0.1.105",
+        "primary": "Start Menu",
+        "forwarded": "Desktop",
+        "observed": 3,
+        "method": "ShellExecuteExW",
+        "primary_rc": 0,
+        "forwarded_rc": 0,
+        "record_after": false,
+        "same_owner": true
+      }
+    ],
+    "browser": {
+      "frozen_worker": true,
+      "headless_shell_sha256": "28016df6864d302434c9231e1f9f1a8a7ecc512cb2fe3faabb2a36130b96bcf1",
+      "before": {
+        "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+        "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+        "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+        "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2"
+      },
+      "after": {
+        "host_sha256": "c55e3a2e2e7db4f5a479b25a1a7028da0e0ab88535b6135006d69c15d2b1da16",
+        "worker_sha256": "f726fc9030b6255d2a1e4f0fa636399344afaea5fe84b1c76bcf7fbdd2316763",
+        "tree_sha256": "a1543a023883d8af706387f727cbed9d5f7d89d7b4364187a8c51dac226e6179",
+        "managed_browser_sha256": "df9bcb31995000befe37a28c65520b3fec41561519640825085d001334a704d2"
+      },
+      "before_after_verifier_output_sha256": "6a42d0fa2a943a086272b751d335dff16c5d18bf489efccd15676563058fc514",
+      "installed_debug_logs": 0,
+      "local_delayed_downloads": [
+        {
+          "click_timeout_s": 6,
+          "reply": {
+            "state": "unknown_effect",
+            "error_class": "Variant1CapabilityError",
+            "elapsed_ms": 6020
+          },
+          "counts": {
+            "click": 1,
+            "get": 1,
+            "page": 1,
+            "prefix": 1
+          },
+          "receipts": {
+            "ok": 3,
+            "unknown_effect": 1
+          },
+          "profile_units": 109,
+          "driver_units": 139,
+          "private_shell_verified": true,
+          "log_present_in_private_copy": false,
+          "scratch_removed": true,
+          "processes_observed": 10,
+          "survivors": 0
+        },
+        {
+          "click_timeout_s": 20,
+          "reply": {
+            "state": "completed",
+            "bytes": 131072,
+            "sha256": "fefcd068b3bb9c48d47e0bae503624b679a585ad864be1fae89714242802b67e",
+            "elapsed_ms": 7205
+          },
+          "counts": {
+            "click": 1,
+            "get": 1,
+            "page": 1,
+            "prefix": 1
+          },
+          "receipts": {
+            "ok": 5
+          },
+          "profile_units": 109,
+          "driver_units": 139,
+          "private_shell_verified": true,
+          "log_present_in_private_copy": false,
+          "scratch_removed": true,
+          "processes_observed": 10,
+          "survivors": 0
+        }
+      ]
+    },
+    "harness_receipt_sha256": "b0f232818a19217ec4aa7fa028939804b9b218aae9b845a5204ec435003edade"
+  },
+  "verification_conditions": {
+    "assigned_to_current_user": 0,
+    "registered_msi_state": 5,
+    "unregistered_msi_state": -1,
+    "verified_install_location": true,
+    "verified_application_key": true,
+    "shortcuts": [
+      "Desktop",
+      "Start Menu"
+    ],
+    "shortcut_target": "app/variant1-desktop.exe",
+    "shortcut_arguments": "",
+    "shortcut_working_directory": "app",
+    "only_expected_related_product": true,
+    "registration_state_order": [
+      "0.1.104",
+      "0.1.105"
+    ],
+    "base_and_links_order": [
+      "install base",
+      "Desktop",
+      "Start Menu"
+    ]
+  },
+  "cleanup": {
+    "remaining_related_registrations": 0,
+    "remaining_product_directories": 0,
+    "remaining_shortcuts": 0,
+    "remaining_application_keys": 0,
+    "remaining_user_app_processes": 0,
+    "profiles_removed": 11,
+    "account_and_profile_removed": true
+  },
+  "evidence_sha256": {
+    "events": "b58ad5097bd26eb0054f281081fa76da60b21c1af620a487e686e0201ebc2263",
+    "local_controller_records": {
+      "bridge.py": "f6c440c404d294a56ee47d88ecfbc940deec3a4c2f22a30176f9d33905d80c5d",
+      "run.py": "60d8bfd40cc6962abb853092f13322da61dc0f336abc6a82cbc909c2774825e2",
+      "additional.py": "3bd3568117c7851dadd1f3cbfd1b0cff4cb6cc2c14acd212c1351e0cdd58c232",
+      "link-body.py": "dfc8955afb9d9777bbaf060a14cf43d14891c6c2c687e7513f38b528704abc51",
+      "links.py": "f53b39a002f4e7de0ebf7fa2daad812f5b2dea0945bfb844bb6beedc013f9031",
+      "browser.py": "88d1f5c898d5d5f357043ef0c06d9a9657fc5f10bdf237b2e6dca85e06f5f7e2"
+    }
+  },
+  "limitations": [
+    "Local unsigned x64 packages on one machine and one fresh standard account.",
+    "Shortcuts invoked with ShellExecuteExW. No manual Explorer clicks.",
+    "Cancellation callbacks ran on the QA family only. The standard family used an injected verification failure to exercise transaction rollback.",
+    "Managed Chromium ran headless with synthetic loopback traffic. No signing, publishing, machine-wide deployment or live update feed."
+  ]
+}

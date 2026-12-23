@@ -25,6 +25,14 @@ class ExecutionChatError(ValueError):
         self.code = str(code)
 
 
+def _require_legacy_command(message: dict[str, Any]) -> None:
+    if any(key in message for key in ("expected_pid", "expected_revision", "approved")):
+        raise ExecutionChatError(
+            "ExecutionGuardUnsupported",
+            "Guarded execution requires the native host. Review the current terminal or process before sending a new command.",
+        )
+
+
 def _chat_id(srv: Any, session: Any, message: Any) -> str:
     del session
     requested = str((message or {}).get("chat_id") or "").strip()
@@ -143,6 +151,7 @@ def register(on):
     @on("terminal:open")
     async def terminal_open(srv, websocket, session, msg):
         async def action():
+            _require_legacy_command(msg)
             chat_id = _chat_id(srv, session, msg)
             record = await _runtime(srv).open_terminal(
                 owner=_owner(srv, session, msg),
@@ -164,8 +173,11 @@ def register(on):
         "terminal:signal", "terminal:attach", "terminal:detach", "terminal:close")
     async def terminal_command(srv, websocket, session, msg):
         operation = str(msg.get("type") or "").split(":", 1)[-1]
+        mutation = operation not in {"get", "read"}
 
         async def action():
+            if mutation:
+                _require_legacy_command(msg)
             runtime = _runtime(srv)
             chat_id = await asyncio.to_thread(_chat_id, srv, session, msg)
             terminal_id = str(msg.get("terminal_id") or "").strip()
@@ -212,12 +224,13 @@ def register(on):
 
         await _terminal_response(
             websocket, msg, operation, action,
-            mutation=operation not in {"get", "read"},
+            mutation=mutation,
         )
 
     @on("process:start")
     async def process_start(srv, websocket, session, msg):
         async def action():
+            _require_legacy_command(msg)
             chat_id = _chat_id(srv, session, msg)
             command = msg.get("command")
             if not isinstance(command, (str, list)):
@@ -243,8 +256,11 @@ def register(on):
         "process:wait", "process:stop")
     async def process_command(srv, websocket, session, msg):
         operation = str(msg.get("type") or "").split(":", 1)[-1]
+        mutation = operation not in {"get", "logs"}
 
         async def action():
+            if mutation:
+                _require_legacy_command(msg)
             runtime = _runtime(srv)
             chat_id = await asyncio.to_thread(_chat_id, srv, session, msg)
             process_id = str(msg.get("process_id") or "").strip()
@@ -288,7 +304,7 @@ def register(on):
 
         await _process_response(
             websocket, msg, operation, action,
-            mutation=operation not in {"get", "logs"},
+            mutation=mutation,
         )
 
 

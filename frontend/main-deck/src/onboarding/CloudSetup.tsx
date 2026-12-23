@@ -3,7 +3,8 @@ import {OAuthDialog, providerMethods, providerOAuthStatus} from "../ProviderCent
 import {ProviderKeyRow} from "../ProviderCredentialPool";
 import {requestModelOptions, useSessionContextState, type ComposerModelOption} from "../sessionContextStore";
 import {useModelSetup} from "../state/modelSetup";
-import {beginOAuthFlow, checkProviderConnection, usePlatformState} from "../store";
+import {beginOAuthFlow, usePlatformState} from "../store";
+import {useProviderCheck} from "../useProviderCheck";
 import type {ProviderInfo} from "../types";
 import {Icon} from "../ui/Icon";
 import {ConfirmModel} from "./ConfirmModel";
@@ -31,6 +32,10 @@ export function CloudSetup({back, later, finish}: PathProps) {
     !row.custom && row.name !== "gemini-oauth" && providerMethods(row).some(method => ["oauth", "api_key", "external"].includes(method)));
   const provider = providers.find(item => item.name === providerId);
   const status = provider?.connection;
+  const {check, dialog} = useProviderCheck(setError, () => {
+    setError("");
+    setChecking(status?.checked_at || 0);
+  });
   const verified = status && ["ready", "service_ready"].includes(status.state) && Date.now()/1000 - status.checked_at < 300;
   const group = context.modelProviders.find(row => row.mode === "cloud" && row.id === providerId);
   const models = group?.models || [];
@@ -133,6 +138,7 @@ export function CloudSetup({back, later, finish}: PathProps) {
       onClick={() => beginOAuthFlow(providerId)}><SetupIcon name="account"/>
       <span><strong>{account?.connected ? "Sign in again" : "Sign in with " + provider.display_name}</strong></span><Icon name="popout"/>
     </button>}
+    {dialog}
     {open && oauthFlow.provider === providerId && oauthFlow.phase !== "idle" && <OAuthDialog providers={[provider]}/>}
     {methods.includes("api_key") && <>
       {open && <ProviderKeyRow key={providerId} provider={provider} credentials={credentials} expanded={false} compact onToggle={() => {}}/>}
@@ -145,8 +151,7 @@ export function CloudSetup({back, later, finish}: PathProps) {
       <button type="button" className="setup-primary" disabled={!connected || checking !== null || (!saved && !external)}
         onClick={() => {
           if (verified) { loadModels(); return; }
-          if (checkProviderConnection(providerId)) { setError(""); setChecking(status?.checked_at || 0); }
-          else setError("A check is already running or the app is offline.");
+          check(provider);
         }}>{checking !== null ? "Checking…" : verified ? "Choose model" : "Check connection"}<Icon name="forward"/></button>
     </footer>
   </Step>;

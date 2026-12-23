@@ -1,0 +1,7 @@
+[
+  {"name": "status", "params": [], "returns": "dict", "description": "Inspect this frozen source view and its coverage."},
+  {"name": "refresh", "params": [], "returns": "context", "description": "Capture a new view of committed sources."},
+  {"name": "read", "returns": "dict", "description": "Read sources and previews. Pass next_cursor as after or cursor.", "params": [{"name": "after", "type": "int", "default": 0}, {"name": "limit", "type": "int", "default": 50}, {"name": "kind", "type": "str", "default": ""}, {"name": "around", "type": "str", "default": ""}, {"name": "before", "type": "int", "default": 2}, {"name": "cursor", "type": "int"}]},
+  {"name": "search", "returns": "dict", "description": "Search the indexed text with a literal Unicode query. Continue with next_cursor. Expansion can use different offsets.", "params": [{"name": "query", "type": "str", "required": true}, {"name": "limit", "type": "int", "default": 20}, {"name": "after", "type": "int", "default": 0}, {"name": "kind", "type": "str", "default": ""}, {"name": "cursor", "type": "int"}]},
+  {"name": "expand", "returns": "dict", "description": "Read text and continue with next_offset. Cell parts include source, text, result and output.", "params": [{"name": "source_id", "type": "str", "required": true}, {"name": "offset", "type": "int", "default": 0}, {"name": "max_chars", "type": "int", "default": 8000}, {"name": "part", "type": "str", "default": "result"}]}
+]

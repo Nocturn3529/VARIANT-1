@@ -10,10 +10,14 @@ def register(on):
         request_id = str(msg.get('request_id') or '')
         response = {'type': 'local-models:result', 'request_id': request_id,
                     'operation': operation, 'ok': False}
-        library = srv.local_models
         try:
             if operation in {'download', 'cancel', 'activate', 'eject', 'delete'} and not request_id:
                 raise ValueError('A request ID is required for model changes.')
+            if operation in {'activate', 'eject'} and any(
+                field in msg for field in ('expected_instance', 'expected_current_model', 'expected_file_identity')
+            ):
+                raise ValueError('This model review requires the native host.')
+            library = srv.local_models
             if operation == 'get':
                 result = await library.snapshot()
             elif operation == 'search':

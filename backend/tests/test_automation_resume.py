@@ -123,6 +123,7 @@ def _task(**overrides):
 
 def _mock_router():
     router = MagicMock()
+    router.bound_model_route.return_value = None
     router.engine_ready = True
     router.mode = "local"
     return router
