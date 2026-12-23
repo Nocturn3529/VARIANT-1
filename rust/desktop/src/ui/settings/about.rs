@@ -90,7 +90,7 @@ impl About {
                 .selectable(true),
         );
         ui.weak(
-            "Releases may include Electron downloads. Check the app and platform before updating.",
+            "Check the app and platform before updating. Older releases may use a different profile.",
         );
         ui.horizontal_wrapped(|ui| {
             if ui.button("Copy release page address").clicked() {

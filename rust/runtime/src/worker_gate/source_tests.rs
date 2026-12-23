@@ -11,9 +11,9 @@ fn base() -> &'static Path {
 
 fn interpreter(root: &Path) -> PathBuf {
     root.join(if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
+        "worker/.venv/Scripts/python.exe"
     } else {
-        "backend/.venv/bin/python"
+        "worker/.venv/bin/python"
     })
 }
 
@@ -29,7 +29,7 @@ fn environment() -> BTreeMap<String, String> {
 fn verify_checkout(name: &OsStr) {
     let root = base().join(name);
     let python = interpreter(&root);
-    let script = root.join("backend/kernel_runtime/worker_main.py");
+    let script = root.join("worker/kernel_runtime/worker_main.py");
     for main in [None, Some(script.as_path())] {
         let mut env = environment();
         isolate_checkout_python(&mut env, &python, main);
@@ -43,8 +43,8 @@ fn verify_checkout(name: &OsStr) {
     }
     let wrong_checkout = base()
         .join("other")
-        .join("backend/kernel_runtime/worker_main.py");
-    let custom = root.join("backend/kernel_runtime/custom.py");
+        .join("worker/kernel_runtime/worker_main.py");
+    let custom = root.join("worker/kernel_runtime/custom.py");
     for main in [wrong_checkout, custom] {
         let mut env = environment();
         isolate_checkout_python(&mut env, &python, Some(&main));
@@ -68,7 +68,7 @@ fn directory_names_are_compared_as_os_paths() {
     isolate_checkout_python(
         &mut env,
         &interpreter(&first),
-        Some(&second.join("backend/kernel_runtime/worker_main.py")),
+        Some(&second.join("worker/kernel_runtime/worker_main.py")),
     );
     assert_eq!(env, environment());
 }
@@ -76,7 +76,7 @@ fn directory_names_are_compared_as_os_paths() {
 #[test]
 fn unrelated_interpreters_keep_their_environment() {
     let root = base();
-    let script = root.join("backend/kernel_runtime/worker_main.py");
+    let script = root.join("worker/kernel_runtime/worker_main.py");
     for python in [
         root.join("bin/variant1-worker"),
         root.join("bin/python"),

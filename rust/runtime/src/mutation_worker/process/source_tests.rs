@@ -68,9 +68,9 @@ fn spec(client: &MutationWorkerClient, cwd: &Path) -> Result<SpawnSpec> {
 
 fn interpreter(root: &Path) -> std::path::PathBuf {
     root.join(if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
+        "worker/.venv/Scripts/python.exe"
     } else {
-        "backend/.venv/bin/python"
+        "worker/.venv/bin/python"
     })
 }
 
@@ -80,7 +80,7 @@ fn only_the_source_constructor_isolates_python() -> Result<()> {
     let root = home.path();
     let scratch = root.join("work");
     let python = interpreter(root);
-    let script = root.join("backend/kernel_runtime/mutation_worker.py");
+    let script = root.join("worker/kernel_runtime/mutation_worker.py");
     for path in [&python, &script] {
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, b"fixture")?;
@@ -127,13 +127,13 @@ fn source_interpreter_ignores_a_stale_ambient_python_installation() -> Result<()
     let script = launch.argv.last_mut().unwrap();
     assert_eq!(
         *script,
-        path_text(&app.join("backend/kernel_runtime/mutation_worker.py"))?
+        path_text(&app.join("worker/kernel_runtime/mutation_worker.py"))?
     );
     let stand_in = root.join("worker Ω.py");
     *script = path_text(&stand_in)?;
     launch.env.insert(
         "EXPECTED_PREFIX".into(),
-        path_text(&app.join("backend/.venv"))?,
+        path_text(&app.join("worker/.venv"))?,
     );
     fs::write(
         &stand_in,

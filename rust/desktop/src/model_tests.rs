@@ -241,7 +241,7 @@ fn only_loaded_local_model_can_become_the_default_and_rejections_allow_retry() {
     assert!(deck.ready());
     let latest = deck.select(8, Pick::Default).unwrap();
     deck.setting.as_mut().unwrap().sent = Instant::now() - std::time::Duration::from_secs(20);
-    assert_eq!(deck.expire(true).unwrap()["type"], "chat:session:get");
+    assert_eq!(deck.expire().unwrap()["type"], "chat:session:get");
     assert!(deck.ingest(json!({"type":"mode:ack","request_id":latest["request_id"],"status":"applied","route":{"mode":"local","model":"loaded.gguf"}})).is_empty());
     assert_eq!(deck.default_model["model"], "alpha");
 }
@@ -296,27 +296,25 @@ fn a_reply_for_the_same_model_on_a_different_provider_is_not_a_confirmed_choice(
 }
 
 #[test]
-fn only_native_session_choices_wait_for_history_and_local_startup() {
-    for (index, pick, native, seconds) in [
-        (0, Pick::Session, true, 150),
-        (9, Pick::Session, true, 330),
-        (0, Pick::Default, true, 15),
-        (8, Pick::Default, true, 15),
-        (0, Pick::Session, false, 15),
-        (9, Pick::Session, false, 15),
+fn session_choices_wait_for_history_and_local_startup() {
+    for (index, pick, seconds) in [
+        (0, Pick::Session, 150),
+        (9, Pick::Session, 330),
+        (0, Pick::Default, 15),
+        (8, Pick::Default, 15),
     ] {
         let mut deck = loaded();
         let command = deck.select(index, pick).unwrap();
         let change = deck.setting.as_mut().unwrap();
         let deadline = change.sent + Duration::from_secs(seconds);
-        assert!(!change.expired(native, deadline - Duration::from_secs(1)));
-        assert!(change.expired(native, deadline));
+        assert!(!change.expired(deadline - Duration::from_secs(1)));
+        assert!(change.expired(deadline));
         change.sent -= Duration::from_secs(seconds);
         assert_eq!(
-            deck.expire(native),
+            deck.expire(),
             Some(json!({"type":"chat:session:get","id":"first"}))
         );
-        assert!(deck.expire(native).is_none());
+        assert!(deck.expire().is_none());
         assert!(
             deck.ingest(json!({"type":"session:settings:ack","operation":"mode:set",
             "session_id":"first","status":"applied","request_id":command["request_id"],
@@ -341,7 +339,7 @@ fn prepared_model_switch_preserves_transcript_and_refreshes_only_its_meter() {
     let target = deck.catalog[0].key.clone();
     let cmd = deck.select(0, Pick::Session).unwrap();
     deck.setting.as_mut().unwrap().sent -= Duration::from_secs(121);
-    assert!(deck.expire(true).is_none());
+    assert!(deck.expire().is_none());
     assert!(deck.select(1, Pick::Session).is_none() && deck.submit().is_none());
     let mut ack = json!({"type":"session:settings:ack","operation":"mode:set",
         "request_id":cmd["request_id"],"session_id":"other","status":"applied",
@@ -379,7 +377,7 @@ fn a_chat_that_cannot_fit_keeps_its_model_without_resubmission() {
     let mut deck = loaded();
     let cmd = deck.select(9, Pick::Session).unwrap();
     deck.setting.as_mut().unwrap().sent -= Duration::from_secs(301);
-    assert!(deck.expire(true).is_none());
+    assert!(deck.expire().is_none());
     let error = "Keep the current model or choose a larger context window.";
     let ack = json!({"type":"session:settings:ack","operation":"mode:set",
         "request_id":cmd["request_id"],"session_id":"first","status":"rejected",

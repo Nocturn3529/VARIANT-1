@@ -3,8 +3,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use tempfile::{tempdir, TempDir};
 use variant1_host::sessions::{SessionHead, SessionStore};
 
@@ -286,79 +285,4 @@ fn retirement_of_a_thread_runtime_or_branch_invalidates_pending_evidence() {
         .tombstone(&case.store.deletion_plan(sid).unwrap())
         .unwrap();
     assert!(!case.pending());
-}
-
-#[test]
-#[ignore = "requires the backend Python environment"]
-fn python_model_answer_is_protected_until_the_transcript_is_written() {
-    let root = tempdir().unwrap();
-    let store = open(root.path());
-    let owner = store.create("Python", "python").unwrap();
-    drop(store);
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()
-        .unwrap();
-    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut worker = Command::new(python);
-    worker.current_dir(root.path()).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"] {
-        if let Some(value) = std::env::var_os(key) {
-            worker.env(key, value);
-        }
-    }
-    let status = worker.env("HOME",root.path()).env("USERPROFILE",root.path())
-        .env("VARIANT1_DATA_DIR",root.path()).env("VARIANT1_CONFIG",root.path().join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY",root.path().join("secretstore.key"))
-        .args(["-I","-B","-X","utf8","-c",r#"
-import asyncio, sys
-from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore
-from agent_engine.presets import chat_task_default
-from agent_engine.runner import run_main_chat_task
-from assistant_turn import AssistantTurn
-from tests.test_agent_engine import FakePorts, SPEC
-from run_context import Variant1RunContext, bind_run_context
-from work_fabric.scope import WorkScope
-
-async def run(sid):
-    snapshots = SQLiteRunSnapshotStore(str(Path.cwd()/'data/agent/snapshots.sqlite3'))
-    context = Variant1RunContext.create(source="chat", work_scope=WorkScope(chat_id=sid), metadata={"chat_id":sid})
-    with bind_run_context(context):
-        await run_main_chat_task(
-            config=chat_task_default().with_overrides(checkpoints=True),
-            text="original question", base_system="test system", full_tspec=[SPEC],
-            convo_tail=[], images=[], is_resume=False, resume_snap=None,
-            ports=FakePorts([AssistantTurn(text="already answered")]).build(),
-            snapshot_store=snapshots,
-        )
-    pending = await snapshots.load_latest_for_chat(sid)
-    assert pending.status=="awaiting_transcript"
-    Path("run-id").write_text(pending.run_id,encoding="utf-8")
-asyncio.run(run(sys.argv[2]))
-"#]).arg(backend).arg(&owner.session_id).status().unwrap();
-    assert!(status.success());
-    let store = open(root.path());
-    let sid = &owner.session_id;
-    assert!(store.legacy_commit_pending(sid).unwrap());
-    let run = std::fs::read_to_string(root.path().join("run-id")).unwrap();
-    store
-        .append(
-            &owner,
-            &[
-                json!({"role":"user","text":"original question","transcript_id":run}),
-                json!({"role":"assistant","text":"already answered"}),
-            ],
-        )
-        .unwrap();
-    assert!(!store.legacy_commit_pending(sid).unwrap());
 }

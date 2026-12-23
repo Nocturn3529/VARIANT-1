@@ -1,0 +1,83 @@
+{
+  "hash": "b3f7ee34625b61e67ab8623955ae381daa850621f9254a9c27f797f1ee5bd40a",
+  "payload": {
+    "text": "first ☃",
+    "attachments": [
+      {
+        "v": 1e-07,
+        "desc": "unicode: あ",
+        "exact": 123456789012345678901
+      }
+    ],
+    "delivery": "steer",
+    "source": "composer",
+    "resume": false
+  },
+  "queue": {
+    "type": "chat:queue_snapshot",
+    "schema": "variant1.input-queue.v1",
+    "session_id": "chat:branch_py",
+    "revision": 4,
+    "items": [
+      {
+        "ticket_id": "legacy",
+        "chat_id": "chat:branch_py",
+        "delivery": "follow_up",
+        "text": "parked by Python",
+        "state": "parked",
+        "client_id": "",
+        "source": "composer",
+        "attachment_id": "",
+        "run_id": "",
+        "created_at": 1798004849.053032,
+        "updated_at": 1798004849.0535638,
+        "selected_at": 0.0,
+        "transcript_committed_at": 0.0,
+        "completed_at": 0.0,
+        "proof": {},
+        "error": "interruption"
+      }
+    ]
+  },
+  "active": {
+    "ticket_id": "legacyBusy",
+    "status": "unknown",
+    "delivery": "steer",
+    "ticket_state": "running",
+    "run_id": "old",
+    "admission_id": "lost"
+  },
+  "python": {
+    "ticket_id": "py",
+    "status": "settled",
+    "delivery": "initial",
+    "ticket_state": "running",
+    "run_id": "pyrun",
+    "admission_id": "pyadm",
+    "settlement": {
+      "sequence": 1,
+      "chat_id": "chat:branch_py",
+      "admission_id": "pyadm",
+      "run_id": "pyrun",
+      "final_reply": "Complete λ",
+      "reply_truncated": false,
+      "settled_at": 4.5,
+      "receipt": {
+        "run_id": "pyrun",
+        "settled": true,
+        "settled_at": 4.5,
+        "status": "ok"
+      },
+      "basis": "native_turn_settlement"
+    }
+  },
+  "calls": [
+    {
+      "call_id": "pya",
+      "state": "succeeded",
+      "updated_at": 1798004849.054996,
+      "status": "ok",
+      "duration_ms": 1.5
+    }
+  ]
+}

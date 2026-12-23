@@ -365,9 +365,9 @@ fn workers(path: &Path) -> Result<Option<(Extensions, PluginWorkers)>> {
     let python = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         });
     if !python.is_file() {
         return Ok(None);

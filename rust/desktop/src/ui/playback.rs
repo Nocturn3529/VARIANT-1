@@ -103,7 +103,6 @@ fn dialog(ctx: &Context, panel: &Reply) -> Option<Action> {
 impl Desktop {
     pub(super) fn can_play_reply(&self) -> bool {
         !cfg!(feature = "smoke")
-            && self.config.runtime == Runtime::Native
             && !self.trial_profile
             && !self.pinned
             && self.deck.speech_lines().is_some()
@@ -141,7 +140,6 @@ impl Desktop {
             && let Some(cancel) = panel.cancel(&self.deck)
             && !self.pinned
             && !self.trial_profile
-            && self.config.runtime == Runtime::Native
             && self.deck.speech_reply
             && !cfg!(feature = "smoke")
         {

@@ -264,7 +264,7 @@ async fn desktop_fixture_with_pinned_model_and_one_native_tool_roundtrip() {
     let mut child = Command::new(if node.is_file() {node} else {"node".into()})
         .current_dir(&root)
         .arg("-e").arg(r#"
-        const {startChatFixture} = require('./scripts/packaged-chat-fixture');
+        const {startChatFixture} = require('./scripts/tests/packaged-chat-fixture');
         let count=0;
         startChatFixture(process.argv[1], {completionFor(body) {
           if(body.model!=='restart-indigo'||body.tools[0].function.name!=='ipython') throw Error('fixture');

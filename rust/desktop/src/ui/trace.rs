@@ -123,8 +123,7 @@ fn review(
 
 impl Desktop {
     pub(super) fn trace_owner(&self) -> bool {
-        self.config.runtime == Runtime::Native
-            && !self.pinned
+        !self.pinned
             && self.browser.registered()
             && !self.windows.contains(&self.deck.active)
             && self.deck.epoch > 0

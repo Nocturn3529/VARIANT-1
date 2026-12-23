@@ -1,96 +1,12 @@
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
 use tempfile::tempdir;
 use variant1_host::sessions::interactive::{fingerprint, Ledger};
 
 const CHAT: &str = "chat:branch_py";
 
-fn fixture(profile: &Path, action: &str) -> Result<Value> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()?;
-    let executable = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut child = Command::new(executable);
-    child.current_dir(profile).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            child.env(key, value);
-        }
-    }
-    for key in ["HOME", "USERPROFILE", "VARIANT1_DATA_DIR"] {
-        child.env(key, profile);
-    }
-    let result = child
-        .env("VARIANT1_CONFIG", profile.join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY", profile.join("key"))
-        .args(["-IB", "-X", "utf8", "-c", PYTHON])
-        .arg(backend)
-        .arg(action)
-        .output()?;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    Ok(serde_json::from_slice(&result.stdout)?)
-}
-
-const PYTHON: &str = r#"
-import sys, json
-sys.path.insert(0,sys.argv[1])
-from core_invariants import canonical_digest, request_fingerprint
-from session_runtime import SessionRuntimeRepository, SessionRuntimeRegistry, RuntimeIdentity
-repo=SessionRuntimeRepository("data/astb/astb.sqlite3")
-registry=SessionRuntimeRegistry(repo)
-chat="chat:branch_py"
-args={"category":"operate","code":"inspect(λ)"}
-payload={"text":"first ☃","attachments":[{"v":1e-7,"desc":"unicode: あ","exact":123456789012345678901}],
-         "delivery":"steer","source":"composer","resume":False}
-if sys.argv[2]=="seed":
-    repo.ensure_runtime(chat,RuntimeIdentity(catalog_release_id="old_release",environment_digest="fixed",
-        selected_category_id="operate",mount_revision=7))
-    repo.advance_kernel_generation(chat,generation_floor=18)
-    repo.admit_initial_ticket(chat,"py",canonical_digest(payload),"pyadm")
-    repo.bind_initial_ticket_run(chat,"py","pyadm","pyrun")
-    repo.store_run_settlement(chat,"pyadm",{"run_id":"pyrun","settled":True,"status":"ok","settled_at":4.5},"Complete λ")
-    repo.create_ticket(chat,"parked by Python",delivery="follow_up",ticket_id="legacy",source="composer",
-        submission_fingerprint=canonical_digest({"text":"parked by Python","delivery":"follow_up","source":"composer"}))
-    repo.park_tickets(chat,reason="interruption")
-    repo.create_ticket(chat,"legacy action",delivery="steer",ticket_id="legacyBusy")
-    repo.transition_ticket("legacyBusy","running",proof={"run_id":"old","admission_id":"lost"})
-    repo.reserve_outer_tool_call(chat_id=chat,run_id="pyrun",call_id="pya",tool_name="ipython",
-        request_fingerprint=request_fingerprint("ipython",args))
-    repo.finish_outer_tool_call(chat_id=chat,run_id="pyrun",call_id="pya",state="succeeded",
-        request_fingerprint=request_fingerprint("ipython",args),outcome={"status":"ok","duration_ms":1.5,"text":"private"})
-def observe(ticket):
-    return registry.submission_observation(chat,ticket,connection_id="fixture")
-out={"runtime":repo.get_runtime(chat).to_dict(),"hash":canonical_digest(payload),"payload":payload,
-     "queue":repo.queue_snapshot(chat),"legacy":observe("legacy"),"active":observe("legacyBusy"),
-     "python":observe("py"),"native":observe("native"),"calls":repo.outer_tool_results(chat,"pyrun",["pya"])}
-if sys.argv[2]=="read":
-    delta = registry.record_run_usage(chat, "native_run", {"llm_calls":1, "total_tokens":322, "cost_usd":1e-8, "wall_time_s":1.25})
-    assert delta.to_dict() == out["runtime"]
-    assert repo.get_ticket("native").submission_fingerprint==canonical_digest({"text":"native test"})
-    record=repo.get_outer_tool_call(chat,"native_run","c")
-    assert record["request_fingerprint"]==request_fingerprint("ipython",args)
-    assert record["outcome"]["tool"]=="ipython" and record["outcome"]["call_id"]=="c"
-    assert "args" not in record["outcome"]
-    out["outer"]=repo.outer_tool_results(chat,"native_run",["c"])
-print(json.dumps(out))
-"#;
+const DB: &str = "data/astb/astb.sqlite3";
 
 fn query(ticket: &str, run: &str, admission: &str, call: &str) -> Value {
     json!({"ticket_id":ticket,"session_id":CHAT,"run_id":run,"admission_id":admission,
@@ -98,9 +14,12 @@ fn query(ticket: &str, run: &str, admission: &str, call: &str) -> Value {
 }
 
 #[test]
-fn python_to_native_and_back_preserves_identity_unresolved_calls_and_receipts() -> Result<()> {
+fn legacy_identity_unresolved_calls_and_receipts_survive_native_restart() -> Result<()> {
     let dir = tempdir()?;
-    let before = fixture(dir.path(), "seed")?;
+    drop(Ledger::open(dir.path())?);
+    Connection::open(dir.path().join(DB))?
+        .execute_batch(include_str!("fixtures/legacy_ledger.sql"))?;
+    let before: Value = serde_json::from_str(include_str!("fixtures/legacy_receipts.json"))?;
     let ledger = Ledger::open(dir.path())?;
     ledger.startup()?;
     let mut msg = before["payload"].clone();
@@ -139,24 +58,48 @@ fn python_to_native_and_back_preserves_identity_unresolved_calls_and_receipts() 
         &Value::Null,
     )?;
     drop(ledger);
-    let after = fixture(dir.path(), "read")?;
-    let mut expected = before["runtime"].clone();
-    expected["budget_used"] = serde_json::from_str(
-        r#"{"tokens":322.0,"provider_calls":1.0,"cost_usd":1e-08,"wall_time_s":1.25}"#,
+    let db = Connection::open(dir.path().join(DB))?;
+    let runtime:String=db.query_row(
+        "SELECT budget_used_json FROM astb_chat_runtime WHERE chat_id=? AND kernel_generation=19
+        AND catalog_release_id='old_release' AND environment_digest='fixed' AND mount_revision=7 AND version=4",
+        [CHAT],|r|r.get(0))?;
+    let expected: Value = serde_json::from_str(
+        r#"{"tokens":322.0,"provider_calls":1.0,"cost_usd":1e-8,"wall_time_s":1.25}"#,
     )?;
-    expected["version"] = (expected["version"].as_u64().unwrap() + 2).into();
-    assert!(after["runtime"]["updated_at"].as_f64() >= expected["updated_at"].as_f64());
-    expected["updated_at"] = after["runtime"]["updated_at"].clone();
-    assert_eq!(after["runtime"], expected);
-    assert_eq!(after["python"], before["python"]);
-    assert_eq!(after["active"], before["active"]);
+    assert_eq!(serde_json::from_str::<Value>(&runtime)?, expected);
+    let (hash,outcome):(String,String)=db.query_row(
+        "SELECT request_fingerprint,outcome_json FROM astb_outer_tool_call WHERE chat_id=? AND run_id='native_run' AND call_id='c'",
+        [CHAT],|r|Ok((r.get(0)?,r.get(1)?)))?;
     assert_eq!(
-        after["legacy"]["settlement"]["final_reply"],
+        hash,
+        "a6732d16d43ebce72d7388dc9a7fdadb54740c418bc80ade85d07788f4878cb2"
+    );
+    let outcome: Value = serde_json::from_str(&outcome)?;
+    assert_eq!(outcome["tool"], "ipython");
+    assert_eq!(outcome["call_id"], "c");
+    assert!(outcome.get("args").is_none());
+    drop(db);
+    let reopened = Ledger::open(dir.path())?;
+    reopened.startup()?;
+    let read = |ticket, run, admission, call| {
+        reopened.execution(CHAT, &query(ticket, run, admission, call), &Value::Null)
+    };
+    assert_eq!(
+        read("py", "pyrun", "pyadm", "pya")?["submission"],
+        before["python"]
+    );
+    assert_eq!(
+        read("legacyBusy", "old", "lost", "")?["submission"],
+        before["active"]
+    );
+    assert_eq!(
+        read("legacy", "next", "admit2", "")?["submission"]["settlement"]["final_reply"],
         "finished continuation"
     );
-    assert_eq!(after["native"], native["submission"]);
-    assert_eq!(after["outer"], native["calls"]);
-    assert_eq!(after["queue"], native["queue"]);
+    let after = read("native", "native_run", "native_adm", "c")?;
+    for key in ["submission", "calls", "queue"] {
+        assert_eq!(after[key], native[key]);
+    }
     Ok(())
 }
 
@@ -188,22 +131,32 @@ fn native_turn(ledger: &Ledger) -> Result<()> {
 }
 
 #[test]
-fn python_can_open_a_new_native_database_and_migrate_its_other_domains() -> Result<()> {
+fn new_native_database_reopens_with_the_expected_runtime_defaults() -> Result<()> {
     let dir = tempdir()?;
-    native_turn(&Ledger::open(dir.path())?)?;
-    let state = fixture(dir.path(), "read")?;
-    assert_eq!(
-        state["native"]["settlement"]["final_reply"],
-        "native answer"
-    );
-    assert_eq!(state["runtime"]["mount_revision"], 0);
-    assert_eq!(state["runtime"]["kernel_generation"], 0);
-    assert_eq!(state["runtime"]["mutation_write_enabled"], false);
-    assert_eq!(state["runtime"]["trust_profile"], "trusted-local.v1");
-    assert_eq!(state["runtime"]["action_surface"], "trusted-local.v1");
+    let ledger = Ledger::open(dir.path())?;
+    native_turn(&ledger)?;
+    let queue = ledger.snapshot(CHAT)?;
+    drop(ledger);
+    let db = Connection::open(dir.path().join(DB))?;
+    assert!(db.query_row(
+        "SELECT mount_revision=0 AND kernel_generation=0 AND mutation_write_enabled=0
+        AND trust_profile='trusted-local.v1' AND action_surface='trusted-local.v1'
+        FROM astb_chat_runtime WHERE chat_id=?",
+        [CHAT],
+        |r| r.get::<_, bool>(0)
+    )?);
     let reopened = Ledger::open(dir.path())?;
     reopened.startup()?;
-    assert_eq!(state["queue"], reopened.snapshot(CHAT)?);
+    let state = reopened.execution(
+        CHAT,
+        &query("native", "native_run", "native_adm", "c"),
+        &Value::Null,
+    )?;
+    assert_eq!(
+        state["submission"]["settlement"]["final_reply"],
+        "native answer"
+    );
+    assert_eq!(queue, reopened.snapshot(CHAT)?);
     Ok(())
 }
 

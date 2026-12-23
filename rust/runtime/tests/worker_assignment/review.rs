@@ -1,5 +1,5 @@
-use super::{receipts, snapshot, worker_runtime_id, Host, PYTHON};
-use anyhow::{ensure, Context, Result};
+use super::{receipts, snapshot, worker_runtime_id, Host};
+use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, process::Command};
@@ -8,17 +8,17 @@ const MOUNTED: &str = "7aa1b233c9de";
 const ASSIGNED: &str = "a01740fe58dc";
 
 struct Fixture {
-    backend: PathBuf,
+    worker_root: PathBuf,
     python: PathBuf,
     temp: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn create() -> Result<Option<Self>> {
-        let backend = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../backend")
+        let worker_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../worker")
             .canonicalize()?;
-        let python = backend.join(if cfg!(windows) {
+        let python = worker_root.join(if cfg!(windows) {
             ".venv/Scripts/python.exe"
         } else {
             ".venv/bin/python"
@@ -39,7 +39,7 @@ impl Fixture {
             )?;
         let layout: Value = serde_json::from_slice(&source)?;
         let fixture = Self {
-            backend,
+            worker_root,
             python,
             temp: tempfile::tempdir()?,
         };
@@ -67,23 +67,21 @@ impl Fixture {
     }
 
     fn select(&self, category: &str) -> Result<()> {
-        let (setup, _) = PYTHON
-            .split_once("assignment=prepare_worker_surface(")
-            .context("Python catalog fixture is missing its setup")?;
-        let script = format!(
-            r#"{setup}
+        let script = r#"
+import json, pathlib, sys
+sys.path.insert(0,sys.argv[1])
+from tests.desktop_profile_fixture import select_assignment
+root = pathlib.Path.cwd()
+bindings = json.loads((root / "contracts.json").read_bytes())
 for key in sys.argv[3:]:
-    assignment = prepare_worker_surface(host, source='automation', key=key)
-    assert assignment['runtime_id'] == 'worker:automation:' + key
-    catalog.select(assignment['runtime_id'], sys.argv[2])
-"#
-        );
+    select_assignment(root, key, sys.argv[2], bindings)
+"#;
         let root = self.temp.path();
         let mut cmd = Command::new(&self.python);
         cmd.current_dir(root)
             .env_clear()
-            .args(["-I", "-B", "-c", &script])
-            .arg(&self.backend)
+            .args(["-I", "-B", "-c", script])
+            .arg(&self.worker_root)
             .args([category, ASSIGNED, MOUNTED]);
         for name in ["PATH", "SYSTEMROOT", "WINDIR"] {
             if let Some(value) = std::env::var_os(name) {

@@ -205,7 +205,7 @@ fn only_an_outstanding_model_read_can_update_the_saved_selection() {
     assert_eq!(deck.current().unwrap().route["model"], "fresh");
     let timeout = deck.refresh_models();
     deck.catalog_request.as_mut().unwrap().1 -= Duration::from_secs(16);
-    assert!(deck.expire(true).is_none());
+    assert!(deck.expire().is_none());
     deck.ingest(reply(&timeout, "late"));
     assert!(!deck.models_loading() && !deck.catalog_loaded);
     let failed = deck.refresh_models();
@@ -419,7 +419,7 @@ fn failed_enqueue_and_expiry_release_only_the_pending_operation() {
     d.failed_send(&next);
     d.navigate(None);
     d.switching.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(20);
-    assert_eq!(d.expire(true).unwrap()["type"], "chat:sessions");
+    assert_eq!(d.expire().unwrap()["type"], "chat:sessions");
     assert!(d.ready());
 }
 

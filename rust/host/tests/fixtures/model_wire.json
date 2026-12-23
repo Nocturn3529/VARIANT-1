@@ -1,0 +1,193 @@
+[
+  [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "नमस्ते\n\n[paper.txt]\nexcerpt"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            "detail": "high"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "a",
+          "type": "function",
+          "function": {
+            "name": "ipython",
+            "arguments": "{}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "a",
+      "content": "output"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/jpeg;base64,/9j/AA==",
+            "detail": "high"
+          }
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "नमस्ते\n\n[paper.txt]\nexcerpt"
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "a",
+          "name": "ipython",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "a",
+          "content": "output"
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/jpeg",
+            "data": "/9j/AA=="
+          }
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "नमस्ते\n\n[paper.txt]\nexcerpt"
+        },
+        {
+          "inline_data": {
+            "mime_type": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "functionCall": {
+            "id": "a",
+            "name": "ipython",
+            "args": {}
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "functionResponse": {
+            "id": "a",
+            "name": "ipython",
+            "response": {
+              "result": "output"
+            }
+          }
+        },
+        {
+          "inline_data": {
+            "mime_type": "image/jpeg",
+            "data": "/9j/AA=="
+          }
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "नमस्ते\n\n[paper.txt]\nexcerpt"
+        }
+      ]
+    },
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_image",
+          "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "detail": "high"
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "id": "fc_c1_0",
+      "call_id": "a",
+      "name": "ipython",
+      "arguments": "{}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "a",
+      "output": "output"
+    },
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_image",
+          "image_url": "data:image/jpeg;base64,/9j/AA==",
+          "detail": "high"
+        }
+      ]
+    }
+  ]
+]

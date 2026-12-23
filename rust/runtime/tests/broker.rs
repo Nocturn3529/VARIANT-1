@@ -31,9 +31,9 @@ impl Fixture {
             .unwrap();
         if !app
             .join(if cfg!(windows) {
-                "backend/.venv/Scripts/python.exe"
+                "worker/.venv/Scripts/python.exe"
             } else {
-                "backend/.venv/bin/python"
+                "worker/.venv/bin/python"
             })
             .exists()
         {

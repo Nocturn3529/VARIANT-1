@@ -1,10 +1,8 @@
-use serde_json::{json, Value};
-#[cfg(unix)]
-use std::fs;
-use std::io::Write;
+use serde_json::json;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
+#[cfg(unix)]
+use std::{fs, io::Write};
 use tempfile::tempdir;
 use variant1_host::credentials::{
     service_key, CredentialError, CredentialPools, CredentialSource, CredentialStore, Lease,
@@ -490,98 +488,4 @@ fn unix_key_ownership_modes_and_file_type_are_rechecked_without_creation() {
         reopened.resolve_model(NAME, BASE, 8).unwrap_err(),
         CredentialError::Unavailable
     );
-}
-
-fn python(root: &Path, script: &str, input: &str) -> Vec<u8> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()
-        .unwrap();
-    let interpreter = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let mut child = Command::new(interpreter)
-        .current_dir(root)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| {
-            name.eq_ignore_ascii_case(std::ffi::OsStr::new("SystemRoot"))
-                || name.eq_ignore_ascii_case(std::ffi::OsStr::new("WINDIR"))
-        }))
-        .env("HOME", root)
-        .env("USERPROFILE", root)
-        .env("VARIANT1_SECRETSTORE_KEY", root.join("test.key"))
-        .arg("-I")
-        .arg("-B")
-        .arg("-c")
-        .arg(script)
-        .arg(backend)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "isolated Python interop failed");
-    assert!(out.stderr.is_empty());
-    out.stdout
-}
-
-#[test]
-#[ignore = "requires the development Python virtual environment"]
-fn python_pool_and_secretstore_interoperate_both_directions() {
-    let root = tempdir().unwrap();
-    let encoded = python(
-        root.path(),
-        r#"
-import json, sys
-sys.path.insert(0,sys.argv[1])
-from security import secretstore
-from model_providers.credentials import CredentialPoolStore
-from service_credentials import credential_key
-settings={}
-pool=CredentialPoolStore(settings,lambda name:name,lambda:True)
-pool.add("synthetic","fixture-value-A",priority=5)
-pool.add("synthetic","fixture-value-B",priority=3)
-pool.replace(credential_key("Web","Acme_Cloud"),"synthetic-credential-marker-Ω")
-settings["cloud"]["keys"]={"synthetic":secretstore.encrypt("legacy-value")}
-pool.set_strategy("synthetic","round_robin")
-settings["expected"]=[pool.leases("synthetic")[0].credential_id for _ in range(6)]
-print(json.dumps(settings))
-"#,
-        "",
-    );
-    assert!(!String::from_utf8_lossy(&encoded).contains("fixture-value"));
-    let value: Value = serde_json::from_slice(&encoded).unwrap();
-    let store = CredentialStore::open(&root.path().join("test.key")).unwrap();
-    let encrypted = store.seal("rust-fixture-secret-α").unwrap();
-    let pools = CredentialPools::from_settings(&value, store).unwrap();
-    for expected in value["expected"].as_array().unwrap() {
-        assert_eq!(lease(&pools, 1).credential_id(), expected.as_str().unwrap());
-    }
-    let web = pools
-        .resolve_service("web", "acme_cloud", BASE, None, 1)
-        .unwrap()
-        .unwrap();
-    assert!(valid(&web, MARKER));
-    let result = python(
-        root.path(),
-        r#"
-import sys
-sys.path.insert(0,sys.argv[1])
-from security import secretstore
-if secretstore.decrypt(sys.stdin.read()) != "rust-fixture-secret-α":
-    raise RuntimeError("interoperability mismatch")
-print("ok")
-"#,
-        encrypted.encoded(),
-    );
-    assert_eq!(String::from_utf8_lossy(&result).trim(), "ok");
 }

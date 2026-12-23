@@ -240,8 +240,6 @@ impl Desktop {
         }
         let (state, row) = if self.pinned {
             ("Main window", None)
-        } else if self.config.runtime != Runtime::Native {
-            ("Unavailable", None)
         } else {
             panel.status(&self.deck)
         };
@@ -287,7 +285,7 @@ impl Desktop {
                 }
                 if self.pinned {
                     ui.weak("Manage kernels from the main window.");
-                } else if self.config.runtime == Runtime::Native {
+                } else {
                     ui.add_space(5.);
                     let btn = ui.add_enabled(
                         self.deck.ready(),

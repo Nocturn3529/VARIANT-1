@@ -460,9 +460,9 @@ async fn cpython_parent_round_trips_handles_messages_wait_cursors_and_restart() 
         .unwrap();
     if !app
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         })
         .exists()
     {
@@ -651,9 +651,9 @@ async fn session_goals_and_child_reports_are_exposed_only_to_their_own_interpret
         .canonicalize()?;
     if !app
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         })
         .is_file()
     {
@@ -923,9 +923,9 @@ async fn child_context_only_reopens_and_reads_its_own_committed_cells() -> Resul
         .canonicalize()?;
     if !app
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         })
         .is_file()
     {

@@ -4,7 +4,7 @@ use serde_json::json;
 
 fn connected() -> Activity {
     let mut log = Activity::default();
-    log.online(Runtime::Native, false, false);
+    log.online(false, false);
     log
 }
 
@@ -81,21 +81,16 @@ fn only_bound_main_window_events_contribute_fixed_labels() {
 
 #[test]
 fn offline_and_reconnect_do_not_import_trial_or_detached_history() {
-    for flags in [
-        (Runtime::Native, true, false),
-        (Runtime::Native, false, true),
-        (Runtime::Python, false, false),
-        (Runtime::Adapter, false, false),
-    ] {
+    for flags in [(true, false), (false, true)] {
         let mut log = connected();
         log.offline(false);
         log.offline(false);
         assert_eq!(log.entries.len(), 2);
-        log.online(Runtime::Native, false, false);
+        log.online(false, false);
         log.offline(true);
         assert_eq!(log.entries.back().unwrap().kind, EventKind::Failed);
         assert_eq!(log.entries.len(), 4);
-        log.online(flags.0, flags.1, flags.2);
+        log.online(flags.0, flags.1);
         log.offline(true);
         assert!(log.entries.is_empty() && log.first.is_none() && !log.connected);
     }

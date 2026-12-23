@@ -9,7 +9,6 @@ mod desktop;
 mod discovery;
 mod efforts;
 mod egress;
-mod ffi;
 pub mod foundry;
 mod hermes;
 mod identity;

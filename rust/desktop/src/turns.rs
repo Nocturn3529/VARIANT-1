@@ -512,11 +512,11 @@ impl Deck {
 }
 
 pub(crate) const LEGACY_SAVE: &str = "Choose “Review reply” then “Finish saving” if available. \
-    Electron opens its usual profile, which may lack trial changes. Keep both profiles. \
-    Compare history and check delivery before switching back or retrying.";
+    An older profile may lack trial changes. Keep both profiles. \
+    Compare history and check delivery before retrying.";
 pub(crate) const LEGACY_RESUME: &str = "This task can’t resume here. \
-    Electron opens its usual profile, which may lack trial changes. Keep both profiles. \
-    Compare history and check delivery before switching back or retrying. Use a new message for new work.";
+    An older profile may lack trial changes. Keep both profiles. \
+    Compare history and check delivery before retrying. Use a new message for new work.";
 
 fn queue_rejection(
     action: &Action,

@@ -45,9 +45,9 @@ impl Fixture {
             .unwrap();
         if !app
             .join(if cfg!(windows) {
-                "backend/.venv/Scripts/python.exe"
+                "worker/.venv/Scripts/python.exe"
             } else {
-                "backend/.venv/bin/python"
+                "worker/.venv/bin/python"
             })
             .is_file()
         {
@@ -588,10 +588,10 @@ async fn workspace_sensitive_values_block_automatic_restore_before_cell_admissio
             &manager,
             "a",
             "typed",
-            r#"from kernel_runtime.capsules import KernelCapsuleLimits
-settings = KernelCapsuleLimits(max_values=27)
+            r#"from kernel_runtime.runtime_profile import KernelRuntimeProfile
+settings = KernelRuntimeProfile("fixture", 27, "3.13", {})
 portable = "text"
-assert settings.max_values == 27"#,
+assert settings.revision == 27"#,
         )
         .await?;
     let closed = manager.release_idle("a", 1).await?;
@@ -632,7 +632,7 @@ assert settings.max_values == 27"#,
     assert_eq!(manager.status("a")?["pid"], Value::Null);
     assert_eq!(manager.generation("a")?, 3);
     let recovered = fixture
-        .run(&manager, "a", "recovered", "print(settings.max_values)")
+        .run(&manager, "a", "recovered", "print(settings.revision)")
         .await?;
     assert_eq!(recovered.text, "27");
     manager.shutdown().await

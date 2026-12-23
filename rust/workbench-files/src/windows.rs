@@ -2,14 +2,11 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 mod disk;
-mod launcher;
 use crate::windows_names as names;
 mod records;
 mod version;
 #[cfg(windows)]
 pub use disk::{attachment, list, load, load_versioned, pin_project, save, selected_attachment};
-#[cfg(windows)]
-pub use launcher::{venv_child, VenvChild};
 #[cfg(windows)]
 pub use version::Version;
 #[cfg(test)]

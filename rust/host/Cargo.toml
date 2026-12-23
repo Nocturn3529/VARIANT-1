@@ -5,9 +5,6 @@ edition = "2021"
 publish = false
 license = "MIT"
 
-[lib]
-crate-type = ["rlib", "cdylib"]
-
 [build-dependencies]
 sha2 = "0.10"
 

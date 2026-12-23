@@ -34,7 +34,7 @@ fn inbox() -> Value {
 
 fn first_page(now: Instant) -> (Deck, Box<Panel>) {
     let deck = session();
-    let (mut p, read) = Panel::open(&deck, now, Runtime::Native, false).unwrap();
+    let (mut p, read) = Panel::open(&deck, now, false).unwrap();
     assert_eq!(
         read,
         json!({"type":"peers:inbox","request_id":read["request_id"],"direction":"incoming","newest":true,"before":0,"limit":20,"chat_id":"a"})
@@ -209,7 +209,7 @@ fn message(n: u64) -> Value {
 fn inbox_and_history_cursors_preserve_exact_participants_and_order() {
     let now = Instant::now();
     let deck = session();
-    let (mut p, cmd) = Panel::open(&deck, now, Runtime::Native, false).unwrap();
+    let (mut p, cmd) = Panel::open(&deck, now, false).unwrap();
     let rows: Vec<_> = (2..=21).rev().map(message).collect();
     let mut first = inbox();
     first["cursor"] = 21.into();
@@ -323,7 +323,7 @@ fn refreshed_and_reconnected_owners_cannot_confirm_an_earlier_review() {
     deck.online(7);
     panel.tick(&deck, now);
     assert!(!panel.saving() && !panel.active(&deck));
-    let (mut current, read) = Panel::open(&deck, now, Runtime::Native, false).unwrap();
+    let (mut current, read) = Panel::open(&deck, now, false).unwrap();
     assert!(current.receive(&deck, &latest, now).is_none());
     assert!(current.waiting() && current.data.is_none());
     current.receive(&deck, &reply(&read, inbox()), now);

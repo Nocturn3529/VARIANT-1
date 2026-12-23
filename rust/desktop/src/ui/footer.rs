@@ -103,9 +103,7 @@ impl Desktop {
             && match kind {
                 Control::Usage => true,
                 Control::Goal | Control::Queue => self.deck.supports_turn_controls(),
-                Control::Agents | Control::Tools => {
-                    self.deck.supports_turn_controls() && self.config.runtime == Runtime::Native
-                }
+                Control::Agents | Control::Tools => self.deck.supports_turn_controls(),
             }
     }
 
@@ -154,7 +152,7 @@ impl Desktop {
             if managing {
                 self.footer_ui.dialog = None;
             }
-        } else if self.config.runtime == Runtime::Native {
+        } else {
             let safe = !self.continuity.release_waiting()
                 && self.continuity.release_preview().is_none()
                 && !self.continuity.writing();

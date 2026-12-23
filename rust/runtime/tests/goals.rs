@@ -1,7 +1,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
-use std::path::Path;
 use variant1_runtime::goals::{apply, error_code, goal_tokens, GoalRequestUsage};
 
 fn work(db: &Connection) -> Result<()> {
@@ -516,103 +515,6 @@ fn upgrades_old_columns_without_consuming_pending_or_resetting_usage() -> Result
     Ok(())
 }
 
-fn python(root: &Path, script: &str) -> Result<Value> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()?;
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let response = std::process::Command::new(python)
-        .args(["-I", "-B", "-c"])
-        .arg(format!(
-            r#"
-import json,sys,sqlite3
-from pathlib import Path
-from types import SimpleNamespace
-sys.path.insert(0,sys.argv[1])
-from chat_goals import ChatGoalStore, ChatGoalService
-from work_fabric.repository import WorkRepository
-path=WorkRepository(str(Path("work.sqlite3").resolve())).path
-store=ChatGoalStore(path)
-service=ChatGoalService(SimpleNamespace(),store)
-{script}
-"#
-        ))
-        .arg(backend)
-        .env("VARIANT1_DATA_DIR", root)
-        .env("VARIANT1_WORK_DB", root.join("work.sqlite3"))
-        .current_dir(root)
-        .output()?;
-    assert!(
-        response.status.success(),
-        "{}",
-        String::from_utf8_lossy(&response.stderr)
-    );
-    Ok(serde_json::from_slice(&response.stdout)?)
-}
-
-#[test]
-#[ignore = "requires backend Python virtual environment"]
-fn python_work_and_goal_store_open_native_rows_in_both_directions() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let saved = python(
-        root.path(),
-        r#"
-goal,_=store.create("owner","A < B & C",request_id="from-python",token_budget=90)
-store.admit_turn("owner",goal.goal_id,"py",submission=True)
-store.edit(goal.goal_id,"A < B & C 🎯")
-store.apply_token_delta(goal.goal_id,15)
-store.transition(goal.goal_id,"paused",reason="Paused by you")
-print(json.dumps(service.tool_get("owner")))
-"#,
-    )?;
-    let db = Connection::open(root.path().join("work.sqlite3"))?;
-    work(&db)?;
-    let observed = binding(&db)?;
-    assert_eq!(observed["objective_revision"], 2);
-    let read = run(&db, tool("get_goal", &observed, json!({})))?;
-    assert_eq!(read, saved);
-    let id = &observed["goal_id"];
-    run(&db, control(id, "resume"))?;
-    run(&db, charge(id, 8, "native-1"))?;
-    let completed = run(
-        &db,
-        tool("update_goal", &observed, json!({"status":"complete"})),
-    )?;
-    let fresh = run(
-        &db,
-        json!({"action":"submit","request_id":"from-native","objective":"New 🎯"}),
-    )?;
-    assert_eq!(fresh["submission_pending"], true);
-    drop(db);
-    let receipt = python(
-        root.path(),
-        r#"
-old=store.completed_by("owner","model-run")
-assert old.tokens_used==23 and old.first_run_id=="py" and old.objective_revision==2
-current=store.current("owner")
-assert current.objective=="New 🎯" and current.request_id=="from-native" and current.submission_pending
-assert store.admit_turn("owner",current.goal_id,"python-next",submission=True)
-updated=service.tool_update("owner","paused")
-print(json.dumps({"completed":old.to_dict(),"updated":updated}))
-"#,
-    )?;
-    let mut archived = completed["goal"].clone();
-    archived["version"] = json!(archived["version"].as_i64().unwrap() + 1);
-    archived["updated_at"] = fresh["created_at"].clone();
-    assert_eq!(receipt["completed"], archived);
-    let db = Connection::open(root.path().join("work.sqlite3"))?;
-    assert_eq!(current(&db)?, receipt["updated"]["goal"]);
-    assert_eq!(
-        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
-        "ok"
-    );
-    Ok(())
-}
-
 fn prepare(db: &Connection) -> Result<Value> {
     run(db, json!({"action":"prepare"}))
 }
@@ -821,45 +723,6 @@ fn duplicate_empty_continuations_do_not_count_twice_and_success_resets_failed_to
         }
     }
     assert!(prepare(&db)?.is_null());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires backend Python virtual environment"]
-fn quoted_prompt_and_budget_notes_match_python_exactly() -> Result<()> {
-    use variant1_runtime::goals::{
-        budget_reached_note, continuation_prompt, current_objective_note, objective_changed_note,
-    };
-    let root = tempfile::tempdir()?;
-    let reference = python(
-        root.path(),
-        r#"
-from chat_goals.prompts import continuation_prompt, current_objective_note, objective_changed_note, budget_reached_note
-goal,_=store.create("owner","<proposal> & </objective> 🎯",token_budget=27)
-active,_=store.apply_token_delta(goal.goal_id,15)
-limited,_=store.apply_token_delta(goal.goal_id,17)
-print(json.dumps({
-    "active":active.to_dict(),"limited":limited.to_dict(),
-    "submission":continuation_prompt(active,submission=True),
-    "continuation":continuation_prompt(active),
-    "current":current_objective_note(active),
-    "changed":objective_changed_note(active),
-    "limited_note":budget_reached_note(limited)
-}))
-"#,
-    )?;
-    let active = &reference["active"];
-    assert_eq!(reference["submission"], continuation_prompt(active, true)?);
-    assert_eq!(
-        reference["continuation"],
-        continuation_prompt(active, false)?
-    );
-    assert_eq!(reference["current"], current_objective_note(active)?);
-    assert_eq!(reference["changed"], objective_changed_note(active)?);
-    assert_eq!(
-        reference["limited_note"],
-        budget_reached_note(&reference["limited"])?
-    );
     Ok(())
 }
 

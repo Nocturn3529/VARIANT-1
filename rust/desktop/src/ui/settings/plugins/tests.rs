@@ -191,7 +191,6 @@ fn compact_settings_list_and_review_show_scope_and_allow_decline() {
             navigation::sections(
                 ui,
                 Page::General,
-                true,
                 owned,
                 &d,
                 &mut sidebar::Manager::default(),

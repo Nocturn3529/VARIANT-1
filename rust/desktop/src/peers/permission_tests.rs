@@ -23,13 +23,8 @@ fn with_permission() -> Value {
 fn permission_requires_a_source_main_and_both_capabilities() {
     let now = Instant::now();
     let deck = session();
-    for (runtime, trial) in [
-        (Runtime::Adapter, false),
-        (Runtime::Python, false),
-        (Runtime::Native, true),
-        (Runtime::Native, false),
-    ] {
-        let (mut panel, read) = Panel::open(&deck, now, runtime, trial).unwrap();
+    for trial in [false, true] {
+        let (mut panel, read) = Panel::open(&deck, now, trial).unwrap();
         panel.receive(&deck, &reply(&read, inbox()), now);
         let cmd = panel.act(&deck, Action::Show(Query::Bridge), now).unwrap();
         assert!(
@@ -37,8 +32,7 @@ fn permission_requires_a_source_main_and_both_capabilities() {
                 .receive(&deck, &reply(&cmd, with_permission()), now)
                 .is_none()
         );
-        let offered =
-            runtime == Runtime::Native && !trial && cfg!(all(unix, not(feature = "bundled")));
+        let offered = !trial && cfg!(all(unix, not(feature = "bundled")));
         assert_eq!(panel.permission_offered(0), offered);
         assert!(panel.act(&deck, Action::ConfirmPermission, now).is_none());
         assert!(panel.act(&deck, Action::ReviewPermission(0), now).is_none());

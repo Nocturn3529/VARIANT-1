@@ -387,9 +387,9 @@ async fn real_session_context_handle_reads_only_committed_cells() -> Result<()> 
     let app = app();
     if !app
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         })
         .is_file()
     {
@@ -412,97 +412,6 @@ async fn packaged_context_fixture_uses_the_same_boundary() -> Result<()> {
         KernelConfig::packaged(Path::new(&worker), root.path(), "view-fixture")?,
     )
     .await
-}
-
-fn python_context(profile: &Path, script: &str, id: &str) -> Result<Value> {
-    let backend = app().join("backend");
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let result=std::process::Command::new(python)
-        .args(["-I","-B","-c"]).arg(format!(r#"
-import sys, json
-from pathlib import Path
-from types import SimpleNamespace as NS
-sys.path.insert(0,sys.argv[1])
-from external_context import SessionContextService
-chat='fixture'
-text='🌏 Straße Δelta repeated'
-content=json.dumps(text,ensure_ascii=False)
-class Sessions:
-    def has_session(self, sid):
-        return sid==chat
-    def context_head(self,sid):
-        return dict(conversation_id='conversation-fixture',branch_id='branch',head_node_id='node-0')
-    def context_nodes(self,sid,conversation,ids):
-        return [dict(role='user',parents=[],content_json=content,created_at=1.0,metadata_json='{{}}')]
-    def context_source_record(self,sid,conversation,node):
-        return dict(content_json=content)
-ledger=NS(tail=lambda *a,**k:[])
-ctx=SessionContextService(database_path=str(Path('data/session-context.sqlite3').resolve()),
-    sessions=Sessions(),kernel=NS(cell_ledger=ledger),artifacts=None,runtimes=NS())
-key=sys.argv[2]
-{script}
-"#)).arg(backend).arg(id).env("VARIANT1_DATA_DIR",profile).current_dir(profile).output()?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    Ok(serde_json::from_slice(&result.stdout)?)
-}
-
-#[tokio::test]
-#[ignore = "requires backend Python virtual environment"]
-async fn python_and_rust_cross_open_with_existing_search_triggers() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let legacy = python_context(root.path(), "print(json.dumps(ctx.capture(chat)))", "")?;
-    let manager = setup(root.path())?;
-    let data = root.path().join("data");
-    let (_, reader) = snapshot(4);
-    let ctx = SessionContext::open(&data, &manager, reader)?;
-    let legacy = legacy.as_str().unwrap();
-    assert_eq!(
-        op(&ctx, CHAT, "read", legacy, json!({}))?["items"][0]["preview"],
-        SOURCE
-    );
-    assert_eq!(
-        op(
-            &ctx,
-            CHAT,
-            "expand",
-            legacy,
-            json!({"source_id":"message:node-0"})
-        )?["text"],
-        SOURCE
-    );
-    let fresh = op(&ctx, CHAT, "capture", "", json!({}))?;
-    let view = fresh["view_id"].as_str().unwrap();
-    let reply = python_context(
-        root.path(),
-        r#"
-assert ctx.expand(chat,key,source_id='message:node-0')['text']==text
-assert ctx.search(chat,key,query='entry-fixture-2')['items'][0]['ordinal']==2
-assert ctx.search(chat,key,query='straße')['items'][0]['match_offset']==2
-assert ctx.search(chat,key,query='δELTA')['items'][1]['ordinal']==1
-assert len(ctx.list_views(chat)['items'])==2
-print(json.dumps(ctx.status(chat,key)['counts']))
-"#,
-        view,
-    )?;
-    assert_eq!(reply, json!({"message":4}));
-    ctx.delete_chat(CHAT)?;
-    assert_eq!(
-        python_context(
-            root.path(),
-            "print(json.dumps(ctx.list_views(chat)['items']))",
-            ""
-        )?,
-        json!([])
-    );
-    manager.shutdown().await
 }
 
 #[tokio::test]

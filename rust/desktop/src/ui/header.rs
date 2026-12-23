@@ -189,9 +189,7 @@ impl Desktop {
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         pane_button(self, "Review changes", Pane::Changes, Icon::Changes);
-        if self.config.runtime == Runtime::Native {
-            pane_button(self, "Terminal", Pane::Terminal, Icon::Terminal);
-        }
+        pane_button(self, "Terminal", Pane::Terminal, Icon::Terminal);
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         pane_button(self, "Project files", Pane::Files, Icon::Folder);
         if !sidebar
@@ -210,7 +208,7 @@ impl Desktop {
             ui.close();
             return;
         }
-        if self.config.runtime == Runtime::Native && !self.pinned && !ui.ctx().embed_viewports() {
+        if !self.pinned && !ui.ctx().embed_viewports() {
             let mut first = true;
             for session in &self.deck.sessions {
                 if !self.windows.contains(&session.id) {

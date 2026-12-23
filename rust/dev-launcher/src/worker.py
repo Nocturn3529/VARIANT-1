@@ -5,15 +5,15 @@ from pathlib import Path
 def check():
     if not sys.flags.isolated or not sys.dont_write_bytecode or sys.implementation.name != "cpython":
         raise RuntimeError
-    backend = Path(sys.argv[1]).resolve(strict=True)
-    if not Path(sys.prefix).samefile(backend / ".venv"):
+    worker_root = Path(sys.argv[1]).resolve(strict=True)
+    if not Path(sys.prefix).samefile(worker_root / ".venv"):
         raise RuntimeError
-    sys.path.insert(0, str(backend))
+    sys.path.insert(0, str(worker_root))
     from kernel_runtime.native_worker import _offline
     sys.addaudithook(_offline)
     from kernel_runtime import mutation_worker, repl_worker, runtime_profile, worker_main
     for role in (mutation_worker, repl_worker, worker_main):
-        if not callable(role.main) or not Path(role.__file__).resolve().is_relative_to(backend):
+        if not callable(role.main) or not Path(role.__file__).resolve().is_relative_to(worker_root):
             raise RuntimeError
     core = runtime_profile.runtime_profile(runtime_profile.CORE_RUNTIME_PROFILE)
     data = runtime_profile.runtime_profile(runtime_profile.DATA_RUNTIME_PROFILE)

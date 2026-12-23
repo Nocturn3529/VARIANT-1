@@ -170,7 +170,7 @@ fn guide(
 
 impl Desktop {
     pub(in crate::ui) fn open_setup(&mut self, ctx: &Context) {
-        if !self.pinned && self.config.runtime == Runtime::Native {
+        if !self.pinned {
             self.menu = false;
             self.settings = Settings {
                 open: true,
@@ -183,7 +183,6 @@ impl Desktop {
 
     pub(in crate::ui) fn setup_hint(&mut self, ui: &mut Ui, area: Rect) {
         if self.pinned
-            || self.config.runtime != Runtime::Native
             || self.menu
             || area.width() < 216.
             || area.height() < 216.

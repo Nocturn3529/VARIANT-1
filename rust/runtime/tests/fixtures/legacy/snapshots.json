@@ -1,0 +1,13 @@
+{
+  "expanded": "[{\"role\": \"user\", \"content\": \"🌱 once\"}, {\"role\": \"assistant\", \"content\": \"visible\\ntwice\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"ipython\", \"arguments\": \"{\\\"code\\\":\\\"1+1\\\"}\"}]}, {\"role\": \"tool\", \"content\": \"2\", \"tool_call_id\": \"c1\", \"is_error\": false}, {\"role\": \"assistant\", \"content\": \"\"}]",
+  "boundary": {
+    "through_ordinal": 4,
+    "epoch": 0
+  },
+  "metadata": [
+    "{\"thread_id\": \"first\", \"sequence\": 1, \"snapshot_id\": \"snap_45adbdc935bd4cf9af735c1255aa80fb\", \"parent_snapshot_id\": \"\", \"run_id\": \"run\", \"source\": \"chat\", \"completed_node\": \"init\", \"next_node\": \"prepare\", \"created_at\": 1798005609.5722408, \"updated_at\": 1798005609.493597}",
+    "{\"thread_id\": \"first\", \"sequence\": 2, \"snapshot_id\": \"snap_990f3c750d5a41d6804b9b8f494e9e29\", \"parent_snapshot_id\": \"snap_45adbdc935bd4cf9af735c1255aa80fb\", \"run_id\": \"run\", \"source\": \"chat\", \"completed_node\": \"init\", \"next_node\": \"prepare\", \"created_at\": 1798005609.5813131, \"updated_at\": 1798005609.493597}",
+    "{\"thread_id\": \"second\", \"sequence\": 1, \"snapshot_id\": \"snap_30116f5a7980467795b2439df23c90bb\", \"parent_snapshot_id\": \"\", \"run_id\": \"worker\", \"source\": \"subagent\", \"completed_node\": \"init\", \"next_node\": \"prepare\", \"created_at\": 1798005609.583209, \"updated_at\": 1798005609.583033}"
+  ],
+  "latest": "snap_990f3c750d5a41d6804b9b8f494e9e29"
+}

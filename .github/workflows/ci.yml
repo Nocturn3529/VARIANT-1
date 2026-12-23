@@ -13,138 +13,72 @@ jobs:
       contents: read
     uses: ./.github/workflows/native.yml
 
-  backend:
-    runs-on: windows-latest
+  worker:
+    name: CPython worker and tooling on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: worker/.venv/Scripts/python.exe
+            lock: requirements.lock
+          - os: ubuntu-latest
+            python: worker/.venv/bin/python
+            lock: requirements-linux-x86_64.lock
+          - os: macos-latest
+            python: worker/.venv/bin/python
+            lock: requirements-macos-arm64.lock
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
     defaults:
       run:
-        working-directory: backend
+        shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version: "3.13.15"
           cache: pip
-          cache-dependency-path: backend/requirements.lock
-      - name: Install backend dependencies (locked)
+          cache-dependency-path: worker/${{ matrix.lock }}
+      - name: Install and validate the worker and integration test environment
+        env:
+          PY: ${{ matrix.python }}
+          LOCK: ${{ matrix.lock }}
         run: |
-          python -m venv .venv
-          .\.venv\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv\Scripts\python.exe -m pip install -r requirements.lock
-          .\.venv\Scripts\python.exe -m pip check
-      - name: Mutation worker retirement regression
-        run: node ../scripts/test-python.js tests/test_mutation_worker_cleanup.py tests/test_kernel_runtime.py::test_kernel_launcher_is_owned_before_interpreter_starts -q
-      - name: Isolated backend regression suite
-        # Print each test name before it runs. A blocked Windows worker used to
-        # leave only the last completed -q percentage, obscuring the hold point.
-        # Dump all Python thread stacks if one test runs for over five minutes.
-        run: node ../scripts/test-python.js tests -vv -o faulthandler_timeout=300
-      - name: Install pinned cua-driver
-        if: ${{ always() && !cancelled() }}
-        working-directory: .
-        run: node scripts/install-cua-driver.js
-      - name: cua-driver list, focus, observe and capture
-        if: ${{ always() && !cancelled() }}
-        working-directory: .
-        run: backend\.venv\Scripts\python.exe scripts\ci-windows-desktop.py
-
-  frontend-scripts:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-          cache: npm
-      - name: Install npm dependencies
-        run: npm ci
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: backend/requirements.lock
-      - name: Install Python dependencies for frontend composition tests
+          python -m venv worker/.venv
+          "$PY" -I -m pip install --no-deps -r "worker/$LOCK"
+          "$PY" -I -m pip check
+          "$PY" -IB scripts/ci/validate_worker_lock.py --lock "worker/$LOCK"
+          "$PY" -IB scripts/ci/verify-worker-data.py
+      - name: Check native tooling and launch contracts
         run: |
-          python -m venv backend/.venv
-          .\backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.lock
-          .\backend\.venv\Scripts\python.exe -m pip check
-      - name: Frontend build, typecheck, and regression suite
-        run: npm run test:frontend
-
-  backend-linux:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - name: Install backend dependencies (Linux lock, else requirements.txt)
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
-          if [ -f requirements-linux-x86_64.lock ]; then
-            .venv/bin/python -m pip install -r requirements-linux-x86_64.lock
-          else
-            .venv/bin/python -m pip install -r requirements.txt
-          fi
-          .venv/bin/python -m pip check
-      - name: Install CJK fonts for PDF artifact tests
-        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
-      - name: Isolated backend regression suite
-        id: backend_linux_pytest
-        run: node ../scripts/test-python.js
-      - name: Posix PTY + unsupported desktop smoke
-        if: ${{ always() && !cancelled() }}
-        working-directory: .
-        run: backend/.venv/bin/python scripts/ci-linux-smoke.py
-      - name: Install pinned cua-driver
-        if: ${{ always() && !cancelled() }}
-        working-directory: .
-        run: node scripts/install-cua-driver.js
-      - name: X11 libraries for a real cua-driver session
-        if: ${{ always() && !cancelled() }}
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run test:scripts
+          python -IBS scripts/driver/test_driver.py
+      - name: Test the CPython worker and offline packaging helpers
+        run: node scripts/tests/test-python.js tests -vv -o faulthandler_timeout=300
+      - name: Install the pinned desktop driver
+        if: runner.os != 'macOS'
+        run: node scripts/driver/install-cua-driver.js
+      - name: Check the Windows driver
+        if: runner.os == 'Windows'
+        run: worker/.venv/Scripts/python.exe scripts/ci/ci-windows-desktop.py
+      - name: Check the Linux driver under X11
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb x11-utils xterm xfonts-base libx11-6 libxtst6 libxext6 libxcb1 \
             dbus-x11 at-spi2-core
-      - name: cua-driver list, focus, and observe
-        if: ${{ always() && !cancelled() }}
-        working-directory: .
-        run: |
           eval "$(dbus-launch --sh-syntax)"
-          xvfb-run -a backend/.venv/bin/python scripts/ci-linux-desktop.py
-
-  backend-macos:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: backend/requirements-macos-arm64.lock
-      - name: Install locked macOS backend dependencies
-        run: |
-          python -m venv backend/.venv
-          backend/.venv/bin/python -m pip install -r backend/requirements-macos-arm64.lock
-          backend/.venv/bin/python -m pip check
-      - name: Isolated backend regression suite
-        run: node scripts/test-python.js tests -vv -o faulthandler_timeout=300
+          xvfb-run -a worker/.venv/bin/python scripts/ci/ci-linux-desktop.py
 
   macos-package:
     permissions:
@@ -172,7 +106,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [native, backend, backend-linux, backend-macos, frontend-scripts, macos-package, windows-package, linux-package]
+    needs: [native, worker, macos-package, windows-package, linux-package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -197,7 +131,7 @@ jobs:
           printf '%s  %s\n' "$MAC" inbox/native-macos/native-macos.json \
             "$WINDOWS" inbox/native-windows/native-windows.json \
             "$LINUX" inbox/native-linux/native-linux.json | sha256sum --strict -c -
-          python -IB scripts/native-release.py collect --revision "$GITHUB_SHA" --input inbox --out release
+          python -IB scripts/packaging/native-release.py collect --revision "$GITHUB_SHA" --input inbox --out release
           (cd release && sha256sum --strict -c SHA256SUMS)
       - name: Draft a native release for manual review
         env:

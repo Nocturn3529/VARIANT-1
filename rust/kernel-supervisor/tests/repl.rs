@@ -27,7 +27,7 @@ fn with_payload(value: &str) -> Vec<u8> {
 #[test]
 fn shared_wire_examples_match_python_in_both_directions() {
     let fixtures: Value = serde_json::from_str(include_str!(
-        "../../../backend/tests/fixtures/kernel_protocol.json"
+        "../../../worker/tests/fixtures/kernel_protocol.json"
     ))
     .unwrap();
     let mut buf = Vec::new();

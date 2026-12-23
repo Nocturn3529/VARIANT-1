@@ -90,7 +90,7 @@ fn headless(root: &Path) -> Result<PathBuf> {
         _ => anyhow::bail!("Unsupported pinned headless browser platform"),
     };
     let dir = Directory::open(
-        &root.join("backend/.playwright-browsers/chromium_headless_shell-1228"),
+        &root.join("worker/.playwright-browsers/chromium_headless_shell-1228"),
         false,
     )?;
     dir.read("INSTALLATION_COMPLETE")?;

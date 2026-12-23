@@ -1,0 +1,32 @@
+CREATE TABLE IF NOT EXISTS astb_chat_runtime (
+    chat_id TEXT PRIMARY KEY,
+    lifecycle_state TEXT NOT NULL,
+    action_surface TEXT NOT NULL,
+    provider_tool_schema_revision TEXT NOT NULL,
+    graph_revision TEXT NOT NULL,
+    catalog_release_id TEXT NOT NULL,
+    environment_digest TEXT NOT NULL,
+    trust_profile TEXT NOT NULL,
+    kernel_generation INTEGER NOT NULL DEFAULT 0,
+    disclosure_profile_id TEXT NOT NULL,
+    disclosure_profile_revision TEXT NOT NULL,
+    discovery_state_ref TEXT NOT NULL DEFAULT '',
+    mount_revision INTEGER,
+    selected_category_id TEXT NOT NULL DEFAULT '',
+    overlay_revision INTEGER NOT NULL DEFAULT 0,
+    continuation_state TEXT NOT NULL DEFAULT 'ready',
+    mutation_write_enabled INTEGER NOT NULL DEFAULT 0,
+    mutation_authority_revision INTEGER NOT NULL DEFAULT 0,
+    mutation_authority_updated_at REAL NOT NULL DEFAULT 0,
+    mutation_authority_actor TEXT NOT NULL DEFAULT '',
+    budget_limits_json TEXT NOT NULL DEFAULT '{}',
+    budget_used_json TEXT NOT NULL DEFAULT '{}',
+    creation_saga_state TEXT NOT NULL DEFAULT 'complete',
+    deletion_saga_state TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    tombstoned_at REAL
+);
+INSERT INTO "astb_chat_runtime" VALUES('chat','active','trusted-local.v1','ipython.portable.v6','chat.ipython.v2','legacy-release','legacy-environment','trusted-local.v1',6,'disclosure.topk.v1','1','',NULL,'',0,'ready',0,0,0.0,'','{}','{}','complete','',3,1798005675.3565419,1798005675.3752849,NULL);
+INSERT INTO "astb_chat_runtime" VALUES('other','active','trusted-local.v1','ipython.portable.v6','chat.ipython.v2','legacy-release','legacy-environment','trusted-local.v1',13,'disclosure.topk.v1','1','',NULL,'',0,'ready',0,0,0.0,'','{}','{}','complete','',2,1798005675.3618,1798005675.362565,NULL);

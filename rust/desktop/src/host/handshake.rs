@@ -77,15 +77,12 @@ pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn previous(path: &Path, rust: bool) -> Result<Option<String>, String> {
+pub(super) fn previous(path: &Path) -> Result<Option<String>, String> {
     let bytes = match read(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(INVALID.into()),
         Ok(bytes) => bytes,
     };
-    if !rust {
-        return Err("A connection record is present. Quit the other host or reopen with the Rust host to verify it.".into());
-    }
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     if record.ui_pid < 2
         || record.pid < 2
@@ -117,22 +114,21 @@ mod tests {
     }
 
     #[test]
-    fn previous_record_is_only_fingerprinted_for_a_rust_launch() {
+    fn previous_record_is_fingerprinted_without_changing_it() {
         let file = fixture();
         let path = file.path();
         let before = fs::read(path).unwrap();
-        let proof = previous(path, true).unwrap().unwrap();
+        let proof = previous(path).unwrap().unwrap();
         assert_eq!(proof.len(), 64);
         assert!(proof.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(previous(path, false).is_err());
         assert_eq!(before, fs::read(path).unwrap());
         let mut changed = before;
         changed.push(b' ');
         fs::write(path, changed).unwrap();
-        assert_ne!(proof, previous(path, true).unwrap().unwrap());
+        assert_ne!(proof, previous(path).unwrap().unwrap());
         let missing = path.to_owned();
         file.close().unwrap();
-        assert_eq!(previous(&missing, true).unwrap(), None);
+        assert_eq!(previous(&missing).unwrap(), None);
     }
 
     #[test]
@@ -140,7 +136,7 @@ mod tests {
         let file = fixture();
         for contents in [br#"{"pid":4}"#.to_vec(), vec![0; LIMIT as usize + 1]] {
             fs::write(file.path(), &contents).unwrap();
-            assert!(previous(file.path(), true).is_err());
+            assert!(previous(file.path()).is_err());
             assert_eq!(contents, fs::read(file.path()).unwrap());
         }
     }
@@ -154,10 +150,10 @@ mod tests {
         let record = dir.path().join("backend.json");
         symlink(file.path(), &record).unwrap();
         symlink(file.path(), dir.path().join("desktop.lock")).unwrap();
-        assert!(previous(&record, true).is_err());
+        assert!(previous(&record).is_err());
         assert!(lock(dir.path()).is_err());
         fs::remove_file(&record).unwrap();
         fs::hard_link(file.path(), &record).unwrap();
-        assert!(previous(&record, true).is_err());
+        assert!(previous(&record).is_err());
     }
 }

@@ -372,7 +372,6 @@ impl Desktop {
                             }
                             if self.windows.supported
                                 && !self.pinned
-                                && self.config.runtime == Runtime::Native
                                 && !session.archived
                                 && !ui.ctx().embed_viewports()
                             {
@@ -422,9 +421,7 @@ impl Desktop {
     }
 
     pub(super) fn project_owner(&self) -> bool {
-        self.config.runtime == Runtime::Native
-            && !self.pinned
-            && !self.windows.contains(&self.deck.active)
+        !self.pinned && !self.windows.contains(&self.deck.active)
     }
 
     pub(super) fn manage_chat(&mut self, ctx: &Context) {

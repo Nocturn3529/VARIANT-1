@@ -363,9 +363,9 @@ async fn source_worker_uses_native_handles_across_cells_and_mounts() -> Result<(
         .unwrap();
     if !app
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         })
         .is_file()
     {

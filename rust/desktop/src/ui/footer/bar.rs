@@ -286,11 +286,7 @@ impl Desktop {
                 color,
             );
         }
-        let host = if self.config.is_rust() {
-            "Rust host"
-        } else {
-            "Python host"
-        };
+        let host = "Rust host";
         ui.interact(
             rect,
             ui.scope_id().with("connection status"),

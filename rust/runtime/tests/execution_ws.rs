@@ -5,7 +5,6 @@ use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -870,86 +869,6 @@ fn cancellation_fences_launch_and_aborts_wait_without_stopping_an_owned_process(
         accepted["result"]["input_writes"].as_array().unwrap().len(),
         1
     );
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the backend CPython environment"]
-fn python_websocket_responder_replays_real_snapshot_and_log_pages_identically() -> Result<()> {
-    let host = Host::open()?;
-    let record = host.request("process:start", launch("output", false))?;
-    let id = record["id"].as_str().context("missing process id")?;
-    let wait = host.request("process:wait", json!({"process_id":id,"timeout":5}))?;
-    assert_eq!(wait["state"], "exited");
-    let messages = json!([
-        {"type":"execution:get","request_id":" test ","chat_id":"A"},
-        {"type":"process:get","request_id":"query","chat_id":"A","process_id":id},
-        {"type":"process:logs","chat_id":"A","process_id":id,"after_cursor":10,"max_bytes":100},
-        {"type":"process:stop","chat_id":"A","process_id":id},
-        {"type":"terminal:get","chat_id":"A","terminal_id":"missing"},
-        {"type":"execution:get","chat_id":""}
-    ]);
-    let expected = messages
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|msg| host.send(msg))
-        .collect::<Result<Vec<_>>>()?;
-    let Host { service, root, .. } = host;
-    drop(service);
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let script = r#"
-import asyncio, json, sys
-from types import SimpleNamespace
-sys.path.insert(0,sys.argv[1])
-from execution_hosts import ExecutionRepository
-from artifacts import ContentAddressedArtifactStore
-import ws_execution
-store=ExecutionRepository("execution.sqlite3",artifact_store=ContentAddressedArtifactStore("artifacts"),live_spool_bytes=8192)
-runtime=SimpleNamespace(repository=store,recovery_report={},processes=SimpleNamespace(
-    get=store.get_process,input_status=lambda _:[],
-    logs=lambda identity,**kwargs:store.read_output("process",identity,**kwargs)))
-srv=SimpleNamespace(require_runtime=lambda:SimpleNamespace(execution=runtime,sessions=SimpleNamespace(has_session=lambda chat:chat=="A")))
-handlers={}
-def register(*names):
-    return lambda func:handlers.update({name:func for name in names})
-ws_execution.register(register)
-replies=[]
-async def send(reply):
-    replies.append(reply)
-async def run():
-    for msg in json.loads(sys.argv[2]):
-        await handlers[msg["type"]](srv,SimpleNamespace(send_json=send),None,msg)
-asyncio.run(run())
-print(json.dumps(replies))
-"#;
-    let output = Command::new(python)
-        .args(["-I", "-B", "-c", script])
-        .arg(backend)
-        .arg(messages.to_string())
-        .current_dir(root.path())
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let replies: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(replies.len(), expected.len());
-    for (actual, mut expected) in replies.iter().zip(expected) {
-        if expected["type"] == "execution:snapshot" {
-            assert_eq!(
-                expected.as_object_mut().unwrap().remove("guarded_controls"),
-                Some(Value::Bool(true))
-            );
-        }
-        assert_eq!(actual, &expected);
-    }
     Ok(())
 }
 

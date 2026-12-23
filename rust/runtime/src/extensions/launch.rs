@@ -113,6 +113,6 @@ impl Extensions {
     }
 }
 
-const SOURCE: &str = include_str!("../../../../backend/extensions/source_manifest.py");
-const ENTRY: &str = include_str!("../../../../backend/extensions/worker_entry.py");
+const SOURCE: &str = include_str!("../../../../worker/extensions/source_manifest.py");
+const ENTRY: &str = include_str!("../../../../worker/extensions/worker_entry.py");
 const BOOT:&str="import sys, types\nmanifest = sys.modules['source_manifest'] = types.ModuleType('source_manifest')\nexec(compile(sys.argv.pop(1), 'source_manifest.py', 'exec'), manifest.__dict__)\nexec(compile(sys.argv.pop(1), 'worker_entry.py', 'exec'))";

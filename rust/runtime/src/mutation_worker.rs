@@ -132,11 +132,11 @@ fn path_text(path: &Path) -> Result<String> {
 impl MutationWorkerClient {
     pub fn source(app_root: &Path, root: &Path) -> Result<Self> {
         let python = app_root.join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         });
-        let script = app_root.join("backend/kernel_runtime/mutation_worker.py");
+        let script = app_root.join("worker/kernel_runtime/mutation_worker.py");
         if !script.is_file() {
             return Err(error(
                 "worker_unavailable",

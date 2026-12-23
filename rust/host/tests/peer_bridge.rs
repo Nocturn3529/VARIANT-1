@@ -152,7 +152,7 @@ mod live {
             .unwrap()
     }
 
-    fn harness(home: &Path, id: &str, legacy: bool) -> Command {
+    fn harness(home: &Path, id: &str) -> Command {
         let path = home.join("grok");
         if !path.exists() {
             use std::io::Write;
@@ -182,12 +182,7 @@ mod live {
         }
         let mut cmd = isolated(&path, home);
         cmd.env("GROK_SESSION_ID", id);
-        if legacy {
-            cmd.arg(app().join("backend/.venv/bin/python"))
-                .arg(app().join("backend/server.py"));
-        } else {
-            cmd.arg(HOST);
-        }
+        cmd.arg(HOST);
         cmd
     }
 
@@ -281,8 +276,8 @@ mod live {
     }
 
     #[tokio::test]
-    #[ignore = "uses the source backend Python environment and a private loopback host"]
-    async fn compiled_host_and_legacy_stdio_fence_owner_delivery_and_restart() {
+    #[ignore = "uses the source worker environment and a private loopback host"]
+    async fn compiled_host_and_native_stdio_fence_owner_delivery_and_restart() {
         let root = tempfile::tempdir().unwrap();
         let profile = root.path().canonicalize().unwrap();
         let dir = profile.join("registry");
@@ -305,15 +300,13 @@ mod live {
         let publication: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let token = publication["token"].as_str().unwrap();
         assert_eq!(server.post(&server.token, &json!({})).await.status(), 401);
-        let client = |who: &str, legacy: bool| {
-            Client::start(harness(&profile, who, legacy), &id, Some(&dir))
-        };
-        let mut first = client("alpha", false);
+        let client = |who: &str| Client::start(harness(&profile, who), &id, Some(&dir));
+        let mut first = client("alpha");
         let owner = first.call("peers_connection", json!({})).await;
         assert_eq!(owner["peer_id"], "grok:alpha", "{owner}");
         assert_eq!(owner["delivery_mode"], "inbox");
         assert_eq!(owner["automatic_wake_available"], false);
-        let mut second = client("beta", true);
+        let mut second = client("beta");
         let identity = second.call("peers_connection", json!({})).await;
         assert_eq!(identity["peer_id"], "grok:beta", "{identity}");
         let list = first
@@ -363,13 +356,13 @@ mod live {
             .call("peers_inspect_request", json!({"request_id":"once"}))
             .await;
         assert_eq!(receipt["state"], "replied");
-        let mut stranger = client("gamma", false);
+        let mut stranger = client("gamma");
         assert_eq!(
             stranger.call("peers_inspect", parent.clone()).await["code"],
             "peer_message_forbidden"
         );
         stranger.close().await;
-        let mut duplicate = client("alpha", false);
+        let mut duplicate = client("alpha");
         assert_eq!(
             duplicate.call("peers_connection", json!({})).await["status"],
             "conflicted"

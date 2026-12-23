@@ -7,12 +7,10 @@ or cloud models into a desktop workspace for coding, research, and desktop work.
 Keep variables, imports, and helper functions available across calls within a
 live session, combine tools through Python, and inspect intermediate results.
 
-The current preview is for technically comfortable users who want to inspect
-and adapt multi-step workflows. Source launches and new [release builds](docs/RELEASING.md) use the
-[Rust desktop and host](docs/SETUP.md#rust-desktop-and-host).
-The published Electron packages and the optional Electron source launch
-use a separate profile. Both apps keep a persistent CPython interpreter for
-each live chat.
+The Rust desktop and host run chat, storage, scheduling, model requests and
+tool approval. A supervised CPython worker keeps the live state for each
+active chat. Source launches and [release builds](docs/RELEASING.md) use
+the same architecture.
 
 [Website](https://variant-1-silk.vercel.app/) · [Setup](docs/SETUP.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Issues](https://github.com/Nocturn3529/VARIANT-1/issues)
@@ -52,7 +50,7 @@ Use the release notes for the behavior and qualification of a downloaded build.
   generation ends its live objects and background Python work.
 - **Combine code and tools.** Work with files, processes, browser/desktop
   operations, and connectors through Python, with inspectable results. The ASTB
-  tool-discovery layer exposes capabilities as needed through shared backend services.
+  tool-discovery layer exposes capabilities as needed through the Rust host.
   Search by method name to find its owning capability, category, and call signature.
 - **Inspect execution and changes.** Activity distinguishes failures, stopped
   work, and uncertain outcomes. Bounded previews redact managed or recognized
@@ -61,7 +59,7 @@ Use the release notes for the behavior and qualification of a downloaded build.
   a branch's complete delta against its detected or chosen base, browse history
   across branches without checkout, or inspect individually selected commits.
   Branch totals describe net changes. Selected-commit totals sum those commits'
-  edits. Use the [Review pane](docs/NATIVE_DESKTOP.md) to compare without
+  edits. Use the [Review pane](docs/desktop/workspace.md#review-local-git-changes) to compare without
   changing the checkout. Request commits, pushes, or pull requests
   through the agent.
 - **Choose supported local or cloud inference.** Use local models, your own API
@@ -121,7 +119,7 @@ without Node.js.
 ```sh
 git clone https://github.com/Nocturn3529/VARIANT-1.git
 cd VARIANT-1
-npm run setup:backend -- --native
+npm run setup:worker
 cargo fetch --locked
 cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
 npm start -- --check
@@ -129,59 +127,17 @@ npm start
 ```
 
 `npm start` and `npm run dev` launch Rust with a dedicated profile. Existing
-native profiles still open. The worker setup skips Electron and the Python
-server. See the [setup guide](docs/SETUP.md#add-managed-browsing-to-the-rust-app)
-for optional managed browsing and speech.
-
-For computer use, run `node scripts/install-cua-driver.js` to install or
-refresh the pinned driver.
-
-### Electron setup
-
-To open the previous desktop and its own profile, quit Rust, prepare the
-[full environment](docs/SETUP.md#use-the-full-development-environment)
-and run `npm start -- --electron` with Rust host selectors unset.
-
-On its first Mac launch, Electron opens CuaDriver’s permission guide if desktop
-access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
-under **Accessibility** and **Screen & System Audio Recording**. CuaDriver shows a
-separate cursor during desktop actions. To finish setup later, open
-**Settings → Desktop control → Allow CuaDriver** in VARIANT-1.
-
-On a fresh profile, the model guide offers a local model or a cloud provider.
-Choose **Set up later** to keep writing without sending your draft. Select
-**Continue setup** in the composer to return to the guide. When you confirm a
-cloud model, VARIANT-1 saves it for new chats and then applies it to the open
-chat. Other chats keep their saved selections.
-
-Provider Settings distinguishes saved accounts from recently checked connections.
-Use **Check** to refresh a service’s status. Some providers allow model listings
-even when you lack access to a particular model. Reconnect Nous Portal in Settings through
-the installed Hermes account. The model picker shows the exact catalog IDs and
-each model's advertised reasoning controls. Signing out in Provider Settings
-also signs Hermes out.
-The Mutation button in the bottom-right footer turns tool authoring on or off for the active chat. Select the build version to open Updates.
-Start with sample files or recoverable copies while learning how a workflow behaves.
+native profiles still open. The [full development setup](docs/SETUP.md#use-the-full-development-environment)
+adds test dependencies, managed Chromium and the desktop control driver.
+Use `cargo native` directly for a [setup without npm](docs/SETUP.md#set-up-only-the-rust-app).
 
 ### Rust profiles
 
-The [Rust-only setup](docs/SETUP.md#set-up-only-the-rust-app) uses CPython
-for the worker and needs no Node.js, Electron or Python server. If you
-already run Electron from source, keep your [full development environment](docs/SETUP.md#use-the-full-development-environment).
-
-Run `cargo native --check` to load the pinned data packages and build the host
-and desktop without opening a profile. Then run `cargo native` to open the app.
-The earlier `npm start -- --native` spelling still works.
-
-To try existing chats, quit both apps and make a verified copy of the
-[installed Electron profile](docs/NATIVE_HOST.md#copy-data-from-an-installed-electron-app)
-or [development profile](docs/NATIVE_HOST.md#copy-an-electron-development-profile).
-Open the copy with `cargo native --trial-profile "/absolute/path/to/copy"`.
-A trial pauses background jobs. Messages can still run tools or contact a model.
-
-Quit the Rust app and [compare both stopped profiles](docs/NATIVE_DESKTOP.md#compare-an-original-profile-and-a-trial)
-before returning to Electron. Reopen the installed app or run `npm start -- --electron`
-in a full checkout. Changes saved in the trial stay in that copy.
+The Electron launcher and Python web service have been retired. Their
+profiles stay separate. To inspect old data, quit the app that owns it
+and follow the [offline profile guide](docs/host/profiles.md#inspect-a-stopped-profile).
+Use `cargo native --trial-profile "/absolute/path/to/copy"` to open a
+verified copy with background jobs paused. Changes stay in that copy.
 
 ## Execution and data
 
@@ -215,41 +171,18 @@ Archived project chats remain accessible in Archived.
 
 ## Development
 
+| Where to start | What lives there |
+| --- | --- |
+| [Rust](rust/) | [Desktop UI](rust/desktop/), [host](rust/host/) and [runtime](rust/runtime/). See [why there are two Cargo workspaces](docs/ARCHITECTURE.md#two-rust-workspaces). |
+| [Worker](worker/README.md) | Supervised CPython execution, dependency locks and integration tests. |
+| [Scripts](scripts/README.md) | Development commands, checks, test fixtures and release orchestration. |
+| [Packaging](packaging/) | Platform-specific inputs for [macOS](packaging/macos/), [Windows](packaging/windows/) and [Linux](packaging/linux/). |
+| [Assets](assets/) | Branding, fonts, icons and their licenses. The PDF renderer uses [these CJK fonts](assets/fonts/pdf/README.md). |
+| [Documentation](docs/) | Current guides for the [desktop](docs/NATIVE_DESKTOP.md) and [host](docs/NATIVE_HOST.md), plus the [qualification archive](docs/evidence/README.md). |
+
 See [CONTRIBUTING.md](CONTRIBUTING.md), [validation](docs/VALIDATION.md), and
 [release management](docs/RELEASING.md). Report ordinary bugs through Issues with
 redacted reproduction steps. For sensitive reports, use [SECURITY.md](SECURITY.md).
-
-The experimental endurance controller in `experiments/live-canary/run_endurance.py`
-creates a disposable lab with one Goal coordinator and independent cloud collaborators.
-Initialize once, then run the same lab to retain its sessions and evidence:
-
-```powershell
-backend\.venv\Scripts\python.exe experiments\live-canary\run_endurance.py init --root "$env:USERPROFILE\Desktop\VARIANT-1-Endurance-Lab" --duration 7200
-backend\.venv\Scripts\python.exe experiments\live-canary\run_endurance.py preflight --root "$env:USERPROFILE\Desktop\VARIANT-1-Endurance-Lab"
-backend\.venv\Scripts\python.exe experiments\live-canary\run_endurance.py admit --root "$env:USERPROFILE\Desktop\VARIANT-1-Endurance-Lab"
-backend\.venv\Scripts\python.exe experiments\live-canary\run_endurance.py run --root "$env:USERPROFILE\Desktop\VARIANT-1-Endurance-Lab"
-```
-
-Commit the tested source before initializing a pinned live phase. The controller
-requires a disposable `OPENROUTER_API_KEY` for OpenRouter routes, or a platform-encrypted
-credential file selected by `VARIANT1_ENDURANCE_CREDENTIAL_FILE`. The default lineup
-uses Space Bunny and Qwen through OpenRouter and LongCat through Hermes's signed-in
-Nous proxy. `--routes` accepts `openrouter::MODEL` and `hermes::MODEL`; existing bare
-model IDs retain their OpenRouter meaning. OAuth tokens are not copied into the lab.
-Catalog checks verify zero prompt/completion prices for both providers. LongCat
-uses default reasoning without an invented effort scale. `status`, `pause`, `resume`,
-`continue`, `stop`, and `export` use the same `--root`; `continue` is an explicit
-operator action for blocked work. Reports distinguish artifact checks from full
-mission qualification, which still needs review. Catalog checks and short runs
-do not certify days of uptime or every browser/desktop stack.
-`reconcile` optionally refreshes missing native usage and cost measurements from
-OpenRouter generation metadata. It does not retrieve stored prompts or completions.
-
-New unattended phases select managed headless Chromium in the isolated lab and
-check that it can render before admitting agents. `admit --browser-check` adds a
-local-page rendering and screenshot gate. Browser waits requiring user recovery
-are recorded and stop the unattended phase; a working dashboard alone does not
-prove that its coordinating agent remained active.
 
 Original VARIANT-1 code is available under the [MIT License](LICENSE).
 Third-party components retain their own licenses; see

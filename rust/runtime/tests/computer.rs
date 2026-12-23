@@ -144,9 +144,9 @@ impl Fixture {
             .nth(2)
             .unwrap();
         let python = if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         };
         if !app.join(python).is_file() {
             eprintln!("Skipping computer worker cases without checkout Python");

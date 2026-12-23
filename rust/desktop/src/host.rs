@@ -22,54 +22,36 @@ use std::{
 use tungstenite::WebSocket;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Runtime {
-    Python,
-    Adapter,
-    Native,
+fn startup_error(code: Option<i32>, previous: bool) -> &'static str {
+    #[cfg(unix)]
+    if code == Some(77) {
+        return "Check the profile folder and its config folder. Your account must own both. The group and other users must have no write access.";
+    }
+    if code == Some(78) {
+        return "Chat, work and agent checkpoints need separate database files inside this profile without links. Check VARIANT1_CONVERSATION_DB, VARIANT1_WORK_DB, VARIANT1_AGENT_SNAPSHOT_DB and VARIANT1_AGENT_SNAPSHOT_DIR.";
+    }
+    if previous {
+        return "The previous connection could not be safely replaced. Check that the other app and host have exited, then reopen the app.";
+    }
+    "The host exited during startup"
 }
 
-impl Runtime {
-    fn startup_error(self, code: Option<i32>, previous: bool) -> &'static str {
-        #[cfg(unix)]
-        if self == Self::Native && code == Some(77) {
-            return "Check the profile folder and its config folder. Your account must own both. The group and other users must have no write access.";
-        }
-        if self == Self::Native && code == Some(78) {
-            return "Chat, work and agent checkpoints need separate database files inside this profile without links. Check VARIANT1_CONVERSATION_DB, VARIANT1_WORK_DB, VARIANT1_AGENT_SNAPSHOT_DB and VARIANT1_AGENT_SNAPSHOT_DIR.";
-        }
-        if previous {
-            return "The previous connection could not be safely replaced. Check that the other app and host have exited, then reopen the app.";
-        }
-        "The host exited during startup"
+fn source_trial(mode: Option<&std::ffi::OsStr>) -> Result<bool, String> {
+    match mode.unwrap_or_default().to_str() {
+        Some("" | "native") => Ok(false),
+        Some("native-trial") => Ok(true),
+        _ => Err("Only the native Rust host is supported. Unset VARIANT1_RUST_HOST_MODE and run cargo native.".into()),
     }
+}
 
-    fn select(rust: bool, mode: &str) -> Result<Self, String> {
-        match (rust, mode) {
-            (false, "") => Ok(Self::Python),
-            (true, "" | "adapter") => Ok(Self::Adapter),
-            (true, "native" | "native-trial") => Ok(Self::Native),
-            (false, _) => Err("Set VARIANT1_RUST_HOST to select a Rust host mode".into()),
-            _ => Err("Set VARIANT1_RUST_HOST_MODE to adapter, native or native-trial".into()),
-        }
-    }
+fn source_host(path: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    path.map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.symlink_metadata().is_ok_and(|m| m.is_file()))
+        .ok_or_else(|| "Run cargo native or set VARIANT1_RUST_HOST to the absolute path of the native Rust host.".into())
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Python => "Python host",
-            Self::Adapter => "Rust host with Python adapter",
-            Self::Native => "Rust host with native services",
-        }
-    }
-
-    fn matches(self, state: &serde_json::Value) -> bool {
-        let rust = state["host_runtime"] == "rust";
-        match self {
-            Self::Python => !rust,
-            Self::Adapter => rust && state["service_runtime"] == "adapter",
-            Self::Native => rust && state["service_runtime"] == "native",
-        }
-    }
+fn native_host(state: &serde_json::Value) -> bool {
+    state["host_runtime"] == "rust" && state["service_runtime"] == "native"
 }
 
 #[derive(Clone)]
@@ -77,8 +59,7 @@ pub struct Config {
     trial: bool,
     pub root: PathBuf,
     pub data: PathBuf,
-    pub runtime: Runtime,
-    executable: Option<PathBuf>,
+    executable: PathBuf,
 }
 
 impl Config {
@@ -86,7 +67,6 @@ impl Config {
     pub(crate) fn standard_bundle(&self) -> bool {
         cfg!(feature = "bundled")
             && !cfg!(feature = "smoke")
-            && self.runtime == Runtime::Native
             && !self.trial
             && env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none()
             && trial::native_profile().is_ok_and(|path| self.data == path)
@@ -122,8 +102,7 @@ impl Config {
                 trial: packaged_trial,
                 root,
                 data,
-                runtime: Runtime::Native,
-                executable: Some(host),
+                executable: host,
             });
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -136,33 +115,20 @@ impl Config {
         } else {
             root
         };
-        let executable = env::var_os("VARIANT1_RUST_HOST").map(PathBuf::from);
-        let mode = env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default();
-        let runtime = Runtime::select(executable.is_some(), &mode)?;
-        let trial = mode == "native-trial";
+        let trial = source_trial(env::var_os("VARIANT1_RUST_HOST_MODE").as_deref())?;
+        let executable = source_host(env::var_os("VARIANT1_RUST_HOST"))?;
         if trial {
             if env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none() || !trial::existing_copy(&data) {
                 return Err("Choose an existing trial copy with VARIANT1_NATIVE_DATA_DIR.".into());
             }
             trial::validate(&data, Some(&root))?;
         }
-        if executable
-            .as_ref()
-            .is_some_and(|p| !p.is_absolute() || !p.is_file())
-        {
-            return Err("Use an absolute path to the Rust host".into());
-        }
         Ok(Self {
             trial,
             root,
             data,
-            runtime,
             executable,
         })
-    }
-
-    pub fn is_rust(&self) -> bool {
-        self.executable.is_some()
     }
 }
 
@@ -193,7 +159,7 @@ impl Record {
                 .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
     }
 
-    fn healthy(&self, agent: &ureq::Agent, runtime: Runtime, trial: bool) -> bool {
+    fn healthy(&self, agent: &ureq::Agent, trial: bool) -> bool {
         let url = format!("http://127.0.0.1:{}/health", self.port);
         let Ok(mut response) = agent.get(url).call() else {
             return false;
@@ -216,7 +182,7 @@ impl Record {
             && state["ready"] != false
             && state["version"] == self.version
             && state["instance_id"] == self.instance_id
-            && runtime.matches(&state)
+            && native_host(&state)
             && trial_matches(&state, trial)
     }
 }
@@ -237,14 +203,9 @@ pub(crate) type Connection = (WebSocket<TcpStream>, greeting::Greeting);
 pub struct Host {
     trial: bool,
     child: Child,
-    #[cfg(all(windows, not(feature = "bundled")))]
-    python_launcher: Option<PathBuf>,
-    #[cfg(all(windows, not(feature = "bundled")))]
-    server: Option<variant1_workbench_files::windows::VenvChild>,
     instance: String,
     path: PathBuf,
     version: String,
-    runtime: Runtime,
     agent: ureq::Agent,
     record: Option<Record>,
     _lock: fs::File,
@@ -255,7 +216,7 @@ impl Host {
         let data = &config.data;
         let lock = handshake::lock(data)?;
         let path = data.join("backend.json");
-        let previous = handshake::previous(&path, config.is_rust())?;
+        let previous = handshake::previous(&path)?;
         let instance = Uuid::new_v4().simple().to_string();
         let version = serde_json::from_slice::<serde_json::Value>(
             &fs::read(config.root.join("package.json"))
@@ -264,27 +225,9 @@ impl Host {
         .ok()
         .and_then(|v| v["version"].as_str().map(str::to_owned))
         .ok_or("Missing application version")?;
-        let mut command = if let Some(executable) = &config.executable {
-            let mut host = Command::new(executable);
-            host.arg("--app-root").arg(&config.root);
-            host
-        } else if cfg!(feature = "bundled") {
-            return Err("Missing bundled Rust host".into());
-        } else {
-            let interpreter = if cfg!(windows) {
-                "backend/.venv/Scripts/python.exe"
-            } else {
-                "backend/.venv/bin/python"
-            };
-            let mut python = Command::new(config.root.join(interpreter));
-            variant1_workbench_files::profile::isolate_python_service(&mut python);
-            python.arg(config.root.join("backend/server.py"));
-            python
-        };
-        if config.runtime != Runtime::Native {
-            command.env_remove("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT");
-        }
-        if config.runtime != Runtime::Native || config.trial || cfg!(feature = "bundled") {
+        let mut command = Command::new(&config.executable);
+        command.arg("--app-root").arg(&config.root);
+        if config.trial || cfg!(feature = "bundled") {
             command
                 .env_remove("VARIANT1_RUST_GROK_HOME")
                 .env_remove("VARIANT1_RUST_GROK_EXECUTABLE");
@@ -298,7 +241,9 @@ impl Host {
                     .env_remove("VARIANT1_SECRETSTORE_KEY");
             }
         } else {
-            command.env_remove("VARIANT1_RUST_PACKAGED");
+            command
+                .env_remove("VARIANT1_RUST_PACKAGED")
+                .env("VARIANT1_RUST_HOST_MODE", "native");
             if config.trial {
                 variant1_workbench_files::profile::isolate_trial(&mut command);
                 command.env("VARIANT1_RUST_HOST_MODE", "native-trial");
@@ -352,7 +297,7 @@ impl Host {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Could not launch the selected host. {e}"))?;
+            .map_err(|e| format!("Could not launch the native Rust host. {e}"))?;
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -362,15 +307,9 @@ impl Host {
         let mut host = Host {
             trial: config.trial,
             child,
-            #[cfg(all(windows, not(feature = "bundled")))]
-            python_launcher: (config.runtime == Runtime::Python && !config.is_rust())
-                .then(|| PathBuf::from(command.get_program())),
-            #[cfg(all(windows, not(feature = "bundled")))]
-            server: None,
             instance,
             path,
             version,
-            runtime: config.runtime,
             agent,
             record: None,
             _lock: lock,
@@ -380,10 +319,7 @@ impl Host {
             match host.child.try_wait() {
                 Ok(None) => {}
                 Ok(Some(status)) => {
-                    return Err(host
-                        .runtime
-                        .startup_error(status.code(), previous.is_some())
-                        .into());
+                    return Err(startup_error(status.code(), previous.is_some()).into());
                 }
                 Err(_) => return Err("Could not check the host process during startup".into()),
             }
@@ -411,20 +347,9 @@ impl Host {
         else {
             return;
         };
-        if record.pid != self.child.id() {
-            #[cfg(not(all(windows, not(feature = "bundled"))))]
-            return;
-            #[cfg(all(windows, not(feature = "bundled")))]
-            {
-                let Some(server) = self.python_launcher.as_ref().and_then(|path| {
-                    variant1_workbench_files::windows::venv_child(self.child.id(), record.pid, path)
-                }) else {
-                    return;
-                };
-                self.server = Some(server);
-            }
+        if record.pid == self.child.id() {
+            self.record = Some(record);
         }
-        self.record = Some(record);
     }
 
     fn matching_record(&self) -> Option<&Record> {
@@ -432,34 +357,15 @@ impl Host {
         (self.read_record()? == *record).then_some(record)
     }
 
-    fn removable(&self) -> bool {
-        #[cfg(all(windows, not(feature = "bundled")))]
-        if self.server.as_ref().is_some_and(|server| !server.exited()) {
-            return false;
-        }
-        self.matching_record().is_some()
-    }
-
     pub fn running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn live_record(&self) -> Option<&Record> {
-        #[cfg(all(windows, not(feature = "bundled")))]
-        if self.server.as_ref().is_some_and(|server| !server.is_live()) {
+    fn verified(&self) -> Option<&Record> {
+        if !self.matching_record()?.healthy(&self.agent, self.trial) {
             return None;
         }
         self.matching_record()
-    }
-
-    fn verified(&self) -> Option<&Record> {
-        if !self
-            .live_record()?
-            .healthy(&self.agent, self.runtime, self.trial)
-        {
-            return None;
-        }
-        self.live_record()
     }
 
     pub fn connect(&self, pinned: Option<&str>) -> Option<Connection> {
@@ -472,11 +378,7 @@ impl Host {
         stream.set_read_timeout(timeout).ok()?;
         let mut url = format!("ws://{addr}/ws?token={}", record.token);
         if let Some(chat) = pinned {
-            if self.runtime != Runtime::Native
-                || chat.is_empty()
-                || chat.trim() != chat
-                || chat.chars().any(char::is_control)
-            {
+            if chat.is_empty() || chat.trim() != chat || chat.chars().any(char::is_control) {
                 return None;
             }
             let query = url::form_urlencoded::Serializer::new(String::new())
@@ -492,10 +394,7 @@ impl Host {
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(32)))
             .ok()?;
-        Some((
-            socket,
-            greeting::Greeting::new(record, self.runtime, self.trial, pinned),
-        ))
+        Some((socket, greeting::Greeting::new(record, self.trial, pinned)))
     }
 }
 
@@ -509,7 +408,7 @@ impl Drop for Host {
                     .post(format!("http://127.0.0.1:{}/shutdown", record.port))
                     .header("Authorization", format!("Bearer {}", record.token))
                     .send_empty()
-                    .map(|response| drain::grace(self.runtime, &response))
+                    .map(|response| drain::grace(&response))
                     .unwrap_or(drain::DEFAULT);
                 let start = Instant::now();
                 while self.running() && start.elapsed() < grace {
@@ -520,7 +419,7 @@ impl Drop for Host {
                 let _ = self.child.kill();
             }
         }
-        if self.child.wait().is_ok() && self.removable() {
+        if self.child.wait().is_ok() && self.matching_record().is_some() {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -546,25 +445,18 @@ mod tests {
         state["work"]["trial_profile"] = serde_json::Value::Null;
         assert!(!super::trial_matches(&state, true));
         assert!(super::trial_matches(&state, false));
-        assert!(matches!(
-            Runtime::select(true, "native-trial"),
-            Ok(Runtime::Native)
-        ));
-        assert!(Runtime::select(false, "native-trial").is_err());
+        assert!(source_trial(Some("native-trial".as_ref())).unwrap());
     }
 
     #[cfg(unix)]
     #[test]
     fn folder_permissions_take_priority_only_on_native_permission_refusal() {
         for previous in [true, false] {
-            let message = Runtime::Native.startup_error(Some(77), previous);
+            let message = startup_error(Some(77), previous);
             assert!(message.contains("profile folder") && message.contains("config folder"));
             assert!(!message.contains("previous connection"));
-            for runtime in [Runtime::Python, Runtime::Adapter] {
-                assert_ne!(runtime.startup_error(Some(77), previous), message);
-            }
             for code in [None, Some(1), Some(78)] {
-                assert_ne!(Runtime::Native.startup_error(code, previous), message);
+                assert_ne!(startup_error(code, previous), message);
             }
         }
     }
@@ -572,40 +464,58 @@ mod tests {
     #[test]
     fn database_guidance_requires_the_native_startup_code() {
         for previous in [true, false] {
-            let message = Runtime::Native.startup_error(Some(78), previous);
+            let message = startup_error(Some(78), previous);
             assert!(
                 message.contains("VARIANT1_CONVERSATION_DB")
                     && message.contains("VARIANT1_WORK_DB")
                     && message.contains("VARIANT1_AGENT_SNAPSHOT_DB")
                     && message.contains("VARIANT1_AGENT_SNAPSHOT_DIR")
             );
-            for runtime in [Runtime::Python, Runtime::Adapter] {
-                assert_ne!(runtime.startup_error(Some(78), previous), message);
-            }
             assert_eq!(
-                Runtime::Native
-                    .startup_error(None, previous)
-                    .contains("previous connection"),
+                startup_error(None, previous).contains("previous connection"),
                 previous
             );
         }
     }
     #[test]
-    fn explicit_service_mode_must_match_the_health_response() {
-        let python = serde_json::json!({"status":"ok"});
-        let native = serde_json::json!({"host_runtime":"rust","service_runtime":"native"});
-        let adapter = serde_json::json!({"host_runtime":"rust","service_runtime":"adapter"});
-        assert!(Runtime::select(false, "native").is_err());
-        assert!(Runtime::select(true, "unknown").is_err());
-        for (mode, expected, other) in [
-            ("native", &native, &adapter),
-            ("adapter", &adapter, &native),
-            ("", &adapter, &native),
+    fn source_requires_a_native_binary_and_rejects_retired_modes() {
+        assert!(!source_trial(None).unwrap());
+        assert!(!source_trial(Some("native".as_ref())).unwrap());
+        for invalid in ["adapter", "python", "unknown", "native "] {
+            assert!(source_trial(Some(invalid.as_ref())).is_err());
+        }
+        assert!(source_host(None).unwrap_err().contains("cargo native"));
+        assert!(source_host(Some("relative".into())).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("variant1-host");
+        assert!(source_host(Some(temp.path().into())).is_err());
+        assert!(source_host(Some(executable.clone().into())).is_err());
+        fs::write(&executable, []).unwrap();
+        assert_eq!(
+            source_host(Some(executable.clone().into())).unwrap(),
+            executable
+        );
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link");
+            std::os::unix::fs::symlink(&executable, &link).unwrap();
+            assert!(source_host(Some(link.into())).is_err());
+        }
+    }
+    #[test]
+    fn health_requires_both_native_runtime_markers() {
+        use serde_json::json;
+        assert!(native_host(
+            &json!({"host_runtime":"rust","service_runtime":"native"})
+        ));
+        for state in [
+            json!({"status":"ok"}),
+            json!({"host_runtime":"rust"}),
+            json!({"service_runtime":"native"}),
+            json!({"host_runtime":"rust","service_runtime":"adapter"}),
+            json!({"host_runtime":"python","service_runtime":"native"}),
         ] {
-            let selected = Runtime::select(true, mode).unwrap();
-            assert!(selected.matches(expected));
-            assert!(!selected.matches(other));
-            assert!(!selected.matches(&python));
+            assert!(!native_host(&state));
         }
     }
     #[test]
@@ -646,14 +556,9 @@ mod tests {
         let mut host = Host {
             trial: false,
             child,
-            #[cfg(all(windows, not(feature = "bundled")))]
-            python_launcher: None,
-            #[cfg(all(windows, not(feature = "bundled")))]
-            server: None,
             instance: "launch".into(),
             path: file.path().into(),
             version: "1".into(),
-            runtime: Runtime::Native,
             agent: ureq::Agent::new_with_defaults(),
             record: None,
             _lock: tempfile::tempfile().unwrap(),
@@ -664,11 +569,11 @@ mod tests {
             |v: &serde_json::Value| fs::write(file.path(), serde_json::to_vec(v).unwrap()).unwrap();
         write(&payload);
         host.pin_record();
-        assert!(host.live_record().is_none() && !host.removable());
+        assert!(host.matching_record().is_none());
         payload["pid"] = pid.into();
         write(&payload);
         host.pin_record();
-        assert!(host.live_record().is_some() && host.removable());
+        assert!(host.matching_record().is_some());
         for (key, val) in [
             ("pid", json!(pid + 1)),
             ("ui_pid", json!(std::process::id() + 1)),
@@ -682,7 +587,7 @@ mod tests {
             changed[key] = val;
             write(&changed);
             host.pin_record();
-            assert!(host.live_record().is_none() && !host.removable(), "{key}");
+            assert!(host.matching_record().is_none(), "{key}");
         }
         drop(host);
         assert!(file.path().is_file());

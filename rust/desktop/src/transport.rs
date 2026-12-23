@@ -1,4 +1,4 @@
-use crate::host::{Config, Host, Runtime, timed_out};
+use crate::host::{Config, Host, timed_out};
 use eframe::egui;
 use serde_json::Value;
 use std::{
@@ -175,64 +175,56 @@ fn application_version(hello: &Value) -> Option<String> {
     .then(|| version.to_owned())
 }
 
-fn trial_profile(runtime: Runtime, hello: &Value) -> bool {
-    runtime == Runtime::Native
-        && hello["type"] == "hello"
-        && hello["ready"] == true
-        && hello["trial_profile"] == true
+fn trial_profile(hello: &Value) -> bool {
+    hello["type"] == "hello" && hello["ready"] == true && hello["trial_profile"] == true
 }
 
-fn managed_capture_supported(runtime: Runtime, hello: &Value) -> bool {
+fn managed_capture_supported(hello: &Value) -> bool {
     if cfg!(any(target_os = "windows", target_os = "linux")) {
-        return main_offer(runtime, hello, "managed_browser_only")
+        return main_offer(hello, "managed_browser_only")
             && hello["managed_browser_preview"] == true;
     }
     cfg!(target_os = "macos")
-        && runtime == Runtime::Native
         && hello["view_role"] == "main"
         && hello["managed_tab_capture"] == true
 }
 
-fn main_offer(runtime: Runtime, hello: &Value, capability: &str) -> bool {
-    runtime == Runtime::Native
-        && hello["type"] == "hello"
+fn main_offer(hello: &Value, capability: &str) -> bool {
+    hello["type"] == "hello"
         && hello["ready"] == true
         && hello["view_role"] == "main"
         && hello[capability] == true
 }
 
-fn offers_context_export(runtime: Runtime, hello: &Value) -> bool {
-    main_offer(runtime, hello, "context_export") && hello["context_export_owner"] == true
+fn offers_context_export(hello: &Value) -> bool {
+    main_offer(hello, "context_export") && hello["context_export_owner"] == true
 }
 
-fn offers_search_settings(runtime: Runtime, hello: &Value) -> bool {
-    main_offer(runtime, hello, "web_search_choices")
+fn offers_search_settings(hello: &Value) -> bool {
+    main_offer(hello, "web_search_choices")
 }
 
 #[cfg(any(test, target_os = "macos"))]
-fn offers_reply(runtime: Runtime, hello: &Value) -> bool {
-    regular_offer(runtime, hello, "speech_reply") && hello["speech_sample"] == true
+fn offers_reply(hello: &Value) -> bool {
+    regular_offer(hello, "speech_reply") && hello["speech_sample"] == true
 }
 
-fn offers_prewarm(runtime: Runtime, hello: &Value) -> bool {
-    regular_offer(runtime, hello, "prewarm_review")
+fn offers_prewarm(hello: &Value) -> bool {
+    regular_offer(hello, "prewarm_review")
 }
 
-fn regular_offer(runtime: Runtime, hello: &Value, capability: &str) -> bool {
-    main_offer(runtime, hello, capability)
+fn regular_offer(hello: &Value, capability: &str) -> bool {
+    main_offer(hello, capability)
         && hello["host_runtime"] == "rust"
         && hello["service_runtime"] == "native"
         && hello["trial_profile"] == false
 }
 
-fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
+fn incoming(frame: Value) -> Option<Event> {
     if crate::accounts::intercept(&frame) {
-        if runtime != Runtime::Native {
-            return None;
-        }
         return crate::accounts::parse(frame, Instant::now()).map(Event::Account);
     }
-    desktop_frame(runtime, frame).map(Event::Frame)
+    desktop_frame(frame).map(Event::Frame)
 }
 
 fn policy_fields(item: &Value, review: bool) -> bool {
@@ -263,52 +255,17 @@ fn setup_fields(item: &Value, review: bool) -> bool {
                 .is_some_and(|v| crate::local_models::hex(v, 64)))
 }
 
-fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
+fn desktop_frame(mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
         "speech:sampled" | "speech:reply:reviewed" | "speech:reply:result"
-            if !cfg!(target_os = "macos") || runtime != Runtime::Native =>
+            if !cfg!(target_os = "macos") =>
         {
             return None;
         }
-        "external-context:result"
-        | "desktop:exit:activity:result"
-        | "chat:delete:result"
-        | "kernel:release:reviewed"
-        | "kernel:release:confirmed"
-        | "kernel:recent"
-        | "kernel:cell:reviewed"
-        | "kernel:cell:confirmed"
-            if runtime != Runtime::Native =>
-        {
-            return None;
-        }
-        "extension-v2:accepted" | "extension-v2:rejected"
-            if runtime != Runtime::Native
-                && matches!(
-                    frame["operation"].as_str(),
-                    Some(
-                        "review"
-                            | "confirm"
-                            | "sources"
-                            | "install-reviewed"
-                            | "review-queued"
-                            | "cancel-queued"
-                    )
-                ) =>
-        {
-            return None;
-        }
-        "local:prewarm:result" if runtime != Runtime::Native => return None,
         "messaging:live:result" => {
-            if runtime != Runtime::Native {
-                return None;
-            }
             return crate::messaging::live::project(frame);
         }
         "messaging:gateway" | "messaging:error" => {
-            if runtime != Runtime::Native {
-                return None;
-            }
             frame.as_object_mut()?.retain(|key, _| {
                 matches!(
                     key.as_str(),
@@ -415,16 +372,8 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                 }
             }
         }
-        "orphaned_task" | "chat:recovery" | "chat:recovered" if runtime != Runtime::Native => {
-            return None;
-        }
-        "speech:settings" | "speech:settings:saved" | "speech:credential:saved"
-            if runtime != Runtime::Native =>
-        {
-            return None;
-        }
         "transcript" => {
-            if !cfg!(target_os = "macos") || runtime != Runtime::Native {
+            if !cfg!(target_os = "macos") {
                 return None;
             }
             frame.as_object_mut()?.retain(|k, _| {
@@ -435,7 +384,7 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             });
         }
         "thinking" => {
-            if runtime != Runtime::Native || frame["summary_source"] != "provider_summary" {
+            if frame["summary_source"] != "provider_summary" {
                 return None;
             }
             frame.as_object_mut()?.retain(|key, _| {
@@ -455,15 +404,6 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                         | "text"
                 )
             });
-        }
-        "web_search:choices"
-        | "service-keys:result"
-        | "searxng:status"
-        | "model:usage:summary"
-        | "performance:summary"
-            if runtime != Runtime::Native =>
-        {
-            return None;
         }
         "service-keys:result"
             if frame.get("key").is_some()
@@ -489,11 +429,7 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
         {
             return None;
         }
-        "tools"
-            if runtime == Runtime::Native
-                && frame.get("request_id").is_none()
-                && frame.get("web_search").is_some() =>
-        {
+        "tools" if frame.get("request_id").is_none() && frame.get("web_search").is_some() => {
             return Some(serde_json::json!({"type":"tools","web_search":true}));
         }
         "tools" => {
@@ -505,7 +441,7 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             });
         }
         "speak" | "speech:accepted" | "speech:rejected" | "engine" | "config"
-            if !cfg!(target_os = "macos") || runtime != Runtime::Native =>
+            if !cfg!(target_os = "macos") =>
         {
             return None;
         }
@@ -530,17 +466,12 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                 .retain(|k, _| matches!(k.as_str(), "type" | "request_id"));
             frame["voice"] = serde_json::json!({"tts":tts});
         }
-        "model:request_manifest" if runtime == Runtime::Native => {
+        "model:request_manifest" => {
             return crate::deck::provider_recovery::failed_request(&frame);
         }
-        "provider-recovery:offer" | "provider-recovery:result" if runtime != Runtime::Native => {
-            return None;
-        }
-        "tool:activity" | "model:request_manifest" => return None,
+        "tool:activity" => return None,
         "activity" if crate::deck::settlement_unknown(&frame) => {
-            if runtime == Runtime::Native && frame.get("ticket_id").is_none() {
-                return None;
-            }
+            frame.get("ticket_id")?;
             frame.as_object_mut()?.retain(|key, _| {
                 matches!(
                     key.as_str(),
@@ -633,8 +564,7 @@ impl Link {
                         }
                         #[cfg(feature = "smoke")]
                         if let Some(frame) = accounts.reply(&value.0) {
-                            let event =
-                                incoming(config.runtime, frame).expect("Synthetic account reply");
+                            let event = incoming(frame).expect("Synthetic account reply");
                             if !notify(event) {
                                 return;
                             }
@@ -660,118 +590,61 @@ impl Link {
                                 misses = 0;
                                 let origin =
                                     frame["submission_origin"].as_str().unwrap_or_default();
-                                chat_windows =
-                                    config.runtime == Runtime::Native && window::supports(&frame);
+                                chat_windows = window::supports(&frame);
                                 if !notify(Event::Online {
                                     epoch,
                                     origin: origin.to_owned(),
                                     application_version: application_version(&frame),
                                     chat_windows,
-                                    managed_capture: managed_capture_supported(
-                                        config.runtime,
-                                        &frame,
-                                    ),
+                                    managed_capture: managed_capture_supported(&frame),
                                     #[cfg(any(target_os = "windows", target_os = "linux"))]
                                     managed_browser_only: main_offer(
-                                        config.runtime,
                                         &frame,
                                         "managed_browser_only",
                                     ),
                                     #[cfg(any(target_os = "windows", target_os = "linux"))]
                                     managed_browser_revoke: main_offer(
-                                        config.runtime,
                                         &frame,
                                         "managed_browser_revoke",
                                     ),
-                                    trial_profile: trial_profile(config.runtime, &frame),
-                                    prewarm_review: offers_prewarm(config.runtime, &frame),
+                                    trial_profile: trial_profile(&frame),
+                                    prewarm_review: offers_prewarm(&frame),
                                     #[cfg(target_os = "macos")]
-                                    speech_reply: offers_reply(config.runtime, &frame),
+                                    speech_reply: offers_reply(&frame),
                                     #[cfg(target_os = "macos")]
-                                    speech_sample: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "speech_sample",
-                                    ),
+                                    speech_sample: regular_offer(&frame, "speech_sample"),
                                     kernel_release_review: regular_offer(
-                                        config.runtime,
                                         &frame,
                                         "kernel_release_review",
                                     ),
-                                    kernel_recent: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "kernel_recent",
-                                    ),
-                                    kernel_cell_review: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "kernel_cell_review",
-                                    ),
+                                    kernel_recent: regular_offer(&frame, "kernel_recent"),
+                                    kernel_cell_review: regular_offer(&frame, "kernel_cell_review"),
                                     session_delete_review: regular_offer(
-                                        config.runtime,
                                         &frame,
                                         "session_delete_review",
                                     ),
                                     provider_recovery_edit: regular_offer(
-                                        config.runtime,
                                         &frame,
                                         "provider_recovery_edit",
                                     ),
                                     automation_revision: regular_offer(
-                                        config.runtime,
                                         &frame,
                                         "automation_revision",
                                     ),
-                                    exit_activity: main_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "exit_activity",
-                                    ),
-                                    messaging_live: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "messaging_live",
-                                    ),
-                                    plugin_review: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "plugin_review",
-                                    ),
-                                    plugin_queue: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "plugin_queue",
-                                    ),
-                                    service_key_review: main_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "service_key_review",
-                                    ),
-                                    searxng_review: regular_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "searxng_review",
-                                    ),
-                                    usage_summary: main_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "usage_summary",
-                                    ),
-                                    performance_summary: main_offer(
-                                        config.runtime,
-                                        &frame,
-                                        "performance_summary",
-                                    ),
-                                    context_export: offers_context_export(config.runtime, &frame),
-                                    web_search_choices: offers_search_settings(
-                                        config.runtime,
-                                        &frame,
-                                    ),
+                                    exit_activity: main_offer(&frame, "exit_activity"),
+                                    messaging_live: regular_offer(&frame, "messaging_live"),
+                                    plugin_review: regular_offer(&frame, "plugin_review"),
+                                    plugin_queue: regular_offer(&frame, "plugin_queue"),
+                                    service_key_review: main_offer(&frame, "service_key_review"),
+                                    searxng_review: regular_offer(&frame, "searxng_review"),
+                                    usage_summary: main_offer(&frame, "usage_summary"),
+                                    performance_summary: main_offer(&frame, "performance_summary"),
+                                    context_export: offers_context_export(&frame),
+                                    web_search_choices: offers_search_settings(&frame),
                                 }) {
                                     return;
                                 }
-                            } else if let Some(event) = incoming(config.runtime, frame)
+                            } else if let Some(event) = incoming(frame)
                                 && !notify(event)
                             {
                                 return;
@@ -856,7 +729,7 @@ mod tests {
         "manifest_id":format!("mreq_{}","a".repeat(32)),"outcome":"failed",
         "run":{"source":"chat","session_id":"here","run_id":"1".repeat(48),"secret":"not forwarded"},
         "messages":["private"],"route":{"provider":"private"}});
-        let projected = desktop_frame(Runtime::Native, raw.clone()).unwrap();
+        let projected = desktop_frame(raw.clone()).unwrap();
         assert_eq!(
             projected,
             json!({"type":"model:request_manifest","manifest_id":raw["manifest_id"],
@@ -872,20 +745,14 @@ mod tests {
         ] {
             let mut frame = raw.clone();
             *frame.pointer_mut(pointer).unwrap() = json!(invalid);
-            assert!(desktop_frame(Runtime::Native, frame).is_none());
-        }
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(desktop_frame(runtime, raw.clone()).is_none());
-            for kind in ["provider-recovery:offer", "provider-recovery:result"] {
-                assert!(desktop_frame(runtime, json!({"type":kind})).is_none());
-            }
+            assert!(desktop_frame(frame).is_none());
         }
     }
     #[test]
     fn prewarm_needs_a_regular_native_main_window() {
         let hello = json!({"type":"hello","ready":true,"view_role":"main","prewarm_review":true,
             "trial_profile":false,"host_runtime":"rust","service_runtime":"native"});
-        assert!(offers_prewarm(Runtime::Native, &hello));
+        assert!(offers_prewarm(&hello));
         for (k, v) in [
             ("ready", json!(false)),
             ("view_role", json!("detached_chat")),
@@ -896,13 +763,9 @@ mod tests {
         ] {
             let mut bad = hello.clone();
             bad[k] = v;
-            assert!(!offers_prewarm(Runtime::Native, &bad));
+            assert!(!offers_prewarm(&bad));
             bad.as_object_mut().unwrap().remove(k);
-            assert!(!offers_prewarm(Runtime::Native, &bad));
-        }
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!offers_prewarm(runtime, &hello));
-            assert!(desktop_frame(runtime, json!({"type":"local:prewarm:result"})).is_none());
+            assert!(!offers_prewarm(&bad));
         }
     }
 
@@ -910,7 +773,7 @@ mod tests {
     fn service_key_inventory_is_native_main_only() {
         let hello =
             json!({"type":"hello","ready":true,"view_role":"main","service_key_review":true});
-        assert!(main_offer(Runtime::Native, &hello, "service_key_review"));
+        assert!(main_offer(&hello, "service_key_review"));
         for (field, bad) in [
             ("view_role", json!("detached_chat")),
             ("ready", json!(false)),
@@ -919,21 +782,14 @@ mod tests {
         ] {
             let mut stale = hello.clone();
             stale[field] = bad;
-            assert!(!main_offer(Runtime::Native, &stale, "service_key_review"));
+            assert!(!main_offer(&stale, "service_key_review"));
         }
-        assert!(!offers_search_settings(Runtime::Native, &hello));
+        assert!(!offers_search_settings(&hello));
         let rows = json!({"type":"service-keys:result","items":[]});
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!main_offer(runtime, &hello, "service_key_review"));
-            assert!(desktop_frame(runtime, rows.clone()).is_none());
-        }
-        assert_eq!(desktop_frame(Runtime::Native, rows.clone()), Some(rows));
+        assert_eq!(desktop_frame(rows.clone()), Some(rows));
         assert!(
-            desktop_frame(
-                Runtime::Native,
-                json!({"type":"service-keys:result","items":[{"secret":"fixture"}]})
-            )
-            .is_none()
+            desktop_frame(json!({"type":"service-keys:result","items":[{"secret":"fixture"}]}))
+                .is_none()
         );
     }
 
@@ -945,18 +801,15 @@ mod tests {
             hello["trial_profile"] = trial.into();
             hello["context_export"] = json!(true);
             hello["context_export_owner"] = json!(true);
-            assert!(offered(Runtime::Native, &hello));
+            assert!(offered(&hello));
             for name in ["context_export", "context_export_owner"] {
                 let mut earlier = hello.clone();
                 earlier.as_object_mut().unwrap().remove(name);
-                assert!(!offered(Runtime::Native, &earlier));
+                assert!(!offered(&earlier));
                 for flag in [Value::Null, json!(false), json!(1), json!("true")] {
                     earlier[name] = flag;
-                    assert!(!offered(Runtime::Native, &earlier));
+                    assert!(!offered(&earlier));
                 }
-            }
-            for rt in [Runtime::Python, Runtime::Adapter] {
-                assert!(!offered(rt, &hello));
             }
             for (k, v) in [
                 ("view_role", json!("detached_chat")),
@@ -964,7 +817,7 @@ mod tests {
             ] {
                 let mut other = hello.clone();
                 other[k] = v;
-                assert!(!offered(Runtime::Native, &other));
+                assert!(!offered(&other));
             }
         }
     }
@@ -973,27 +826,23 @@ mod tests {
     fn performance_needs_its_own_main_capability() {
         let mut hello =
             json!({"type":"hello","view_role":"main","ready":true,"usage_summary":true});
-        let offered = |runtime, frame: &Value| main_offer(runtime, frame, "performance_summary");
-        assert!(!offered(Runtime::Native, &hello));
+        let offered = |frame: &Value| main_offer(frame, "performance_summary");
+        assert!(!offered(&hello));
         hello["performance_summary"] = true.into();
-        assert!(offered(Runtime::Native, &hello));
+        assert!(offered(&hello));
         hello["trial_profile"] = true.into();
-        assert!(offered(Runtime::Native, &hello));
+        assert!(offered(&hello));
         let frame = json!({"type":"performance:summary"});
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!offered(runtime, &hello));
-            assert!(desktop_frame(runtime, frame.clone()).is_none());
-        }
-        assert_eq!(desktop_frame(Runtime::Native, frame.clone()), Some(frame));
+        assert_eq!(desktop_frame(frame.clone()), Some(frame));
         hello["view_role"] = "detached_chat".into();
-        assert!(!offered(Runtime::Native, &hello));
+        assert!(!offered(&hello));
     }
 
     #[test]
     fn usage_is_scoped_to_an_advertised_native_main_including_trials() {
         let mut hello =
             json!({"type":"hello","view_role":"main","ready":true,"usage_summary":true});
-        let supports = |h: &Value| main_offer(Runtime::Native, h, "usage_summary");
+        let supports = |h: &Value| main_offer(h, "usage_summary");
         assert!(supports(&hello));
         hello["trial_profile"] = json!(true);
         assert!(supports(&hello));
@@ -1007,28 +856,19 @@ mod tests {
             assert!(!supports(&bad));
         }
         let msg = json!({"type":"model:usage:summary"});
-        assert_eq!(
-            desktop_frame(Runtime::Native, msg.clone()),
-            Some(msg.clone())
-        );
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!main_offer(runtime, &hello, "usage_summary"));
-            assert!(desktop_frame(runtime, msg.clone()).is_none());
-        }
+        assert_eq!(desktop_frame(msg.clone()), Some(msg.clone()));
     }
 
     #[test]
     fn reply_reviews_require_both_regular_host_offers_and_a_native_mac_player() {
         let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
             "service_runtime":"native","trial_profile":false,"speech_sample":true,"speech_reply":true});
-        for runtime in [Runtime::Native, Runtime::Python, Runtime::Adapter] {
-            assert_eq!(offers_reply(runtime, &hello), runtime == Runtime::Native);
-            for frame in ["speech:reply:reviewed", "speech:reply:result"] {
-                assert_eq!(
-                    desktop_frame(runtime, json!({"type":frame})).is_some(),
-                    runtime == Runtime::Native && cfg!(target_os = "macos")
-                );
-            }
+        assert!(offers_reply(&hello));
+        for frame in ["speech:reply:reviewed", "speech:reply:result"] {
+            assert_eq!(
+                desktop_frame(json!({"type":frame})).is_some(),
+                cfg!(target_os = "macos")
+            );
         }
         for (k, v) in [
             ("speech_sample", json!(false)),
@@ -1041,33 +881,25 @@ mod tests {
         ] {
             let mut bad = hello.clone();
             bad[k] = v;
-            assert!(!offers_reply(Runtime::Native, &bad));
+            assert!(!offers_reply(&bad));
         }
     }
 
     #[test]
     fn sample_events_are_native_and_only_available_with_a_mac_player() {
-        for runtime in [Runtime::Native, Runtime::Python, Runtime::Adapter] {
-            let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
                 "service_runtime":"native","trial_profile":false,"speech_sample":true});
-            let msg = json!({"type":"speech:sampled","status":"ready"});
-            assert_eq!(
-                desktop_frame(runtime, msg).is_some(),
-                cfg!(target_os = "macos") && runtime == Runtime::Native
-            );
-            assert_eq!(
-                regular_offer(runtime, &hello, "speech_sample"),
-                runtime == Runtime::Native
-            );
-            for (field, value) in [
-                ("speech_sample", json!(1)),
-                ("trial_profile", json!(true)),
-                ("view_role", json!("detached_chat")),
-            ] {
-                let mut altered = hello.clone();
-                altered[field] = value;
-                assert!(!regular_offer(runtime, &altered, "speech_sample"));
-            }
+        let msg = json!({"type":"speech:sampled","status":"ready"});
+        assert_eq!(desktop_frame(msg).is_some(), cfg!(target_os = "macos"));
+        assert!(regular_offer(&hello, "speech_sample"));
+        for (field, value) in [
+            ("speech_sample", json!(1)),
+            ("trial_profile", json!(true)),
+            ("view_role", json!("detached_chat")),
+        ] {
+            let mut altered = hello.clone();
+            altered[field] = value;
+            assert!(!regular_offer(&altered, "speech_sample"));
         }
     }
 
@@ -1078,11 +910,7 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let mut status = json!({"type":"messaging:live:result","client_request_id":id,"adapter":"discord","operation":"review",
             "status":"unavailable","action":"","connection_id":"","review_id":"","bot_id":""});
-        for runtime in [Runtime::Adapter, Runtime::Python] {
-            assert!(!regular_offer(runtime, &hello, "messaging_live"));
-            assert!(desktop_frame(runtime, status.clone()).is_none());
-        }
-        assert!(regular_offer(Runtime::Native, &hello, "messaging_live"));
+        assert!(regular_offer(&hello, "messaging_live"));
         for (key, change) in [
             ("trial_profile", json!(true)),
             ("view_role", json!("detached_chat")),
@@ -1090,30 +918,24 @@ mod tests {
         ] {
             let mut altered = hello.clone();
             altered[key] = change;
-            assert!(!regular_offer(Runtime::Native, &altered, "messaging_live"));
+            assert!(!regular_offer(&altered, "messaging_live"));
         }
-        assert_eq!(
-            desktop_frame(Runtime::Native, status.clone()),
-            Some(status.clone())
-        );
+        assert_eq!(desktop_frame(status.clone()), Some(status.clone()));
         status["extra"] = json!("unrequested");
         assert_eq!(
-            desktop_frame(Runtime::Native, status.clone()),
+            desktop_frame(status.clone()),
             Some(json!({"type":"messaging:live:result","client_request_id":id}))
         );
         status["client_request_id"] = "not a request".into();
-        assert!(desktop_frame(Runtime::Native, status).is_none());
+        assert!(desktop_frame(status).is_none());
     }
 
     #[test]
     fn automation_revision_is_offered_only_by_regular_native_main() {
         let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
             "service_runtime":"native","trial_profile":false,"automation_revision":true});
-        let enabled = |runtime, v: &Value| regular_offer(runtime, v, "automation_revision");
-        assert!(enabled(Runtime::Native, &hello));
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!enabled(runtime, &hello));
-        }
+        let enabled = |v: &Value| regular_offer(v, "automation_revision");
+        assert!(enabled(&hello));
         for (field, value) in [
             ("automation_revision", json!(1)),
             ("automation_revision", Value::Null),
@@ -1123,7 +945,7 @@ mod tests {
         ] {
             let mut v = hello.clone();
             v[field] = value;
-            assert!(!enabled(Runtime::Native, &v));
+            assert!(!enabled(&v));
         }
     }
 
@@ -1131,11 +953,8 @@ mod tests {
     fn provider_recovery_edit_offer_requires_a_regular_native_main() {
         let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
             "service_runtime":"native","trial_profile":false,"provider_recovery_edit":true});
-        let enabled = |runtime, v: &Value| regular_offer(runtime, v, "provider_recovery_edit");
-        assert!(enabled(Runtime::Native, &hello));
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!enabled(runtime, &hello));
-        }
+        let enabled = |v: &Value| regular_offer(v, "provider_recovery_edit");
+        assert!(enabled(&hello));
         for (field, value) in [
             ("provider_recovery_edit", json!(1)),
             ("provider_recovery_edit", Value::Null),
@@ -1145,7 +964,7 @@ mod tests {
         ] {
             let mut v = hello.clone();
             v[field] = value;
-            assert!(!enabled(Runtime::Native, &v));
+            assert!(!enabled(&v));
         }
     }
 
@@ -1153,12 +972,8 @@ mod tests {
     fn delete_review_requires_the_native_regular_main_and_literal_offer() {
         let good = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
             "service_runtime":"native","trial_profile":false,"session_delete_review":true});
-        let offered = |v: &Value| regular_offer(Runtime::Native, v, "session_delete_review");
+        let offered = |v: &Value| regular_offer(v, "session_delete_review");
         assert!(offered(&good));
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!regular_offer(runtime, &good, "session_delete_review"));
-            assert!(desktop_frame(runtime, json!({"type":"chat:delete:result"})).is_none());
-        }
         for (key, value) in [
             ("view_role", json!("detached_chat")),
             ("ready", json!(false)),
@@ -1177,35 +992,13 @@ mod tests {
     fn recent_cells_require_a_regular_main_native_window() {
         let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
             "service_runtime":"native","trial_profile":false,"kernel_recent":true});
-        assert!(regular_offer(Runtime::Native, &hello, "kernel_recent"));
-        for runtime in [Runtime::Adapter, Runtime::Python] {
-            assert!(!regular_offer(runtime, &hello, "kernel_recent"));
-            for kind in [
-                "kernel:recent",
-                "kernel:cell:reviewed",
-                "kernel:cell:confirmed",
-            ] {
-                assert!(desktop_frame(runtime, json!({"type":kind})).is_none());
-            }
-        }
+        assert!(regular_offer(&hello, "kernel_recent"));
         let mut control = hello.clone();
-        assert!(!regular_offer(
-            Runtime::Native,
-            &control,
-            "kernel_cell_review"
-        ));
+        assert!(!regular_offer(&control, "kernel_cell_review"));
         control["kernel_cell_review"] = true.into();
-        assert!(regular_offer(
-            Runtime::Native,
-            &control,
-            "kernel_cell_review"
-        ));
+        assert!(regular_offer(&control, "kernel_cell_review"));
         control["trial_profile"] = true.into();
-        assert!(!regular_offer(
-            Runtime::Native,
-            &control,
-            "kernel_cell_review"
-        ));
+        assert!(!regular_offer(&control, "kernel_cell_review"));
         for (field, value) in [
             ("view_role", json!("detached_chat")),
             ("kernel_recent", json!(1)),
@@ -1216,7 +1009,7 @@ mod tests {
         ] {
             let mut invalid = hello.clone();
             invalid[field] = value;
-            assert!(!regular_offer(Runtime::Native, &invalid, "kernel_recent"));
+            assert!(!regular_offer(&invalid, "kernel_recent"));
         }
     }
 
@@ -1224,11 +1017,7 @@ mod tests {
     fn searxng_requires_a_regular_native_main_window() {
         let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
             "service_runtime":"native","trial_profile":false,"searxng_review":true});
-        assert!(regular_offer(Runtime::Native, &hello, "searxng_review"));
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!regular_offer(runtime, &hello, "searxng_review"));
-            assert!(desktop_frame(runtime, json!({"type":"searxng:status"})).is_none());
-        }
+        assert!(regular_offer(&hello, "searxng_review"));
         for (key, value) in [
             ("searxng_review", json!("true")),
             ("view_role", json!("detached_chat")),
@@ -1238,7 +1027,7 @@ mod tests {
         ] {
             let mut other = hello.clone();
             other[key] = value;
-            assert!(!regular_offer(Runtime::Native, &other, "searxng_review"));
+            assert!(!regular_offer(&other, "searxng_review"));
         }
     }
 
@@ -1248,16 +1037,11 @@ mod tests {
             json!({"type":"hello","ready":true,"view_role":"main","web_search_choices":true});
         let edits =
             json!({"type":"tools","web_search":{"credentials":"never forward"},"items":["hidden"]});
-        assert!(offers_search_settings(Runtime::Native, &hello));
+        assert!(offers_search_settings(&hello));
         assert_eq!(
-            desktop_frame(Runtime::Native, edits.clone()),
+            desktop_frame(edits.clone()),
             Some(json!({"type":"tools","web_search":true}))
         );
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!offers_search_settings(runtime, &hello));
-            assert!(desktop_frame(runtime, edits.clone()).is_none());
-            assert!(desktop_frame(runtime, json!({"type":"web_search:choices"})).is_none());
-        }
         for (key, value) in [
             ("view_role", json!("detached_chat")),
             ("web_search_choices", json!("true")),
@@ -1265,17 +1049,14 @@ mod tests {
         ] {
             let mut stale = hello.clone();
             stale[key] = value;
-            assert!(!offers_search_settings(Runtime::Native, &stale));
+            assert!(!offers_search_settings(&stale));
         }
     }
 
     #[test]
     fn trial_indicator_requires_an_explicit_native_hello() {
         let mut hello = json!({"type":"hello","trial_profile":true,"ready":true});
-        assert!(trial_profile(Runtime::Native, &hello));
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!trial_profile(runtime, &hello));
-        }
+        assert!(trial_profile(&hello));
         for (key, value) in [
             ("type", json!("chat:session")),
             ("ready", json!(false)),
@@ -1286,18 +1067,18 @@ mod tests {
         ] {
             let mut msg = hello.clone();
             msg[key] = value;
-            assert!(!trial_profile(Runtime::Native, &msg));
+            assert!(!trial_profile(&msg));
         }
         hello.as_object_mut().unwrap().remove("trial_profile");
-        assert!(!trial_profile(Runtime::Native, &hello));
+        assert!(!trial_profile(&hello));
     }
 
     #[test]
     fn managed_browser_registration_requires_native_main_capability() {
         let hello =
             json!({"type":"hello","ready":true,"view_role":"main","managed_browser_only":true});
-        let offered = |runtime, hello: &Value| main_offer(runtime, hello, "managed_browser_only");
-        assert!(offered(Runtime::Native, &hello));
+        let offered = |hello: &Value| main_offer(hello, "managed_browser_only");
+        assert!(offered(&hello));
         for (key, value) in [
             ("type", json!("other")),
             ("ready", json!(false)),
@@ -1307,10 +1088,7 @@ mod tests {
         ] {
             let mut other = hello.clone();
             other[key] = value;
-            assert!(!offered(Runtime::Native, &other));
-        }
-        for runtime in [Runtime::Adapter, Runtime::Python] {
-            assert!(!offered(runtime, &hello));
+            assert!(!offered(&other));
         }
     }
 
@@ -1319,7 +1097,7 @@ mod tests {
         let preview = json!({"type":"hello","ready":true,"view_role":"main",
             "managed_browser_only":true,"managed_browser_preview":true});
         assert_eq!(
-            managed_capture_supported(Runtime::Native, &preview),
+            managed_capture_supported(&preview),
             cfg!(any(target_os = "windows", target_os = "linux"))
         );
         for (key, value) in [
@@ -1330,34 +1108,26 @@ mod tests {
         ] {
             let mut invalid = preview.clone();
             invalid[key] = value;
-            assert!(!managed_capture_supported(Runtime::Native, &invalid));
+            assert!(!managed_capture_supported(&invalid));
         }
-        assert!(!managed_capture_supported(Runtime::Adapter, &preview));
         let hello = json!({"view_role":"main","managed_tab_capture":true});
-        assert_eq!(
-            managed_capture_supported(Runtime::Native, &hello),
-            cfg!(target_os = "macos")
-        );
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(!managed_capture_supported(runtime, &hello));
-        }
+        assert_eq!(managed_capture_supported(&hello), cfg!(target_os = "macos"));
         for other in [
             json!({"view_role":"detached_chat","managed_tab_capture":true}),
             json!({"view_role":"main"}),
             json!({"view_role":"main","managed_tab_capture":"true"}),
             json!({"managed_tab_capture":true}),
         ] {
-            assert!(!managed_capture_supported(Runtime::Native, &other));
+            assert!(!managed_capture_supported(&other));
         }
     }
 
     #[test]
-    fn messaging_drops_adapter_values_and_unrelated_profile_fields_before_the_ui_queue() {
+    fn messaging_drops_unrelated_profile_fields_before_the_ui_queue() {
         let event = json!({"type":"messaging:gateway","client_request_id":"session","config_error":"","pairing_guard":"a".repeat(64),
            "adapters":[{"id":"team","connected":false,"config":{"enabled":false,"prefix":"private"},"values":{"token":"private"},"last_error":"private"}],
            "pairing":{"pending":[{"platform":"team","user_id":"7","text":"private"}],"approved":[],"unrelated":"private"},"other":"private"});
-        assert!(desktop_frame(Runtime::Adapter, event.clone()).is_none());
-        let frame = desktop_frame(Runtime::Native, event).unwrap();
+        let frame = desktop_frame(event).unwrap();
         assert!(!frame.to_string().contains("private"));
         assert_eq!(frame["adapters"][0]["config"]["enabled"], false);
         assert_eq!(frame["pairing"]["pending"][0]["user_id"], "7");
@@ -1371,25 +1141,9 @@ mod tests {
         let reply = json!({"type":"cloud:oauth:pending","request_id":cmd["request_id"],
         "provider":"minimax-oauth","verification_url":"https://api.minimax.io/verify","user_code":"TEST","expires_in":30,
         "token":"private","other":{"secrets":["private"]}});
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            assert!(incoming(runtime, reply.clone()).is_none());
-            assert!(
-                incoming(
-                    runtime,
-                    json!({"type":"config","request_id":cmd["request_id"],"private":true})
-                )
-                .is_none()
-            );
-        }
+        assert!(matches!(incoming(reply), Some(Event::Account(_))));
         assert!(matches!(
-            incoming(Runtime::Native, reply),
-            Some(Event::Account(_))
-        ));
-        assert!(matches!(
-            incoming(
-                Runtime::Native,
-                json!({"type":"config","request_id":cmd["request_id"],"other":"private"})
-            ),
+            incoming(json!({"type":"config","request_id":cmd["request_id"],"other":"private"})),
             Some(Event::Account(_))
         ));
         for kind in [
@@ -1402,44 +1156,24 @@ mod tests {
             "cloud:credential:items",
             "cloud:credential:rejected",
         ] {
-            assert!(incoming(Runtime::Native,json!({"type":kind,"provider":"minimax-oauth","request_id":"other-client","token":"private"})).is_none());
+            assert!(incoming(json!({"type":kind,"provider":"minimax-oauth","request_id":"other-client","token":"private"})).is_none());
         }
     }
 
     #[test]
     fn public_summary_frames_are_typed_and_projected() {
         let message = json!({"type":"thinking","summary_source":"provider_summary","text":"outline","run_id":"r"});
-        for runtime in [Runtime::Adapter, Runtime::Python] {
-            assert!(incoming(runtime, message.clone()).is_none());
-        }
         for source in [Value::Null, json!("provider_reasoning"), json!("summary")] {
             assert!(
-                incoming(
-                    Runtime::Native,
-                    json!({"type":"thinking","summary_source":source,"text":"omitted"})
-                )
-                .is_none()
+                incoming(json!({"type":"thinking","summary_source":source,"text":"omitted"}))
+                    .is_none()
             );
         }
         let mut full = message.clone();
         full["reasoning"] = json!("excluded");
         full["reasoning_details"] = json!([{"type":"reasoning.text","text":"excluded"}]);
         full["private"] = json!("excluded");
-        assert_eq!(desktop_frame(Runtime::Native, full), Some(message));
-    }
-    #[test]
-    fn only_native_services_can_supply_speech() {
-        for runtime in [Runtime::Python, Runtime::Adapter] {
-            for kind in [
-                "speak",
-                "engine",
-                "config",
-                "speech:accepted",
-                "speech:rejected",
-            ] {
-                assert!(desktop_frame(runtime, json!({"type":kind,"voice":{"tts":{}}})).is_none());
-            }
-        }
+        assert_eq!(desktop_frame(full), Some(message));
     }
     #[cfg(target_os = "macos")]
     #[test]
@@ -1453,19 +1187,17 @@ mod tests {
             full["other"] = "private".into();
             full["voice"]["stt"] = json!({"drop_path":"private"});
             full["voice"]["tts"]["providers"] = json!([{"base_url":"private"}]);
-            assert_eq!(desktop_frame(Runtime::Native, full), Some(projected));
-            assert!(
-                desktop_frame(Runtime::Native, json!({"type":kind,"other":"private"})).is_none()
-            );
+            assert_eq!(desktop_frame(full), Some(projected));
+            assert!(desktop_frame(json!({"type":kind,"other":"private"})).is_none());
         }
     }
     #[test]
     fn unconfirmed_receipts_keep_only_routing_and_status() {
-        let mut event = json!({"type":"activity","event":"run:settlement_unknown","status":"unknown","session_id":"a","run_id":"r","admission_id":"m","ticket_id":"t"});
+        let event = json!({"type":"activity","event":"run:settlement_unknown","status":"unknown","session_id":"a","run_id":"r","admission_id":"m","ticket_id":"t"});
         let mut raw = event.clone();
         raw["text"] = "not for display".into();
         raw["durable"] = false.into();
-        assert_eq!(desktop_frame(Runtime::Native, raw), Some(event.clone()));
+        assert_eq!(desktop_frame(raw), Some(event.clone()));
         for key in [
             "ticket_id",
             "admission_id",
@@ -1475,10 +1207,8 @@ mod tests {
         ] {
             let mut invalid = event.clone();
             invalid.as_object_mut().unwrap().remove(key);
-            assert!(desktop_frame(Runtime::Native, invalid).is_none());
+            assert!(desktop_frame(invalid).is_none());
         }
-        event.as_object_mut().unwrap().remove("ticket_id");
-        assert_eq!(desktop_frame(Runtime::Python, event.clone()), Some(event));
     }
 
     #[test]
@@ -1488,21 +1218,13 @@ mod tests {
         let mut full = msg.clone();
         full["items"] = json!([{"alias":"extra"}]);
         full["web_search"] = json!({"providers":[{}]});
-        assert_eq!(desktop_frame(Runtime::Native, full), Some(msg.clone()));
+        assert_eq!(desktop_frame(full), Some(msg.clone()));
         for key in ["chat_id", "request_id"] {
             let mut missing = msg.clone();
             missing[key] = Value::Null;
-            assert!(desktop_frame(Runtime::Native, missing).is_none());
+            assert!(desktop_frame(missing).is_none());
         }
-        assert!(
-            desktop_frame(Runtime::Native, json!({"type":"activity","event":"other"})).is_none()
-        );
-        assert!(
-            desktop_frame(
-                Runtime::Native,
-                json!({"type":"activity","event":"tool:result"})
-            )
-            .is_some()
-        );
+        assert!(desktop_frame(json!({"type":"activity","event":"other"})).is_none());
+        assert!(desktop_frame(json!({"type":"activity","event":"tool:result"})).is_some());
     }
 }

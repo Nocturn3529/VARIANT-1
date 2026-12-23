@@ -909,7 +909,7 @@ impl Deck {
         }
         self.notice = "The connection is busy. Please retry.".into();
     }
-    pub fn expire(&mut self, native: bool) -> Option<Value> {
+    pub fn expire(&mut self) -> Option<Value> {
         let now = Instant::now();
         self.deletion.expire(now);
         self.agents.expire(now);
@@ -953,7 +953,7 @@ impl Deck {
         if self
             .setting
             .as_ref()
-            .is_some_and(|change| change.expired(native, now))
+            .is_some_and(|change| change.expired(now))
         {
             self.setting = None;
             self.invalidate_choices();

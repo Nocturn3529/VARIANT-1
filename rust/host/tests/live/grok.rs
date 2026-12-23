@@ -85,7 +85,7 @@ async fn operator_observes_only_current_inbox_leases_and_can_disable_legacy_wake
     assert_eq!(status["result"]["bridge_only"], true);
     assert_eq!(status["result"]["items"], json!([]));
     let id = status["result"]["profile_id"].as_str().unwrap();
-    let connect = || Client::start(harness(&profile, "local-test", false), id, Some(&dir));
+    let connect = || Client::start(harness(&profile, "local-test"), id, Some(&dir));
     let mut first = connect();
     assert_eq!(
         first.call("peers_connection", json!({})).await["peer_id"],

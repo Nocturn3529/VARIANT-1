@@ -1,4 +1,3 @@
-use crate::host::Runtime;
 use eframe::egui::{Context, Response, Ui};
 
 #[cfg(target_os = "macos")]
@@ -53,8 +52,8 @@ const LABEL: &str = "Show a taskbar notification icon for this launch";
 #[cfg(target_os = "linux")]
 const LABEL: &str = "Show a system tray icon for this launch";
 
-fn eligible(runtime: Runtime, pinned: bool, trial: bool, connected: bool, installed: bool) -> bool {
-    runtime == Runtime::Native && !pinned && !trial && (connected || installed)
+fn eligible(pinned: bool, trial: bool, connected: bool, installed: bool) -> bool {
+    !pinned && !trial && (connected || installed)
 }
 
 impl Menu {
@@ -76,15 +75,8 @@ impl Menu {
         self.item.as_mut()?.poll()
     }
 
-    pub fn preferences(
-        &mut self,
-        ui: &mut Ui,
-        runtime: Runtime,
-        pinned: bool,
-        trial: bool,
-        connected: bool,
-    ) {
-        if eligible(runtime, pinned, trial, connected, self.item.is_some()) {
+    pub fn preferences(&mut self, ui: &mut Ui, pinned: bool, trial: bool, connected: bool) {
+        if eligible(pinned, trial, connected, self.item.is_some()) {
             let _ = draw(ui, &mut self.item, &mut self.notice, Item::install);
         }
     }
@@ -178,18 +170,13 @@ mod tests {
 
     #[test]
     fn only_a_regular_native_main_can_offer_a_menu() {
-        for mode in [Runtime::Native, Runtime::Python, Runtime::Adapter] {
-            for trial in [false, true] {
-                for pinned in [false, true] {
-                    assert_eq!(
-                        eligible(mode, pinned, trial, true, false),
-                        mode == Runtime::Native && !trial && !pinned
-                    );
-                    assert!(!eligible(mode, pinned, trial, false, false));
-                }
+        for trial in [false, true] {
+            for pinned in [false, true] {
+                assert_eq!(eligible(pinned, trial, true, false), !trial && !pinned);
+                assert!(!eligible(pinned, trial, false, false));
             }
         }
-        assert!(eligible(Runtime::Native, false, false, false, true));
+        assert!(eligible(false, false, false, true));
         assert_eq!(Menu::default().poll(), None);
     }
 

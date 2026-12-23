@@ -1,30 +1,22 @@
 # Architecture
 
-VARIANT-1 has two desktop launch paths. Both keep a persistent CPython
-interpreter for each live chat. See [source setup](SETUP.md) for prerequisites
-and [the host guide](NATIVE_HOST.md#choose-the-host) for the development selectors.
-
 ## Desktop and host ownership
 
-The [migration and rollback guide](NATIVE_MIGRATION.md) lists the owner of
-each service, the Python worker roles and the checks for switching hosts.
+The [desktop](../rust/desktop) renders the interface and starts the matching
+[Rust host](../rust/host). The [runtime](../rust/runtime) owns the model
+loop, tool dispatch, storage and worker supervision. The desktop connects to
+the host over authenticated IPv4 loopback. It checks the launch record,
+instance, runtime and trial status. A detached window connects to that host
+with a chat-scoped view.
 
-| Launch | Desktop | Service owner |
-| --- | --- | --- |
-| `npm start -- --electron` without host selectors | Electron and React | The Python server owns the chat loop and local services. |
-| Development with an explicit Rust listener in adapter mode | Existing desktop | Rust manages the listener, desktop identity and shutdown. One private Python service runs the chat loop. |
-| `npm start`, `npm run dev` or `cargo native` | Rust desktop in `rust/desktop` | The Rust host in `rust/host` owns sessions, routing, tool admission and background work. It uses `rust/runtime` for worker and capability management. |
-
-The native host starts chat kernels on demand. It does not start a Python
-server or forward a failed operation to the adapter. The desktop authenticates
-the host and checks its owner, instance, runtime and trial status before use.
-The selected host holds the profile writer locks. A second window attaches to
-that host with an authenticated, chat-scoped view.
+Only one host may write a profile. See [launch selection](host/startup.md#choose-the-host)
+and [migration and rollback](NATIVE_MIGRATION.md) for the differences
+between an ordinary launch, a trial and an offline inspection.
 
 The native app uses a separate profile by default. To inspect existing data,
-stop the original writer, [verify a copy](NATIVE_HOST.md#check-a-copy-before-a-trial)
+stop the original writer, [verify a copy](host/trials.md#check-a-copy-before-a-trial)
 and open it with background jobs paused. An explicit turn can still have
-external effects. After shutdown, [compare the saved history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial)
+external effects. After shutdown, [compare the saved history and receipts](host/trials.md#compare-chat-history-after-a-trial)
 before deciding which profile to keep.
 
 ## One model-facing execution path
@@ -38,7 +30,7 @@ model -> Python cell -> mounted proxy -> capability broker -> canonical service
 
 ASTB exposes capabilities progressively, as they are needed. Python can hold
 data, compose calls, create helpers, and transform intermediate results. The
-backend service responsible for a resource remains its authoritative owner.
+Rust service responsible for a resource remains its authoritative owner.
 New integrations should extend this path rather than introduce competing tool
 loops or state controllers.
 
@@ -55,51 +47,20 @@ for each path. Recovery reverts a replacement only while its identity and bytes
 match the recorded publication. It retains older interrupted journals without
 publication evidence for review.
 
-The desktop frontend is in `frontend/main-deck/src`. Electron lifecycle, IPC,
-and native-window modules live at the repository root. Backend domain packages
-include `kernel_runtime`, `session_catalog`, `session_runtime`, `browser_fabric`,
-`desktop_fabric`, `execution_hosts`, `work_fabric`, `peers`, and `extensions`.
-Provider calls use the backend model-routing path.
+The Rust desktop receives host events and submits explicit user decisions.
+The host checks the connection, chat, window and reviewed operation before
+applying a change. The [desktop guide](NATIVE_DESKTOP.md) describes the
+controls and platform-specific capabilities.
 
-Desktop control uses the pinned cua-driver on every platform, below Desktop
-Fabric. The model sees only the `computer` object. The backend starts the driver
-on first use, checks it against the bundled `VERSION` pin, and restarts it after a
-crash without replaying input whose effect is unknown. Each run drives its own
-driver session, ended with the run so later input for it is refused. The driver
-receives an allowlisted environment without provider keys, and its upstream
-telemetry is off unless `VARIANT1_CUA_TELEMETRY=1`.
-
-Desktop Fabric requests structured accessibility rows and a screenshot from
-one driver snapshot, so control tokens refer to the view the model sees.
-Static labels remain readable for verification. Only controls with driver
-tokens can receive element-targeted input. The control page reports whether
-the driver returned the full accessibility tree and its static labels.
-Action receipts record the selected delivery. Background and semantic actions
-use fresh evidence from the target window. Physical input also checks current
-foreground ownership before recording a verified effect.
-
-On Linux, Settings → Desktop control shows the window backend selected for
-CuaDriver. On Hyprland, the backend passes the session's compositor identity
-to the driver so it can discover native windows. This selection is independent
-of Electron's `--ozone-platform` flag. A window must have a verifiable process
-and window ID. Accessibility, input and window capture depend on the compositor
-and the target application. On a Wayland desktop with XWayland available,
-starting VARIANT-1 with `CUA_DRIVER_RS_ENABLE_WAYLAND=0` selects the X11
-route for XWayland applications. [Pinned Linux driver documentation](https://github.com/trycua/cua/blob/37a981c7119f05a2ada3f3b41c1dd3a9f6779e2a/libs/cua-driver/rust/Skills/cua-driver/LINUX.md#wayland)
-
-On macOS the driver ships as trycua's signed `CuaDriver.app`, because macOS gives
-Accessibility and Screen Recording to the responsible app and VARIANT-1 has no
-Developer ID. The backend checks the bundle's signature (`com.trycua.driver`,
-trycua's team) before each launch, starts a private daemon through LaunchServices
-so CuaDriver holds the grants across VARIANT-1 updates, and talks MCP to it
-through `cua-driver mcp --embedded --socket`. On the first Mac launch, the
-main Deck requests permission setup when it connects to the backend. CuaDriver
-guides the user through any missing grants. The backend keeps the guide open
-while macOS is waiting and confirms both grants with a read-only
-`check_permissions` call. Users can retry from Settings → Desktop control.
+Desktop control uses the pinned cua-driver. The Rust
+[desktop control crate](../rust/desktop-control) owns the driver session.
+Tool responses are scoped to the initiating request. When the outcome of an
+input is unknown the client must inspect the target before retrying. Driver
+checks in `scripts/driver` are independent test clients. The macOS build
+includes the vendor-signed driver and checks the bundle before use.
 
 Guided setup sends `mode:set` with `scope: "default"`, a `request_id`, and
-the selected cloud provider and model. The backend validates the configured
+the selected cloud provider and model. The host validates the configured
 provider and the new-chat support rules, then saves mode, provider and model
 in one write. The matching `mode:ack` reports `applied` with the saved route
 or `rejected` with a code and message. After a disconnect, `config:get`
@@ -157,8 +118,9 @@ call that the runtime rejects before execution has a compact representation
 in later model requests. The saved run keeps the original arguments and
 correlated error. Provider replay that requires exact call arguments keeps them.
 
-`session_catalog.service` publishes categories, mounts, and disclosure; its
-mutation manager delegates disposable execution to the mutation worker client.
+The Rust catalog determines the capabilities available to each chat.
+The worker exposes the selected contracts through Python proxies.
+
 Cross-category discovery indexes method names as well as capability roots.
 An exact method search returns its owning root, category selection and up to
 three matching call signatures without changing the mount. Local
@@ -169,43 +131,18 @@ A mount that displaces a user variable restores that binding on unmount.
 mount reports whether the worker has installed the new contracts. Inspect that
 status before using a new method in the same cell.
 
-`kernel_runtime.lease` owns one worker generation, while `continuity` coordinates
-portable capture/restoration and `worker_bridge` carries capability proxies.
-The separate `resources` module observes the interpreter and its owned process
-tree without changing their lifetime. Resource protocols describe the process
-and ownership interfaces used by that observer.
+The Rust runtime owns worker generations, deadlines and checkpoint
+decisions. The [kernel supervisor](../rust/kernel-supervisor) manages
+processes and framed REPL transport. A successful write only proves
+delivery to the input pipe. Only a terminal result establishes the outcome
+of a cell. Losing a receipt does not authorize an automatic replay.
 
-The [optional Rust supervisor](VALIDATION.md#rust-kernel-supervisor) sits
-between a lease and its existing CPython command. The host still admits cells,
-reserves generations, owns the process group or Job Object, and records effects.
-The supervisor starts one interpreter and relays bounded REPL frames. The
-interpreter connects directly to the existing authenticated capability bridge.
-Disposable mutation workers use their original launch path.
-
-On the supervised path the host checks the launcher's identity and the
-interpreter's process membership before accepting readiness. Kernel status
-reports the interpreter as `pid` and the launcher as `supervisor_pid`. A write
-receipt confirms delivery to the interpreter's input pipe. Only the worker's
-terminal event establishes the cell outcome. A lost receipt after dispatch
-must never trigger automatic replay.
-
-The independent [Rust host services option](VALIDATION.md#rust-host-services)
-loads one shared library into the Python backend. The host still owns socket
-I/O, request admission, generation and caller checks, cancellation, tool
-dispatch and receipts. Rust authenticates incoming bridge frames and signs
-outgoing responses, including progress, errors and streamed parts. The
-CPython client and the model-facing tool API are unchanged. Closing a bridge
-signals active calls and drains connection handlers, including clients that
-have sent only part of a frame.
-
-For `read_file`, the host resolves the path and opens the file once. The
-native reader duplicates that open descriptor or Windows handle, scans in
-chunks, and preserves UTF-8 replacement, line endings and whole-line limits.
-It hashes the source and decoded text in one pass. The host compares device,
-inode, size and modification time on the open handle before and after the
-scan. A detected change rejects the result. Both paths share the display,
-typed window, complete text and scoped artifact projections. A failed native
-operation does not retry through Python.
+The host handles admission, scope, generation, cancellation, tool dispatch
+and receipts. The CPython worker carries the [capability proxies](../worker/kernel_runtime/worker_bridge.py).
+The host links its file reader and process helpers directly into Rust.
+For `read_file` it opens a source once, reads in chunks and checks the file
+identity before and after scanning. The reader preserves UTF-8 replacement,
+line endings and whole-line limits and hashes both raw and decoded content.
 
 ## State lifetimes
 
@@ -293,10 +230,10 @@ their results and images. An ordinary next turn starts with the saved conversati
 and fresh instructions. Earlier cell results stay available through
 `session.context()`. The measured input can therefore fall sharply between turns
 even when every user message and reply is still present. If there is no matching
-request receipt, the backend labels the projected conversation as an estimate.
+request receipt, the host labels the projected conversation as an estimate.
 
 Some providers send the same display text as both reasoning and a summary.
-The first channel streams immediately. The backend waits to show a matching
+The first channel streams immediately. The host waits to show a matching
 second channel until the text diverges or the call ends with two different
 texts. Each retry and each model call keeps its own identity. Reopening an
 older chat pairs identical completed rows from opposite channels within the
@@ -336,29 +273,6 @@ already recorded generation IDs. It retains native-token counters and reported
 costs, excludes normalized router counts with different token units, and never
 requests stored generation content.
 
-The experimental endurance observer runs outside the isolated backend. Its SQLite
-journal retains session identities, feed revisions, interventions and bounded
-metadata samples. Agents receive an outcome-level mission and evolving resources;
-the observer does not assign team work or synthesize continuation prompts. A local
-lease prevents concurrent observers from owning one lab. Source commits and model
-routes are pinned per phase; catalog checks reject unavailable or non-free routes.
-Mixed phases use OpenRouter credentials only for OpenRouter, and Hermes's existing
-OAuth proxy for Nous. The lab records advertised context limits and separate
-reasoning policies; a model without an effort scale keeps its default reasoning.
-Retained session routes are verified before continuation. Read-only peer summaries
-count real request/result correlations without exporting message content; queries
-have a time bound so diagnostics cannot stall the observer as history grows.
-JSONL/CSV exports use a consistent database snapshot and bounded batches. Artifact
-grades, continuous-operation evidence and recovery interventions remain distinct;
-the controller does not claim full mission qualification from file checks alone.
-Headless phase initialization pins a managed browser selection in the lab's own
-Browser Fabric settings. Chromium provisioning and a local render check precede
-Goal admission. Optional browser admission verifies a recent chat-scoped observation
-and its content-addressed PNG, rather than trusting an agent's screenshot claim.
-The observer exposes pending browser user-recovery operations without exporting
-profile paths, URLs or error bodies; such waits end an unattended phase and retain
-its cancellation evidence. Desktop browser selection and kernel deadline policy
-remain separate from this test configuration.
 The former fact/profile memory store, automatic recall, extraction, proposals,
 approvals, and consolidation have been retired. Startup removes only those
 memory tables from the shared ASTB database. `/remember` reports that fact saving
@@ -587,31 +501,9 @@ drafts, pending input/preparation, and unfinished settings or annotation request
 are protected, including unconfirmed trace evidence; settled admission fences
 survive idle view eviction.
 
-The WebSocket reader accepts embedded-browser acknowledgements independently
-of an ordered, bounded ordinary-command worker. Disconnect cleanup discards
-unstarted commands and gives the active command up to ten seconds to finish,
-then releases the view attachment. Browser acknowledgements awaited from the
-closed socket fail immediately rather than consuming that grace. ASGI cancellation is preserved after cleanup.
-Native and detached turns can publish through the host event sink after their
-original socket closes; foreground disconnect cancellation retains its existing
-ownership rules. Response delivery failure never changes a committed operation
-into a rejection.
-
-Hub fan-out uses a bounded ordered outbox per socket. A slow observer can catch
-up; a socket that falls beyond its queue budget closes for reconnect and
-resynchronization. Tokens first target the owner, then surviving chat views or
-the native event sink. A failed display send does not abort canonical execution.
-Native token/thinking publication enqueues without waiting for a slow Deck;
-terminal frames retain the same ordered outbox.
-Browser viewport and capture layout waits have bounded timer fallbacks for
-occluded windows whose animation frames stop. Capture waits for visible layout
-to settle before pinning image provenance; ownership and document fences remain.
-Retained pages belonging to a background chat may be captured without selecting
-that chat. Native capture temporarily unthrottles the hidden guest, verifies its
-owner, attachment, host and document, and restores its current idle policy.
-Image coordinates use the captured DOM's CSS dimensions; pending hidden-pane
-geometry must not mislabel a frame. Visibility diagnostics report native
-presentation separately from the renderer document's visibility.
+WebSocket requests and browser acknowledgements carry their originating
+session. Only the owner can authorize a change. Losing the connection
+invalidates in-flight approvals.
 
 Admitted Goal and peer turns project into their owning chat's live transcript.
 Their original source remains in the event; the UI chat lane requires explicit
@@ -659,22 +551,10 @@ durable-chat key in `x-opencode-session`, including auxiliary calls. Public
 catalog access is not authenticated inference qualification; no OpenCode OAuth
 or anonymous Free profile is shipped.
 
-The Electron backend watchdog records health-probe failure reasons and elapsed
-time. A constant-space, once-per-second backend sampler exposes last/maximum
-event-loop lag through `/health`; sustained stalls produce rate-limited logs.
-These measurements do not change retirement decisions. After its
-normal grace period, recent structured work completions on the currently owned
-process pipe defer retirement for timeouts or connection failures. Ordinary
-output and request starts do not extend that interval; identity mismatches do
-not gain the exemption. Recovery remains bounded after completions stop.
-
-Quitting the desktop requests graceful backend shutdown. Closing a window to
-the tray keeps the desktop process alive. The backend records the launching
-UI's PID in its handshake and watches that process independently of WebSocket
-connections. If the UI disappears, the backend follows the same shutdown path
-to stop its workers, kernels, terminals and managed services. A newer process
-using the same PID cannot inherit ownership. A lost desktop log reader can
-no longer interrupt this cleanup. Standalone backends have no UI lifetime.
+The desktop requests a graceful stop and waits for its host. The host
+monitors its desktop owner independently of the socket, drains turns and
+stops owned processes during shutdown. See
+[closing the app](desktop/start.md#closing-the-app) for tray behavior.
 
 Lost navigation acknowledgements keep the composer fenced until a correlated
 retry, another selection, or a rebind to the visible chat succeeds. Active chat
@@ -692,64 +572,21 @@ arrives. Final tool aggregates read durable dispatch/result records, so failed
 turns retain counts beyond the bounded live trace and do not count replayed call
 IDs as new dispatches.
 
-Review presents bounded unified patches in collapsible file cards with old/new
-gutters, safe code tokenization, and virtualized rendering. Its Changed files
-sidebar is hidden by default and opens on the right. Uncommitted, staged, and
-unstaged scopes inspect the current worktree and index. All commits compares a
-selected branch tip to its merge base with a detected or explicitly chosen base
-ref; this net branch delta is independent of history pagination. Automatic base
-discovery uses repository remote-default metadata or a valid configured default,
-and reports unavailable or ambiguous bases rather than assuming the repository
-root or feature-branch upstream. Branch history includes every commit reachable
-from the tip beyond that base. All branches history includes local and remote
-branch tips, with resolved tips pinned across pages; it excludes tag-only and
-stash history.
-
-Individual selected commits have separate first-parent patches, including root
-and merge commits. Their file list is a path union and their totals sum the
-selected edits; it does not include unselected intervening commits or claim to
-be one net branch delta. Historical patches do not link their line numbers to
-current source. Current-file navigation is available only where a live comparison
-can identify the current line. Counts expose incomplete observations, and binary
-file changes remain distinct from text-line counts.
-
-Read-only Electron observations bound branches, history, file lists, patches,
-and unchanged-context expansion; binary and truncated output are explicit.
-Concurrent cards share verified selection/file observations for at most one
-second with at most eight cached selections. Selected patch sections share one
-display-size budget. Repository watcher events and Git
-mutations invalidate those observations. This view provides no per-turn edit
-attribution, split view, whitespace toggle, or wrapping option. File-level Git
-actions retain sender, path, and recoverable-discard protections. Commit, push,
-and pull-request operations can be requested through the agent rather than a
-Review footer.
+[Git Review](desktop/workspace.md#review-local-git-changes) reads local
+repository state and commit history. It resolves branch tips before
+requesting a diff and uses a merge base for the branch comparison. A
+selected commit shows its first-parent patch. Refreshing the panel does
+not stage or discard an edit.
 
 ### Chat ownership and browser handles
 
-Files, Review, Terminal and browser panels follow their owning chat, including
-in detached windows. The current prompt names that chat. Agents can compare
-`session.status()['chat_id']` with `page.owner_chat_id` or an execution
-handle's `metadata['owner']['scope']['chat_id']`. Two chats in the same
-checkout can modify the same files. A Git diff alone cannot identify who
-made an edit. Restoring a docked Terminal panel after Quit does not restart
-its process.
-
-When a model opens a new built-in browser tab in the displayed chat, the Deck
-selects that tab in the chat's browser. A visible detached browser can receive
-its owner's new tabs while the main window displays a different chat.
-The same rule applies to the first real navigation of an implicit blank tab.
-The backend tags bootstrap and recovery requests with `internal: true`. These
-requests, reads and screenshots leave the panel alone.
-A saved URL is only used to restore an empty browser. The Deck keeps tabs
-shown to the user through panel toggles and end-of-turn cleanup. Unseen
-temporary tabs can still be cleaned up unless marked for handoff or delivery.
-
-The built-in browser's durable `main-deck` profile ID identifies the host.
-Electron reports `page.storage_scope == 'chat_until_quit'` when it confirms
-temporary site data for the owning chat. Tabs in that chat can share a sign-in.
-Other chats have separate site data. Restoring a URL after Quit does not
-restore a login or an unsent form. Check the live page before assuming an
-account is signed in. Explicit external profiles keep their own settings.
+Files, Review, Terminal and browser panels follow their owning chat.
+The Rust host distinguishes an embedded page from a separate managed
+Chromium session. Browser selection, user approvals and download handling
+depend on the platform. See the [Windows and Linux](desktop/browser.md#choose-a-browser-on-windows-or-linux)
+and [macOS](desktop/browser.md#choose-a-browser-on-macos) controls.
+A model turn can release its own temporary tabs without interrupting an
+unrelated user download or closing a user-owned popup.
 
 Use `browser.read(tab_id=...)` for an exact tab mentioned by the user. The
 Deck ID in `page.tab_id` can differ from the backend handle's `page.id`.
@@ -789,14 +626,6 @@ An unchanged result still answers the requesting client without a second
 write or broadcast. Passive checks leave the selection revision unchanged.
 Default adoption uses the observed selection revision, including older
 state-only rows.
-
-Native browser moves retain their live pages. Browser guests start with
-normal throttling and become unthrottled after
-their native attachment is visible; parked or hidden pages return to normal
-throttling without losing their document. This avoids a process-wide rendering
-override and the hidden-creation capture-surface race. Capture waits for paint under a bounded deadline and
-retries only an unavailable compositor surface; it does not reload a page or
-repeat page JavaScript. Electron 42.9.2 supplies the upstream hidden-view fix.
 
 ## Managed local models
 
@@ -878,43 +707,54 @@ live state. Ordinary chat steering waits for the current cell to complete.
 
 ## Development ownership
 
-Keep persistent service ownership in the backend and render its state through
-the frontend protocol. Handle resource/chat identity and stale asynchronous
-results explicitly. Test changes in isolation from personal models, accounts,
-browser profiles, and runtime data. See [Validation](VALIDATION.md).
+Keep application state in the host and render it through the desktop's
+typed events. Keep Python additions inside the documented worker contract
+or an isolated test or build tool. When that contract changes, update
+`worker/worker_sources.txt` as needed, rebuild both host and frozen worker,
+and repeat the [relocation checks](NATIVE_WORKER.md#check-a-relocated-build).
 
-Each renderer's backend connection owns and releases its status subscription.
-This includes docked chats borrowing the parent window's bridge, whose callbacks
-must be removed when the child connection stops.
+## Two Rust workspaces
 
-Fresh workbenches keep empty side panes hidden until requested or a first project
-is selected. Saved layouts and explicit visibility changes take precedence.
-The Sessions sidebar stays on the left. Each chat opens in its own tile. Restoring an
-older layout separates stacked chats and preserves the selected tool tab.
-The empty chat canvas defaults to Meadow. The chat ID determines which
-mascot appears, so moving a chat between windows preserves its visitor.
-The renderer loads the artwork separately, respects reduced motion and
-removes the scene on the first message. **Settings → General → Appearance →
-New chat canvas** includes a logo-only option. Model readiness comes from
-the backend for the chat's selected route.
+The host and the desktop ship together. Keeping their Cargo workspaces separate
+lets a host build run without compiling the windowing, graphics and embedded
+browser dependencies. Both use [workbench-files](../rust/workbench-files)
+by path. Check a change to that crate in both workspaces.
 
-The composer inserts a peer mention as visible text. Sending a request to
-another chat requires an explicit action in **Peers**. At widths of 980 px
-or less, the toolbar hides the center layout controls and keeps history
-and right-side tools available.
-The Mutation button in the window footer controls tool authoring for the focused chat.
-Activated overlays stay available when authoring is off. An active turn blocks
-changes. After `run:settled` the client fetches the current state again, since
-another turn may already have started. Direct `chat:runtime:get` and `chat:context`
-replies echo an optional `request_id` of up to 200 characters. A lost mutation
-acknowledgement triggers a read of the current setting before any further change.
+### Find the crate that owns a change
 
-Production renderer builds strip fixture event ingress. The separate development
-entry and fixture payloads are excluded from packages. Runtime stop hooks dispose
-view polling; leaving or closing Overview does not leave its telemetry timers
-running against an inactive connection.
+| Area | Crate | Responsibility |
+| --- | --- | --- |
+| User interface | [desktop](../rust/desktop/) | Windows, panels, user input and rendering |
+| Application state | [host](../rust/host/) | Sessions, storage, models, scheduling and approvals |
+| Tool execution | [runtime](../rust/runtime/) | Tool calls, artifacts, managed browsing and execution state |
+| Python sessions | [kernel-supervisor](../rust/kernel-supervisor/) | Worker lifetime, REPL protocol and the bridge to [CPython](../worker/README.md) |
+| Child processes | [execution-hosts](../rust/execution-hosts/) | Pipes, terminals, process limits and cleanup |
+| File reads | [host-services](../rust/host-services/) | Read file snapshots with bounded output |
+| Shared platform rules | [workbench-files](../rust/workbench-files/) | Profile locations, activation and filesystem operations |
+| Desktop automation | [desktop-control](../rust/desktop-control/) | Driver selection, verification and session management |
+| Development commands | [dev-launcher](../rust/dev-launcher/) | `cargo native` builds, checks, source launches and staging |
 
-### Installer composition
+### Build and test both workspaces
+
+| From the checkout root | Workspace and lock | Build with a populated cache |
+| --- | --- | --- |
+| Host, runtime, worker supervision, development launcher and shared crates | [Root manifest](../Cargo.toml) · [Root lock](../Cargo.lock) | `cargo build --frozen -p variant1-host` |
+| Desktop UI and platform integrations | [Desktop manifest](../rust/desktop/Cargo.toml) · [Desktop lock](../rust/desktop/Cargo.lock) | `cargo build --frozen --manifest-path rust/desktop/Cargo.toml` |
+
+With Cargo's default paths, these commands write to `target/debug/` and
+`rust/desktop/target/debug/` respectively. Each manifest resolves dependencies
+against its own lockfile. [Fetch both](host/startup.md#launch-the-native-development-app)
+before working offline. Run `cargo native --check` for an offline build of the
+pair and a check of the CPython worker environment.
+
+Run formatting, Clippy and tests for each manifest. Root `--workspace` commands
+cover the root members only. Run the [desktop matrix](VALIDATION.md#run-the-rust-checks)
+separately with `--manifest-path rust/desktop/Cargo.toml`. The default desktop
+uses the source host. `bundled` resolves an installed host. `smoke` and
+`bundled,smoke` add the [private test driver](desktop/smoke.md) to each layout.
+Use `bundled` alone for release packaging.
+
+## Installer composition
 
 [Native release packaging](RELEASING.md) stages the Rust host, bundled Rust
 desktop, frozen CPython worker, pinned desktop driver and managed browser.
@@ -923,36 +763,3 @@ archive, stage record, platform receipt and external verifier. Platform
 qualification runs the frozen worker from a fresh extraction. The Linux job
 also checks disposable XDG installation and removal. Graphical tests and
 Windows registration use separate on-device procedures.
-
-### Legacy Electron packages
-
-Windows and Linux preview packages are unsigned. On macOS, the development launcher
-and packager ad-hoc sign Electron and its nested code. The packaged app seals the
-frozen Python runtime and preserves CuaDriver's vendor signature.
-Legacy installers have their own startup, update and removal procedures.
-Release notes record the exact build source and qualification limits; a current
-source checkout can be newer than a published binary.
-
-The retired avatar overlay no longer has a separate `/ws/activity` socket or
-an `activity_token` in the startup record. Main Deck receives activity through
-its authenticated `/ws` connection. Start hidden starts the tray and backend.
-Normal startup opens Main Deck.
-
-React, p5, and xterm are build dependencies compiled into the renderer, rather
-than duplicated in production `node_modules`. Personal configuration and plugins
-are excluded from installer defaults. The build retains both frozen Python
-runtimes, the native CPU/CUDA fallback, and browser provisioning. Retaining these
-components is not a claim that every hardware combination has been qualified.
-The fallback build requires matching Electron and backend handshake versions.
-
-The baseline dependency lock and both frozen runtimes exclude offline speech
-engines. Kokoro voice enumeration and WAV synthesis use a configured, user-owned
-HTTP service through the existing speech provider; no model-facing tool or
-second agent loop is added. Whisper uses a user-provided executable/model
-sidecar, and cloud speech uses its HTTP adapters. Optional source-only Kokoro
-dependencies are separate from the baseline lock.
-
-Frozen checks verify the absence of offline speech payloads, clear behavior when
-speech is unconfigured, and WAV transport through a configured HTTP fixture.
-These checks are not a speech-quality benchmark or a substitute for release
-qualification. See [Release process](RELEASING.md).

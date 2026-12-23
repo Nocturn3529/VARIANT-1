@@ -1,0 +1,277 @@
+[
+  {
+    "text": "  check  ",
+    "files": [
+      {
+        "name": "one-long-name.txt",
+        "text": "☀️\nsecond line"
+      }
+    ],
+    "refs": null,
+    "inventory": null,
+    "model": "check\n\n[Attached file: one-long-name.txt]\n☀️\nsecond line",
+    "images": [],
+    "display": {
+      "text": "check",
+      "attachments": [
+        {
+          "kind": "text",
+          "name": "one-long-name.txt"
+        }
+      ]
+    }
+  },
+  {
+    "text": "",
+    "files": [
+      {
+        "kind": "text",
+        "name": "empty.txt",
+        "text": ""
+      }
+    ],
+    "refs": null,
+    "inventory": null,
+    "model": "[Attached file: empty.txt (empty)]",
+    "images": [],
+    "display": {
+      "text": "Attached empty.txt (empty)",
+      "attachments": [
+        {
+          "kind": "text",
+          "name": "empty.txt (empty)"
+        }
+      ]
+    }
+  },
+  {
+    "text": "",
+    "files": [
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      }
+    ],
+    "refs": null,
+    "inventory": null,
+    "model": "[Attached image: chart.png]",
+    "images": [
+      [
+        "image/png",
+        48,
+        32
+      ]
+    ],
+    "display": {
+      "text": "📷 chart.png",
+      "attachments": [
+        {
+          "kind": "image",
+          "name": "chart.png"
+        }
+      ]
+    }
+  },
+  {
+    "text": "inspect",
+    "files": [
+      {
+        "name": "exif.jpg",
+        "kind": "image",
+        "data": "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAeADwDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDkqKKKk8sKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP//Z"
+      }
+    ],
+    "refs": null,
+    "inventory": null,
+    "model": "inspect\n\n[Attached image: exif.jpg]",
+    "images": [
+      [
+        "image/jpeg",
+        30,
+        60
+      ]
+    ],
+    "display": {
+      "text": "inspect",
+      "attachments": [
+        {
+          "kind": "image",
+          "name": "exif.jpg"
+        }
+      ]
+    }
+  },
+  {
+    "text": "bad",
+    "files": [
+      {
+        "kind": "image",
+        "name": "bad.png",
+        "data": "AA%%"
+      }
+    ],
+    "refs": null,
+    "inventory": null,
+    "model": "bad\n\n[Attached image invalid or missing data: bad.png]",
+    "images": [],
+    "display": {
+      "text": "bad"
+    }
+  },
+  {
+    "text": "look",
+    "files": [
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      },
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      },
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      },
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      },
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      }
+    ],
+    "refs": null,
+    "inventory": null,
+    "model": "look\n\n[Attached image: chart.png]\n\n[Attached image: chart.png]\n\n[Attached image: chart.png]\n\n[Attached image: chart.png]\n\n[Attached image omitted: chart.png (maximum 4 images per message)]",
+    "images": [
+      [
+        "image/png",
+        48,
+        32
+      ],
+      [
+        "image/png",
+        48,
+        32
+      ],
+      [
+        "image/png",
+        48,
+        32
+      ],
+      [
+        "image/png",
+        48,
+        32
+      ]
+    ],
+    "display": {
+      "text": "look",
+      "attachments": [
+        {
+          "kind": "image",
+          "name": "chart.png"
+        }
+      ]
+    }
+  },
+  {
+    "text": "tab",
+    "files": [
+      {
+        "name": "chart.png",
+        "kind": "image",
+        "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAATElEQVR4nM3OMQEAMAyAMMr8e95fAyUKMuOjRGIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkRmIkxuvA9gHC8ABGYLFklQAAAABJRU5ErkJggg=="
+      }
+    ],
+    "refs": [
+      {
+        "kind": "browser_tab",
+        "owner_chat_id": "{{OWNER}}",
+        "tab_id": "url:tab-123",
+        "title": "Hello Ω",
+        "url": "https://example.test/"
+      }
+    ],
+    "inventory": {
+      "ok": true,
+      "tabs": [
+        {
+          "kind": "browser_tab",
+          "owner_chat_id": "{{OWNER}}",
+          "tab_id": "url:tab-123",
+          "title": "Hello Ω",
+          "url": "https://example.test/"
+        }
+      ]
+    },
+    "model": "tab\n\n[Attached image: chart.png]\n\n[Mentioned browser tab url:tab-123: Hello Ω]\nURL: https://example.test/\nRead this chat's exact built-in tab with browser.read(tab_id='url:tab-123'). Verify its URL and title before acting. If it changed or closed, stop and report that.",
+    "images": [
+      [
+        "image/png",
+        48,
+        32
+      ]
+    ],
+    "display": {
+      "text": "tab",
+      "attachments": [
+        {
+          "kind": "image",
+          "name": "chart.png"
+        }
+      ],
+      "references": [
+        {
+          "tab_id": "url:tab-123",
+          "title": "Hello Ω",
+          "url": "https://example.test/"
+        }
+      ]
+    }
+  },
+  {
+    "text": "moved",
+    "files": [],
+    "refs": [
+      {
+        "kind": "browser_tab",
+        "owner_chat_id": "{{OWNER}}",
+        "tab_id": "url:tab-123",
+        "title": "Hello Ω",
+        "url": "https://example.test/"
+      }
+    ],
+    "inventory": {
+      "tabs": [
+        {
+          "kind": "browser_tab",
+          "owner_chat_id": "{{OWNER}}",
+          "tab_id": "url:tab-123",
+          "title": "Changed",
+          "url": "https://example.test/"
+        }
+      ]
+    },
+    "model": "moved\n\n[Mentioned browser tab url:tab-123 is unavailable: Hello Ω]\nURL: https://example.test/\nIt was closed or changed after the user mentioned it. Do not use or open a different tab in its place; tell the user it is unavailable.",
+    "images": [],
+    "display": {
+      "text": "moved",
+      "references": [
+        {
+          "tab_id": "url:tab-123",
+          "title": "Hello Ω",
+          "url": "https://example.test/"
+        }
+      ]
+    }
+  }
+]

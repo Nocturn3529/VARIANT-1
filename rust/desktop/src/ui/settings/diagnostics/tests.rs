@@ -127,7 +127,6 @@ fn invalid_findings_do_not_leave_a_partial_or_misleading_report() {
 
 #[test]
 fn native_main_only_reports_are_forgotten_on_close_or_disconnect() {
-    assert!(!Page::Diagnostics.visible(false));
     let mut deck = Deck::default();
     assert!(!Page::Diagnostics.enabled(&deck));
     deck.online(2);
@@ -138,7 +137,6 @@ fn native_main_only_reports_are_forgotten_on_close_or_disconnect() {
             selected = navigation::sections(
                 ui,
                 Page::General,
-                true,
                 owned,
                 &deck,
                 &mut sidebar::Manager::default(),

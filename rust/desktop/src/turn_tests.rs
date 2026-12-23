@@ -250,7 +250,7 @@ fn interrupted_work_keeps_the_draft_and_checks_both_profiles_before_retrying() {
         assert!(chat.pending.is_none() && chat.lines.is_empty());
         assert_eq!(chat.draft, format!("{input}\n\nLater draft"));
         assert!(chat.notice.contains(instruction));
-        assert!(chat.notice.contains("Electron opens its usual profile"));
+        assert!(!chat.notice.contains("Electron"));
         assert!(chat.notice.contains("trial changes"));
         assert!(chat.notice.contains("Keep both profiles"));
         assert!(chat.notice.contains("Compare history and check delivery"));

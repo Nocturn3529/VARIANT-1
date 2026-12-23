@@ -76,7 +76,7 @@ pub(super) fn warning(code: &str) -> &'static str {
             "Review scheduled and queued automations before launch."
         }
         "review_job_ownership" => {
-            "Some jobs need the Python host or have unclear ownership. Check both profiles before starting a service or retrying work."
+            "Some jobs belong to retired services or have unclear ownership. Check both profiles before retrying work."
         }
         "startup_goal_pauses" => "Review goals that may be paused during startup.",
         "managed_search_autostart" => "Managed search may start automatically.",

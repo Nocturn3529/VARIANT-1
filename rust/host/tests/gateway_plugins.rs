@@ -64,13 +64,13 @@ impl Fixture {
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../..")
                     .join(if cfg!(windows) {
-                        "backend/.venv/Scripts/python.exe"
+                        "worker/.venv/Scripts/python.exe"
                     } else {
-                        "backend/.venv/bin/python"
+                        "worker/.venv/bin/python"
                     })
             });
         if !python.is_file() {
-            eprintln!("Skipping real plugin worker fixture without backend Python");
+            eprintln!("Skipping real plugin worker fixture without the worker environment");
             return Ok(None);
         }
         let temp = tempdir()?;

@@ -25,7 +25,7 @@ fn frame(body: &[u8]) -> Vec<u8> {
 
 fn bridge_fixture() -> Value {
     let mut fixtures: Value = serde_json::from_str(include_str!(
-        "../../../backend/tests/fixtures/kernel_protocol.json"
+        "../../../worker/tests/fixtures/kernel_protocol.json"
     ))
     .unwrap();
     fixtures["bridge"].take()

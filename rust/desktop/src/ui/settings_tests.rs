@@ -350,13 +350,12 @@ fn unsupported_platforms_and_invalid_results_never_offer_a_permission_request() 
 fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
     let mut deck = Deck::default();
     let ctx = Context::default();
-    let draw = |hit, native, deck: &Deck| {
+    let draw = |hit, deck: &Deck| {
         let mut next = None;
         let (labels, _) = render(&ctx, hit, 761., |ui| {
             let (content, page) = navigation::sections(
                 ui,
                 Page::General,
-                native,
                 true,
                 deck,
                 &mut sidebar::Manager::default(),
@@ -367,17 +366,9 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
         });
         (labels, next)
     };
-    let (labels, next) = draw(None, false, &deck);
-    assert!(next.is_none());
+    let (labels, _) = draw(None, &deck);
     assert!(labels.contains_key("General") && labels.contains_key("Desktop control"));
-    assert!(
-        !labels.contains_key("Accounts")
-            && !labels.contains_key("Get started")
-            && !labels.contains_key("Peers")
-            && !labels.contains_key("Messaging")
-    );
-    let (labels, _) = draw(None, true, &deck);
-    assert!(draw(Some(labels["Accounts"]), true, &deck).1.is_none());
+    assert!(draw(Some(labels["Accounts"]), &deck).1.is_none());
     deck.online(1);
     for (title, page) in [
         ("Get started", Page::Guide),
@@ -387,7 +378,7 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
         ("Messaging", Page::Messaging),
         ("Desktop control", Page::Control),
     ] {
-        assert_eq!(draw(Some(labels[title]), true, &deck).1, Some(page));
+        assert_eq!(draw(Some(labels[title]), &deck).1, Some(page));
     }
     assert!(
         !Page::Mcp.enabled(&deck) && !Page::Voice.enabled(&deck) && !Page::Peers.enabled(&deck)
@@ -395,11 +386,8 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
     deck.active = "a".into();
     deck.ingest(json!({"type":"chat:session","session":{"id":"a","messages":[]}}));
     assert!(Page::Mcp.enabled(&deck) && Page::Voice.enabled(&deck) && Page::Peers.enabled(&deck));
-    let (labels, _) = draw(None, true, &deck);
-    assert_eq!(
-        draw(Some(labels["Peers"]), true, &deck).1,
-        Some(Page::Peers)
-    );
+    let (labels, _) = draw(None, &deck);
+    assert_eq!(draw(Some(labels["Peers"]), &deck).1, Some(Page::Peers));
 }
 
 #[test]
@@ -410,7 +398,6 @@ fn narrow_windows_keep_the_current_section_and_use_the_full_body_width() {
             let (content, next) = navigation::sections(
                 ui,
                 Page::Guide,
-                true,
                 true,
                 &Deck::default(),
                 &mut sidebar::Manager::default(),
@@ -879,7 +866,6 @@ fn owner_settings_are_unavailable_while_the_chat_is_detached() {
                 clicked = navigation::sections(
                     ui,
                     Page::General,
-                    true,
                     owned,
                     &deck,
                     &mut sidebar::Manager::default(),

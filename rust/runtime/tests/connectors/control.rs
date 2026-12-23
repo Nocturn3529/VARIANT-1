@@ -44,9 +44,9 @@ impl Server {
             .join("../..")
             .canonicalize()?
             .join(if cfg!(windows) {
-                "backend/.venv/Scripts/python.exe"
+                "worker/.venv/Scripts/python.exe"
             } else {
-                "backend/.venv/bin/python"
+                "worker/.venv/bin/python"
             });
         if !python.is_file() {
             return Ok(None);

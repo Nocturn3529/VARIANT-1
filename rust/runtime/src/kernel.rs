@@ -145,13 +145,13 @@ impl KernelConfig {
     }
 
     pub fn source(app_root: &Path, runtime_root: &Path, instance_id: &str) -> Result<Self> {
-        let backend = app_root.join("backend");
-        let python = backend.join(if cfg!(windows) {
+        let worker_root = app_root.join("worker");
+        let python = worker_root.join(if cfg!(windows) {
             ".venv/Scripts/python.exe"
         } else {
             ".venv/bin/python"
         });
-        let main = backend.join("kernel_runtime/worker_main.py");
+        let main = worker_root.join("kernel_runtime/worker_main.py");
         ensure!(main.is_file(), "CPython worker entry point missing");
         let mut config = Self::packaged(&python, runtime_root, instance_id)?;
         config

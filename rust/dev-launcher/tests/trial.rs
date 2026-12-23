@@ -27,8 +27,31 @@ fn launcher(home: &Path, app_data: &Path) -> Command {
         .env("APPDATA", app_data)
         .env("LOCALAPPDATA", home.join("local"))
         .env("XDG_CONFIG_HOME", app_data)
+        .env_remove("VARIANT1_RUST_HOST_MODE")
         .env("CARGO", home.join("missing-cargo"));
     cmd
+}
+
+#[test]
+fn retired_selectors_fail_before_profiles_worker_or_builds() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let (app_data, native) = profiles(&home);
+    for mode in ["--electron", "--python", "--adapter", "--legacy"] {
+        let reply = launcher(&home, &app_data).arg(mode).output().unwrap();
+        assert!(!reply.status.success());
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("retired"));
+    }
+    for mode in ["python", "adapter", "native-trial", "unknown"] {
+        let reply = launcher(&home, &app_data)
+            .arg("--check")
+            .env("VARIANT1_RUST_HOST_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(!reply.status.success());
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("Unset VARIANT1_RUST_HOST_MODE"));
+    }
+    assert!(!native.exists());
 }
 
 #[test]

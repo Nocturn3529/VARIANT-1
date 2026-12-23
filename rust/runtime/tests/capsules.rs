@@ -374,11 +374,11 @@ fn authenticated_ledger_can_adopt_a_preexisting_verified_python_pointer() -> Res
 }
 
 #[test]
-#[ignore = "requires backend CPython for real worker capture and restore"]
+#[ignore = "requires the CPython worker for real worker capture and restore"]
 fn real_python_worker_roundtrip_preserves_shared_identity_binary_and_exclusions() -> Result<()> {
     let host = Host::new()?;
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
-    let python = backend.join(if cfg!(windows) {
+    let worker_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../worker");
+    let python = worker_root.join(if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
         ".venv/bin/python"
@@ -394,12 +394,11 @@ from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0,sys.argv[1])
 from kernel_runtime.capsule_worker import KernelCapsuleWorker
-from kernel_runtime.capsules import KernelCapsuleManifest
 from core_invariants import canonical_digest
 request=json.loads(Path('input.json').read_text(encoding='utf-8'))
 if sys.argv[2]=='verify':
-    recovered=KernelCapsuleManifest.from_dict(request)
-    assert canonical_digest(recovered.to_payload())==request['artifact_ref'].split('/')[-1]
+    reference=request.pop('artifact_ref')
+    assert canonical_digest(request)==reference.split('/')[-1]
     print(json.dumps({'ok':True}))
 else:
     node={'n':42}
@@ -416,7 +415,7 @@ else:
     else:
         response=worker.capture(request)
     print(json.dumps(response))
-"#]).arg(&backend).arg(op).output()?;
+"#]).arg(&worker_root).arg(op).output()?;
         ensure!(
             run.status.success(),
             "Python capsule operation failed: {}",

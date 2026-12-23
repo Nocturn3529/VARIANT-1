@@ -1,4 +1,4 @@
-//! Run the checkout's CPython worker only when backend/.venv is installed.
+//! Run the checkout's CPython worker only when worker/.venv is installed.
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -31,9 +31,9 @@ impl Scratch {
 
     fn create() -> Result<Option<Self>> {
         let python = Self::app().join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         });
         if !python.is_file() {
             eprintln!(

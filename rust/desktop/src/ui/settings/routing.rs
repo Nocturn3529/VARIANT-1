@@ -331,13 +331,12 @@ mod tests {
     #[test]
     fn provider_recovery_is_limited_to_native_main_window() {
         let d = deck();
-        for (native, owned) in [(true, true), (false, true), (true, false)] {
+        for owned in [true, false] {
             let (labels, cmd) = render(&Context::default(), None, 780., |ui| {
                 ui.set_height(480.);
                 navigation::sections(
                     ui,
                     Page::General,
-                    native,
                     owned,
                     &d,
                     &mut sidebar::Manager::default(),
@@ -345,8 +344,8 @@ mod tests {
                 None
             });
             assert!(cmd.is_none());
-            assert_eq!(labels.contains_key("Provider recovery"), native && owned);
-            if native && owned {
+            assert_eq!(labels.contains_key("Provider recovery"), owned);
+            if owned {
                 assert!(labels["Desktop control"].y + 12. <= 480.);
             }
         }

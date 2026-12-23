@@ -145,11 +145,7 @@ impl Desktop {
         if self.pinned || self.quit_active() {
             return;
         }
-        let available = if self.config.runtime == Runtime::Native {
-            self.exit.available
-        } else {
-            Some(false)
-        };
+        let available = self.exit.available;
         let risk = self.exit_risk();
         if let Some(message) = self.exit.state.begin(
             self.deck.epoch,

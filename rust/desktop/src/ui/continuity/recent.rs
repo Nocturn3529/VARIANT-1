@@ -54,7 +54,6 @@ impl Desktop {
     pub(super) fn recent_available(&self) -> bool {
         !self.pinned
             && !self.trial_profile
-            && self.config.runtime == Runtime::Native
             && !self.windows.contains(&self.deck.active)
             && !self.continuity.writing()
             && !self.continuity.release_waiting()

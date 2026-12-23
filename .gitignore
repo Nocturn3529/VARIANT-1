@@ -1,17 +1,15 @@
 # Dependencies and generated outputs
 node_modules/
 .venv/
-backend/.venv/
-backend/.playwright-browsers/
+worker/.playwright-browsers/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-backend/build/
-backend/dist/
+worker/build/
+worker/dist/
 /dist/
 /out/
 /target/
-frontend/main-deck/dist/
 
 # Private local state and development evidence
 /.claude/
@@ -19,12 +17,12 @@ frontend/main-deck/dist/
 /artifacts/
 /attachments/
 /data/
-/backend/data/
+/worker/data/
 /logs/
 /tmp/
 /.tmp*/
 /tmp-*/
-/backend/tmp*/
+/worker/tmp*/
 /terminals/
 /runtimes/
 .env
@@ -56,9 +54,6 @@ frontend/main-deck/dist/
 !/models/speech/README.txt
 /assets/avatar/*
 !/assets/avatar/README.md
-/frontend/vendor/*
-!/frontend/vendor/README.md
-/experiments/live-canary/runs/
 
 # OS/editor files
 .DS_Store

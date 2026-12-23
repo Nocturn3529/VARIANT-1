@@ -94,6 +94,10 @@ pub(super) fn check(
     }
     for name in [
         "desktop.lock",
+        "desktop.python.ready.lock",
+        "desktop.python.focus.lock",
+        "desktop.adapter.ready.lock",
+        "desktop.adapter.focus.lock",
         "config/llm_config.json",
         "config/llm_config.json.lock",
         "config/tools.json",

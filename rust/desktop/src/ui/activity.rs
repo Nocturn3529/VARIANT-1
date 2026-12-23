@@ -94,8 +94,8 @@ pub(super) struct Activity {
 }
 
 impl Activity {
-    pub(super) fn online(&mut self, runtime: Runtime, pinned: bool, trial: bool) {
-        if runtime != Runtime::Native || pinned || trial {
+    pub(super) fn online(&mut self, pinned: bool, trial: bool) {
+        if pinned || trial {
             *self = Self::default();
             return;
         }
@@ -195,7 +195,6 @@ impl Activity {
 impl Desktop {
     pub(super) fn activity_visible(&self) -> bool {
         self.activity.first.is_some()
-            && self.config.runtime == Runtime::Native
             && !self.pinned
             && !self.trial_profile
             && self.deck.switching.is_none()

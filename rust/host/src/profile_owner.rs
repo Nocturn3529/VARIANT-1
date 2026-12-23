@@ -120,7 +120,7 @@ fn check_legacy_owner(data: &Path) -> Result<()> {
     Ok(())
 }
 
-fn acquire_inner(profile: &Path, native: bool) -> Result<Vec<FileLock>> {
+fn acquire_inner(profile: &Path) -> Result<[FileLock; 2]> {
     let root = profile.symlink_metadata()?;
     ensure!(root.is_dir() && safe(&root), "invalid native profile entry");
     let data = profile.canonicalize()?.join("data");
@@ -137,15 +137,12 @@ fn acquire_inner(profile: &Path, native: bool) -> Result<Vec<FileLock>> {
     }
     let dir = data.symlink_metadata()?;
     ensure!(dir.is_dir() && safe(&dir), "invalid native profile entry");
-    let mut held = vec![lock(&data.join(".host-lifecycle.lock"), true)?];
+    let lifecycle = lock(&data.join(".host-lifecycle.lock"), true)?;
     let writer = lock(&data.join(".host-writer.lock"), true)?;
     check_legacy_owner(&data)?;
-    if native {
-        held.push(writer);
-    }
-    Ok(held)
+    Ok([lifecycle, writer])
 }
 
-pub fn acquire(profile: &Path, native: bool) -> Result<Vec<FileLock>> {
-    acquire_inner(profile, native).context(BUSY)
+pub fn acquire(profile: &Path) -> Result<[FileLock; 2]> {
+    acquire_inner(profile).context(BUSY)
 }

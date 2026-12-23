@@ -24,7 +24,7 @@ fn drain(owner: &Owner, mut done: impl FnMut() -> bool) -> usize {
 fn only_the_matching_live_owner_can_acknowledge() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_owned();
-    let modes = [Mode::Native, Mode::Trial, Mode::Adapter, Mode::Python];
+    let modes = [Mode::Native, Mode::Trial];
     for mode in modes {
         drop(primary(&root, mode));
     }
@@ -103,9 +103,9 @@ fn losing_the_owner_never_counts_as_forwarding() {
 #[test]
 fn receipt_is_sent_only_after_requesting_focus() {
     let root = tempfile::tempdir().unwrap();
-    let owner = primary(root.path(), Mode::Adapter);
+    let owner = primary(root.path(), Mode::Native);
     thread::scope(|scope| {
-        let sender = scope.spawn(|| acquire(root.path(), Mode::Adapter));
+        let sender = scope.spawn(|| acquire(root.path(), Mode::Native));
         wait(Instant::now(), TIMEOUT, || {
             owner.poll(|| {
                 thread::sleep(RETRY * 3);

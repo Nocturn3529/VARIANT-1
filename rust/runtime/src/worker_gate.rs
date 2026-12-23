@@ -15,18 +15,18 @@ pub(crate) fn isolate_checkout_python(
     worker_script: Option<&Path>,
 ) {
     let suffix = if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
+        "worker/.venv/Scripts/python.exe"
     } else {
-        "backend/.venv/bin/python"
+        "worker/.venv/bin/python"
     };
     if !python.is_absolute() || !python.ends_with(suffix) {
         return;
     }
     if let Some(script) = worker_script {
-        let Some(backend) = python.ancestors().nth(3) else {
+        let Some(worker_root) = python.ancestors().nth(3) else {
             return;
         };
-        if script != backend.join("kernel_runtime/worker_main.py") {
+        if script != worker_root.join("kernel_runtime/worker_main.py") {
             return;
         }
     }

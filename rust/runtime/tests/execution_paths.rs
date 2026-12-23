@@ -1,9 +1,7 @@
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
-use serde_json::json;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::{env, fs};
 use variant1_runtime::artifacts::ArtifactStore;
@@ -127,53 +125,6 @@ fn symlinks_and_database_replacement_do_not_redirect_storage() -> Result<()> {
     Ok(())
 }
 
-fn python(mode: &str) -> Command {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
-    let mut cmd = Command::new(backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    }));
-    cmd.args(["-I","-B","-c",r#"
-import os, sys
-sys.path.insert(0, sys.argv[1])
-from execution_hosts.storage_ownership import StorageOwnership
-from execution_hosts import ExecutionOwner, ExecutionRepository
-from coding.repository import CodingRepository
-from work_fabric.scope import WorkScope
-from artifacts import ContentAddressedArtifactStore
-mode = sys.argv[2]
-try:
-    store = StorageOwnership(*(os.environ[k] for k in (
-        "VARIANT1_EXECUTION_DB", "VARIANT1_CODING_DB", "VARIANT1_CODING_WORKTREE_ROOT")))
-except OSError:
-    assert mode == "busy"
-else:
-    assert mode != "busy"
-    db = ExecutionRepository(path=store.execution,artifact_store=ContentAddressedArtifactStore(os.path.abspath("python-cas")))
-    coding = CodingRepository(path=store.coding)
-    if mode == "seed":
-        scope = WorkScope(chat_id="alpha")
-        db.create_terminal(terminal_id="legacy",owner=ExecutionOwner("chat","alpha",scope),
-            profile="custom",cwd=os.getcwd(),cols=80,rows=24,transport="pipe",capabilities={},
-            pid=0,pid_started_at=0,backend_instance_id="legacy")
-        coding.upsert_repository(repository_id="repo_a",root=os.getcwd(),git_dir="fixture",common_dir="fixture",
-            object_format="sha1", default_branch="main",head_oid="a"*40,branch="main",remotes=[],scope=scope)
-        coding.create_worktree_reservation(worktree_id="tree_a",repository_id="repo_a",
-            root=os.path.join(store.managed_root,"repo_a","tree_a"),branch="dev",base_ref="main",
-            base_oid="a"*40,purpose="coding",scope=scope)
-        print("owned",flush=True)
-        sys.stdin.readline()
-    else:
-        row=db.get_terminal("legacy")
-        assert row.state=="unknown_effect" and not row.recovery["terminated"]
-        assert any(event.event_type=="terminal.fixture" for event in db.list_events())
-        assert coding.get_worktree("tree_a").state=="creating"
-    store.close()
-"#]).arg(backend).arg(mode);
-    cmd
-}
-
 fn isolated(root: &Path, mode: &str) -> Result<Command> {
     let mut child = Command::new(env::current_exe()?);
     child
@@ -210,19 +161,6 @@ fn storage_fixture() -> Result<()> {
         assert!(registry.execution_paths(&data, false).is_err());
         return Ok(());
     }
-    let interop = mode == "interop";
-    if interop {
-        let mut seed = python("seed")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut line = String::new();
-        BufReader::new(seed.stdout.take().unwrap()).read_line(&mut line)?;
-        assert_eq!(line.trim(), "owned");
-        assert!(registry.execution_paths(&data, false).is_err());
-        drop(seed.stdin.take());
-        ensure!(seed.wait()?.success());
-    }
     let installed = mode == "installed";
     let config = registry.execution_paths(&data, installed)?;
     let defaults = CodingConfig::new(&data);
@@ -252,25 +190,6 @@ fn storage_fixture() -> Result<()> {
     assert!(CodingRuntime::configured(swapped, kernels.artifacts()?, service.clone()).is_err());
     assert!(!root.join("unowned").exists());
     let coding = CodingRuntime::configured(config, kernels.artifacts()?, service.clone())?;
-    if interop {
-        ensure!(python("busy").status()?.success());
-        assert_eq!(
-            service
-                .store()
-                .get_for_chat("terminal", "legacy", "alpha")?["state"],
-            "unknown_effect"
-        );
-        service
-            .store()
-            .record_action("terminal", "legacy", "terminal.fixture", &json!({}))?;
-        assert_eq!(
-            coding.worktree("tree_a", &json!({"chat_id":"alpha"}))?["state"],
-            "creating"
-        );
-        assert!(coding
-            .worktree("tree_a", &json!({"chat_id":"beta"}))
-            .is_err());
-    }
     tools.set_coding(coding)?;
     tools.shutdown()?;
     drop(tools);
@@ -279,9 +198,6 @@ fn storage_fixture() -> Result<()> {
         .is_err());
     drop(service);
     ToolRegistry::default().execution_paths(&data, installed)?;
-    if interop {
-        ensure!(python("verify").status()?.success());
-    }
     Ok(())
 }
 
@@ -324,33 +240,5 @@ fn unsafe_source_selectors_fail_without_silent_fallback() -> Result<()> {
     assert!(!root
         .join("profile/data/execution/execution.sqlite3")
         .exists());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the backend Python environment for cross-language storage ownership"]
-fn python_and_rust_hosts_handoff_execution_and_worktree_state_without_replay() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().canonicalize()?;
-    ensure!(isolated(&root, "interop")?.status()?.success());
-    ensure!(isolated(&root, "invalid")?
-        .env(MANAGED, root.join("wrong"))
-        .status()?
-        .success());
-    #[cfg(unix)]
-    {
-        let external = root.join("external");
-        fs::create_dir(&external)?;
-        std::os::unix::fs::symlink(&external, root.join("trees Δ/repo_a"))?;
-        ensure!(isolated(&root, "invalid")?.status()?.success());
-        assert_eq!(fs::read_dir(&external)?.count(), 0);
-    }
-    let db = Connection::open(root.join("selected/coding.sqlite3"))?;
-    let state: String = db.query_row(
-        "SELECT state FROM coding_worktree WHERE worktree_id='tree_a'",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(state, "creating");
     Ok(())
 }

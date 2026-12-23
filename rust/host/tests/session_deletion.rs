@@ -1,11 +1,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, path::Path};
 use tempfile::{tempdir, TempDir};
 use variant1_host::{
     gateway::RouteKey,
@@ -251,94 +247,29 @@ fn provider_identity_includes_retired_archived_channel_and_checkpoint_routes() -
     Ok(())
 }
 
-fn python(profile: &Path, main: &str) -> Result<Value> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()?;
-    let executable = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut child = Command::new(executable);
-    child.current_dir(profile).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            child.env(key, value);
-        }
-    }
-    for key in ["HOME", "USERPROFILE", "VARIANT1_DATA_DIR"] {
-        child.env(key, profile);
-    }
-    let result = child
-        .env("VARIANT1_CONFIG", profile.join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY", profile.join("key"))
-        .args(["-IB", "-X", "utf8", "-c", PYTHON])
-        .arg(backend)
-        .arg(main)
-        .output()?;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    Ok(serde_json::from_slice(&result.stdout)?)
+const MAIN: &str = "chat:branch_5dc7baadf669487b92075edbb0845125";
+const ASTB: &str = "data/astb/astb.sqlite3";
+
+fn seed_forks(profile: &Path) -> Result<()> {
+    drop(SessionStore::open(profile)?);
+    Connection::open(profile.join(DATABASE))?
+        .execute_batch(include_str!("fixtures/legacy_forks.sql"))?;
+    drop(Ledger::open(profile)?);
+    Connection::open(profile.join(ASTB))?
+        .execute_batch(include_str!("fixtures/legacy_fork_tickets.sql"))?;
+    Ok(())
 }
 
-const PYTHON: &str = r#"
-import sys, json, time
-sys.path.insert(0,sys.argv[1])
-from chat_sessions.repository import ConversationRepository
-from chat_sessions.service import ChatSessionService
-from session_runtime import SessionRuntimeRepository, RuntimeIdentity
-sessions=ChatSessionService(ConversationRepository("data/conversations/conversations.sqlite3"))
-runtime=SessionRuntimeRepository("data/astb/astb.sqlite3")
-main=sys.argv[2]
-if main in ("", "@bind"):
-    main=sessions.create_session("Main")
-    sessions.append_messages(main,[{"role":"user","text":"Shared ancestor"}])
-    root=sessions.context_head(main)
-    for name in ("child", "other"):
-        with sessions.repository._write() as conn:
-            conn.execute("INSERT INTO conversation_branch(branch_id,conversation_id,name,base_node_id,head_node_id,"
-                         "parent_branch_id,runtime_chat_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                         (name,root["conversation_id"],name,root["head_node_id"],root["head_node_id"],
-                          root["branch_id"],"chat:"+name,time.time(),time.time()))
-    assert sessions.set_model_route("chat:child",{"mode":"cloud","provider":"custom-branch","model":"example"})
-    sessions.create_session("Separate")
-    runtime.ensure_runtime(main,RuntimeIdentity(catalog_release_id="previous",environment_digest="locked",mount_revision=42))
-    runtime.advance_kernel_generation(main,generation_floor=14)
-    runtime.create_ticket(main,"queued by Python",delivery="follow_up",ticket_id="legacy")
-    runtime.park_tickets(main,reason="interruption")
-    if sys.argv[2]=="@bind":
-        from messaging_gateway.gateway import MessagingGateway
-        gateway=MessagingGateway("config/messaging.json")
-        gateway.bind_session("telegram:-9:topic:12","chat:other")
-ticket=runtime.get_ticket("legacy")
-with sessions.repository._read() as conn:
-    assert conn.execute("SELECT count(*) FROM conversation_node").fetchone()[0]==1
-    events=conn.execute("SELECT branch_id,actor,old_head_node_id=new_head_node_id FROM conversation_reflog "
-                        "WHERE operation='branch.tombstoned'").fetchall()
-print(json.dumps({"main":main,"owners":sessions.deletion_chat_ids(main),
-    "visible":sorted(row["id"] for row in sessions.list_session_metadata()),
-    "deleted":[id for id in (main,"chat:child","chat:other") if sessions.is_tombstoned(id)],
-    "events":[list(row) for row in events],"runtime":runtime.get_runtime(main).to_dict(),
-    "ticket":[ticket.state,ticket.error]}))
-"#;
-
 #[test]
-fn disabled_python_gateway_bindings_and_malformed_config_fence_every_affected_owner() -> Result<()>
-{
+fn disabled_gateway_bindings_and_malformed_config_fence_every_affected_owner() -> Result<()> {
     let dir = profile()?;
-    let seed = python(dir.path(), "@bind")?;
-    let main = seed["main"].as_str().unwrap();
+    seed_forks(dir.path())?;
+    let main = MAIN;
     let file = dir.path().join("config/messaging.json");
-    let original = fs::read(&file)?;
-    fs::remove_file(&file)?;
+    fs::create_dir_all(file.parent().unwrap())?;
+    let original = serde_json::to_vec(
+        &json!({"enabled":false,"sessions":{"telegram:-9:topic:12":"chat:other"}}),
+    )?;
     let store = SessionStore::open(dir.path())?;
     let initial = store.deletion_plan(main)?;
     let selected = store.select("chat:child")?;
@@ -371,29 +302,45 @@ fn disabled_python_gateway_bindings_and_malformed_config_fence_every_affected_ow
 }
 
 #[test]
-fn python_forks_round_trip_preserving_transcript_and_runtime_identity() -> Result<()> {
+fn legacy_forks_preserve_transcript_and_runtime_identity() -> Result<()> {
     let dir = profile()?;
-    let seed = python(dir.path(), "")?;
-    let main = seed["main"].as_str().unwrap();
-    assert_eq!(seed["ticket"][0], "parked");
+    seed_forks(dir.path())?;
+    let main = MAIN;
     let store = SessionStore::open(dir.path())?;
     let prior = store.deletion_plan(main)?;
-    assert_eq!(seed["owners"], json!(prior.owners));
+    assert_eq!(prior.owners, [main, "chat:child", "chat:other"]);
     let branch = store.deletion_plan("chat:child")?;
     assert_eq!(branch.owners, ["chat:child"]);
     let selected = store.select("chat:other")?;
     assert_eq!(store.tombstone(&branch)?, selected.session_id);
     assert!(store.tombstone(&prior).is_err());
     drop(store);
-    let mid = python(dir.path(), main)?;
-    assert_eq!(mid["deleted"], json!(["chat:child"]));
-    assert_eq!(mid["events"], json!([["child", "user", 1]]));
-    assert_eq!(mid["runtime"], seed["runtime"]);
-
+    let check_events = || -> Result<()> {
+        let db = Connection::open(dir.path().join(DATABASE))?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM conversation_node", [], |r| r
+                .get::<_, u32>(0))?,
+            1
+        );
+        let mut stmt=db.prepare("SELECT branch_id,actor,old_head_node_id=new_head_node_id FROM conversation_reflog WHERE operation='branch.tombstoned'")?;
+        let events = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(events, [("child".into(), "user".into(), true)]);
+        Ok(())
+    };
+    check_events()?;
     let store = SessionStore::open(dir.path())?;
+    assert!(store.head("chat:child").is_err());
     store.select("chat:other")?;
     let root = store.deletion_plan(main)?;
-    assert_eq!(json!(root.owners), mid["owners"]);
+    assert_eq!(root.owners, [main, "chat:other"]);
     let visible = store.tombstone(&root)?;
     assert_eq!(store.active()?.session_id, visible);
     assert_eq!(store.reserved_custom_providers()?, ["custom-branch"]);
@@ -408,25 +355,28 @@ fn python_forks_round_trip_preserving_transcript_and_runtime_identity() -> Resul
     );
     Ledger::open(dir.path())?.tombstone(&owners)?;
     drop(store);
-    let end = python(dir.path(), main)?;
-    assert_eq!(end["events"], mid["events"]);
-    assert_eq!(end["deleted"], json!([main, "chat:child", "chat:other"]));
-    assert_eq!(end["visible"], json!([visible]));
-    assert_eq!(
-        end["ticket"],
-        json!(["cancelled", "conversation_owner_tombstoned"])
-    );
-    assert_eq!(end["runtime"]["continuation_state"], "owner_tombstoned");
-    for key in [
-        "kernel_generation",
-        "catalog_release_id",
-        "environment_digest",
-        "mount_revision",
-        "lifecycle_state",
-    ] {
-        assert_eq!(end["runtime"][key], seed["runtime"][key], "{key}");
-    }
+    check_events()?;
+    let db = Connection::open(dir.path().join(ASTB))?;
+    assert!(db.query_row(
+        "SELECT state='cancelled' AND error='conversation_owner_tombstoned'
+       FROM astb_input_ticket WHERE ticket_id='legacy'",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert!(db.query_row(
+        "SELECT continuation_state='owner_tombstoned' AND kernel_generation=15
+        AND catalog_release_id='previous' AND environment_digest='locked' AND mount_revision=42
+        AND lifecycle_state='active' FROM astb_chat_runtime WHERE chat_id=?",
+        [main],
+        |r| r.get::<_, bool>(0)
+    )?);
     let store = SessionStore::open(dir.path())?;
+    let rows = store.list()?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], visible);
+    for owner in &owners {
+        assert!(store.head(owner).is_err());
+    }
     assert_eq!(store.pending_tombstones()?, owners);
     store.ack_tombstones(&owners)?;
     assert!(store.head(main).is_err());

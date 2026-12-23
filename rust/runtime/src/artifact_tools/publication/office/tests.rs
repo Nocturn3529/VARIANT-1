@@ -16,7 +16,7 @@ fn formats_are_deterministic() {
     }
 }
 
-use std::{cell::Cell, fs, io::Write, path::Path, process::Command};
+use std::{cell::Cell, io::Write};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 fn picture(format: ImageFormat) -> Result<Value> {
@@ -263,105 +263,6 @@ fn invalid_specs_and_mid_build_cancellation_never_return_partial_output() -> Res
         })
         .unwrap_err();
         assert!(error.is::<crate::artifact_tools::Cancelled>());
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the backend Python environment with python-docx, python-pptx, openpyxl"]
-fn python_reopens_native_artifacts_and_rust_accepts_reference_documents() -> Result<()> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let temp = tempfile::tempdir()?;
-    let root = temp.path();
-    let mut word = report()?;
-    word["blocks"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"type":"page_break"}));
-    let slides = json!({"slides":[report()?,{"title":"Next","body":"Second slide"}]});
-    let data = json!({"docx":word,"pptx":slides,"xlsx":workbook()});
-    fs::write(root.join("input.json"), serde_json::to_vec(&data)?)?;
-    for format in ["docx", "pptx", "xlsx"] {
-        let payload = build(&data[format], format, &|| false)?;
-        fs::write(root.join(format!("native.{format}")), &payload)?;
-        fs::write(
-            root.join(format!("native-{format}.sha256")),
-            normalized_sha256(&payload)?,
-        )?;
-    }
-    let run = Command::new(python)
-        .current_dir(root)
-        .args([
-            "-B",
-            "-I",
-            "-c",
-            r#"
-import json, sys
-from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from artifacts.builders import _docx, _pptx, _xlsx, normalized_sha256
-from artifacts.validation import validate_payload
-from docx import Document
-from pptx import Presentation
-from openpyxl import load_workbook
-spec=json.loads(Path('input.json').read_text(encoding='utf-8'))
-for kind,render in [('docx',_docx),('pptx',_pptx),('xlsx',_xlsx)]:
-    data=Path('native.'+kind).read_bytes()
-    assert normalized_sha256(kind,data)==Path('native-'+kind+'.sha256').read_text()
-    status,findings,metrics=validate_payload(kind,data)
-    assert status=='passed',(status,findings,metrics)
-    reference=render(spec[kind])
-    Path('reference.'+kind).write_bytes(reference)
-    Path('reference-'+kind+'.sha256').write_text(normalized_sha256(kind,reference))
-doc=Document('native.docx')
-assert doc.core_properties.title==doc.paragraphs[0].text=='R&D <Q2> 研究'
-assert doc.paragraphs[1].style.name=='Heading 2'
-assert doc.paragraphs[3].style.name=='List Bullet'
-assert doc.tables[0].style.name=='Table Grid'
-assert doc.tables[0].cell(1,1).text=='0' and doc.tables[0].cell(1,2).text=='False'
-assert doc.tables[0].cell(2,1).text==''
-assert doc.inline_shapes[0].width==1828800
-assert 'x = 1\n\tprint(x)' in [p.text for p in doc.paragraphs]
-assert len(doc.sections)==1
-slides=Presentation('native.pptx')
-assert len(slides.slides)==2 and slides.slide_width==12191999
-slide=slides.slides[0]
-assert slide.shapes.title.text=='R&D <Q2> 研究'
-table=next(shape.table for shape in slide.shapes if shape.has_table)
-assert table.cell(1,2).text=='False' and table.cell(2,0).text=='Beta'
-photo=next(shape for shape in slide.shapes if shape.name=='Blue & Green')
-assert photo.image.size==(48,24) and photo.width==1828800
-assert slides.slides[1].shapes[1].text=='Second slide'
-book=load_workbook('native.xlsx',data_only=False)
-assert book.sheetnames==['R&D_Team','r&d_Team1']
-sheet=book.active
-assert sheet.freeze_panes=='A2' and sheet.auto_filter.ref=='A1:D4'
-assert sheet['A1'].font.bold and sheet['A1'].fill.fgColor.rgb.endswith('2C3E50')
-assert sheet['B2'].value==0 and sheet['C2'].value is False and sheet['C3'].value is True
-assert sheet['D2'].data_type=='f' and sheet['D2'].value=='=B2+1'
-assert sheet['C4'].value=='=IF(B3<13,1,0)' and sheet['B4'].value=='  spaces  '
-"#,
-        ])
-        .arg(&backend)
-        .output()?;
-    ensure!(
-        run.status.success(),
-        "Python Office compatibility check failed: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    for format in ["docx", "pptx", "xlsx"] {
-        let bytes = fs::read(root.join(format!("reference.{format}")))?;
-        assert_eq!(
-            normalized_sha256(&bytes)?,
-            fs::read_to_string(root.join(format!("reference-{format}.sha256")))?
-        );
-        let issues = validate(&bytes, format)?;
-        assert!(issues.is_empty(), "{format}: {issues:?}");
     }
     Ok(())
 }

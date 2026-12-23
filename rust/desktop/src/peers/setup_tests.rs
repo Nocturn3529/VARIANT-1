@@ -9,17 +9,12 @@ fn bridge() -> Value {
 fn setup_requires_native_source_main_profile_and_explicit_capability() {
     let now = Instant::now();
     let deck = session();
-    for (runtime, trial) in [
-        (Runtime::Adapter, false),
-        (Runtime::Python, false),
-        (Runtime::Native, true),
-        (Runtime::Native, false),
-    ] {
-        let (mut panel, read) = Panel::open(&deck, now, runtime, trial).unwrap();
+    for trial in [false, true] {
+        let (mut panel, read) = Panel::open(&deck, now, trial).unwrap();
         assert!(panel.receive(&deck, &reply(&read, inbox()), now).is_none());
         let cmd = panel.act(&deck, Action::Show(Query::Bridge), now).unwrap();
         assert!(panel.receive(&deck, &reply(&cmd, bridge()), now).is_none());
-        let allowed = runtime == Runtime::Native && !trial && !cfg!(feature = "bundled");
+        let allowed = !trial && !cfg!(feature = "bundled");
         assert_eq!(panel.setup_profile().is_some(), allowed);
         assert!(panel.act(&deck, Action::ConfirmSetup, now).is_none());
         assert_eq!(

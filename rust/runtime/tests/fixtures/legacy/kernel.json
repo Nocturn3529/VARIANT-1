@@ -1,0 +1,431 @@
+{
+  "history": {
+    "schema": "variant1.kernel-cell-ledger.v1",
+    "runtime_chat_id": "chat",
+    "items": [
+      {
+        "schema": "variant1.kernel-cell-ledger-entry.v2",
+        "sequence": 1,
+        "execution_id": "cell_15f57084a4884ce5845a31ec1cde1de1",
+        "chat_id": "chat",
+        "run_id": "run-seed",
+        "outer_tool_call_id": "call-seed",
+        "kernel_generation": 6,
+        "workspace_revision": 0,
+        "workspace_fingerprint": "92dcbc36940a3c257c093009292f0e58e4de09633faaaa0b37de3c7807d4b6e0",
+        "workspace_root_ids": [],
+        "work_scope": {
+          "attempt": 0,
+          "branch_id": "",
+          "catalog_release_id": "legacy-release",
+          "chat_id": "chat",
+          "conversation_id": "",
+          "goal_id": "",
+          "goal_run_id": "",
+          "kernel_generation": 6,
+          "step_id": "",
+          "workspace_id": "",
+          "workspace_revision": 0,
+          "worktree_id": ""
+        },
+        "source_ref": "artifact://sha256/b9ac91583be18769a16b1b4180aaa0a78f443ee65c556ac6958fef133fcd8610",
+        "source_sha256": "b9ac91583be18769a16b1b4180aaa0a78f443ee65c556ac6958fef133fcd8610",
+        "code_sha256": "b9ac91583be18769a16b1b4180aaa0a78f443ee65c556ac6958fef133fcd8610",
+        "result_ref": "artifact://sha256/5a237bfcad3e36791017fa87d384e859b2e704dabdb168e5336de571dabbd7c5",
+        "result_sha256": "5a237bfcad3e36791017fa87d384e859b2e704dabdb168e5336de571dabbd7c5",
+        "status": "ok",
+        "execution_count": 1,
+        "started_at": 1798005675.465492,
+        "completed_at": 1798005675.4759529,
+        "duration_ms": 8.374457946047187,
+        "error_code": "",
+        "label": "value = {'x':41}"
+      }
+    ],
+    "after_sequence": 0,
+    "next_sequence": 1,
+    "limit": 100,
+    "through_sequence": null
+  },
+  "profile": {
+    "schema": "variant1.kernel-runtime-profile.v1",
+    "profile_id": "core.v1",
+    "revision": 2,
+    "repl_protocol": "variant1.repl-protocol.v1",
+    "python_major_minor": "3.13",
+    "packages": {
+      "psutil": "6.1.1"
+    },
+    "digest": "358bf6c04e226ef59168186729472a95372f20ae3d9c8146ddcf6826b5db1bfb"
+  },
+  "kernel_continuity_policy": {
+    "checkpoint_enabled": true,
+    "configured_by": {
+      "actor": "seed"
+    },
+    "mode": "override",
+    "policy_id": "continuity_17393c1fac2f4ceabbb7dae35e65f330",
+    "recorded_at": 1798005675.3656409,
+    "restore_on_boot": true,
+    "revision": 1,
+    "runtime_chat_id": "chat",
+    "schema": "variant1.kernel-continuity-policy.v1"
+  },
+  "kernel_cell_source": "value = {'x':41}\nwith open('marker','a') as marker: marker.write('x')\nprint(value['x'])",
+  "kernel_output_evidence": {
+    "bounds": {
+      "admitted_events": 1,
+      "artifact_bytes": 0,
+      "dropped_bodies": 0,
+      "dropped_bytes": 0,
+      "dropped_events": 0,
+      "inline_bytes": 3,
+      "stale_events": 0,
+      "worker_dropped_bytes": 0
+    },
+    "events": [
+      {
+        "body": {
+          "bytes": 3,
+          "data": "41\n",
+          "encoding": "utf-8",
+          "storage": "inline"
+        },
+        "name": "stdout",
+        "sequence": 1,
+        "type": "stream"
+      }
+    ],
+    "namespace_delta": {
+      "retained": [],
+      "retained_omitted": 0,
+      "schema": "variant1.kernel-namespace-delta.v1",
+      "updated": [
+        "marker",
+        "value"
+      ],
+      "updated_omitted": 0
+    },
+    "schema": "variant1.kernel-output-events.v1"
+  },
+  "kernel_cell_result": {
+    "artifacts": [],
+    "chat_id": "chat",
+    "duration_ms": 8.374,
+    "error": null,
+    "execution_count": 1,
+    "execution_id": "cell_15f57084a4884ce5845a31ec1cde1de1",
+    "hard_restarted": false,
+    "kernel_generation": 6,
+    "ledger": {
+      "error": null,
+      "result_ref": null,
+      "sequence": 0,
+      "source_ref": null
+    },
+    "output_evidence": {
+      "bytes": 489,
+      "dropped_bodies": 0,
+      "dropped_bytes": 0,
+      "dropped_events": 0,
+      "events": 1,
+      "ref": "artifact://sha256/f712b272c7af462d52724cad19e9fda641f4ea25e22de46282d3664b7a7e25ef",
+      "schema": "variant1.kernel-output-events.v1",
+      "sha256": "f712b272c7af462d52724cad19e9fda641f4ea25e22de46282d3664b7a7e25ef",
+      "worker_dropped_bytes": 0
+    },
+    "reply_status": "ok",
+    "schema": "variant1.kernel-execution.v1",
+    "status": "ok",
+    "terminate": false,
+    "text": "41",
+    "truncation": {
+      "admitted_bytes": 3,
+      "admitted_events": 1,
+      "dropped_bytes": 0,
+      "dropped_events": 0,
+      "stale_events": 0,
+      "worker_dropped_bytes": 0
+    }
+  },
+  "kernel_capsule_value": {
+    "x": 41
+  },
+  "kernel_capsule_manifest": {
+    "app": {
+      "digest": "0d98720443ba3644a2383ba133f4a40cac5d9ba6f05f5b1fdd17150a64687757",
+      "name": "VARIANT-1",
+      "version": "0.1.0"
+    },
+    "app_digest": "0d98720443ba3644a2383ba133f4a40cac5d9ba6f05f5b1fdd17150a64687757",
+    "app_version": "0.1.0",
+    "artifact_refs": [
+      "artifact://sha256/f969a29e60e27e7e9ada77675af2749187599736ed7e14ec37b130a3602454a6"
+    ],
+    "capsule_id": "capsule_3745e26148fe47bf9678611fefe3b6ed",
+    "catalog_digest": "e9785bf35f5dc05067fef10ddc9044fa01b12f19c47f47f00f2b3fa6574988ab",
+    "catalog_release_id": "legacy-release",
+    "cell_cursor": {
+      "execution_id": "cell_15f57084a4884ce5845a31ec1cde1de1",
+      "sequence": 1
+    },
+    "compatibility": {
+      "evaluated_against": "capture_runtime",
+      "verdict": "compatible"
+    },
+    "compatibility_at_creation": "compatible",
+    "created_at": 1798005675.49106,
+    "environment_digest": "legacy-environment",
+    "excluded_values": [
+      {
+        "name": "Variant1CapabilityError",
+        "reason": "host_owned_namespace",
+        "type": "builtins.type"
+      },
+      {
+        "name": "Variant1CapabilityFailure",
+        "reason": "host_owned_namespace",
+        "type": "builtins.type"
+      },
+      {
+        "name": "__builtins__",
+        "reason": "runtime_managed",
+        "type": "builtins.dict"
+      },
+      {
+        "name": "__doc__",
+        "reason": "runtime_managed",
+        "type": "builtins.NoneType"
+      },
+      {
+        "name": "__loader__",
+        "reason": "runtime_managed",
+        "type": "builtins.NoneType"
+      },
+      {
+        "name": "__name__",
+        "reason": "runtime_managed",
+        "type": "builtins.str"
+      },
+      {
+        "name": "__package__",
+        "reason": "runtime_managed",
+        "type": "builtins.NoneType"
+      },
+      {
+        "name": "__spec__",
+        "reason": "runtime_managed",
+        "type": "builtins.NoneType"
+      },
+      {
+        "name": "_variant1_bridge",
+        "reason": "runtime_managed",
+        "type": "kernel_runtime.worker_bridge.KernelBridgeClient"
+      },
+      {
+        "name": "clear_output",
+        "reason": "host_owned_namespace",
+        "type": "builtins.function"
+      },
+      {
+        "name": "display",
+        "reason": "host_owned_namespace",
+        "type": "builtins.function"
+      },
+      {
+        "name": "marker",
+        "reason": "live_resource",
+        "type": "_io.TextIOWrapper"
+      },
+      {
+        "name": "toolbelt",
+        "reason": "host_owned_namespace",
+        "type": "kernel_runtime.worker_bridge.ToolbeltNamespace"
+      },
+      {
+        "name": "tools",
+        "reason": "host_owned_namespace",
+        "type": "kernel_runtime.worker_bridge.ReadOnlyTools"
+      }
+    ],
+    "incremental": {
+      "known_values": 0,
+      "materialized_values": 1,
+      "reused_values": 0
+    },
+    "kernel_generation": 6,
+    "parent_capsule_ref": null,
+    "platform": {
+      "machine": "arm64",
+      "python_executable_name": "python",
+      "release": "25.6.0",
+      "system": "Darwin"
+    },
+    "platform_digest": "44128833d22eb0578d99b55dd5d845dd49d3a76b71923e7aa0a74384b49a0e5a",
+    "python": {
+      "implementation": "CPython",
+      "major_minor": "3.13",
+      "version": "3.13.15"
+    },
+    "python_digest": "eed3e23669b992e0b9908ef1d9c6456be0e0acc16220b4f1322c0d17b174990d",
+    "runtime_chat_id": "chat",
+    "runtime_profile": {
+      "digest": "358bf6c04e226ef59168186729472a95372f20ae3d9c8146ddcf6826b5db1bfb",
+      "packages": {
+        "psutil": "6.1.1"
+      },
+      "profile_id": "core.v1",
+      "python_major_minor": "3.13",
+      "repl_protocol": "variant1.repl-protocol.v1",
+      "revision": 2,
+      "schema": "variant1.kernel-runtime-profile.v1"
+    },
+    "runtime_profile_digest": "358bf6c04e226ef59168186729472a95372f20ae3d9c8146ddcf6826b5db1bfb",
+    "runtime_profile_id": "core.v1",
+    "schema": "variant1.kernel-capsule.v2",
+    "serializer_registry": {
+      "schema": "variant1.kernel-serializer-registry.v1",
+      "serializers": [
+        {
+          "available": true,
+          "id": "arrow.ipc.v1",
+          "media_type": "application/vnd.apache.arrow.file",
+          "packages": {
+            "pyarrow": "25.0.0"
+          },
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "bytes.v1",
+          "media_type": "application/octet-stream",
+          "packages": {},
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "dataclass.fields.v1",
+          "media_type": "application/json",
+          "packages": {},
+          "portable": false,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "json.strict.v1",
+          "media_type": "application/json",
+          "packages": {},
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "numpy.npy.v1",
+          "media_type": "application/x-npy",
+          "packages": {
+            "numpy": "2.5.1"
+          },
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "pandas.arrow.v1",
+          "media_type": "application/vnd.apache.arrow.file",
+          "packages": {
+            "pandas": "3.0.5",
+            "pyarrow": "25.0.0"
+          },
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "safetensors.numpy.v1",
+          "media_type": "application/x-safetensors",
+          "packages": {
+            "numpy": "2.5.1",
+            "safetensors": "0.8.0"
+          },
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "text.utf8.v1",
+          "media_type": "text/plain; charset=utf-8",
+          "packages": {},
+          "portable": true,
+          "revision": 1
+        },
+        {
+          "available": true,
+          "id": "tuple.tree.v1",
+          "media_type": "application/json",
+          "packages": {},
+          "portable": true,
+          "revision": 1
+        }
+      ]
+    },
+    "supported_serializers": [
+      "arrow.ipc.v1",
+      "bytes.v1",
+      "dataclass.fields.v1",
+      "json.strict.v1",
+      "numpy.npy.v1",
+      "pandas.arrow.v1",
+      "safetensors.numpy.v1",
+      "text.utf8.v1",
+      "tuple.tree.v1"
+    ],
+    "unsupported_serializers": [
+      "cloudpickle"
+    ],
+    "values": [
+      {
+        "artifact_ref": "artifact://sha256/f969a29e60e27e7e9ada77675af2749187599736ed7e14ec37b130a3602454a6",
+        "bytes": 8,
+        "name": "value",
+        "requirements": {
+          "packages": {},
+          "portable": true,
+          "serializer_revision": 1
+        },
+        "serializer": "json.strict.v1",
+        "sha256": "f969a29e60e27e7e9ada77675af2749187599736ed7e14ec37b130a3602454a6",
+        "type": "builtins.dict"
+      }
+    ]
+  },
+  "kernel_capsule_pointer": {
+    "capsule_id": "capsule_3745e26148fe47bf9678611fefe3b6ed",
+    "kernel_generation": 6,
+    "origin_runtime_chat_id": "chat",
+    "reason": "capture",
+    "recorded_at": 1798005675.4923542,
+    "runtime_chat_id": "chat",
+    "schema": "variant1.kernel-capsule-pointer.v1"
+  },
+  "kernel_checkpoint_attempt": {
+    "boundary": "backend_shutdown",
+    "kernel_generation": 6,
+    "previous_recoverable": null,
+    "recorded_at": 1798005675.494781,
+    "runtime_chat_id": "chat",
+    "schema": "variant1.kernel-checkpoint-attempt.v1"
+  },
+  "kernel_checkpoint_outcome": {
+    "boundary": "backend_shutdown",
+    "excluded_values": 14,
+    "kernel_generation": 6,
+    "reason": "",
+    "recorded_at": 1798005675.498045,
+    "runtime_chat_id": "chat",
+    "schema": "variant1.kernel-checkpoint-outcome.v1",
+    "status": "captured",
+    "values": 1
+  }
+}

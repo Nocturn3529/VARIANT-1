@@ -25,15 +25,15 @@ pub(super) fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
 }
 
 pub(super) fn check(root: &Path, verify_data: bool) -> Result<()> {
-    const SETUP: &str = "The source CPython worker is unavailable. Check the local backend environment and pinned dependencies in docs/SETUP.md.";
-    let backend = root.join("backend");
-    let python = backend.join(if cfg!(windows) {
+    const SETUP: &str = "The source CPython worker is unavailable. Check the local worker environment and pinned dependencies in docs/SETUP.md.";
+    let worker_root = root.join("worker");
+    let python = worker_root.join(if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
         ".venv/bin/python"
     });
     ensure!(
-        python.is_file() && backend.join("kernel_runtime/worker_main.py").is_file(),
+        python.is_file() && worker_root.join("kernel_runtime/worker_main.py").is_file(),
         SETUP
     );
     let temp = tempfile::Builder::new()
@@ -63,7 +63,7 @@ pub(super) fn check(root: &Path, verify_data: bool) -> Result<()> {
         cmd.env(key, temp.path());
     }
     cmd.args(["-I", "-B", "-c", include_str!("worker.py")])
-        .arg(&backend);
+        .arg(&worker_root);
     if verify_data {
         cmd.arg("--check").env("MPLBACKEND", "Agg");
     }

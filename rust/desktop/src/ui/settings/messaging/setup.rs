@@ -68,7 +68,7 @@ fn token(ui: &mut Ui, offer: &Offer, form: &mut Form) {
         if offer.configured {
             ui.strong("This replaces the current bot token.");
         }
-        ui.label("The token is stored encrypted in this profile. A separate enable decision can allow the bot to use it at these addresses, including after a return to the Python app.");
+        ui.label("The token is stored encrypted in this profile. Enabling the bot separately can allow it to use the token at these addresses, including in older versions that use this profile.");
         if form.reviewed {
             ui.weak("A new token was entered. It stays hidden.");
         } else {

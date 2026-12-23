@@ -1,0 +1,21 @@
+# Source worker, optional browser and speech clients, and offline test tooling.
+# The Rust host and desktop run without a Python HTTP server.
+# Native packaging freezes a separate environment from the worker locks.
+duckdb==1.5.5
+matplotlib==3.11.1
+numpy==2.5.1
+pandas==3.0.5
+plotly==6.9.0
+psutil==6.1.1
+pyarrow==25.0.0
+safetensors==0.8.0
+playwright==1.61.0
+edge-tts==7.2.8
+
+# Local integration clients, fixture readers and test tools.
+cryptography==48.0.0
+httpx==0.28.1
+websockets==15.0.1
+pytest==8.4.2
+pytest-asyncio==0.26.0
+pypdf==6.16.1

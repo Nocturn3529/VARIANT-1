@@ -101,10 +101,6 @@ impl Page {
         }
     }
 
-    pub(super) fn visible(self, native: bool) -> bool {
-        native || matches!(self, Self::General | Self::Control)
-    }
-
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -192,15 +188,14 @@ impl Settings {
 pub(super) fn sections(
     ui: &mut Ui,
     current: Page,
-    native: bool,
     owned: bool,
     deck: &Deck,
     manager: &mut sidebar::Manager,
 ) -> (Rect, Option<Page>) {
     let bounds = ui.available_rect_before_wrap();
     let compact = bounds.width() < 650. || bounds.height() < 364.;
-    let show_keys = native && owned && deck.service_key_review;
-    let dense = !compact && native && owned;
+    let show_keys = owned && deck.service_key_review;
+    let dense = !compact && owned;
     let height = if dense {
         22. - u8::from(deck.plugin_review || deck.plugin_queue) as f32
             - u8::from(deck.usage_summary) as f32
@@ -215,9 +210,6 @@ pub(super) fn sections(
             ui.spacing_mut().interact_size.y = height;
         }
         for &(group, pages) in GROUPS {
-            if !pages.iter().any(|p| p.visible(native)) {
-                continue;
-            }
             if group != GROUPS[0].0 {
                 ui.add_space(if dense { 6. } else { 10. });
             }
@@ -227,7 +219,7 @@ pub(super) fn sections(
                     .color(MUTED),
             );
             ui.add_space(2.);
-            for &page in pages.iter().filter(|p| p.visible(native)) {
+            for &page in pages {
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 if page == Page::Browser && (!owned || !deck.managed_browser.ready()) {
                     continue;

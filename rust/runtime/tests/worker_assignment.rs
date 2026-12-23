@@ -760,53 +760,23 @@ async fn a_missing_assignment_release_cannot_skip_catalog_history() -> Result<()
     Ok(())
 }
 
-const PYTHON: &str = r#"
-import pathlib,sys,json
-from types import SimpleNamespace
-sys.path.insert(0,sys.argv[1])
-from artifacts.store import ContentAddressedArtifactStore
-from capability_broker import CapabilityBroker
-from runtime_profiles import identity_for_profile
-from session_catalog.catalog import COVERED_BROKER_HANDLER_NAMES
-from session_catalog.mutation import MUTATION_HANDLER
-from session_catalog.profiles import ACTION_SURFACE
-from session_catalog.service import CatalogService
-from session_catalog.worker_surface import prepare_worker_surface
-from session_runtime import SessionRuntimeRegistry, SessionRuntimeRepository
-from tools import Tool, ToolRegistry
-base = pathlib.Path.cwd() / 'data' / 'astb'
-base.mkdir(parents=True,exist_ok=True)
-repo = SessionRuntimeRepository(str(base/'astb.sqlite3'))
-store = ContentAddressedArtifactStore(str(base/'artifacts'))
-tools = ToolRegistry()
-for row in json.loads(pathlib.Path('contracts.json').read_text()):
-    item=row["binding"]
-    methods=[dict(method, name=method["alias"]) for method in row["methods"]]
-    tools.register(Tool(item["alias"],"Synthetic fixture",lambda:None,params=item["params"],
-        handler_revision="worker.v1",schema_revision=item["schema_revision"],
-        effect_class=item["effect_class"],object_methods=methods))
-host = SimpleNamespace(version='0.1.0')
-registry = SessionRuntimeRegistry(repo,identity_factory=lambda chat,new: identity_for_profile(host,catalog,ACTION_SURFACE))
-broker = CapabilityBroker(registry=tools,runtime_registry=registry,
-    enabled_resolver=lambda: {'read_file',MUTATION_HANDLER,'remote_handle_dispatch',*COVERED_BROKER_HANDLER_NAMES},
-    artifact_store=store)
-catalog = CatalogService(database_path=str(base/'astb.sqlite3'),artifact_store=store,registry=tools,
-    broker=broker,runtime_registry=registry,enabled_resolver=broker.enabled_resolver)
-host.require_runtime=lambda:SimpleNamespace(session_runtimes=registry,catalog=catalog)
-assignment=prepare_worker_surface(host,source='automation',key='daily digest')
-assert assignment['runtime_id']=='worker:automation:daily-digest'
-assert [item['name'] for item in assignment['provider_specs']]==['ipython']
-catalog.select(assignment['runtime_id'],'build')
-registry.advance_kernel_generation(assignment['runtime_id'],generation_floor=8)
+const SEED: &str = r#"
+import json, pathlib, sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+from tests.desktop_profile_fixture import select_assignment
+root = pathlib.Path.cwd()
+select_assignment(root, "daily-digest", "build", json.loads((root / "contracts.json").read_bytes()))
+with sqlite3.connect(root / "data/astb/astb.sqlite3") as db:
+    db.execute("UPDATE astb_chat_runtime SET kernel_generation=9 WHERE chat_id='worker:automation:daily-digest'")
 "#;
 
 #[tokio::test]
-async fn real_python_worker_profile_is_adopted_with_its_generation_and_restricted_catalog(
-) -> Result<()> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
+async fn saved_worker_profile_is_adopted_with_its_generation_and_restricted_catalog() -> Result<()>
+{
+    let worker_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../worker")
         .canonicalize()?;
-    let python = backend.join(if cfg!(windows) {
+    let python = worker_root.join(if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
         ".venv/bin/python"
@@ -832,17 +802,20 @@ async fn real_python_worker_profile_is_adopted_with_its_generation_and_restricte
     for enabled in [false, true] {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        let contracts = if enabled {
-            layout["bindings"].clone()
-        } else {
-            json!([])
-        };
+        // Even a release without any tools has the two mandatory base APIs.
+        let mut contracts = layout["bindings"].clone();
+        if !enabled {
+            contracts
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["category_id"] == "base");
+        }
         fs::write(root.join("contracts.json"), serde_json::to_vec(&contracts)?)?;
         let mut cmd = Command::new(&python);
         cmd.current_dir(root)
             .env_clear()
-            .args(["-I", "-B", "-c", PYTHON])
-            .arg(&backend);
+            .args(["-I", "-B", "-c", SEED])
+            .arg(&worker_root);
         for name in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
             if let Some(value) = std::env::var_os(name) {
                 cmd.env(name, value);

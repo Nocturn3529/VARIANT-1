@@ -139,8 +139,8 @@ fn metadata(dir: &Directory, name: &str) -> Result<String> {
     Ok(value)
 }
 
-fn source(backend: &Path) -> Result<Directory> {
-    let venv = Directory::open(&backend.join(".venv"), false)?;
+fn source(worker_root: &Path) -> Result<Directory> {
+    let venv = Directory::open(&worker_root.join(".venv"), false)?;
     #[cfg(windows)]
     let lib = venv.child("Lib", false)?;
     #[cfg(unix)]
@@ -272,10 +272,10 @@ impl Runtime {
                 bundled.path.join("browsers"),
             )
         } else {
-            let backend = app.child("backend", false)?;
+            let worker_root = app.child("worker", false)?;
             (
-                source(&backend.path)?,
-                backend.path.join(".playwright-browsers"),
+                source(&worker_root.path)?,
+                worker_root.path.join(".playwright-browsers"),
             )
         };
         checked(&driver, NODE, true)?;

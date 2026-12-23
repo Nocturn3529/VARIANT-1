@@ -39,7 +39,7 @@ impl Desktop {
 
     pub(super) fn dictation_button(&mut self, ui: &mut Ui, waiting: bool) -> f32 {
         let right = self.send.left();
-        if self.config.runtime != Runtime::Native || waiting || right - self.model.right() < 39. {
+        if waiting || right - self.model.right() < 39. {
             return right;
         }
         let bounds =

@@ -50,11 +50,22 @@ struct Args {
 }
 
 impl Args {
+    fn check_mode(&self, mode: Option<&OsStr>) -> Result<()> {
+        match mode.unwrap_or_default().to_str() {
+            Some("" | "native") => Ok(()),
+            Some("native-trial") if self.trial => Ok(()),
+            _ => bail!("Unset VARIANT1_RUST_HOST_MODE. Only the native host is supported. Use --trial-profile for a trial copy."),
+        }
+    }
+
     fn parse(args: impl IntoIterator<Item = OsString>, profile: Option<OsString>) -> Result<Self> {
         let mut result = Self::default();
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             match flag.to_str() {
+                Some("--electron" | "--adapter" | "--python" | "--legacy") => {
+                    bail!("Electron and the Python service have been retired. Run cargo native without a service selector.")
+                }
                 Some("--compare-profiles") if !result.compare => result.compare = true,
                 Some("--check") if !result.check => result.check = true,
                 Some("--release") if !result.release => result.release = true,
@@ -336,6 +347,7 @@ fn main() -> Result<ExitCode> {
         return start(inspect);
     }
     let args = Args::parse(argv, env::var_os("VARIANT1_NATIVE_DATA_DIR"))?;
+    args.check_mode(env::var_os("VARIANT1_RUST_HOST_MODE").as_deref())?;
     if let Some(path) = &args.data {
         check_profile(&root, path)?;
         if args.trial {

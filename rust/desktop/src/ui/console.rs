@@ -9,7 +9,6 @@ use std::time::Instant;
 impl Desktop {
     pub(super) fn tick_console(&mut self, ctx: &Context) {
         let visible = self.console.open
-            && self.config.runtime == Runtime::Native
             && !self.pinned
             && !self.windows.contains(&self.deck.active)
             && self.dock.visible(Pane::Terminal)

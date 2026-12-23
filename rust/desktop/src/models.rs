@@ -290,8 +290,8 @@ pub struct Change {
 }
 
 impl Change {
-    pub fn expired(&self, native: bool, now: Instant) -> bool {
-        let limit = if self.future || !native {
+    pub fn expired(&self, now: Instant) -> bool {
+        let limit = if self.future {
             Duration::from_secs(15)
         } else {
             let preparation = Duration::from_secs(120);

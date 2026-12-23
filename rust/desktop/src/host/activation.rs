@@ -1,4 +1,4 @@
-use super::{Config, Runtime};
+use super::Config;
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use std::{
     fs, io,
@@ -21,18 +21,12 @@ pub(crate) fn show_root(ctx: &Context) {
 }
 
 impl Config {
-    fn window_mode(&self) -> Result<Mode, String> {
-        match (self.runtime, self.trial) {
-            (Runtime::Native, true) => Ok(Mode::Trial),
-            (Runtime::Native, false) => Ok(Mode::Native),
-            (Runtime::Adapter, false) => Ok(Mode::Adapter),
-            (Runtime::Python, false) => Ok(Mode::Python),
-            (_, true) => Err("A trial copy requires native services.".into()),
-        }
-    }
-
     pub(crate) fn acquire_window(&self) -> Result<Option<Arc<Owner>>, String> {
-        let mode = self.window_mode()?;
+        let mode = if self.trial {
+            Mode::Trial
+        } else {
+            Mode::Native
+        };
         if !self.trial {
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
@@ -92,37 +86,28 @@ mod tests {
     use eframe::egui::{RawInput, ViewportEvent};
     use std::{path::Path, thread};
 
-    fn config(root: &Path, runtime: Runtime, trial: bool) -> Config {
+    fn config(root: &Path, trial: bool) -> Config {
         Config {
             trial,
             root: root.to_owned(),
             data: root.join("profile"),
-            runtime,
-            executable: None,
+            executable: root.join("host"),
         }
     }
 
     #[test]
     fn missing_copy_never_creates_a_profile_or_picks_another_mode() {
         let root = tempfile::tempdir().unwrap();
-        for runtime in [Runtime::Native, Runtime::Adapter, Runtime::Python] {
-            let trial = config(root.path(), runtime, true);
-            assert!(trial.acquire_window().is_err());
-            assert!(!trial.data.exists());
-        }
+        let trial = config(root.path(), true);
+        assert!(trial.acquire_window().is_err());
+        assert!(!trial.data.exists());
     }
 
     #[test]
-    fn every_mode_holds_a_distinct_window_lock_without_taking_the_host_lock() {
-        let modes = [
-            (Runtime::Native, false),
-            (Runtime::Native, true),
-            (Runtime::Python, false),
-            (Runtime::Adapter, false),
-        ];
-        for (runtime, trial) in modes {
+    fn regular_and_trial_windows_are_distinct_without_taking_the_host_lock() {
+        for trial in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let app = config(root.path(), runtime, trial);
+            let app = config(root.path(), trial);
             if trial {
                 fs::create_dir(&app.data).unwrap();
             }
@@ -137,15 +122,11 @@ mod tests {
             }
             assert!(!app.data.join("desktop.lock").exists());
             let _backend = super::super::handshake::lock(&app.data).unwrap();
-            for (other, copy) in modes {
-                if (other, copy) != (runtime, trial) {
-                    let launch = config(root.path(), other, copy).acquire_window();
-                    assert_eq!(
-                        launch.err().as_deref(),
-                        Some("This profile is open in another mode")
-                    );
-                }
-            }
+            let launch = config(root.path(), !trial).acquire_window();
+            assert_eq!(
+                launch.err().as_deref(),
+                Some("This profile is open in another mode")
+            );
             drop(owner);
             assert!(app.acquire_window().unwrap().is_some());
         }
@@ -154,7 +135,7 @@ mod tests {
     #[test]
     fn an_acknowledged_request_restores_only_the_root_once_even_when_hidden() {
         let root = tempfile::tempdir().unwrap();
-        let app = config(root.path(), Runtime::Native, false);
+        let app = config(root.path(), false);
         let owner = app.acquire_window().unwrap().unwrap();
         let mut focus = Focus::new(owner.clone());
         let ctx = Context::default();

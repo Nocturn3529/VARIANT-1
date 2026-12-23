@@ -1,8 +1,8 @@
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{path::Path, process::Command, sync::Arc};
+use std::{path::Path, sync::Arc};
 use variant1_runtime::{catalog::Catalog, mutation::storage::Storage};
 
 fn descriptors() -> Vec<Value> {
@@ -205,22 +205,10 @@ fn handler_follow_is_scoped_to_static_chats() -> Result<()> {
 }
 
 #[test]
-fn differential_python_rank_auto_mount_and_real_legacy_document() -> Result<()> {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()?;
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    if !python.is_file() {
-        eprintln!("skipping differential check because backend/.venv is absent");
-        return Ok(());
-    }
+fn saved_ranking_and_legacy_catalog_documents() -> Result<()> {
     let root = tempfile::tempdir()?;
     let catalog = catalog(root.path())?;
-    let doc = catalog.mount("connected", "", 1)?.document;
+    catalog.mount("connected", "", 1)?;
     let queries = [
         "the tools",
         "command-a55fbc777ff0",
@@ -235,63 +223,10 @@ fn differential_python_rank_auto_mount_and_real_legacy_document() -> Result<()> 
         "process files",
         "inspect a message",
     ];
-    let native: Vec<u8> = Connection::open(root.path().join("kernel-mounts.sqlite3"))?.query_row(
-        "SELECT source FROM catalog_layouts WHERE release_id=?1",
-        [catalog.release_id()],
-        |r| r.get(0),
-    )?;
-    let rows: Value = serde_json::from_slice(&native)?;
-    let data = json!({"queries":queries,"index":doc["catalog_index"],"live":hint(),"contracts":rows["bindings"]});
-    std::fs::write(root.path().join("input.json"), serde_json::to_vec(&data)?)?;
-    let program = r#"
-import sys, json, pathlib
-sys.path.insert(0,sys.argv[1])
-from types import SimpleNamespace
-from session_catalog.catalog import build_catalog_document
-from session_catalog.service import CatalogService
-from core_invariants import canonical_json_bytes
-data=json.loads(pathlib.Path('input.json').read_bytes())
-catalog=build_catalog_document({})
-pathlib.Path('catalog.json').write_bytes(canonical_json_bytes(catalog))
-registry={}
-for row in data["contracts"]:
-    binding=row["binding"]
-    alias=binding["alias"]
-    methods=[dict(item,name=item["alias"]) for item in row["methods"]]
-    registry[alias]=SimpleNamespace(name=alias,params=binding["params"],object_methods=methods,
-        broker_metadata=lambda current=binding:dict(current,handler_revision="prior-handler"))
-pathlib.Path("compatible.json").write_bytes(canonical_json_bytes(build_catalog_document(registry)))
-del registry["computer"]
-pathlib.Path("no-computer.json").write_bytes(canonical_json_bytes(build_catalog_document(registry)))
-service=object.__new__(CatalogService)
-service.host=SimpleNamespace(require_runtime=lambda:SimpleNamespace(extensions=SimpleNamespace(mcp=SimpleNamespace(catalog=lambda:[data['live']]))))
-output=[]
-for query in data["queries"]:
-    hits=service.top_k(SimpleNamespace(document=catalog),query,width=5,catalog_index=data["index"])
-    selected=service._confident_auto_mount_category({"top_k":hits},query)
-    output.append({"hits":[[h["alias"],int(h["score"])] for h in hits],"selected":selected})
-pathlib.Path("output.json").write_text(json.dumps(output))
-"#;
-    let result = Command::new(python)
-        .args(["-I", "-B", "-c", program])
-        .arg(&backend)
-        .current_dir(root.path())
-        .env_clear()
-        .env("HOME", root.path())
-        .env("USERPROFILE", root.path())
-        .env("TEMP", root.path())
-        .env("TMPDIR", root.path())
-        .envs(std::env::vars_os().filter(|(k, _)| {
-            k.eq_ignore_ascii_case(std::ffi::OsStr::new("SystemRoot"))
-                || k.eq_ignore_ascii_case(std::ffi::OsStr::new("WINDIR"))
-        }))
-        .output()?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let expected: Value = serde_json::from_slice(&std::fs::read(root.path().join("output.json"))?)?;
+    // Captured once with the last service-based catalog (021af618), including the
+    // same descriptor list, connector hint and queries used in this test.
+    let expected: Value = serde_json::from_str(include_str!("fixtures/legacy-output.json"))?;
+    assert_eq!(expected.as_array().unwrap().len(), queries.len());
     for (i, q) in queries.iter().enumerate() {
         let ranked = catalog.top_k("connected", 1, q, 5)?;
         let hits: Value = ranked
@@ -310,7 +245,7 @@ pathlib.Path("output.json").write_text(json.dumps(output))
             "{q}"
         );
     }
-    let document = std::fs::read_to_string(root.path().join("catalog.json"))?;
+    let document = include_str!("fixtures/legacy-catalog.json").trim_end();
     let digest = format!("{:x}", Sha256::digest(document.as_bytes()));
     let release = format!("astb.catalog.{}.v0", &digest[..24]);
     let path = root.path().join("astb.sqlite3");
@@ -340,14 +275,10 @@ pathlib.Path("output.json").write_text(json.dumps(output))
         db.execute("INSERT INTO astb_chat_runtime VALUES(?1,'active','trusted-local.v1','trusted-local.v1','explore',?2,43)",params![chat,id])?;
         Ok(id)
     };
-    let load = |name: &str| -> Result<Value> {
-        Ok(serde_json::from_slice(&std::fs::read(
-            root.path().join(name),
-        )?)?)
-    };
-    let compatible = load("compatible.json")?;
+    let compatible: Value = serde_json::from_str(include_str!("fixtures/legacy-compatible.json"))?;
     install("enabled", &compatible)?;
-    let disabled_id = install("disabled", &load("no-computer.json")?)?;
+    let disabled: Value = serde_json::from_str(include_str!("fixtures/legacy-no-computer.json"))?;
+    let disabled_id = install("disabled", &disabled)?;
     let mut stale = vec!["legacy", "disabled"];
     for (chat, field, value) in [
         ("removed", "methods", json!([])),

@@ -164,7 +164,7 @@ fn transfer_report() -> Report {
     report.trial.extend([
         "Review scheduled and queued automations before launch.",
         "Review pending or failed task notifications.",
-        "Some jobs need the Python host or have unclear ownership. Check both profiles before starting a service or retrying work.",
+        "Some jobs belong to retired services or have unclear ownership. Check both profiles before retrying work.",
         "Some work remains unfinished.",
     ]);
     report

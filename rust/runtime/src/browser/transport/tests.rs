@@ -431,9 +431,9 @@ fn layout(root: &Path, installed: bool) -> Result<(PathBuf, PathBuf)> {
         (dir.join("driver"), dir.join("browsers"))
     } else {
         let site = root.join(if cfg!(windows) {
-            "backend/.venv/Lib/site-packages"
+            "worker/.venv/Lib/site-packages"
         } else {
-            "backend/.venv/lib/python3.12/site-packages"
+            "worker/.venv/lib/python3.12/site-packages"
         });
         let wheel = site.join("playwright-1.61.0.dist-info");
         fs::create_dir_all(&wheel)?;
@@ -443,7 +443,7 @@ fn layout(root: &Path, installed: bool) -> Result<(PathBuf, PathBuf)> {
         )?;
         (
             site.join("playwright/driver"),
-            root.join("backend/.playwright-browsers"),
+            root.join("worker/.playwright-browsers"),
         )
     };
     let package = driver.join("package");

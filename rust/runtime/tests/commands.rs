@@ -5,7 +5,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{self, Command, Stdio};
+use std::process::{self, Command};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -546,74 +546,6 @@ fn one_shot_leader_exits_and_retains_its_background_child() -> Result<()> {
         false
     );
     let stopped = host.invoke(&result["process"], "stop", json!({}))?;
-    assert_eq!(stopped[KEY]["metadata"]["state"], "terminated");
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the backend CPython environment"]
-fn worker_accepts_the_generated_contract_and_round_trips_a_real_handle() -> Result<()> {
-    let host = Host::open()?;
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let handle = host.run(&fixture("process", "hold")?)?;
-    let mut terminal_args = fixture("terminal", "hold")?;
-    terminal_args["force_pipe_fallback"] = true.into();
-    let terminal = host.run(&terminal_args)?;
-    let document =
-        json!({"descriptor":run_command_descriptor(),"process":handle,"terminal":terminal});
-    let script = r#"
-import json, sys
-sys.path.insert(0,sys.argv[1])
-from session_catalog.catalog import _binding
-from shell_tool import register, ShellToolDeps
-from execution_hosts.capabilities import _PROCESS_METHODS, _TERMINAL_METHODS
-from kernel_runtime.worker_bridge import _parse_remote_handle
-from kernel_runtime.proxy_arguments import declared_parameter_order
-document=json.load(sys.stdin)
-class Registry:
-    def register(self,tool):
-        actual = document['descriptor']
-        expected = _binding(tool)
-        for key, value in expected.items():
-            if key != 'handler_revision':
-                assert actual[key] == value, (key,actual[key],value)
-        assert declared_parameter_order(actual['params'],actual['signature']) == list(tool.params)
-class Bridge:
-    def invoke(self, descriptor, args):
-        assert descriptor['ref_id'] == 'cap_test'
-        return args
-bridge=Bridge()
-register(Registry(),ShellToolDeps(None,None))
-for key, methods in [('process',_PROCESS_METHODS),('terminal',_TERMINAL_METHODS)]:
-    assert document[key]['$variant1_handle']['methods']['items'] == methods
-    handle=_parse_remote_handle(document[key], bridge)
-    assert handle.service=='execution' and handle.kind==key and handle.metadata['state']=='running'
-    if key=='process':
-        print(json.dumps(handle.stop(force=True)))
-"#;
-    let mut child = Command::new(python)
-        .args(["-B", "-I", "-c", script])
-        .arg(backend)
-        .current_dir(host.project())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    serde_json::to_writer(child.stdin.take().unwrap(), &document)?;
-    let output = child.wait_with_output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let args: Value = serde_json::from_slice(&output.stdout)?;
-    assert!(host.commands.control_admission(&args));
-    let stopped = host.commands.dispatch(&args, &|| false)?;
     assert_eq!(stopped[KEY]["metadata"]["state"], "terminated");
     Ok(())
 }

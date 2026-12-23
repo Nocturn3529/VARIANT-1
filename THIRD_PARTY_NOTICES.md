@@ -17,7 +17,7 @@ dependencies include DuckDB, Matplotlib, NumPy, pandas, Plotly, PyArrow,
 safetensors, psutil, pip and edge-tts. The app's resource directory contains
 the CPython and worker dependency notices in
 `bin/_internal/THIRD_PARTY_LICENSES.txt`. The source tree lists the pinned
-worker dependencies in `backend/requirements-worker-build.lock`.
+worker dependencies in `worker/requirements-worker-build.lock`.
 
 Full native releases include a managed browser and a desktop control driver.
 
@@ -499,15 +499,3 @@ is stored in user data with the notices supplied in the archive, including
 the NVIDIA redistribution terms for CUDA builds. Users supply their own
 model weights. Separately installed speech engines and services retain
 their own licenses.
-
-## Legacy Electron packages
-
-The optional Electron build carries `LICENSE` and `LICENSES.chromium.html`
-from Electron. The renderer's `THIRD_PARTY_LICENSES.txt` covers its compiled
-dependencies. The frozen Python server's `_internal/THIRD_PARTY_LICENSES.txt`
-contains Python dependency and CPython notices.
-
-The Electron renderer uses [p5.js 2.3.2](https://github.com/processing/p5.js/tree/v2.3.2)
-for the kernel symbol. It bundles p5.js unchanged under LGPL-2.1 and includes
-the license in `assets/licenses/p5-LGPL-2.1.txt`. The former Live2D overlay,
-its vendor libraries and its model assets have been removed.

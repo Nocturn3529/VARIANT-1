@@ -550,7 +550,6 @@ impl Desktop {
 
     pub(super) fn queued_recipe_owner(&self) -> bool {
         self.settings.open
-            && self.config.runtime == Runtime::Native
             && !self.pinned
             && !self.trial_profile
             && self.deck.ready()
@@ -559,7 +558,6 @@ impl Desktop {
 
     pub(super) fn live_messaging_owner(&self) -> bool {
         self.settings.open
-            && self.config.runtime == Runtime::Native
             && !self.pinned
             && !self.trial_profile
             && self.deck.messaging_live
@@ -605,7 +603,6 @@ impl Desktop {
         }
         let now = Instant::now();
         let permitted = !self.pinned
-            && self.config.runtime == Runtime::Native
             && (self.deck.managed_browser.permits(&command, now)
                 || self.permits_managed_preview(&command, now)
                 || (self.settings.open
@@ -648,7 +645,7 @@ impl Desktop {
     }
 
     fn settings_page(&mut self, page: Page) -> Option<Value> {
-        if !page.enabled(&self.deck) || !page.visible(self.config.runtime == Runtime::Native) {
+        if !page.enabled(&self.deck) {
             return None;
         }
         self.menu = false;
@@ -753,12 +750,8 @@ impl Desktop {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
                 }
-                let (panel, command) = crate::peers::Panel::open(
-                    &self.deck,
-                    now,
-                    self.config.runtime,
-                    self.trial_profile,
-                )?;
+                let (panel, command) =
+                    crate::peers::Panel::open(&self.deck, now, self.trial_profile)?;
                 self.settings.peers = Some(panel);
                 return Some(command);
             }
@@ -966,7 +959,6 @@ impl Desktop {
                 let (bounds, selected) = navigation::sections(
                     ui,
                     current,
-                    self.config.runtime == Runtime::Native,
                     !self.pinned && !self.windows.contains(&self.deck.active),
                     &self.deck,
                     &mut self.manager,
@@ -1098,7 +1090,7 @@ impl Desktop {
                             ui.checkbox(&mut self.animate, "Animate the welcome screen");
                             ui.add_space(6.);
                             ui.strong("Desktop");
-                            ui.label(self.config.runtime.label());
+                            ui.label("Rust host with native services");
                             #[cfg(any(
                                 target_os = "macos",
                                 target_os = "windows",
@@ -1106,7 +1098,6 @@ impl Desktop {
                             ))]
                             self.status_menu.preferences(
                                 ui,
-                                self.config.runtime,
                                 self.pinned,
                                 self.trial_profile,
                                 self.deck.epoch != 0,

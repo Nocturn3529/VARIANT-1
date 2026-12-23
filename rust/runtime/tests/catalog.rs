@@ -332,9 +332,9 @@ async fn real_worker_mounts_immediately_and_keeps_saved_handles() -> Result<()> 
         .parent()
         .unwrap();
     let python = app.join(if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
+        "worker/.venv/Scripts/python.exe"
     } else {
-        "backend/.venv/bin/python"
+        "worker/.venv/bin/python"
     });
     if !python.is_file() {
         eprintln!(

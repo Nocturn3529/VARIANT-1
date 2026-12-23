@@ -37,43 +37,41 @@ async fn imported_gateway_media_reaches_only_the_original_model_turn() -> Result
     exercise(true).await
 }
 
-fn seed_media(root: &Path, profile: &Path) -> Result<()> {
-    let backend = root.join("backend");
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    image::DynamicImage::new_rgb8(24, 16).save(profile.join("example.png"))?;
-    let mut cmd = std::process::Command::new(python);
-    cmd.current_dir(profile).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
-    let output=cmd.env("HOME",profile).env("USERPROFILE",profile)
-        .env("VARIANT1_DATA_DIR",profile).env("VARIANT1_CONFIG",profile.join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY",profile.join("key"))
-        .args(["-IB","-c",r#"
-import sys
-from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from messaging_gateway import MessageEnvelope, MessagingGateway
-from messaging_gateway.media import stage_attachment
-gateway=MessagingGateway(str(Path.cwd()/'config'/'messaging.json'),attachment_root=str(Path.cwd()/'data'/'attachments'/'messaging'))
-def media(name,mime,payload):
-    return stage_attachment(gateway.attachment_root,adapter='telegram',conversation_id='-9',message_id='3',
-        name=name,media_type=mime,payload=payload,source_id='private-fixture-id')
-items=(media('file.txt','text/plain',b'transient-fixture-content'),media('example.png','image/png',Path('example.png').read_bytes()))
-msg=MessageEnvelope('telegram','3','-9','7','! caption',metadata={'message_thread_id':12,'attachment_count':2},attachments=items)
-assert not gateway.ingress.admit(msg,'caption').duplicate
-"#]).arg(backend).output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+fn seed_media(profile: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use variant1_kernel_supervisor::bridge::canonicalize;
+    let key = format!("{:x}", Sha256::digest(b"telegram\0-9\x003"));
+    let dir = profile
+        .join("data/attachments/messaging/telegram")
+        .join(&key[..24]);
+    fs::create_dir_all(&dir)?;
+    let stage = |name: &str, kind: &str, mime: &str, bytes: &[u8]| -> Result<Value> {
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let file = dir.join(format!("{digest}-{name}"));
+        fs::write(&file, bytes)?;
+        Ok(
+            json!({"name":name,"mime":mime,"kind":kind,"size":bytes.len(),"sha256":digest,"path":file,"source_id":"private-fixture-id"}),
+        )
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(24, 16).write_to(&mut png, image::ImageFormat::Png)?;
+    let text = stage(
+        "file.txt",
+        "text",
+        "text/plain",
+        b"transient-fixture-content",
+    )?;
+    let image = stage("example.png", "image", "image/png", png.get_ref())?;
+    let mut payload = json!({"adapter":"telegram","message_id":"3","conversation_id":"-9","user_id":"7","text":"caption",
+        "user_name":"","conversation_name":"","reply_to":"","metadata":{"message_thread_id":12,"attachment_count":2},"attachments":[text,image]});
+    let mut request = json!({"operation":"messaging.ingress.v1","arguments":payload});
+    canonicalize(&mut request)?;
+    let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&request)?));
+    payload["original_text"] = "! caption".into();
+    let db = rusqlite::Connection::open(profile.join("config/messaging.sqlite3"))?;
+    db.execute_batch(include_str!("../gateway/schema.sql"))?;
+    db.execute("INSERT INTO messaging_ingress(adapter,conversation_id,message_id,request_fingerprint,payload_json,status,created_at,updated_at)
+        VALUES('telegram','-9','3',?,?,'admitted',1,1)",[hash,payload.to_string()])?;
     Ok(())
 }
 
@@ -131,7 +129,7 @@ async fn exercise(with_media: bool) -> Result<()> {
         "model":"test-*","status":"developer"}));
     fs::write(config.join("llm_config.json"), serde_json::to_vec(&doc)?)?;
     if with_media {
-        seed_media(&root, &profile)?;
+        seed_media(&profile)?;
     }
     let host = Native::open(&root, &profile, "fixture-messaging", "1.0.0", None, false).await?;
     let desktop = host.store.active()?;

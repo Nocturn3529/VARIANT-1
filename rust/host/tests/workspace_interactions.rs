@@ -1,10 +1,6 @@
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, Barrier},
-};
+use std::sync::{Arc, Barrier};
 use tempfile::{tempdir, TempDir};
 use variant1_host::workspace::WorkService;
 
@@ -195,103 +191,20 @@ fn restart_cancels_only_run_owned_open_clarifications() {
     assert_eq!(counts(&db), (5, 8, 8));
 }
 
-fn python(root: &Path, mode: &str) {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()
-        .unwrap();
-    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut cmd = Command::new(python);
-    cmd.current_dir(root).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
-    let output = cmd
-        .env("HOME", root)
-        .env("USERPROFILE", root)
-        .env("VARIANT1_DATA_DIR", root)
-        .env("VARIANT1_CONFIG", root.join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY", root.join("secretstore.key"))
-        .env("PYTHONPATH", &backend)
-        .args(["-B", "-X", "utf8", "-c", ORACLE, mode])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-const ORACLE: &str = r#"
-import json,sqlite3,sys
-from pathlib import Path
-from clarification import normalize_questions, interaction_request, pending_interactions, resolve_response
-from work_fabric.service import WorkService
-from core_invariants import request_fingerprint
-root=Path.cwd()
-path=root/'data/work/work.sqlite3'
-work=WorkService.open(str(path))
-raw,first=json.loads((root/'questions.json').read_text(encoding='utf-8'))
-qs=normalize_questions(raw)
-assert first['questions']==qs
-def issue(key):
-    return work.interactions.create(kind='clarification', owner_kind='run',owner_id='run-7',
-        scope={'chat_id':'a','workspace_revision':3},metadata={'source':'ask_user','title':qs[0]['header'],'run_id':'run-7'},
-        schema={'questions':qs},prompt=' / '.join(q['question'] for q in qs),idempotency_key=key,correlation_id=key)
-if sys.argv[1]=='produce':
-    same=issue('rust')
-    assert interaction_request(same)==first
-    assert pending_interactions(work.interactions,'a')==[first]
-    assert resolve_response(work.interactions,same.interaction_id,{'q1':'A','q2':['x','X',' y ']},skipped=False,chat_id='a')
-    for key in ['answered','skipped','cancelled','timed_out']:
-        issue(key)
-    (root/'pending.json').write_text(json.dumps(pending_interactions(work.interactions,'a')),encoding='utf-8')
-else:
-    for key in ['answered','skipped','cancelled','timed_out']:
-        record=issue(key)
-        assert record.version==2 and record.status==key and record.terminal
-        expected=({'answers':{'q1':'A','q2':['x','y']},'skipped':False} if key=='answered' else
-            {'answers':{},'skipped':True} if key=='skipped' else None)
-        assert record.response==expected
-    assert pending_interactions(work.interactions,'a')==[]
-with sqlite3.connect(path) as db:
-    db.row_factory=sqlite3.Row
-    for event in db.execute("SELECT * FROM work_event WHERE aggregate_kind='interaction'"):
-        expected=request_fingerprint('work.event.append', {
-            'aggregate':{'kind':'interaction','id':event['aggregate_id'],'version':event['aggregate_version']},
-            'event_type':event['event_type'],'scope':json.loads(event['scope_json']),
-            'actor':{'kind':'system','id':'variant1'},'correlation_id':event['correlation_id'],
-            'causation_id':'','payload_ref':'','payload':json.loads(event['payload_json'])})
-        assert event['request_fingerprint']==expected
-"#;
-
 #[test]
-#[ignore = "requires the backend Python environment"]
-fn python_and_rust_share_prompts_responses_and_durable_event_fingerprints() {
+fn answers_and_terminal_events_survive_reopen_without_duplicate_prompts() {
     let (dir, work, db) = fixture();
     let root = dir.path();
     let first = open(&work, "a", "rust");
+    let replies = json!({"q1":"A","q2":["x","X"," y "]});
+    work.resolve_clarification("a", first["id"].as_str().unwrap(), "answered", &replies)
+        .unwrap()
+        .unwrap();
+    for status in ["answered", "skipped", "cancelled", "timed_out"] {
+        open(&work, "a", status);
+    }
+    let pending = work.pending_clarifications("a").unwrap();
     drop(work);
-    drop(db);
-    std::fs::write(
-        root.join("questions.json"),
-        serde_json::to_vec(&json!([questions(), first])).unwrap(),
-    )
-    .unwrap();
-    python(root, "produce");
-    let pending: Vec<Value> =
-        serde_json::from_slice(&std::fs::read(root.join("pending.json")).unwrap()).unwrap();
     let work = WorkService::open(root, "second", 1).unwrap();
     assert_eq!(work.pending_clarifications("a").unwrap(), pending);
     let value = open(&work, "a", "rust");
@@ -315,5 +228,11 @@ fn python_and_rust_share_prompts_responses_and_durable_event_fingerprints() {
         assert_eq!(result["status"], status);
     }
     drop(work);
-    python(root, "verify");
+    let before = counts(&db);
+    let work = WorkService::open(root, "third", 1).unwrap();
+    assert!(work.pending_clarifications("a").unwrap().is_empty());
+    for status in ["answered", "skipped", "cancelled", "timed_out"] {
+        assert_eq!(open(&work, "a", status)["status"], status);
+    }
+    assert_eq!(counts(&db), before);
 }

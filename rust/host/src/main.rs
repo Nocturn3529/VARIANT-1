@@ -1,47 +1,47 @@
-mod adapter;
 mod bundle;
 mod helpers;
 mod native;
 mod profile_owner;
 mod routes;
+#[cfg(test)]
+mod startup_tests;
 
-use adapter::Adapter;
 use anyhow::{bail, ensure, Context, Result};
 use native::Native;
 use serde_json::Value;
 use std::env;
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::process::Child;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use variant1_host::identity::{self, Owner};
-use variant1_host::sessions::SessionReader;
-use variant1_host::workspace::WorkReader;
-
-const RUNTIME_HEADER: &str = "x-variant1-runtime";
 
 struct Config {
     root: PathBuf,
     packaged: bool,
-    packaged_trial: bool,
+    trial: bool,
+    data: PathBuf,
     port_file: PathBuf,
     port: u16,
     previous_record: Option<String>,
 }
 
 impl Config {
-    fn parse(args: &[String]) -> Result<Self> {
+    fn parse(args: &[String], variable: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
         let mut port_file = None;
         let mut root = None;
         let mut port = None;
         let mut previous_record = None;
         let mut trial = None;
         for pair in args.chunks(2) {
+            if pair[0] == "--host-adapter" {
+                bail!("the Python service adapter has been retired");
+            }
             let [flag, value] = pair else {
                 bail!("expected a value for each host argument")
             };
@@ -67,24 +67,38 @@ impl Config {
                 _ => bail!("unsupported or repeated host option"),
             }
         }
-        let packaged = match env::var_os("VARIANT1_RUST_PACKAGED") {
+        let packaged = match variable("VARIANT1_RUST_PACKAGED") {
             None => false,
             Some(value) if value == "0" => false,
             Some(value) if value == "1" => true,
             _ => bail!("invalid packaged host selector"),
         };
+        let mode = variable("VARIANT1_RUST_HOST_MODE");
         if packaged {
             ensure!(
-                root.is_some() && env::var("VARIANT1_RUST_HOST_MODE").as_deref() == Ok("native"),
+                root.is_some() && mode.as_deref() == Some(std::ffi::OsStr::new("native")),
                 "packaged host requires explicit native mode and --app-root"
             );
         }
+        let source_trial = match mode.as_deref() {
+            None => false,
+            Some(value) if value == "native" => false,
+            Some(value) if value == "native-trial" => true,
+            Some(value) if value == "adapter" || value == "python" => {
+                bail!("the Python service adapter has been retired. Unset VARIANT1_RUST_HOST_MODE or use native or native-trial")
+            }
+            _ => bail!("unsupported VARIANT1_RUST_HOST_MODE. Use native or native-trial"),
+        };
+        let data = variable("VARIANT1_DATA_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .context("native mode requires its own absolute VARIANT1_DATA_DIR")?;
         if let Some(path) = &trial {
             ensure!(
                 packaged
                     && path.is_absolute()
                     && path.symlink_metadata().is_ok_and(|m| m.is_dir())
-                    && env::var_os("VARIANT1_DATA_DIR").as_deref() == Some(path.as_os_str())
+                    && data.as_os_str() == path.as_os_str()
                     && port_file.as_ref() == Some(&path.join("backend.json")),
                 "packaged trial requires the selected existing profile and its port file"
             );
@@ -93,7 +107,8 @@ impl Config {
         Ok(Self {
             root,
             packaged,
-            packaged_trial: trial.is_some(),
+            trial: source_trial || trial.is_some(),
+            data,
             port_file: port_file.context("missing --port-file")?,
             port: port.unwrap_or(0),
             previous_record,
@@ -102,53 +117,27 @@ impl Config {
 }
 
 struct Host {
-    runtime: Runtime,
+    native: Arc<Native>,
     peer_bridge: Option<variant1_host::peers::bridge::PeerBridge>,
     token: String,
     instance: String,
     version: String,
     shutdown: watch::Sender<bool>,
-    work: WorkReader,
-}
-
-#[derive(PartialEq)]
-enum Mode {
-    Adapter,
-    Native,
-    Trial,
-}
-
-enum Runtime {
-    Attached {
-        service: Adapter,
-        sessions: Box<SessionReader>,
-    },
-    Native(Arc<Native>),
 }
 
 impl Host {
     fn begin_shutdown(&self) {
         self.shutdown.send_replace(true);
-        if let Runtime::Native(native) = &self.runtime {
-            native.begin_shutdown();
-        }
+        self.native.begin_shutdown();
     }
-}
 
-async fn service_exit(host: &Host, child: &mut Option<Child>) -> Result<()> {
-    match (&host.runtime, child) {
-        (Runtime::Attached { .. }, Some(process)) => {
-            bail!("service unexpectedly exited ({})", process.wait().await?)
-        }
-        (Runtime::Native(native), None) => {
-            native.wait_for_stop().await;
-            ensure!(
-                *host.shutdown.borrow(),
-                "native service stopped unexpectedly"
-            );
-            Ok(())
-        }
-        _ => bail!("service ownership mismatch"),
+    async fn service_exit(&self) -> Result<()> {
+        self.native.wait_for_stop().await;
+        ensure!(
+            *self.shutdown.borrow(),
+            "native service stopped unexpectedly"
+        );
+        Ok(())
     }
 }
 
@@ -192,84 +181,46 @@ fn run(config: Config) -> Result<ExitCode> {
         .as_str()
         .context("missing app version")?
         .to_owned();
-    let data = env::var_os("VARIANT1_DATA_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config.root.clone());
+    let data = &config.data;
     ensure!(
         !config.packaged || owner.ui_pid.is_some(),
         "packaged host requires a desktop owner"
     );
-    let mode = match env::var("VARIANT1_RUST_HOST_MODE")
-        .unwrap_or_default()
-        .as_str()
-    {
-        "" | "adapter" => Mode::Adapter,
-        "native" if config.packaged_trial => Mode::Trial,
-        "native" => Mode::Native,
-        "native-trial" => Mode::Trial,
-        _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
-    };
-    if mode == Mode::Trial {
+    if config.trial {
         ensure!(
             config.port_file == data.join("backend.json"),
             "trial record must belong to the selected copy"
         );
         let checkout = (!config.packaged).then_some(config.root.as_path());
-        variant1_workbench_files::profile::validate_trial(&data, checkout)
+        variant1_workbench_files::profile::validate_trial(data, checkout)
             .map_err(anyhow::Error::msg)?;
-        profile_owner::trial_storage(&data)?;
+        profile_owner::trial_storage(data)?;
     }
     if !config.packaged {
-        let backend = config.root.join("backend");
-        let script = |name: &str| {
-            backend
-                .join(name)
-                .metadata()
-                .is_ok_and(|info| info.is_file() && info.len() > 0)
-        };
-        match mode {
-            Mode::Adapter => ensure!(
-                script("server.py"),
-                "provide the checkout with --app-root for the Python adapter"
-            ),
-            Mode::Native | Mode::Trial => ensure!(
-                script("kernel_runtime/worker_main.py")
-                    && script("kernel_runtime/mutation_worker.py"),
-                "provide the checkout with --app-root including the Python worker scripts"
-            ),
-        }
-        source_python(&config.root)?;
+        check_source_worker(&config.root)?;
     }
     let worker = if config.packaged {
         Some(bundle::worker(
             &config.root,
-            &data,
+            data,
             &config.port_file,
             &version,
         )?)
     } else {
         None
     };
-    let native = mode != Mode::Adapter;
-    if native {
-        ensure!(
-            data.is_absolute() && data.canonicalize()? != config.root,
-            "native mode requires its own absolute VARIANT1_DATA_DIR"
-        );
-    }
+    ensure!(
+        data.canonicalize()? != config.root,
+        "native mode requires its own absolute VARIANT1_DATA_DIR"
+    );
     if config.previous_record.is_some() {
         ensure!(
-            owner.ui_pid.is_some()
-                && data.is_absolute()
-                && config.port_file == data.join("backend.json"),
+            owner.ui_pid.is_some() && config.port_file == data.join("backend.json"),
             "record recovery requires a desktop-owned profile"
         );
     }
-    let _ownership = profile_owner::acquire(&data, native)?;
-    if native
-        && variant1_host::check_native_databases(&data, &config.port_file, config.packaged).is_err()
-    {
+    let _ownership = profile_owner::acquire(data)?;
+    if variant1_host::check_native_databases(data, &config.port_file, config.packaged).is_err() {
         eprintln!(
             "Check the native database locations. Use separate files inside the selected profile without links."
         );
@@ -279,11 +230,11 @@ fn run(config: Config) -> Result<ExitCode> {
         .enable_all()
         .worker_threads(2)
         .build()?
-        .block_on(serve(config, owner, version, data, worker, mode));
+        .block_on(serve(config, owner, version, worker));
     match result {
         Ok(()) => Ok(ExitCode::SUCCESS),
         #[cfg(unix)]
-        Err(error) if native && error.is::<native::ProfilePermissions>() => {
+        Err(error) if error.is::<native::ProfilePermissions>() => {
             eprintln!("{}", native::ProfilePermissions);
             Ok(ExitCode::from(77))
         }
@@ -295,9 +246,7 @@ async fn serve(
     config: Config,
     owner: Owner,
     version: String,
-    data: PathBuf,
     worker: Option<PathBuf>,
-    mode: Mode,
 ) -> Result<()> {
     let token = secret()?;
     let instance = env::var("VARIANT1_BACKEND_INSTANCE_ID")
@@ -321,55 +270,37 @@ async fn serve(
     )?;
     let signal = termination(owner);
     tokio::pin!(signal);
-    let startup = async {
-        if mode != Mode::Adapter {
-            let host = Native::open(
-                &config.root,
-                &data,
-                &instance,
-                &version,
-                worker,
-                mode == Mode::Trial,
-            )
-            .await?;
-            Ok::<_, anyhow::Error>((Runtime::Native(host), None))
-        } else {
-            let (service, child) =
-                Adapter::start(&config.root, port, &token, &instance, &version).await?;
-            Ok((
-                Runtime::Attached {
-                    service,
-                    sessions: Box::new(SessionReader::from_profile(&data)),
-                },
-                Some(child),
-            ))
-        }
-    };
-    let (runtime, mut child) = tokio::select! {
+    let startup = Native::open(
+        &config.root,
+        &config.data,
+        &instance,
+        &version,
+        worker,
+        config.trial,
+    );
+    let native = tokio::select! {
         biased;
         result = &mut signal => return result,
         result = timeout(Duration::from_secs(42), startup) => result.context("service readiness timed out")??,
     };
     let (shutdown, mut requested) = watch::channel(false);
-    let peer_bridge = if let Runtime::Native(native) = &runtime {
-        match native.peer_bridge(&data, port, config.packaged).await {
-            Ok(bridge) => bridge,
-            Err(error) => {
-                let _ = native.stop().await;
-                return Err(error);
-            }
+    let peer_bridge = match native
+        .peer_bridge(&config.data, port, config.packaged)
+        .await
+    {
+        Ok(bridge) => bridge,
+        Err(error) => {
+            let _ = native.stop().await;
+            return Err(error);
         }
-    } else {
-        None
     };
     let host = Arc::new(Host {
-        runtime,
+        native,
         peer_bridge,
         token,
         instance,
         version,
         shutdown,
-        work: WorkReader::from_profile(data),
     });
     let app = routes::router(host.clone());
     let mut stop = host.shutdown.subscribe();
@@ -381,7 +312,7 @@ async fn serve(
     let outcome = tokio::select! {
         result = &mut signal => result,
         _ = requested.wait_for(|value| *value) => Ok(()),
-        result = service_exit(&host, &mut child) => result,
+        result = host.service_exit() => result,
         result = &mut listening => match result {
             Ok(Ok(())) => Ok(()),
             Ok(Err(err)) => Err(err.into()),
@@ -405,24 +336,26 @@ async fn serve(
     {
         listening.abort();
     }
-    match (&host.runtime, child.as_mut()) {
-        (Runtime::Attached { service, .. }, Some(child)) => {
-            if child.try_wait()?.is_none() {
-                service.stop(child, &host.token).await?;
-            }
-        }
-        (Runtime::Native(native), _) => native.stop().await?,
-        _ => {}
-    }
+    host.native.stop().await?;
     drop(record);
     outcome
 }
 
-fn source_python(root: &Path) -> Result<PathBuf> {
+fn check_source_worker(root: &Path) -> Result<()> {
+    let kernel = root.join("worker/kernel_runtime");
+    for script in ["worker_main.py", "mutation_worker.py"] {
+        ensure!(
+            kernel
+                .join(script)
+                .metadata()
+                .is_ok_and(|info| info.is_file() && info.len() > 0),
+            "provide the checkout with --app-root including the Python worker scripts"
+        );
+    }
     let path = root.join(if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
+        "worker/.venv/Scripts/python.exe"
     } else {
-        "backend/.venv/bin/python"
+        "worker/.venv/bin/python"
     });
     let usable = path.metadata().is_ok_and(|info| {
         #[cfg(unix)]
@@ -433,9 +366,9 @@ fn source_python(root: &Path) -> Result<PathBuf> {
     });
     ensure!(
         usable,
-        "Missing or unusable Python interpreter in backend/.venv. See docs/SETUP.md"
+        "Missing or unusable Python interpreter in worker/.venv. See docs/SETUP.md"
     );
-    Ok(path)
+    Ok(())
 }
 
 fn main() -> Result<ExitCode> {
@@ -457,5 +390,5 @@ fn main() -> Result<ExitCode> {
     if let Some(code) = identity::helper(&args) {
         std::process::exit(code);
     }
-    run(Config::parse(&args)?)
+    run(Config::parse(&args, |name| env::var_os(name))?)
 }

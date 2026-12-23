@@ -23,7 +23,6 @@ struct Host {
 struct Grant {
     dispatch: Arc<dyn InvokeHandler>,
     template: Value,
-    mounted: Value,
 }
 
 impl Host {
@@ -100,11 +99,7 @@ impl Host {
         template["execution_id"] = cell.execution_id.into();
         template["outer_tool_call_id"] = cell.outer_tool_call_id.into();
         template["chat_id"] = chat.into();
-        Grant {
-            dispatch,
-            template,
-            mounted: cell.namespace["mounted_objects"]["peers"].clone(),
-        }
+        Grant { dispatch, template }
     }
 
     fn count(&self) -> i64 {
@@ -391,137 +386,4 @@ async fn competing_grants_keep_one_original_attribution_and_one_durable_row() {
     }
     assert_eq!(sent, 1);
     assert_eq!(host.count(), 1);
-}
-
-const ORACLE: &str = r#"
-import asyncio, json
-from pathlib import Path
-from types import SimpleNamespace
-from chat_sessions import build_chat_sessions
-from peers.repository import PeerRepository
-from peers.service import PeerCommunicationService
-from kernel_runtime.worker_bridge import MountedSeedObject
-
-root=Path.cwd()
-source,target,seed,descriptor=json.loads((root/'seed.json').read_text(encoding='utf8'))
-sessions=build_chat_sessions()
-assert Path(sessions.repository.path).resolve()==(root/'data/conversations/conversations.sqlite3').resolve()
-store=PeerRepository(root/'data/astb/astb.sqlite3')
-runtime=SimpleNamespace(register_idle_listener=lambda cb:None, snapshot=lambda sid:{'busy':False})
-peers=PeerCommunicationService(SimpleNamespace(),store,sessions=sessions,session_runtimes=runtime,chat_service=None)
-A,B='chat:'+source,'chat:'+target
-assert peers.inspect_request(A,'original')==seed
-assert seed['evidence']['sender_invocation']['chat_id']==source
-assert peers.sent_display(source,'rust')['messages'][0]['message_id']==seed['message_id']
-assert sessions.get_session(source)['messages'][-1]['peer_sent'][0]['message_id']==seed['message_id']
-assert not sessions.get_session(target)['messages']
-api=MountedSeedObject(descriptor,SimpleNamespace(invoke=lambda method,args:args))
-send=api.send(B,'A note 🪴','notice','original')
-answer=api.reply(seed['message_id'],'Reply — 你好','answer')
-inbox=api.inbox(direction='incoming',limit=50)
-assert send['operation']=='send' and answer['operation']=='reply'
-who=SimpleNamespace(chat_id=target,run_id='python',outer_tool_call_id='py-outer',
-                    cell_execution_id='py-cell',nested_call_id='py-send')
-async def main():
-    row=await peers.reply(B,answer['message_id'],answer['text'],request_id='answer',_invocation=who)
-    assert row['state']=='queued'
-    assert row['exchange_id']==seed['exchange_id']
-    sessions.append_messages(target,[dict(role='user',text='Deliver reply'),
-        dict(role='assistant',text='Done',run_id='python')])
-    result=dict(reply=row,original=peers.inspect_request(A,'original'),
-                send=send,answer=answer,inbox=inbox,source=peers.sent_display(source,'rust')['messages'],
-                target=peers.sent_display(target,'python')['messages'])
-    (root/'oracle.json').write_text(json.dumps(result),encoding='utf8')
-asyncio.run(main())
-"#;
-
-#[tokio::test]
-#[ignore = "requires the backend Python environment"]
-async fn python_mount_and_native_sender_agree_on_stored_evidence_and_recovery() {
-    use std::{fs, path::PathBuf, process::Command};
-    let profile = tempdir().unwrap();
-    let root = profile.path();
-    let (source, target) = {
-        let host = Host::new(root);
-        let source = host.chat("Málaga");
-        let target = host.chat("Straße");
-        let a = host.grant(&source, "rust");
-        let row = a.ok("sent", notice(&target, "original")).await;
-        host.sessions
-            .append(
-                &host.sessions.head(&source).unwrap(),
-                &[
-                    json!({"role":"user","text":"Send note"}),
-                    json!({"role":"assistant","text":"Done","run_id":"rust"}),
-                ],
-            )
-            .unwrap();
-        fs::write(
-            root.join("seed.json"),
-            serde_json::to_vec(&json!([source, target, row, a.mounted])).unwrap(),
-        )
-        .unwrap();
-        (source, target)
-    };
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()
-        .unwrap();
-    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut process = Command::new(python);
-    process.current_dir(root).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            process.env(key, value);
-        }
-    }
-    let output = process
-        .env("HOME", root)
-        .env("USERPROFILE", root)
-        .env("VARIANT1_DATA_DIR", root)
-        .env("VARIANT1_CONFIG", root.join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY", root.join("secretstore.key"))
-        .env("PYTHONPATH", backend)
-        .args(["-B", "-X", "utf8", "-c", ORACLE])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let expected: Value =
-        serde_json::from_slice(&fs::read(root.join("oracle.json")).unwrap()).unwrap();
-    let host = Host::new(root);
-    let a = host.grant(&source, "again");
-    let b = host.grant(&target, "again");
-    assert_eq!(
-        b.ok("read", expected["inbox"].clone()).await["messages"],
-        json!([expected["original"]])
-    );
-    assert_eq!(
-        a.ok("repeat", expected["send"].clone()).await,
-        expected["original"]
-    );
-    assert_eq!(
-        b.ok("repeat", expected["answer"].clone()).await,
-        expected["reply"]
-    );
-    assert_eq!(
-        host.sessions.get(&source).unwrap().unwrap()["messages"][1]["peer_sent"],
-        expected["source"]
-    );
-    assert_eq!(
-        host.sessions.get(&target).unwrap().unwrap()["messages"][1]["peer_sent"],
-        expected["target"]
-    );
-    assert_eq!(host.count(), 2);
 }

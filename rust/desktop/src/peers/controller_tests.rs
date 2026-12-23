@@ -16,13 +16,8 @@ fn bridge(attached: bool) -> Value {
 fn live_session_controls_require_native_source_status_and_complete_unique_identity() {
     let now = Instant::now();
     let deck = session();
-    for (runtime, trial) in [
-        (Runtime::Adapter, false),
-        (Runtime::Python, false),
-        (Runtime::Native, true),
-        (Runtime::Native, false),
-    ] {
-        let (mut panel, read) = Panel::open(&deck, now, runtime, trial).unwrap();
+    for trial in [false, true] {
+        let (mut panel, read) = Panel::open(&deck, now, trial).unwrap();
         panel.receive(&deck, &reply(&read, inbox()), now);
         let cmd = panel.act(&deck, Action::Show(Query::Bridge), now).unwrap();
         assert!(
@@ -30,8 +25,7 @@ fn live_session_controls_require_native_source_status_and_complete_unique_identi
                 .receive(&deck, &reply(&cmd, bridge(false)), now)
                 .is_none()
         );
-        let eligible =
-            runtime == Runtime::Native && !trial && cfg!(all(unix, not(feature = "bundled")));
+        let eligible = !trial && cfg!(all(unix, not(feature = "bundled")));
         assert_eq!(panel.controller_connected(0).is_some(), eligible);
         assert!(panel.act(&deck, Action::Connect, now).is_none());
         assert_eq!(

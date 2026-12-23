@@ -1,11 +1,7 @@
 use anyhow::{bail, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::Arc,
-};
+use std::sync::Arc;
 use tempfile::{tempdir, TempDir};
 use variant1_host::{
     gateway::{Gateway, MessageId, RouteKey, Router, Ticket, Turn},
@@ -437,33 +433,8 @@ async fn router_recovers_committed_reply_after_reopen_without_a_second_dispatch(
     Ok(())
 }
 
-const PYTHON: &str = r#"
-import sys
-from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from messaging_gateway import MessageEnvelope
-from chat_sessions import build_chat_sessions
-sid=sys.argv[2]
-db=Path.cwd() / 'data' / 'conversations' / 'conversations.sqlite3'
-s=build_chat_sessions(path=str(db))
-assert Path(s.repository.path).resolve()==db.resolve()
-def envelope(mid):
-    return MessageEnvelope('telegram', mid, '-9', '7', f'question {mid} Ω', metadata={'message_thread_id':12})
-for mid,expected in [('1','Unicode reply ☁'),('2','')]:
-    ticket=envelope(mid).ticket_id
-    assert s.has_message_ticket(sid,ticket)
-    assert s.reply_for_message_ticket(sid,ticket)==expected
-spoof=envelope('3')
-s.append_messages(sid, [
-    dict(role='user',text=spoof.text,ticket_id=spoof.ticket_id,transcript_id='turn:run-3'),
-    dict(role='assistant',text='legacy local append',run_id='run-3')
-])
-assert s.reply_for_message_ticket(sid,spoof.ticket_id)=='legacy local append'
-"#;
-
 #[test]
-#[ignore = "requires the backend Python environment, with FTS5"]
-fn python_can_read_ordinary_pairs_but_cannot_introduce_a_native_gateway_receipt() -> Result<()> {
+fn ordinary_pairs_without_gateway_receipts_stay_untrusted_after_reopen() -> Result<()> {
     let root = profile()?;
     let store = SessionStore::open(root.path())?;
     let head = store.create_gateway(&channel(Some(12)), &Value::Null)?;
@@ -478,44 +449,28 @@ fn python_can_read_ordinary_pairs_but_cannot_introduce_a_native_gateway_receipt(
         &reply("run-2", "diagnostics"),
         &receipt("run-2", "error"),
     )?;
-    drop(store);
-
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()?;
-    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut child = Command::new(python);
-    child.current_dir(root.path()).env_clear();
-    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            child.env(key, value);
-        }
-    }
-    for key in ["HOME", "USERPROFILE", "VARIANT1_DATA_DIR"] {
-        child.env(key, root.path());
-    }
-    let result = child
-        .env("VARIANT1_CONFIG", root.path().join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY", root.path().join("key"))
-        .args(["-IB", "-X", "utf8", "-c", PYTHON])
-        .arg(&backend)
-        .arg(&head.session_id)
-        .output()?;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    assert_eq!(
+        store.gateway_reply(&first.ticket)?.as_deref(),
+        Some("Unicode reply ☁")
     );
-    let store = SessionStore::open(root.path())?;
+    assert_eq!(store.gateway_reply(&second.ticket)?, None);
     let forged = turn(&head, "3");
+    let held = store.begin_gateway(&head, &forged, "run-3")?;
+    finish(&store, &held, &forged, "run-3", "legacy local append")?;
+    drop(store);
+    let db = Connection::open(root.path().join("data/conversations/conversations.sqlite3"))?;
+    let trigger: String = db.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='trg_conversation_reflog_no_update'",
+        [],
+        |row| row.get(0),
+    )?;
+    db.execute_batch("BEGIN; DROP TRIGGER trg_conversation_reflog_no_update;")?;
+    assert_eq!(db.execute("UPDATE conversation_reflog SET actor='user',operation='turn.appended',metadata_json='{}'
+        WHERE new_head_node_id=? AND operation='gateway.admitted'",[held.head_node_id])?,1);
+    db.execute_batch(&trigger)?;
+    db.execute_batch("COMMIT")?;
+    drop(db);
+    let store = SessionStore::open(root.path())?;
     assert!(store.has_ticket(&head.session_id, &forged.ticket.ticket_id)?);
     assert!(store.gateway_reply(&forged.ticket).is_err());
     let next = turn(&head, "4");

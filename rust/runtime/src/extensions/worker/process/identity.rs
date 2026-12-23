@@ -5,7 +5,7 @@ use variant1_execution_hosts::Process;
 pub(super) fn source_venv(packaged: bool, executable: Option<&Path>) -> bool {
     !packaged
         && executable.is_some_and(|path| {
-            path.is_absolute() && path.ends_with("backend/.venv/Scripts/python.exe")
+            path.is_absolute() && path.ends_with("worker/.venv/Scripts/python.exe")
         })
 }
 
@@ -154,18 +154,18 @@ mod tests {
     #[test]
     fn only_the_checkout_venv_can_admit_a_redirected_interpreter() {
         let root = std::env::current_dir().unwrap().join("Test folder 東京");
-        let python = root.join("backend/.venv/Scripts/python.exe");
+        let python = root.join("worker/.venv/Scripts/python.exe");
         assert!(source_venv(false, Some(&python)));
         assert!(!source_venv(true, Some(&python)));
         assert!(!source_venv(false, None));
         assert!(!source_venv(
             false,
-            Some(Path::new("backend/.venv/Scripts/python.exe"))
+            Some(Path::new("worker/.venv/Scripts/python.exe"))
         ));
         assert!(!source_venv(false, Some(&root.join("python.exe"))));
         assert!(!source_venv(
             false,
-            Some(&root.join("backend/.venv/bin/python"))
+            Some(&root.join("worker/.venv/bin/python"))
         ));
         assert!(!source_venv(
             true,

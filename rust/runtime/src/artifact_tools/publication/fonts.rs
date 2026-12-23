@@ -2,11 +2,21 @@ use anyhow::{Context, Result};
 use std::sync::OnceLock;
 use ttf_parser::{Face, GlyphId};
 
+macro_rules! pdf_font {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/pdf/",
+            $name
+        ))
+    };
+}
+
 const DATA: [&[u8]; 4] = [
-    include_bytes!("../../../../../backend/artifacts/fonts/Variant1CJK-Regular.ttf"),
-    include_bytes!("../../../../../backend/artifacts/fonts/Variant1CJK-Bold.ttf"),
-    include_bytes!("../../../../../backend/artifacts/fonts/Variant1CJKKR-Regular.ttf"),
-    include_bytes!("../../../../../backend/artifacts/fonts/Variant1CJKKR-Bold.ttf"),
+    pdf_font!("Variant1CJK-Regular.ttf"),
+    pdf_font!("Variant1CJK-Bold.ttf"),
+    pdf_font!("Variant1CJKKR-Regular.ttf"),
+    pdf_font!("Variant1CJKKR-Bold.ttf"),
 ];
 
 pub(super) const COUNT: usize = 8;

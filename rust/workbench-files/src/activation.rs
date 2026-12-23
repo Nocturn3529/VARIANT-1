@@ -12,14 +12,12 @@ const ACK: &str = "desktop.ack.lock";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_millis(15);
 
-const MODES: [Mode; 4] = [Mode::Native, Mode::Trial, Mode::Python, Mode::Adapter];
+const MODES: [Mode; 2] = [Mode::Native, Mode::Trial];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Mode {
     Native,
     Trial,
-    Python,
-    Adapter,
 }
 
 impl Mode {
@@ -27,8 +25,6 @@ impl Mode {
         match self {
             Self::Native => ["desktop.native.ready.lock", "desktop.native.focus.lock"],
             Self::Trial => ["desktop.trial.ready.lock", "desktop.trial.focus.lock"],
-            Self::Python => ["desktop.python.ready.lock", "desktop.python.focus.lock"],
-            Self::Adapter => ["desktop.adapter.ready.lock", "desktop.adapter.focus.lock"],
         }
     }
 }

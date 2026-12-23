@@ -350,7 +350,7 @@ impl Window {
                     .current()
                     .is_some_and(|c| c.controls_waiting()))
         {
-            let cmd = self.view.deck.expire(true);
+            let cmd = self.view.deck.expire();
             self.view.post(cmd);
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -478,7 +478,6 @@ impl Desktop {
         if self.windows.focus(id)
             || !self.windows.supported
             || self.pinned
-            || self.config.runtime != Runtime::Native
             || ctx.embed_viewports()
             || !self
                 .deck

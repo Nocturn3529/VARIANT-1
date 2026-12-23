@@ -478,83 +478,31 @@ async fn external_process_requires_exact_loaded_path_and_is_never_terminated() {
 }
 
 #[test]
-#[ignore = "requires backend Python"]
-fn inventory_projectors_and_download_hashes_match_python() {
+fn inventory_projectors_and_managed_download_hashes_survive_reopen() {
     let fixture = Fixture::new();
     fixture.model("Qwen-3-Vision-Q6.gguf");
     fixture.model("mmproj-Qwen-3-Vision-f16.gguf");
     fixture.model("nested/alpha-00001-of-00002.gguf");
     fixture.model("nested/alpha-00002-of-00002.gguf");
     fixture.model("nested/projector.txt");
-    let backend = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()
-        .unwrap();
-    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let mut command = std::process::Command::new(python);
-    command
-        .env_clear()
-        .current_dir(&fixture.root)
-        .env("HOME", &fixture.root)
-        .env("USERPROFILE", &fixture.root);
-    for name in ["PATH", "SYSTEMROOT", "WINDIR"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
+    let folder = "huggingface/31dcec3cb4242b8fcefe55fb";
+    let paths = ["weights/नमस्ते-3.gguf", "projectors/mmproj-Vision.gguf"];
+    for name in paths {
+        fixture.model(&format!("{folder}/{name}"));
     }
-    let out=command.args(["-I","-B","-X","utf8","-c",r#"
-import sys,json,hashlib,os
-from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from model_runtime.model_download import download_id
-from model_runtime.engine_manager import scan_models
-repo,revision='example/synthetic','a'*40
-paths=['weights/नमस्ते-3.gguf','projectors/mmproj-Vision.gguf']
-folder=Path.cwd()/'models'/'user'/'huggingface'/download_id(repo,revision,paths)
-for name in paths:
-    target=folder/name
-    target.parent.mkdir(parents=True,exist_ok=True)
-    target.write_bytes(b'simulated')
-(folder/'variant1-download.json').write_text(json.dumps(dict(repo=repo,revision=revision,paths=paths,projector=paths[1])),encoding='utf-8')
-items=scan_models(str(Path.cwd()))
-for item in items:
-    name=os.path.normcase(os.path.abspath(item['path']))
-    item.update(id='local_'+hashlib.sha256(name.encode()).hexdigest()[:24],managed_download=bool(item.get('source')),source=item.get('source') or {},active=False)
-print(json.dumps(items))
-"#]).arg(&backend).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let expected: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let file = fixture
+        .root
+        .join("models/user")
+        .join(folder)
+        .join("variant1-download.json");
+    fs::write(&file,json!({"repo":"example/synthetic","revision":"a".repeat(40),"paths":paths,"projector":paths[1]}).to_string()).unwrap();
     let engine = fixture.engine("");
-    #[cfg(windows)]
-    {
-        let normalized = |mut rows: Vec<Value>| {
-            for row in &mut rows {
-                for field in ["path", "mmproj"] {
-                    let value = row[field].as_str().unwrap();
-                    row[field] = Value::String(value.replace('/', "\\"));
-                }
-            }
-            rows
-        };
-        assert_eq!(
-            normalized(engine.installed().unwrap()),
-            normalized(expected.clone())
-        );
-    }
-    #[cfg(not(windows))]
-    assert_eq!(engine.installed().unwrap(), expected);
+    let expected = engine.installed().unwrap();
+    assert_eq!(expected.len(), 3);
+    assert_eq!(expected, fixture.engine("").installed().unwrap());
+    assert!(expected.iter().any(|v| v["mmproj"]
+        .as_str()
+        .is_some_and(|s| s.ends_with("mmproj-Qwen-3-Vision-f16.gguf"))));
     let previous = expected
         .iter()
         .find(|v| v["managed_download"] == true)

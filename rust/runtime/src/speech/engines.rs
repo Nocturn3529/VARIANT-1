@@ -35,7 +35,7 @@ pub(super) fn child_env() -> BTreeMap<String, String> {
         .collect()
 }
 
-const ADAPTER: &str = include_str!("../../../../backend/kernel_runtime/speech_worker.py");
+const ADAPTER: &str = include_str!("../../../../worker/kernel_runtime/speech_worker.py");
 
 type Inventory = Option<BTreeSet<String>>;
 

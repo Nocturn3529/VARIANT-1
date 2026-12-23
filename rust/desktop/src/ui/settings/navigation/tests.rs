@@ -39,7 +39,6 @@ fn frame(
             ui,
             Page::General,
             true,
-            true,
             deck,
             &mut sidebar::Manager::default(),
         );

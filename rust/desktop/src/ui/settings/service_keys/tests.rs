@@ -221,12 +221,7 @@ fn review_names_exact_destination_and_effects_without_showing_secrets() {
 fn complete_settings_list_fits_the_standard_sidebar_and_respects_ownership() {
     let mut deck = deck();
     deck.web_search_choices = true;
-    for (native, owned, supported) in [
-        (true, true, true),
-        (true, false, true),
-        (true, true, false),
-        (false, true, true),
-    ] {
+    for (owned, supported) in [(true, true), (false, true), (true, false)] {
         deck.service_key_review = supported;
         let ctx = Context::default();
         let (labels, cmd) = render(&ctx, None, 780., |ui| {
@@ -234,7 +229,6 @@ fn complete_settings_list_fits_the_standard_sidebar_and_respects_ownership() {
             navigation::sections(
                 ui,
                 Page::General,
-                native,
                 owned,
                 &deck,
                 &mut sidebar::Manager::default(),
@@ -242,11 +236,8 @@ fn complete_settings_list_fits_the_standard_sidebar_and_respects_ownership() {
             None
         });
         assert!(cmd.is_none());
-        assert_eq!(
-            labels.contains_key("Service keys"),
-            native && owned && supported
-        );
-        if native && owned && supported {
+        assert_eq!(labels.contains_key("Service keys"), owned && supported);
+        if owned && supported {
             assert!(labels["Desktop control"].y + 12. <= 480.);
         }
     }

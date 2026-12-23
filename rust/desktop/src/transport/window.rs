@@ -143,12 +143,11 @@ impl Link {
                                     speech_sample: false,
                                     #[cfg(target_os = "macos")]
                                     speech_reply: false,
-                                    trial_profile: trial_profile(Runtime::Native, &frame),
+                                    trial_profile: trial_profile(&frame),
                                 }) {
                                     break;
                                 }
-                            } else if let Some(Event::Frame(frame)) =
-                                incoming(Runtime::Native, frame)
+                            } else if let Some(Event::Frame(frame)) = incoming(frame)
                                 && !notify(Event::Frame(frame))
                             {
                                 break;

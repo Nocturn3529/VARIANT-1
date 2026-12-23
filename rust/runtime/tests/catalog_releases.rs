@@ -56,13 +56,13 @@ impl Fixture {
             .unwrap();
         if !app
             .join(if cfg!(windows) {
-                "backend/.venv/Scripts/python.exe"
+                "worker/.venv/Scripts/python.exe"
             } else {
-                "backend/.venv/bin/python"
+                "worker/.venv/bin/python"
             })
             .is_file()
         {
-            eprintln!("Skipping live release replay without the backend CPython environment");
+            eprintln!("Skipping live release replay without the worker environment");
             return Ok(None);
         }
         let root = tempfile::tempdir()?;

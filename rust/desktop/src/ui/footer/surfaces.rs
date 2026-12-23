@@ -135,7 +135,7 @@ impl Desktop {
             self.footer_ui.dialog = None;
             self.footer_ui.runtime.popup = None;
         }
-        if !self.pinned && !self.trial_profile && self.config.runtime == Runtime::Native {
+        if !self.pinned && !self.trial_profile {
             let state = &mut self.footer_ui;
             if state
                 .monitor

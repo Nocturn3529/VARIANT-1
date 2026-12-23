@@ -1,0 +1,10 @@
+BEGIN;
+PRAGMA defer_foreign_keys = ON;
+INSERT INTO "astb_chat_runtime" VALUES('chat:branch_py','active','trusted-local.v1','ipython.portable.v6','chat.ipython.v2','old_release','fixed','trusted-local.v1',19,'disclosure.topk.v1','1','',7,'operate',0,'ready',0,0,0.0,'','{}','{}','complete','',2,1798004849.0443652,1798004849.0451629,NULL);
+INSERT INTO "astb_input_ticket" VALUES('py','b3f7ee34625b61e67ab8623955ae381daa850621f9254a9c27f797f1ee5bd40a','pyadm','chat:branch_py','initial','','running','','','','pyrun',1798004849.0465159,1798004849.0477619,1798004849.0465159,NULL,NULL,'{}','');
+INSERT INTO "astb_input_ticket" VALUES('legacy','82d920479ce1322175214eedc4309115ae2fcc72233f26a3fcb011e3b3e51c65','','chat:branch_py','follow_up','parked by Python','parked','','composer','','',1798004849.0530319,1798004849.0535638,NULL,NULL,NULL,'{}','interruption');
+INSERT INTO "astb_input_ticket" VALUES('legacyBusy','','','chat:branch_py','steer','legacy action','running','','','','',1798004849.053793,1798004849.054179,NULL,NULL,NULL,'{"admission_id":"lost","run_id":"old"}','');
+INSERT INTO "astb_outer_tool_call" VALUES('chat:branch_py','pyrun','pya','ipython','a6732d16d43ebce72d7388dc9a7fdadb54740c418bc80ade85d07788f4878cb2','succeeded','{"duration_ms":1.5,"status":"ok","text":"private"}','',1798004849.054668,1798004849.054996);
+INSERT INTO "astb_run_settlement" VALUES(1,'chat:branch_py','pyadm','pyrun','{"run_id":"pyrun","settled":true,"settled_at":4.5,"status":"ok"}','Complete λ',0,4.5);
+INSERT OR REPLACE INTO "astb_input_queue_revision" VALUES('chat:branch_py',4);
+COMMIT;

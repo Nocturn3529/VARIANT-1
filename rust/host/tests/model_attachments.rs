@@ -1,6 +1,6 @@
 use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
 use serde_json::{json, Value};
-use std::{future::pending, path::Path, process::Command, time::Duration};
+use std::{future::pending, time::Duration};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use variant1_host::{
     credentials::CredentialStore,
@@ -273,61 +273,9 @@ fn malformed_or_mislinked_sidecars_fail_before_the_provider_can_be_called() {
 }
 
 #[test]
-#[ignore = "requires the backend Python interpreter"]
-fn user_document_and_anchored_tool_image_match_the_python_graph_on_every_wire() {
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend")
-        .canonicalize()
-        .unwrap();
-    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            backend.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            })
-        });
-    let temp = tempfile::tempdir().unwrap();
+fn user_document_and_anchored_tool_image_match_saved_wire_payloads() {
     let mut rows = vec![user(), calls(&["a"]), tool("a").result_message("output")];
-    let mut child = Command::new(python);
-    child
-        .env_clear()
-        .current_dir(temp.path())
-        .env("HOME", temp.path())
-        .env("USERPROFILE", temp.path());
-    for name in ["PATH", "WINDIR", "SYSTEMROOT"] {
-        if let Some(value) = std::env::var_os(name) {
-            child.env(name, value);
-        }
-    }
-    let out = child
-        .args([
-            "-I",
-            "-B",
-            "-X",
-            "utf8",
-            "-c",
-            r#"
-import json, sys
-sys.path.insert(0,sys.argv[1])
-from model_runtime import message_graph as m
-graph=m.build_message_graph(json.loads(sys.argv[2]),json.loads(sys.argv[3]))
-print(json.dumps([m.render_openai_chat(graph),m.render_anthropic_messages(graph)[1],
-                  m.render_gemini_generate_content(graph)[1],m.render_openai_responses(graph)[1]]))
-"#,
-        ])
-        .arg(&backend)
-        .arg(serde_json::to_string(&rows).unwrap())
-        .arg(observation().to_string())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let expected: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let expected: Value = serde_json::from_str(include_str!("fixtures/model_wire.json")).unwrap();
     rows[2] = tool("a")
         .result_with_attachments("output", &[observation()])
         .unwrap();

@@ -16,7 +16,6 @@ impl Change {
 impl Desktop {
     pub(super) fn tick_tools(&mut self, ctx: &Context) {
         let visible = self.showing_control(turns::Control::Tools)
-            && self.config.runtime == Runtime::Native
             && self.deck.supports_turn_controls()
             && !self.settings.open
             && !self.tasks.open

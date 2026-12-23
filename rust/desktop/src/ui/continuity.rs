@@ -77,7 +77,6 @@ impl Desktop {
         let visible = !self.pinned
             && !self.windows.contains(&self.deck.active)
             && self.footer_ui.managing()
-            && self.config.runtime == Runtime::Native
             && self.deck.supports_turn_controls()
             && !self.settings.open
             && !self.tasks.open

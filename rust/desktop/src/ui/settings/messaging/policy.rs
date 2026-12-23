@@ -178,7 +178,7 @@ pub(super) fn review(
         }),
     );
     ui.label(match (change.field,change.value) {
-        (Field::Enabled,true)=>"Saving doesn’t start a connection. This takes effect on a later launch with messaging enabled or when you return to the Python app.",
+        (Field::Enabled,true)=>"Saving doesn’t start a connection. This takes effect on a later launch with messaging enabled, including in older versions that use this profile.",
         (Field::Enabled,false)=>"Saving can stop a running connection. Account settings and pairings stay in place.",
         (Field::AllowAll,true)=>"This opens access to everyone once enabled. The adapter stays disabled until you enable it separately.",
         (Field::AllowAll,false)=>"Future messages use the existing user and pairing rules. Check the room rules below.",

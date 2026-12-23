@@ -289,6 +289,14 @@ fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
         Some("unrelated".into()),
     )?;
     assert!(trial.trial && trial.release && !args.trial && !defaults.trial);
+    for mode in [None, Some(OsStr::new("")), Some(OsStr::new("native"))] {
+        assert!(defaults.check_mode(mode).is_ok());
+        assert!(trial.check_mode(mode).is_ok());
+    }
+    assert!(trial.check_mode(Some(OsStr::new("native-trial"))).is_ok());
+    assert!(defaults
+        .check_mode(Some(OsStr::new("native-trial")))
+        .is_err());
     let launch = desktop(
         Path::new("source"),
         Path::new("desktop"),

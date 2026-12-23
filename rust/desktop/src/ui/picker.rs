@@ -794,8 +794,7 @@ impl Desktop {
                             return;
                         }
                         let mut height = height;
-                        if self.config.runtime == Runtime::Native
-                            && !self.models.future
+                        if !self.models.future
                             && !matches!(self.models.page, Page::Providers)
                             && self.deck.current().is_some_and(|chat| !chat.lines.is_empty())
                         {
@@ -804,8 +803,7 @@ impl Desktop {
                             ).size(12.).color(MUTED));
                             height -= note.rect.height() + ui.spacing().item_spacing.y;
                         }
-                        if self.config.runtime == Runtime::Native
-                            && matches!(self.models.page, Page::Models)
+                        if matches!(self.models.page, Page::Models)
                             && !self.deck.catalog.iter().any(|choice| choice.disabled_reason.is_none()) {
                             let button = ui.button("Set up a model…");
                             self.manager.watch("Model setup", &button);

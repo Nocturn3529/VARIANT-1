@@ -1,94 +1,18 @@
 use super::*;
-use std::{fs, process::Command};
+use std::fs;
 
-const PYTHON: &str = r#"
-import json, pathlib, sys
-sys.path.insert(0,sys.argv[1])
-from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore
-from agent_engine.state import new_run_state
-from external_context import _visible_messages
-root=pathlib.Path.cwd()
-store=SQLiteRunSnapshotStore(str(root / 'agent' / 'snapshots.sqlite3'))
-owner='reader'
-state=new_run_state(source='chat',title='private title',goal='private intent',thread_id='first',run_id='run',
-                    work_scope={'chat_id':owner})
-state['chat_id']=owner
-state['messages']=[
-  {'role':'system','content':'private system'},
-  {'role':'user','content':[{'type':'input_text','text':'🌱 once'},{'type':'input_image','image_url':'private image'}]},
-  {'role':'assistant','reasoning':'private thoughts','content':[
-    {'type':'text','text':'visible'},{'type':'reasoning','text':'private reasoning'},{'type':'output_text','text':'twice'}],
-   'tool_calls':[{'id':'c1','function':{'name':'ipython','arguments':'{"code":"1+1"}'},'private':'private key'}]},
-  {'role':'tool','tool_call_id':'c1','is_error':False,'content':{'type':'text','text':'2'}},
-  {'role':'assistant','content':{'type':'thinking','thinking':'private signature'}},
-]
-def commit(state,seq=None):
-    return store.commit_boundary_sync(state,completed_node='init',next_node='prepare',expected_head_sequence=seq)
-first=commit(state)
-result={'expanded':json.dumps(_visible_messages(store.load_cursor_sync(first).state['messages']),ensure_ascii=False)}
-other=new_run_state(source='chat',title='other',goal='other',thread_id='unrelated',run_id='other')
-other['chat_id']='not-reader'
-other['messages']=[{'role':'user','content':'foreign content'}]
-commit(other)
-state['messages']=[{'role':'user','content':'later replacement'}]
-second=commit(state,first.sequence)
-child=new_run_state(source='subagent',title='worker',goal='projection',thread_id='second',run_id='worker')
-child['chat_id']=owner
-child['messages']=[{'role':'assistant','content':'worker evidence'}]
-commit(child)
-if sys.argv[2]=='indexed':
-    bound=store.context_boundary_sync(owner)
-    page=store.context_commit_page_sync(owner,through_ordinal=bound['through_ordinal'])
-else:
-    page=store.context_cursors_sync(owner)
-    bound=dict(through_ordinal=len(page),epoch=0)
-result['boundary']=bound
-result['metadata']=[json.dumps({k:v for k,v in row.items() if k not in ('ordinal','is_head')},ensure_ascii=False) for row in page]
-result['latest']=second.snapshot_id
-print(json.dumps(result,ensure_ascii=False))
-"#;
-
-fn python_store(root: &Path, indexed: bool) -> Result<Option<Value>> {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let backend = app.join("backend");
-    let python = backend.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    if !python.is_file() {
-        eprintln!(
-            "Skipping native snapshot differential without the configured Python environment"
-        );
-        return Ok(None);
-    }
+fn legacy_store(root: &Path, indexed: bool) -> Result<Value> {
     fs::create_dir_all(root.join("agent"))?;
-    let mut cmd = Command::new(python);
-    cmd.env_clear()
-        .current_dir(root)
-        .env("HOME", root)
-        .env("USERPROFILE", root)
-        .env("VARIANT1_DATA_DIR", root)
-        .env("VARIANT1_AGENT_SNAPSHOT_DIR", root.join("agent"))
-        .args(["-I", "-B", "-X", "utf8", "-c", PYTHON])
-        .arg(backend)
-        .arg(if indexed { "indexed" } else { "fallback" });
-    for name in ["SystemRoot", "PATH", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
-        }
+    let db = Connection::open(root.join("agent").join(NAME))?;
+    db.execute_batch(include_str!("../../../tests/fixtures/legacy/snapshots.sql"))?;
+    let mut expected: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/legacy/snapshots.json"
+    ))?;
+    if !indexed {
+        db.execute_batch("DROP TABLE context_snapshot_order; DROP TABLE context_snapshot_scope; DROP TABLE context_snapshot_meta;")?;
+        expected["boundary"]["through_ordinal"] = 3.into();
     }
-    let output = cmd.output()?;
-    ensure!(
-        output.status.success(),
-        "Python test fixture failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(Some(serde_json::from_slice(&output.stdout)?))
+    Ok(expected)
 }
 
 fn stage() -> Result<Connection> {
@@ -130,13 +54,11 @@ fn missing_or_cancelled_snapshots_create_no_files() -> Result<()> {
 }
 
 #[test]
-fn python_snapshot_history_matches_metadata_and_visible_expansion_without_writes() -> Result<()> {
+fn legacy_snapshot_history_matches_metadata_and_visible_expansion_without_writes() -> Result<()> {
     for indexed in [false, true] {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("snapshot fixture # 100%");
-        let Some(expected) = python_store(&root, indexed)? else {
-            return Ok(());
-        };
+        let expected = legacy_store(&root, indexed)?;
         let file = root.join("agent").join(NAME);
         let bytes = fs::read(&file)?;
         let entries = fs::read_dir(root.join("agent"))?.count();
@@ -188,9 +110,7 @@ fn python_snapshot_history_matches_metadata_and_visible_expansion_without_writes
 fn live_wal_changes_and_captured_owner_cursor_and_blob_corruption_fail_closed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let Some(_) = python_store(root, true)? else {
-        return Ok(());
-    };
+    legacy_store(root, true)?;
     let path = root.join("agent").join(NAME);
     let staged = stage()?;
     capture(root, "reader", &staged, &Cancellation::default())?;

@@ -51,7 +51,7 @@ mod windows;
 use crate::{
     art::*,
     deck::{Deck, Outcome, Step, turns::Pause},
-    host::{Config, Runtime},
+    host::Config,
     transport::{Event as Wire, Link},
     widgets::*,
 };
@@ -316,8 +316,7 @@ impl Desktop {
         }
         if value["type"] == "external-context:request" && value["operation"] == "export" {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
-            if self.config.runtime != Runtime::Native
-                || self.pinned
+            if self.pinned
                 || self.windows.contains(&self.deck.active)
                 || !self
                     .settings
@@ -457,7 +456,6 @@ impl Desktop {
                 || self.settings.voice.is_none()
                 || self.windows.contains(&self.deck.active)
                 || value["session_id"] != self.deck.active
-                || self.config.runtime != Runtime::Native
                 || !Link::send(self.link.as_ref(), self.deck.epoch, value)
             {
                 self.settings.failed(&receipt);
@@ -480,8 +478,7 @@ impl Desktop {
             Some("extension-v2:review-queued" | "extension-v2:cancel-queued")
         ) {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
-            if self.config.runtime != Runtime::Native
-                || self.pinned
+            if self.pinned
                 || self.trial_profile
                 || self.windows.contains(&self.deck.active)
                 || !self.settings.permits_plugin_queue(&self.deck, &value)
@@ -815,14 +812,11 @@ impl Desktop {
                     self.settings.discard_external(&mut self.deck);
                     self.application_version = application_version;
                     self.trial_profile = trial_profile;
-                    self.activity
-                        .online(self.config.runtime, self.pinned, trial_profile);
-                    self.exit.available = Some(
-                        exit_activity && !self.pinned && self.config.runtime == Runtime::Native,
-                    );
+                    self.activity.online(self.pinned, trial_profile);
+                    self.exit.available = Some(exit_activity && !self.pinned);
                     self.windows.supported = chat_windows;
                     self.deck.bind_origin(&origin);
-                    self.deck.recovery.native = self.config.runtime == Runtime::Native;
+                    self.deck.recovery.native = true;
                     let cmd = self.deck.online(epoch);
                     self.deck.mention_owner =
                         self.deck.recovery.native && !self.pinned && !trial_profile;
@@ -843,22 +837,15 @@ impl Desktop {
                     self.deck.kernel_release_review = kernel_release_review;
                     self.deck.kernel_recent = kernel_recent && !self.pinned && !trial_profile;
                     self.deck.kernel_cell_review = self.deck.kernel_recent && kernel_cell_review;
-                    self.deck.session_delete_review = session_delete_review
-                        && self.config.runtime == Runtime::Native
-                        && !self.pinned
-                        && !trial_profile;
-                    self.deck.provider_recovery_edit = provider_recovery_edit
-                        && self.config.runtime == Runtime::Native
-                        && !self.pinned
-                        && !trial_profile;
+                    self.deck.session_delete_review =
+                        session_delete_review && !self.pinned && !trial_profile;
+                    self.deck.provider_recovery_edit =
+                        provider_recovery_edit && !self.pinned && !trial_profile;
                     self.deck.automation_revision = automation_revision
                         && self.deck.recovery.native
                         && !self.pinned
                         && !trial_profile;
-                    self.deck.messaging_live = messaging_live
-                        && self.config.runtime == Runtime::Native
-                        && !self.pinned
-                        && !trial_profile;
+                    self.deck.messaging_live = messaging_live && !self.pinned && !trial_profile;
                     #[cfg(target_os = "macos")]
                     {
                         self.deck.speech_sample = speech_sample && !self.pinned && !trial_profile;
@@ -867,34 +854,27 @@ impl Desktop {
                     self.drop_recent();
                     self.post(Some(cmd));
                     #[cfg(any(target_os = "windows", target_os = "linux"))]
-                    if managed_browser_only
-                        && !self.pinned
-                        && self.config.runtime == Runtime::Native
-                    {
+                    if managed_browser_only && !self.pinned {
                         let register = self
                             .deck
                             .managed_browser
                             .register(managed_browser_revoke, std::time::Instant::now());
                         self.post(register);
                     }
-                    if self.config.runtime == Runtime::Native {
-                        #[cfg(target_os = "macos")]
-                        {
-                            let command = self.speech.connect(epoch, std::time::Instant::now());
-                            self.post(Some(command));
-                        }
-                        let register = self.reviews.register(&mut self.deck);
-                        self.post(Some(register));
-                        let register = self.computer.register(&mut self.deck);
-                        self.post(Some(register));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let command = self.speech.connect(epoch, std::time::Instant::now());
+                        self.post(Some(command));
                     }
+                    let register = self.reviews.register(&mut self.deck);
+                    self.post(Some(register));
+                    let register = self.computer.register(&mut self.deck);
+                    self.post(Some(register));
                     self.attachments.managed_available = _managed;
                     self.attachments.managed = None;
                     #[cfg(target_os = "macos")]
                     {
-                        let register = self
-                            .browser
-                            .register(self.config.runtime == Runtime::Native);
+                        let register = self.browser.register(true);
                         self.post(Some(register));
                     }
                 }
@@ -1163,7 +1143,7 @@ impl Desktop {
                         }
                     }
                     #[cfg(target_os = "macos")]
-                    if self.config.runtime == Runtime::Native {
+                    {
                         if matches!(
                             value["type"].as_str(),
                             Some(
@@ -1436,7 +1416,7 @@ impl Desktop {
                 .values()
                 .any(|chat| chat.mutation.waiting() || chat.controls_waiting())
         {
-            let command = self.deck.expire(self.config.runtime == Runtime::Native);
+            let command = self.deck.expire();
             self.post(command);
             ctx.request_repaint_after(Duration::from_millis(400));
         }

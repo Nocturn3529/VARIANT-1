@@ -5,7 +5,6 @@ mod permission;
 mod sessions;
 mod setup;
 use crate::deck::Deck;
-use crate::host::Runtime;
 pub use controller::Controller;
 pub use data::{Connection, Data};
 pub use launch::Launch;
@@ -213,12 +212,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn open(
-        deck: &Deck,
-        now: Instant,
-        runtime: Runtime,
-        trial: bool,
-    ) -> Option<(Box<Self>, Value)> {
+    pub fn open(deck: &Deck, now: Instant, trial: bool) -> Option<(Box<Self>, Value)> {
         if !deck.ready() || deck.active.is_empty() {
             return None;
         }
@@ -228,7 +222,7 @@ impl Panel {
             pending: None,
             review: None,
             bridge_until: None,
-            source_controls: !cfg!(feature = "bundled") && runtime == Runtime::Native && !trial,
+            source_controls: !cfg!(feature = "bundled") && !trial,
             setup: None,
             sessions: None,
             launch: None,

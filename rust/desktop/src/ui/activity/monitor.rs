@@ -243,7 +243,7 @@ mod tests {
         desktop_style(&ctx);
         let mut monitor = Monitor::default();
         let mut log = Activity::default();
-        log.online(Runtime::Native, false, false);
+        log.online(false, false);
         for _ in 0..CAPACITY {
             log.record(EventKind::Started);
         }

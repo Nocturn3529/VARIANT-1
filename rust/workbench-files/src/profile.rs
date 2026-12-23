@@ -3,18 +3,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub fn isolate_python_service(command: &mut std::process::Command) {
-    for name in [
-        "PYTHONHOME",
-        "PYTHONPATH",
-        "PYTHONSAFEPATH",
-        "PYTHONEXECUTABLE",
-        "__PYVENV_LAUNCHER__",
-    ] {
-        command.env_remove(name);
-    }
-}
-
 pub fn isolate_trial(command: &mut std::process::Command) {
     for name in [
         "VARIANT1_RUST_MESSAGING",

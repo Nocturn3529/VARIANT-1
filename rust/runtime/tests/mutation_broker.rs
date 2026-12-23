@@ -33,9 +33,9 @@ impl Fixture {
             .parent()
             .unwrap();
         let python = app.join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         });
         if !python.is_file() {
             eprintln!("Skipping mutation bridge tests without the checkout CPython environment");

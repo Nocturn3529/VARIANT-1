@@ -108,8 +108,11 @@ fn layout(staging: &Path, version: &str) -> Result<(PathBuf, PathBuf)> {
                     .all(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit())),
             "invalid version"
         );
-        let plist = include_str!("../../../../scripts/native-desktop.plist.in")
-            .replace("@VERSION@", numeric);
+        let plist = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packaging/macos/native-desktop.plist.in"
+        ))
+        .replace("@VERSION@", numeric);
         write(&contents.join("Info.plist"), plist.as_bytes())?;
         write(
             &root.join("icon.icns"),

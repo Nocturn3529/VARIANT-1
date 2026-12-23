@@ -465,12 +465,7 @@ impl Desktop {
 
     pub(super) fn sync_accounts(&mut self, ctx: &Context, visible: bool) {
         let now = Instant::now();
-        if !visible
-            || !self.settings.open
-            || !self.settings.accounts
-            || self.deck.epoch == 0
-            || self.config.runtime != Runtime::Native
-        {
+        if !visible || !self.settings.open || !self.settings.accounts || self.deck.epoch == 0 {
             self.settings.accounts = false;
             if let Some(mut panel) = self.accounts.take() {
                 self.post(panel.cancel(now));

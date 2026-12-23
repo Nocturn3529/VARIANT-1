@@ -183,7 +183,7 @@ fn panel(ui: &mut Ui, agents: &Inspection) -> Option<Action> {
 
 impl Desktop {
     pub(super) fn request_agents(&mut self, index: Option<usize>) {
-        if self.config.runtime != Runtime::Native || self.windows.contains(&self.deck.active) {
+        if self.windows.contains(&self.deck.active) {
             return;
         }
         let cmd = self.deck.read_agents(index);
@@ -202,7 +202,7 @@ impl Desktop {
         }
     }
     pub(super) fn pinned_agents(&mut self, ui: &mut Ui, toggle: Rect, body: Rect) -> bool {
-        if !self.pinned || self.config.runtime != Runtime::Native {
+        if !self.pinned {
             return false;
         }
         if ui

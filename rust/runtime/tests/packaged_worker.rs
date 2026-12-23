@@ -307,7 +307,7 @@ async fn packaged_fixture_real_repl_nested_tools_checkpoint_and_data() -> Result
 import sys, os
 from pathlib import Path
 assert sys.frozen and Path(sys.executable).stem == 'variant1-worker', sys.executable
-assert not any('.venv' in path or Path(path).name == 'backend' for path in sys.path), sys.path
+assert not any('.venv' in path or Path(path).name in ('worker', 'backend') for path in sys.path), sys.path
 assert not any(k.upper().startswith('VARIANT1_RUST_') or k.upper() == 'VARIANT1_SECRETSTORE_KEY' for k in os.environ)
 import pandas, pyarrow, duckdb, numpy, matplotlib.pyplot, plotly.graph_objects, safetensors.numpy
 table_fixture = pyarrow.Table.from_pandas(pandas.DataFrame({'n': [2, 7]}))

@@ -799,7 +799,7 @@ async fn accepted_settings_publish_status_then_voice_refresh_and_persistence_err
 #[cfg(unix)]
 fn script(root: &Path, name: &str, source: &str) -> Result<Option<std::path::PathBuf>> {
     use std::os::unix::fs::PermissionsExt;
-    let python = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend/.venv/bin/python");
+    let python = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../worker/.venv/bin/python");
     if !python.is_file() {
         eprintln!("Skipping speech subprocess fixture without the checkout Python environment");
         return Ok(None);

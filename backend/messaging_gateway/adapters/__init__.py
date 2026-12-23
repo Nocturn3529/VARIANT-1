@@ -1,1 +1,0 @@
-"""Bundled messaging adapters."""

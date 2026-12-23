@@ -6,7 +6,6 @@ impl Desktop {
             || self.trial_profile
             || self.windows.contains(&self.deck.active)
             || !self.deck.kernel_release_review
-            || self.config.runtime != Runtime::Native
         {
             return false;
         }

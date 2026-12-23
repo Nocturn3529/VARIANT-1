@@ -184,9 +184,9 @@ async fn cpython_tree_discloses_history_but_only_native_children_get_handles() -
         .unwrap();
     if !app
         .join(if cfg!(windows) {
-            "backend/.venv/Scripts/python.exe"
+            "worker/.venv/Scripts/python.exe"
         } else {
-            "backend/.venv/bin/python"
+            "worker/.venv/bin/python"
         })
         .exists()
     {

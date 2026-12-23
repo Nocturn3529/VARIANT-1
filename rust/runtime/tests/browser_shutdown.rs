@@ -112,9 +112,9 @@ struct Descendant {
 
 async fn observe(root: &Path) -> Result<Vec<Descendant>> {
     let python = root.join(if cfg!(windows) {
-        "backend/.venv/Scripts/python.exe"
+        "worker/.venv/Scripts/python.exe"
     } else {
-        "backend/.venv/bin/python"
+        "worker/.venv/bin/python"
     });
     let output = Command::new(python)
         .args(["-I", "-B", "-c", OBSERVE])

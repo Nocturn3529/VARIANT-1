@@ -4,7 +4,6 @@ use std::io;
 use std::path::Path;
 
 pub mod bounded;
-mod ffi;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

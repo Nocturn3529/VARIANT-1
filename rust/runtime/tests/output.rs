@@ -10,7 +10,7 @@ fn worker_fixture_and_raw_stream_events_are_recorded_in_output_order() -> Result
     let dir = tempdir()?;
     let mut output = Output::new(Arc::new(ArtifactStore::open(dir.path())?), "chat");
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../backend/tests/fixtures/kernel_protocol.json"
+        "../../../worker/tests/fixtures/kernel_protocol.json"
     ))?;
     for index in [3, 2, 4] {
         output.push(&serde_json::from_str(
