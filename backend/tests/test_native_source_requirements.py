@@ -115,7 +115,7 @@ def test_worker_and_setup_imports_are_available_without_the_server():
     local.update({"source_manifest", "worker_entry"})
     paths = {
         BACKEND / path: path.parent.name for path in files
-        if path.name not in {"worker_bundle.py", "worker_freeze.py", "speech_worker.py"}
+        if path.name not in {"worker_bundle.py", "worker_freeze.py", "worker_notices.py", "speech_worker.py"}
     }
     paths[ROOT / "rust/dev-launcher/src/worker.py"] = ""
     paths[ROOT / "scripts/verify-backend-data.py"] = ""

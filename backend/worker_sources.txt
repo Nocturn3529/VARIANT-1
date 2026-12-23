@@ -27,3 +27,4 @@ tool_core.py
 variant1_worker.spec
 worker_bundle.py
 worker_freeze.py
+worker_notices.py

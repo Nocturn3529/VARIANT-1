@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -102,6 +103,46 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing"):
             release.inspect(folder, "linux", SHA)
         release.inspect(folder, "linux", SHA, full=False)
+
+    def test_shipped_font_texts_match_the_upstream_notices(self):
+        document = (release.ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        packaging.check_font_notices(document)
+        blocks = re.findall(r"^```text\n(.*?)^```$", document, re.MULTILINE | re.DOTALL)
+        self.assertEqual(len(blocks), 5)
+        for block in blocks:
+            with self.subTest(notice=block.splitlines()[0]):
+                with self.assertRaisesRegex(ValueError, "font notice"):
+                    packaging.check_font_notices(document.replace(block, block.split("\n", 1)[1]))
+
+    def test_extracted_notices_include_worker_pins_and_cpython(self):
+        notice = self.root / "THIRD_PARTY_NOTICES.md"
+        source = (release.ROOT / notice.name).read_text(encoding="utf-8")
+        notice.write_text(source, encoding="utf-8", newline="\r\n")
+        worker = self.root / "bin/_internal/THIRD_PARTY_LICENSES.txt"
+        worker.parent.mkdir(parents=True)
+        versions = {"psutil": "6.1.1"}
+        with self.assertRaisesRegex(ValueError, "Missing worker notices"):
+            packaging.check_notices(self.root, versions)
+        text = ("Dependency notices for the Python build environment (backend/requirements-worker-build.lock).\n"
+                f"\npsutil 6.1.1\n{'-' * 60}\nLICENSE\nSample license\n"
+                f"\nCPython\n{'-' * 60}\nSample interpreter license\n")
+        for old, changed, error in [
+            ("requirements-worker-build.lock", "requirements.lock", "dependency lock"),
+            ("CPython", "Unknown", "CPython"),
+            ("6.1.1", "6.1.0", "psutil"),
+            ("LICENSE", "\x00", "text notices"),
+        ]:
+            worker.write_text(text.replace(old, changed), encoding="utf-8")
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, error):
+                packaging.check_notices(self.root, versions)
+        worker.write_text(text, encoding="utf-8")
+        packaging.check_notices(self.root, versions)
+        notice.write_text("See the source checkout", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "differ from source"):
+            packaging.check_notices(self.root, versions)
+        notice.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing native notices"):
+            packaging.check_notices(self.root, versions)
 
     def test_decompiled_msi_uses_file_ids_and_native_root(self):
         doc = ET.fromstring("""

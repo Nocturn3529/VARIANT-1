@@ -71,6 +71,11 @@ The [verification script](../scripts/native-release.py) checks the manifest
 before executing any downloaded program. It checks the installer and its
 receipt, unpacks a private copy, verifies the installation with a separate
 copy of the host, checks the frozen worker's readiness, then rechecks the tree.
+Qualification compares the extracted `THIRD_PARTY_NOTICES.md` with the source
+and checks the five embedded font notices. It also checks the CPython and
+worker package entries in `bin/_internal/THIRD_PARTY_LICENSES.txt`. When
+updating the desktop's default fonts, review the new crate's license texts
+and update the [notice checks](../scripts/native_packaging.py) together.
 The Mac check includes the driver signature. Windows uses WiX Dark to inspect
 the MSI without registration. Linux also installs and removes the AppImage
 using disposable prefix, desktop data and launcher directories.

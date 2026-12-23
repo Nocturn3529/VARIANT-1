@@ -2,7 +2,7 @@
 
 For the current candidate, follow the [native release process](RELEASING.md).
 Use the verified `native-windows` artifact for the per-user upgrade from
-0.1.105 to 0.1.106. Record the new registration and rollback results separately
+0.1.106 to 0.1.107. Record the new registration and rollback results separately
 from the earlier runs below. The cancellation harness requires a dedicated QA
 pair and will refuse the standard MSI.
 

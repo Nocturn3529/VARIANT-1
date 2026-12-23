@@ -64,4 +64,10 @@ bundle = COLLECT(
     name="bin", strip=False, upx=False,
 )
 if bundle is not None:
-    publication["publish"](Path(bundle.name), backend, source)
+    directory = Path(bundle.name)
+    # Include the notices in the same runtime digest as the files they describe.
+    collect = run_path(str(backend / "worker_notices.py"))["collect_notices"]
+    notices = collect(inventory=backend / "requirements-worker-build.lock")
+    with (directory / "_internal" / "THIRD_PARTY_LICENSES.txt").open("x", encoding="utf-8", newline="\n") as file:
+        file.write(notices)
+    publication["publish"](directory, backend, source)

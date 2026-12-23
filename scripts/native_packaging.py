@@ -1,7 +1,9 @@
 """Platform packaging tools and extraction of locally built native artifacts."""
 from pathlib import Path
+import hashlib
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -11,6 +13,14 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from native_artifacts import MSI, ROOT, digest, msi_identity, regular, require
+
+# epaint_default_fonts 0.38.0, pinned in rust/desktop/Cargo.lock. The
+# independent qualification job has the checkout but no Cargo registry.
+EGUI_FONT_LICENSES = {
+    "Hack-Regular.txt": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87",
+    "UFL.txt": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002",
+    "emoji-icon-font-mit-license.txt": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1",
+}
 
 TOOLS = {
     "wix314-binaries.zip": (
@@ -140,6 +150,38 @@ def check_linux_install(work, paths, inspector):
     require(not any(removed[key] for key in markers), "Linux installer left an active copy")
 
 
+def check_font_notices(text):
+    # Match the complete texts, including the copyright lines. The two
+    # Noto sources can share a single block while their contents agree.
+    licenses = dict(EGUI_FONT_LICENSES)
+    for name in ("assets/licenses/Geist-OFL-1.1.txt", "assets/licenses/NotoSansSC-OFL-1.1.txt",
+                 "backend/artifacts/fonts/OFL.txt"):
+        source = (ROOT / name).read_text(encoding="utf-8")
+        licenses[name] = hashlib.sha256(source.encode()).hexdigest()
+    blocks = re.findall(r"^```text\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+    found = {hashlib.sha256(block.encode()).hexdigest() for block in blocks if block.strip()}
+    for name, sha in licenses.items():
+        require(sha in found, f"Missing or changed font notice for {name}")
+
+
+def check_notices(root, versions):
+    document = root / "THIRD_PARTY_NOTICES.md"
+    require(regular(document), "Missing native notices")
+    text = document.read_text(encoding="utf-8")
+    require(text == (ROOT / document.name).read_text(encoding="utf-8"), "Native notices differ from source")
+    check_font_notices(text)
+
+    worker = root / "bin/_internal/THIRD_PARTY_LICENSES.txt"
+    require(regular(worker), "Missing worker notices")
+    text = worker.read_text(encoding="utf-8")
+    require("\x00" not in text and "backend/requirements-worker-build.lock" in text.split("\n", 1)[0],
+            "Expected text notices from the worker dependency lock")
+    headings = {line.lower() for line in re.findall(r"^([^\n]+)\n-{60}\n(?=\S)", text, re.MULTILINE)}
+    require("cpython" in headings, "Missing CPython notice")
+    for name, version in versions.items():
+        require(f"{name} {version}".lower() in headings, f"Missing worker notice for {name} {version}")
+
+
 def qualify(work, os_name, stage, paths):
     inspector = work / ("verify.exe" if os_name == "windows" else "verify")
     shutil.copyfile(paths["inspector"], inspector)
@@ -176,7 +218,9 @@ def qualify(work, os_name, stage, paths):
     require(bundle["source_identity"](backend)["contract_sha256"] == stage["worker_contract_sha256"],
             "The installed worker was built from different sources")
     worker = root / "bin" / ("variant1-worker.exe" if os_name == "windows" else "variant1-worker")
-    bundle["_probe"](worker, bundle["_versions"](backend))
+    versions = bundle["_versions"](backend)
+    check_notices(root, versions)
+    bundle["_probe"](worker, versions)
     verify()
     if os_name == "linux":
         check_linux_install(work, paths, inspector)

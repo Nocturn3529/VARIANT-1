@@ -1,7 +1,7 @@
 {
   "name": "variant1",
   "version": "0.1.1-preview.5",
-  "nativeMsiVersion": "0.1.106",
+  "nativeMsiVersion": "0.1.107",
   "description": "VARIANT-1 — a local-first, model-agnostic Adaptive AI Host",
   "main": "main.js",
   "license": "MIT",

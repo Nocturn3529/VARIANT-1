@@ -3,26 +3,11 @@
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
-import importlib.util
-import sys
 import types
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "collect-python-notices.py"
-
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location("collect_python_notices", SCRIPT)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-mod = _load_module()
+import worker_notices as mod
 
 
 @dataclass
@@ -130,6 +115,26 @@ def test_missing_license_is_hard_error(tmp_path):
     loader = _loader_from(dists, tmp_path)
     with pytest.raises(mod.NoticeCollectionError, match="no license"):
         mod._license_blobs(loader("bare"))
+
+
+def test_licenses_package_does_not_ship_source_or_bytecode_as_notices(tmp_path):
+    files = {
+        "sample/licenses/__init__.py": "code",
+        "sample/licenses/__pycache__/local.pyc": "build path",
+        "sample/licenses/data": "unrelated",
+        "sample/LICENSE.bin": "binary\x00",
+        "sample-1.dist-info/licenses/AUTHORS": "authors",
+        "sample/vendor/NOTICE.txt": "attribution",
+    }
+    for name, contents in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+    dist = types.SimpleNamespace(files=list(map(metadata.PackagePath, files)), locate_file=tmp_path.joinpath)
+    assert mod._license_blobs(dist) == [
+        "sample-1.dist-info/licenses/AUTHORS\nauthors",
+        "sample/vendor/NOTICE.txt\nattribution",
+    ]
 
 
 def test_collect_notices_includes_indirect_and_cpython(tmp_path):

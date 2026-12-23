@@ -41,6 +41,8 @@ On Windows use the virtual environment's `Scripts\python.exe` and the packaged `
 
 Build both from the same checkout. The Rust build and the worker build compute the same SHA-256 from the ordered [worker inputs](../backend/worker_sources.txt), with CRLF normalized to LF. Include any new bundled Python modules or build inputs in that list. Rebuild both components after a change to those inputs or the application version.
 
+The freeze collects CPython and dependency notices from the worker build environment using `requirements-worker-build.lock`. The manifest covers `bin/_internal/THIRD_PARTY_LICENSES.txt` along with the other runtime files.
+
 The worker build launches one temporary, parent-authorized process. It checks the Python patch level, REPL protocol, both profiles, pinned dependencies and all five entry points without starting an extension, a speech request or an agent session. It writes the manifest after the checks succeed and the source and packaged contents still match their initial measurements.
 
 Before binding its port, the installed host checks the worker manifest, executable digest and the names, sizes and contents of the runtime tree. It rejects missing or extra entries, changed files, absolute links and links that escape the tree. Replace a damaged installation with a complete matching build. Editing the manifest by hand can conceal damage.
