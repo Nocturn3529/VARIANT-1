@@ -121,12 +121,24 @@ fn session_rechecks_then_retires_only_its_private_fixture_on_revocation() {
     let mut session = Session {
         connection: Some((proxy, daemon)),
     };
-    let call =
-        |session: &mut Session| session.call("fixture", &serde_json::json!({}), &shared, &|| false);
-    assert_eq!(call(&mut session).unwrap()["ok"], true);
-    assert!(call(&mut session).is_err());
+    let call = |session: &mut Session, queued: &mut bool| {
+        session.call(
+            "fixture",
+            &serde_json::json!({}),
+            &shared,
+            &|| false,
+            queued,
+        )
+    };
+    let mut first = false;
+    assert_eq!(call(&mut session, &mut first).unwrap()["ok"], true);
+    assert!(first);
+    let mut revoked = false;
+    assert!(call(&mut session, &mut revoked).is_err());
+    assert!(!revoked);
     assert!(session.connection.is_none());
-    assert!(call(&mut session).is_err());
+    assert!(call(&mut session, &mut revoked).is_err());
+    assert!(!revoked);
     assert_eq!(shared.state().grants.accessibility, Some(false));
     drop(session);
     assert!(!extra.exists());

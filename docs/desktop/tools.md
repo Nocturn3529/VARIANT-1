@@ -55,6 +55,12 @@ Each confirmation lasts 30 seconds. Escape or **Cancel** dismisses it. Switching
 
 ## Review a desktop action
 
+`computer.focus` verifies which window is already in front. If you want
+to share a particular window, bring it to the foreground yourself and
+check its identity in the review. The operation cannot switch apps.
+An ambiguous title or an unverified foreground window cannot produce
+a successful focus result.
+
 The native Rust service asks the main window for permission before each desktop operation. Even listing windows can share app and window titles. Check the chat name, the action, the target window, any text or keys and whether the agent will receive window text or a screenshot. The review shows typed values as quoted plain text. Decline requests that involve sensitive information.
 
 Scroll to the end of a long review to enable **Allow once**. The decision applies only to that operation. **Decline**, Escape or clicking outside the review cancels it. The request expires when the timer runs out, the run ends, the chat changes or the connection closes. If confirmation is lost, check the target app before asking again. The desktop never retries an approval. System permissions are managed separately under **Settings → Desktop control**.

@@ -180,6 +180,21 @@ pub(super) fn image_bytes(request: &Value, reply: &Value) -> Result<Option<Vec<u
     Ok(Some(bytes))
 }
 
+fn checked_window<'a>(request: &Value, reply: &'a Value) -> Result<&'a Value> {
+    let window = &reply["window"];
+    let expected = &request["binding"]["window"];
+    ensure!(
+        usable(window)
+            && (request["action"] != "focus"
+                || (expected["foreground"] == true && window["foreground"] == true))
+            && ["window_id", "app", "pid", "hwnd", "birth", "executable"]
+                .iter()
+                .all(|key| expected[key] == window[key]),
+        INVALID
+    );
+    Ok(window)
+}
+
 pub(super) fn view(
     store: Arc<ArtifactStore>,
     call: &ToolCall,
@@ -187,15 +202,7 @@ pub(super) fn view(
     reply: &Value,
     mut live: Live,
 ) -> Result<(Live, Value)> {
-    let window = &reply["window"];
-    let expected = &request["binding"]["window"];
-    ensure!(
-        usable(window)
-            && ["window_id", "app", "pid", "hwnd", "birth", "executable"]
-                .iter()
-                .all(|key| expected[key] == window[key]),
-        INVALID
-    );
+    let window = checked_window(request, reply)?;
     let view = &reply["view"];
     let image = image_bytes(request, reply)?;
     let text = request["details"]["include_text"] == true;
@@ -242,4 +249,36 @@ pub(super) fn view(
             "origin_x":window["bounds"][0],"origin_y":window["bounds"][1]});
     }
     Ok((live, projected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_requires_a_correlated_foreground_view_even_on_success() {
+        let target = json!({"window_id":"cua:41:7","app":"cua-app:41","title":"Editor",
+            "hwnd":7,"pid":41,"bounds":[0,0,300,200],"foreground":true,
+            "minimized":false,"live":true,"birth":123456.75,"executable":"fixture-editor"});
+        let mut request = json!({"action":"focus","binding":{"window":target}});
+        let mut reply = json!({"ok":true,"window":target});
+        assert!(checked_window(&request, &reply).is_ok());
+        for (key, value) in [
+            ("birth", json!(123457.5)),
+            ("pid", json!(42)),
+            ("hwnd", json!(8)),
+            ("foreground", Value::Null),
+            ("foreground", json!(false)),
+        ] {
+            reply["window"] = target.clone();
+            reply["window"][key] = value;
+            assert!(checked_window(&request, &reply).is_err(), "{key}");
+        }
+        request["binding"]["window"]["foreground"] = false.into();
+        assert!(checked_window(&request, &reply).is_err());
+        request["action"] = "observe".into();
+        assert!(checked_window(&request, &reply).is_ok());
+        request["action"] = "type_text".into();
+        assert!(checked_window(&request, &reply).is_ok());
+    }
 }
