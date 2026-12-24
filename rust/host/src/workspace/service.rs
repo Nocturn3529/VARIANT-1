@@ -107,7 +107,10 @@ impl WorkService {
     }
 
     pub fn child(&self, request: &Value) -> Result<Value> {
-        if matches!(request["action"].as_str(), Some("list" | "tree" | "wait")) {
+        if matches!(
+            request["action"].as_str(),
+            Some("list" | "tree" | "wait" | "handle_wait")
+        ) {
             let chat = store::field(request, "parent_chat_id", 512, true)?;
             ensure!(request["parent_chat_id"] == chat, "invalid parent chat");
             let (reader, _) = self.child_reader()?;
