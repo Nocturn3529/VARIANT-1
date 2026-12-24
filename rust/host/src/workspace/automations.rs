@@ -434,7 +434,7 @@ impl AutomationService {
                     tasks.rows_mut().remove(pos);
                     admission::cancel(db, &id, "automation_deleted")?;
                 } else {
-                    definitions::update(&mut tasks.rows_mut()[pos], msg, route)?;
+                    definitions::update(&mut tasks, pos, msg, route)?;
                     if msg.get("enabled").is_some_and(empty) {
                         admission::cancel(db, &id, "automation_disabled")?;
                     }

@@ -541,3 +541,87 @@ async fn ambiguous_claims_and_missing_legacy_routes_are_left_for_user_repair() {
     service.shutdown().await.unwrap();
     work.shutdown().await.unwrap();
 }
+
+// Local caches the process timezone. Keep the rest of the suite on its original clock.
+#[cfg(unix)]
+#[test]
+fn dst_claims_survive_completion_and_restart() {
+    const CASE: &str = "dst_claims_survive_completion_and_restart";
+    if std::env::var_os("V1_DST_TEST_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CASE, "--nocapture"])
+            .env("TZ", "America/New_York")
+            .env("V1_DST_TEST_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for policy in ["skip", "latest"] {
+            // March's missing 02:30 shifts to 03:30 EDT. November's 01:30
+            // runs at 05:30 UTC, never again at 06:30 UTC.
+            for (wall, utc) in [
+                ("02:30", "2027-03-14T07:30:00Z"),
+                ("01:30", "2027-11-07T05:30:00Z"),
+            ] {
+                let at = chrono::DateTime::parse_from_rfc3339(utc)
+                    .unwrap()
+                    .timestamp() as f64;
+                let (root, work, service) = fixture();
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                service
+                    .register_executor(1, move |ctx| {
+                        tx.send(ctx.job().clone()).unwrap();
+                        async { JobOutcome::Succeeded(json!({"status":"ok"})) }
+                    })
+                    .unwrap();
+                work.start().await.unwrap();
+                add(&service).await;
+                let mut saved = tasks(root.path());
+                let task = &mut saved["tasks"][0];
+                task["trigger"] = json!({"type":"daily","time":wall});
+                task["schedule_started_at"] = (at - 7200.).into();
+                task["misfire_policy"] = policy.into();
+                assert!(
+                    AutomationService::is_due(task, at),
+                    "{wall} {policy} not due at {:?}",
+                    chrono::DateTime::from_timestamp(at as i64, 0)
+                        .unwrap()
+                        .with_timezone(&chrono::Local)
+                );
+                assert_eq!(
+                    AutomationService::is_due(task, at + 120.),
+                    policy == "latest"
+                );
+                save(root.path(), &saved);
+                service.poll_due(at - 600.).unwrap();
+                assert_eq!(tasks(root.path()), saved, "{wall} {policy} was early");
+                service.poll_due(at).unwrap();
+                let job = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+                wait(&work, job["job_id"].as_str().unwrap(), "succeeded").await;
+                service.poll_due(at + 1.).unwrap();
+                assert!(tasks(root.path())["tasks"][0]["scheduled_claim"].is_null());
+                service.poll_due(at + 2.).unwrap();
+                service.shutdown().await.unwrap();
+                work.shutdown().await.unwrap();
+                let (work, service) = open(root.path());
+                service
+                    .register_executor(1, |_| async { panic!("duplicate schedule") })
+                    .unwrap();
+                work.start().await.unwrap();
+                service.poll_due(at + 3600.).unwrap();
+                service.poll_due(at + 3601.).unwrap();
+                assert_eq!(
+                    database(root.path())
+                        .query_row("SELECT count(*) FROM work_job", [], |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    1,
+                    "{wall} {policy}"
+                );
+                service.shutdown().await.unwrap();
+                work.shutdown().await.unwrap();
+            }
+        }
+    });
+}

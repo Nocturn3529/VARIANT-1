@@ -1,6 +1,6 @@
 use crate::workspace::empty;
 use anyhow::{bail, ensure, Context, Result};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Days, Local, NaiveDateTime, TimeZone};
 use croner::Cron;
 use serde_json::Value;
 
@@ -68,9 +68,6 @@ fn cron(expr: &str) -> Result<Cron> {
         .join(" ")
         .parse()
         .context("Invalid cron expression.")?;
-    pattern
-        .find_next_occurrence(&Local::now(), false)
-        .context("Invalid cron expression: no future occurrence.")?;
     Ok(pattern)
 }
 
@@ -135,34 +132,34 @@ pub(super) fn describe(tr: &Value) -> Result<String> {
             };
             format!("{label} at {hh:02}:{mm:02}")
         }
-        Trigger::Cron(_) => format!(
-            "cron: {}",
-            tr["expr"].as_str().unwrap_or_default().trim_end()
-        ),
+        Trigger::Cron(pattern) => {
+            pattern
+                .find_next_occurrence(&Local::now(), false)
+                .context("Invalid cron expression: no future occurrence.")?;
+            format!(
+                "cron: {}",
+                tr["expr"].as_str().unwrap_or_default().trim_end()
+            )
+        }
         Trigger::Webhook => "on webhook".to_owned(),
     };
     Ok(kind)
 }
 
-fn wall_time(occurrence: NaiveDateTime, now: DateTime<Local>) -> Option<f64> {
-    let stamp = match Local.from_local_datetime(&occurrence) {
-        chrono::LocalResult::Single(moment) => moment.timestamp(),
-        chrono::LocalResult::Ambiguous(first, second) => {
-            let fold = Local.from_local_datetime(&now.naive_local()).earliest()? < now;
-            if fold && now.date_naive() == occurrence.date() {
-                second
-            } else {
-                first
-            }
-            .timestamp()
-        }
+// One instant per local calendar date, independent of which side of a
+// repeated hour the scheduler happens to poll. Keep the pre-gap offset for
+// a skipped hour (02:30 becomes 03:30 on a one-hour spring transition).
+fn wall_time(occurrence: NaiveDateTime) -> Option<i64> {
+    match Local.from_local_datetime(&occurrence) {
+        chrono::LocalResult::Single(moment) => Some(moment.timestamp()),
+        // Some system zones return the offsets in reverse chronological order.
+        chrono::LocalResult::Ambiguous(a, b) => Some(a.timestamp().min(b.timestamp())),
         chrono::LocalResult::None => {
             let prior = occurrence.checked_sub_days(Days::new(1))?;
             let offset = Local.from_local_datetime(&prior).earliest()?;
-            occurrence.and_utc().timestamp() - i64::from(offset.offset().local_minus_utc())
+            Some(occurrence.and_utc().timestamp() - i64::from(offset.offset().local_minus_utc()))
         }
-    };
-    Some(stamp as f64)
+    }
 }
 
 fn timestamp(value: &Value) -> Option<f64> {
@@ -196,12 +193,15 @@ fn due(task: &Value, at: f64) -> Option<bool> {
         Trigger::Calendar { hh, mm, days } => {
             let now = Local.timestamp_opt(at.floor() as i64, 0).single()?;
             let mut occurrence = now.date_naive().and_hms_opt(hh, mm, 0)?;
-            while occurrence > now.naive_local()
-                || days & (1 << occurrence.weekday().num_days_from_monday()) == 0
-            {
+            loop {
+                if days & (1 << occurrence.weekday().num_days_from_monday()) != 0 {
+                    let instant = wall_time(occurrence)?;
+                    if instant <= now.timestamp() {
+                        break instant as f64;
+                    }
+                }
                 occurrence = occurrence.checked_sub_days(Days::new(1))?;
             }
-            wall_time(occurrence, now)?
         }
         Trigger::Cron(pattern) => {
             let now = Local.timestamp_opt(at.floor() as i64, 0).single()?;
@@ -211,9 +211,36 @@ fn due(task: &Value, at: f64) -> Option<bool> {
                 .timestamp() as f64
         }
     };
-    Some(last < scheduled && (!skip || at - scheduled <= GRACE))
+    Some(last < scheduled && scheduled <= at && (!skip || at - scheduled <= GRACE))
 }
 
 pub fn is_due(task: &Value, at: f64) -> bool {
     at.is_finite() && !empty(&task["enabled"]) && due(task, at) == Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    #[test]
+    fn stored_cron_uses_minutes_first_seconds_sixth_and_year_last() {
+        let start = Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+        for (expr, day, hour, second) in [
+            ("0 12 * * *", 1, 12, 0),
+            ("0 12 * * * 30", 1, 12, 30),
+            ("0 0 12 * * *", 12, 0, 0),
+            ("0 0 12 * * 15 2027", 12, 0, 15),
+        ] {
+            let actual = cron(expr)
+                .unwrap()
+                .find_next_occurrence(&start, false)
+                .unwrap();
+            assert_eq!(
+                actual,
+                Utc.with_ymd_and_hms(2027, 1, day, hour, 0, second).unwrap(),
+                "{expr}"
+            );
+        }
+    }
 }
