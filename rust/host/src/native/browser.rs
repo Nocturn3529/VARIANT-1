@@ -17,7 +17,8 @@ use super::{field, secret, send, ActiveRuns, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use variant1_runtime::bridge::Cancellation;
@@ -25,7 +26,9 @@ use variant1_runtime::broker::{ToolCall, ToolRegistry};
 
 #[derive(Clone)]
 pub(super) struct Browser {
-    pub(in crate::native) journal: Option<journal::Journal>,
+    pub(in crate::native) journal: Arc<OnceLock<journal::Journal>>,
+    profile: Arc<Path>,
+    sessions: variant1_host::sessions::SessionStore,
     pub(super) external: external::External,
     pub(super) preferences: preferences::Preferences,
     runs: ActiveRuns,
@@ -77,9 +80,10 @@ struct Request<'a> {
 impl Browser {
     pub(super) fn new(
         runs: ActiveRuns,
+        sessions: variant1_host::sessions::SessionStore,
         artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
-        profile: &std::path::Path,
-        root: &std::path::Path,
+        profile: &Path,
+        root: &Path,
         installed: bool,
         lookup: Option<variant1_runtime::browser::CredentialLookup>,
     ) -> Result<Self> {
@@ -88,19 +92,34 @@ impl Browser {
         if let Some(lookup) = lookup {
             runtime = runtime.with_credentials(lookup);
         }
-        let journal = journal::Journal::open(profile)
-            .map_err(|_| {
+        let journal = match journal::Journal::open(profile) {
+            Ok(journal) => OnceLock::from(journal),
+            Err(_) => {
                 eprintln!("[op] level=warn source=browser event=journal_unavailable");
-            })
-            .ok();
+                OnceLock::new()
+            }
+        };
         Ok(Self {
-            journal,
+            journal: Arc::new(journal),
+            profile: profile.into(),
+            sessions,
             external: external::External::new(runtime),
             preferences: preferences::Preferences::new(profile, installed)?,
             runs,
             artifacts,
             inside: Arc::default(),
         })
+    }
+
+    pub(super) async fn recover_journal(&self) {
+        if self.journal.get().is_some() {
+            return;
+        }
+        let profile = self.profile.clone();
+        let opened = tokio::task::spawn_blocking(move || journal::Journal::open(&profile)).await;
+        if let Ok(Ok(journal)) = opened {
+            let _ = self.journal.set(journal);
+        }
     }
 
     pub(super) async fn retire(&self, chat: &str) -> Result<()> {
@@ -132,7 +151,7 @@ impl Browser {
 
     async fn invoke(&self, call: ToolCall, cancel: Cancellation) -> Result<Value> {
         ensure!(
-            self.journal.is_some(),
+            self.journal.get().is_some(),
             "Browser operation journal unavailable."
         );
         let epoch = self.inside.lock().unwrap().epoch;
@@ -141,7 +160,9 @@ impl Browser {
         let (snapshot, binding) = self.binding(&call.chat_id).await?;
         ensure!(
             (snapshot["selection"]["mode"] == "embedded" && self.managed_epoch().is_none())
-                || binding.is_some(),
+                || binding
+                    .as_ref()
+                    .is_some_and(|grant| grant.permits(&call.owner["scope"])),
             preferences::STALE
         );
         use sha2::{Digest, Sha256};
@@ -332,16 +353,17 @@ impl Browser {
     }
 
     pub(super) async fn tabs_for_input(&self, chat: &str, run: &str, scope: &Value) -> Value {
-        if self.journal.is_none() {
+        if self.journal.get().is_none() {
             return Value::Null;
         }
         let Ok((preferences, grant)) = self.binding(chat).await else {
             return Value::Null;
         };
         if let Some(grant) = grant {
-            if grant
-                .managed_epoch
-                .is_some_and(|epoch| !self.input_owner(chat, run, epoch))
+            if !grant.permits(scope)
+                || grant
+                    .managed_epoch
+                    .is_some_and(|epoch| !self.input_owner(chat, run, epoch))
             {
                 return Value::Null;
             }
@@ -369,7 +391,7 @@ impl Browser {
         let selection = self.preferences.stored(chat)?;
         let host = self.inside.lock().unwrap();
         ensure!(
-            self.journal.is_some()
+            self.journal.get().is_some()
                 && selection["selection"]["mode"] == "embedded"
                 && !host.managed_only
                 && host.owner == owner

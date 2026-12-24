@@ -17,6 +17,20 @@ const INVALID: &str = "Unexpected Playwright response.";
 const LIMIT: usize = 4096;
 pub(super) const LOAD_STATES: &[&str] = &["commit", "domcontentloaded", "load", "networkidle"];
 
+#[derive(Debug)]
+pub(super) enum PageFailure {
+    Stale,
+    Unconfirmed,
+}
+
+impl std::fmt::Display for PageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Browser page operation did not complete.")
+    }
+}
+
+impl std::error::Error for PageFailure {}
+
 pub(super) fn guid(value: &Value) -> Result<String> {
     let id = field(value, "guid");
     ensure!(!id.is_empty() && id.len() <= 256, INVALID);
@@ -426,6 +440,18 @@ impl Wire {
 
     pub async fn call(&mut self, id: &str, method: &str, params: Value) -> Result<Value> {
         let mut reply = self.reply(id, method, params).await?;
+        if self.managed && page_error(&reply) {
+            match method {
+                "evaluateExpression"
+                | "evaluateExpressionHandle"
+                | "getPropertyList"
+                | "dispose"
+                | "screenshot" => anyhow::bail!(PageFailure::Stale),
+                "goBack" | "goForward" | "reload" | "title" | "selectOption"
+                | "setViewportSize" | "bringToFront" => anyhow::bail!(PageFailure::Unconfirmed),
+                _ => (),
+            }
+        }
         ensure!(
             reply.get("error").is_none(),
             "Playwright could not confirm the browser operation."
@@ -469,23 +495,23 @@ impl Wire {
             return Ok(true);
         }
         ensure!(
-            matches!(method, "click" | "press" | "fill" | "hover")
-                && action_timeout(&reply)
-                && self.owns_document(page, epoch)
-                && self.element(element),
+            matches!(method, "click" | "press" | "fill" | "hover"),
             INVALID
         );
+        if !action_timeout(&reply) || !self.owns_document(page, epoch) || !self.element(element) {
+            ensure!(self.managed && page_error(&reply), INVALID);
+            anyhow::bail!(PageFailure::Unconfirmed);
+        }
         ensure!(
             !self.finish_downloads(std::time::Duration::ZERO).await?,
             INVALID
         );
         let frame = self.page(page).context(INVALID)?.frame.clone();
         let check = self.call(&frame, "title", json!({})).await?;
+        ensure!(check["value"].is_string(), INVALID);
         ensure!(
-            check["value"].is_string()
-                && self.owns_document(page, epoch)
-                && self.page(page).is_some_and(|p| p.frame == frame),
-            INVALID
+            self.owns_document(page, epoch) && self.page(page).is_some_and(|p| p.frame == frame),
+            PageFailure::Unconfirmed
         );
         Ok(false)
     }
@@ -505,18 +531,29 @@ impl Wire {
 }
 
 fn action_timeout(reply: &Value) -> bool {
+    page_error(reply) && reply["error"]["error"]["name"] == "TimeoutError"
+}
+
+fn page_error(reply: &Value) -> bool {
     let error = &reply["error"]["error"];
-    reply.as_object().is_some_and(|row| {
-        row.keys()
-            .all(|key| matches!(key.as_str(), "id" | "error" | "log"))
-    }) && reply["id"].as_u64().is_some_and(|id| id > 0)
+    let name = field(error, "name");
+    matches!(name, "Error" | "TimeoutError" | "TargetClosedError")
+        && reply.as_object().is_some_and(|row| {
+            row.keys()
+                .all(|key| matches!(key.as_str(), "id" | "error" | "log"))
+        })
+        && reply["id"].as_u64().is_some_and(|id| id > 0)
         && reply["error"].as_object().is_some_and(|e| e.len() == 1)
-        && error["name"] == "TimeoutError"
+        && error.as_object().is_some_and(|e| {
+            e.keys()
+                .all(|key| matches!(key.as_str(), "name" | "message" | "stack"))
+        })
         && error["message"].as_str().is_some_and(|m| !m.is_empty())
         && error.get("stack").is_none_or(Value::is_string)
-        && reply["log"]
-            .as_array()
-            .is_some_and(|items| items.iter().all(Value::is_string))
+        && (name == "TargetClosedError" && reply.get("log").is_none()
+            || reply["log"]
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)))
 }
 
 #[cfg(test)]

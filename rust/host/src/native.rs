@@ -321,6 +321,7 @@ impl Native {
             )?;
             let browser = Browser::new(
                 runs.clone(),
+                store.clone(),
                 kernels.artifacts()?,
                 &profile,
                 &app_root,
