@@ -7,14 +7,91 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
 import native_artifacts as release
+import native_msi_history as history
 import native_packaging as packaging
 
 SHA = "a" * 40
 PIN = "1" * 64
+
+
+class MsiHistory(unittest.TestCase):
+    def setUp(self):
+        self.receipts = {}
+
+    def published(self, version, *, app="1.0.0", edit=None):
+        proof = dict(schema="variant1.windows-msi.v1", identity=release.msi_identity(version),
+                     test_id="", msi_sha256=PIN, msi_bytes=100,
+                     stage=dict(schema="variant1.installation-stage.v1", status="staged",
+                                platform="windows", arch="x86_64", version=app))
+        if edit:
+            edit(proof)
+        raw = json.dumps(proof).encode()
+        key = len(self.receipts) + 1
+        self.receipts[key] = raw
+        return dict(draft=False, published_at="2026-01-01", prerelease="-" in app, tag_name=f"v{app}", assets=[
+            dict(name="windows-package.json", state="uploaded", id=key, size=len(raw),
+                 digest="sha256:" + hashlib.sha256(raw).hexdigest()),
+            dict(name=f"VARIANT-1-native-{app}-windows-x64-{version}.msi", state="uploaded",
+                 size=100, digest="sha256:" + PIN),
+        ])
+
+    def check(self, pages, candidate):
+        base = "repos/owner/app/releases"
+
+        def api(*args):
+            if args == ("--paginate", "--slurp", base + "?per_page=100"):
+                return json.dumps(pages).encode()
+            key = int(args[-1].split("/")[-1])
+            self.assertEqual(args, ("-H", "Accept: application/octet-stream", f"{base}/assets/{key}"))
+            return self.receipts[key]
+
+        with patch.object(history, "github", api):
+            history.check_history("owner/app", candidate)
+
+    def test_bootstrap_ignores_drafts_and_legacy_releases(self):
+        self.check([[]], "0.1.1")
+        self.check([[dict(draft=True), dict(draft=False, published_at="2025-01-01",
+                                            assets=[dict(name="latest.yml"), dict(name="setup.exe")])]], "0.1.1")
+        with self.assertRaisesRegex(ValueError, "Missing published release history"):
+            self.check([], "0.1.1")
+        with self.assertRaisesRegex(ValueError, "numeric Windows Installer"):
+            self.check([[]], "1.0.65536")
+
+    def test_must_exceed_highest_numeric_msi_across_published_previews_and_stable(self):
+        pages = [[self.published("0.1.9")], [self.published("0.1.10", app="1.0.1-preview.2")]]
+        for candidate in ["0.0.65535", "0.1.9", "0.1.10"]:
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(ValueError, "higher than published MSI"):
+                self.check(pages, candidate)
+        self.check(pages, "0.1.11")
+        self.check(pages, "0.2.0")
+
+    def test_untrusted_or_inconsistent_windows_metadata_fails_closed(self):
+        for edit in [
+            lambda proof: proof.update(test_id="123456789abc"),
+            lambda proof: proof["identity"].update(Family="changed"),
+            lambda proof: proof["identity"].update(Registration="changed"),
+            lambda proof: proof["identity"].update(ProductCode="changed"),
+            lambda proof: proof["stage"].update(platform="linux"),
+        ]:
+            with self.assertRaisesRegex(ValueError, "production"):
+                self.check([[self.published("0.1.9", edit=edit)]], "0.1.10")
+        for edit in [
+            lambda row: row.update(tag_name="v9.9.9"),
+            lambda row: row["assets"].pop(0),
+            lambda row: row["assets"].pop(),
+            lambda row: row["assets"][0].update(digest=None),
+            lambda row: row["assets"][1].update(digest="sha256:" + "2" * 64),
+            lambda row: row["assets"][1].update(name="other.msi"),
+        ]:
+            row = self.published("0.1.9")
+            edit(row)
+            with self.assertRaises(ValueError):
+                self.check([[row]], "0.1.10")
 
 
 class Delivery(unittest.TestCase):

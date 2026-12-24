@@ -98,6 +98,26 @@ tooling checks. It verifies each job's manifest digest again, requires one
 worker contract, and attaches the native files and `SHA256SUMS` to the draft.
 Preview versions are marked as prereleases. Existing releases are never replaced.
 
+Before creating a draft the tag job checks the Windows upgrade order across
+all published releases of this repository, including prereleases. It skips
+drafts and legacy releases without a Windows MSI. For every native Windows
+release the job verifies the published digest of `windows-package.json`,
+the application tag, production MSI family and registration, and the MSI
+name, size and digest. Missing or inconsistent evidence blocks the draft.
+The first native Windows release establishes the baseline. Later releases
+must have a `nativeMsiVersion` numerically higher than every published MSI.
+
+Immediately before manual publication, rerun this read-only check from the
+exact tag using the GitHub CLI authenticated for the release repository.
+Replace `OWNER/REPOSITORY` with the destination of the draft.
+
+```sh
+python3.13 -IB scripts/packaging/native-release.py check-msi --repository OWNER/REPOSITORY
+```
+
+If another draft was published first and the number is now stale, stop.
+Choose a higher MSI version and rebuild and qualify a new candidate.
+
 Before publishing, compare the **tag build's** hashes with the tested files and
 repeat on-device checks for different bytes. Review signatures, platform
 warnings, installation instructions and rollback steps. The builds do not have
