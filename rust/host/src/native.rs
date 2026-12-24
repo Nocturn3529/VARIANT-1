@@ -166,6 +166,7 @@ struct Peer {
     prewarm_review: Option<inference::PrewarmReview>,
     queued_recipe_review: Option<inference::QueuedRecipeReview>,
     plugin_review: Option<extensions::PluginReview>,
+    mcp_reviews: mcp::Reviews,
     recovery_edit: Option<recovery::Edit>,
     live_review: Option<variant1_host::gateway::ConnectionReview>,
     searxng_review: Option<searxng::Review>,
@@ -670,6 +671,7 @@ impl Native {
             prewarm_review: None,
             queued_recipe_review: None,
             plugin_review: None,
+            mcp_reviews: Default::default(),
             recovery_edit: None,
             live_review: None,
             searxng_review: None,
@@ -828,6 +830,7 @@ impl Native {
             peer.prewarm_review = None;
             peer.queued_recipe_review = None;
             peer.plugin_review = None;
+            peer.mcp_reviews = Default::default();
             peer.recovery_edit = None;
             peer.live_review = None;
             peer.searxng_review = None;

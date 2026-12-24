@@ -24,6 +24,27 @@ pub(super) struct Server {
     status: String,
 }
 
+/// A disabled or removed server can retain its generation. A review must
+/// also cover the registration state from which the user chose to proceed.
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RegistrationStamp {
+    generation: u64,
+    revision: u64,
+    enabled: bool,
+    status: String,
+}
+
+impl RegistrationStamp {
+    fn of(current: Option<&Server>) -> Self {
+        current.map_or_else(Self::default, |row| Self {
+            generation: row.generation,
+            revision: row.revision,
+            enabled: row.enabled,
+            status: row.status.clone(),
+        })
+    }
+}
+
 impl Server {
     fn decode(row: &Row<'_>) -> Result<Self> {
         let id: String = row.get(0)?;
@@ -267,10 +288,21 @@ impl McpRegistry {
         Ok(self.enabled()?.iter().map(Server::public).collect())
     }
 
-    fn reserve(&self, id: &str, spec: Option<Value>, expected: Option<&str>) -> Result<Value> {
+    pub(crate) fn reserve(
+        &self,
+        id: &str,
+        spec: Option<&Value>,
+        expected: Option<&str>,
+        reviewed: Option<&RegistrationStamp>,
+    ) -> Result<Value> {
+        let spec = spec.map(|raw| spec::validate_spec(id, raw)).transpose()?;
         spec::identifier(id)?;
         self.write(|db| {
             let previous = find(db, id)?;
+            ensure!(
+                reviewed.is_none_or(|stamp| *stamp == RegistrationStamp::of(previous.as_ref())),
+                "MCP registration changed"
+            );
             let selected = match spec {
                 Some(value) => value,
                 None => previous
@@ -331,11 +363,16 @@ impl McpRegistry {
     }
 
     pub fn connect(&self, id: &str, spec: &Value) -> Result<Value> {
-        self.reserve(id, Some(spec::validate_spec(id, spec)?), None)
+        self.reserve(id, Some(spec), None, None)
     }
 
     pub fn reconnect(&self, id: &str) -> Result<Value> {
-        self.reserve(id, None, None)
+        self.reserve(id, None, None, None)
+    }
+
+    pub fn registration_stamp(&self, id: &str) -> Result<RegistrationStamp> {
+        spec::identifier(id)?;
+        self.access(|db| Ok(RegistrationStamp::of(find(db, id)?.as_ref())))
     }
 
     pub fn stored_spec_digest(&self, id: &str) -> Result<String> {
@@ -349,7 +386,7 @@ impl McpRegistry {
     }
 
     pub fn reconnect_checked(&self, id: &str, expected_digest: &str) -> Result<Value> {
-        self.reserve(id, None, Some(expected_digest))
+        self.reserve(id, None, Some(expected_digest), None)
     }
 
     pub fn update(
@@ -562,4 +599,30 @@ impl McpRegistry {
             Ok(rows)
         })
     }
+}
+
+#[test]
+fn registration_review_expires_on_disable_or_removal_even_without_a_new_generation() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = McpRegistry::open(profile.path())?;
+    let other = McpRegistry::open(profile.path())?;
+    let spec = json!({"transport":"stdio","command":["fixture"]});
+    let hash = spec::spec_digest("demo", &spec)?;
+    let missing = registry.registration_stamp("demo")?;
+    registry.reserve("demo", Some(&spec), Some(&hash), Some(&missing))?;
+    let before_disable = registry.registration_stamp("demo")?;
+    other.disconnect("demo", true)?;
+    assert!(registry
+        .reserve("demo", None, Some(&hash), Some(&before_disable))
+        .is_err());
+    let before_remove = registry.registration_stamp("demo")?;
+    other.remove("demo")?;
+    assert!(registry
+        .reserve("demo", Some(&spec), Some(&hash), Some(&before_remove))
+        .is_err());
+    assert!(registry.configured()?.is_empty());
+    let current = registry.registration_stamp("demo")?;
+    let row = registry.reserve("demo", Some(&spec), Some(&hash), Some(&current))?;
+    assert_eq!(row["registry_generation"], 2);
+    Ok(())
 }

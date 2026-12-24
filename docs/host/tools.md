@@ -63,9 +63,17 @@ by notebook code. A saved entry alone never authorizes a connection in a trial.
 
 Only the authenticated main window can issue these requests. Include the viewed `chat_id` and `request_id`. Inspect the exact command, destination and inputs before approving a server or a call. A stdio server runs local code.
 
-1. Send `mcp-v2:server` with `action=preview`, a server ID and the proposed spec. Omit the spec to check a saved registration. Pass the returned `spec_digest` as `approved_spec_digest` on connect or reconnect.
-2. Read `mcp-v2:catalog` for a current lease. Preview an `mcp-v2:invoke` request with `preview=true`. This returns a digest without invoking the tool.
-3. After approval, send the identical request with `approved_invoke_digest` set to the returned `invoke_digest` and omit `preview`. The digest binds the chat, workspace, lease, operation, arguments and request identifiers. A changed request needs a new preview. Reuse a receipt to check a lost reply. Never submit a fresh ID to retry an uncertain effect.
+1. Send `mcp-v2:server` with `action=preview`, `server_id` and the proposed `spec`. Omit `spec` to preview a saved registration. The reply identifies the server and its specification digest. Check that digest against the configuration you reviewed. Send `action=connect` with the same spec or `action=reconnect` without a spec for the saved one. Include `approved: true`, the returned `review_id` and `spec_digest` as `approved_spec_digest`. A trial returns a digest for inspection only.
+2. Read `mcp-v2:catalog` for a current lease. To preview a tool call, send `mcp-v2:invoke` with that `lease`, `operation=call`, the exact `arguments` object and `preview: true`. Set `mcp_request_id` to identify the attempt or let it default to `request_id`. The host checks the lease and arguments against the cached schema without calling the server.
+3. After explicit approval, send the identical invocation without `preview`, adding `approved: true`, the returned `review_id` and `invoke_digest` as `approved_invoke_digest`. Keep the same request IDs. The host checks the live lease and schema again before dispatch.
+
+The host issues one pending MCP review per main-window socket. A new preview supersedes it. Each review expires after two minutes and binds the chat, workspace and owner. A server review also binds the current registration. If another connection disconnects, replaces or removes that server, check the current state and preview again, even if the spec is unchanged.
+
+An invocation binds the exact server generation, tool, arguments and request IDs. A matching decline consumes the review. An identical approved retry on the same live connection can read a saved receipt for one of the last 32 invocations while the lease and approval record are still valid. It cannot dispatch the tool again. Never use a fresh ID to retry an uncertain effect. After reconnecting, obtain a new lease and review each new call.
+
+Use a matching host and desktop. A client that only sends the digest cannot connect or invoke a tool, and the desktop refuses to confirm a server preview without a valid review ID and expiry.
+
+Tools need a local object input schema. The host supports typed properties, arrays, required fields, enums and simple bounds. When a schema defines named properties, extra arguments require explicit permission in `additionalProperties`. The host rejects unsupported constraints such as references or schema alternatives before calling the tool.
 
 For a direct server with `credential_refs`, include only the reference names and destinations in the preview. After checking the spec, use `action=connect` with that same spec, its approved digest and a separate `credential_values` object mapping each referenced name to its value. A credentialed stdio connection requires an absolute executable path. The host holds those values in memory for that chat, endpoint, exact field and connection generation. It passes them only to the approved server. That server must be trusted to handle them. Use a new explicit connect to change a value or reauthorize after a disconnect. The saved server record contains references only. The host never substitutes a model account.
 
@@ -79,7 +87,7 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 
 ## Plugin review
 
-Starting either host preserves the installed catalog and leaves new folders
+Starting the native host preserves the installed catalog and leaves new folders
 uninstalled. A regular main window with `hello.plugin_review` can use these
 operations. Each sends the current `chat_id` and a fresh `request_id`.
 
@@ -97,6 +105,18 @@ boolean `approved`. A negative answer discards the review. An approval
 expires within two minutes and can be used once on its originating socket.
 If the source, installed version or pins change, read the inventory again
 before deciding.
+
+The operator routes `extension-v2:package`, `pin`, `dev-mount`, `set-enabled` and `rescan` also require review. Send the desired operation and options with `preview: true`. Check the returned `item`, including the proposed action, activation choice, package ID, version and digest.
+
+- For `set-enabled`, supply an explicit boolean `enabled`.
+- For `package`, an install defaults to activation. Set `activate: false` in the install preview to leave the package disabled. An update requires activation.
+- A rescan lists the exact static sources and proposed activations. Each installation commits separately. If the catalog changes or the scan stops, check which packages were installed before reviewing another scan. Use individual package review for sources that require builds.
+
+To decide, send the same operation with only `chat_id`, a fresh `request_id`, the returned `review_id`, the unchanged `item` and a boolean `approved`. The host verifies the workspace, catalog and package again before applying a change or submitting a job.
+
+An accepted package job can still fail before installation. Check its status by repeating the original preview with the same `idempotency_key` (the preview request ID by default). A matching `receipt` is read-only and grants no new decision.
+
+Older clients that submit these changes directly must use the preview and decision sequence. The host leaves queued native package jobs without a reviewed request unclaimed. Check prior work before starting a new review.
 
 On a regular main window with `hello.plugin_queue`, send
 `extension-v2:review-queued` to inspect pending Python package requests

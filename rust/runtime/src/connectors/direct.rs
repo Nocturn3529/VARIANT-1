@@ -75,17 +75,14 @@ impl DirectCall {
         .await?
     }
 
-    fn admit(&self, tx: &Connection) -> Result<Option<Value>> {
-        McpRegistry::check_owner(tx, &self.chat)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS mcp_request_v2(
-            server_id TEXT NOT NULL, request_id TEXT NOT NULL, generation INTEGER NOT NULL,
-            capability_revision INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
-            method TEXT NOT NULL, request_fingerprint TEXT NOT NULL, effectful INTEGER NOT NULL,
-            state TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT 'null',
-            error TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL,
-            PRIMARY KEY(server_id,request_id))",
-        )?;
+    pub(super) fn receipt(&self) -> Result<Value> {
+        self.registry.write_receipt(Some(&self.config), |db| {
+            McpRegistry::check_owner(db, &self.chat)?;
+            self.lookup(db)?.context("no matching MCP receipt")
+        })
+    }
+
+    fn lookup(&self, tx: &Connection) -> Result<Option<Value>> {
         let prior: Option<(String, String, Vec<u8>)> = tx
             .query_row(
                 "SELECT request_fingerprint,state,substr(CAST(result_json AS BLOB),1,?3)
@@ -108,6 +105,23 @@ impl DirectCall {
             let result: Value = serde_json::from_slice(&bytes)?;
             ensure!(result.is_object(), "invalid MCP receipt");
             return Ok(Some(result));
+        }
+        Ok(None)
+    }
+
+    fn admit(&self, tx: &Connection) -> Result<Option<Value>> {
+        McpRegistry::check_owner(tx, &self.chat)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mcp_request_v2(
+            server_id TEXT NOT NULL, request_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            capability_revision INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+            method TEXT NOT NULL, request_fingerprint TEXT NOT NULL, effectful INTEGER NOT NULL,
+            state TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT 'null',
+            error TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL,
+            PRIMARY KEY(server_id,request_id))",
+        )?;
+        if let Some(prior) = self.lookup(tx)? {
+            return Ok(Some(prior));
         }
         if self.method == "resources/subscribe" {
             McpRegistry::preflight_subscription(

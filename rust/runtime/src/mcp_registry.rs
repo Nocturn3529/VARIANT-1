@@ -20,6 +20,7 @@ use std::{
 
 pub(crate) use spec::resource as validate_resource;
 pub use spec::{spec_digest, validate_spec};
+pub use store::RegistrationStamp;
 
 pub(crate) fn installed_spec(descriptor: &Value) -> Result<Value> {
     spec::normalize(field(descriptor, "id")?, descriptor, true)

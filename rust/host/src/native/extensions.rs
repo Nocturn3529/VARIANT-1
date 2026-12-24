@@ -39,61 +39,6 @@ fn idempotency_key<'a>(msg: &'a Value, request: &'a str) -> Result<&'a str> {
     Ok(if key.is_empty() { request } else { key })
 }
 
-fn package_request(host: &Native, chat: &str, msg: &Value, request: &str) -> Result<Value> {
-    let ext = &host.integrations.extensions;
-    let action = field(msg, "action");
-    let id = field(msg, "package_id");
-    let version = field(msg, "version");
-    let owner = if id.is_empty() { chat } else { id };
-    let key = idempotency_key(msg, request)?;
-    let previous = host.work.existing_job(chat, JOB, "extension", owner, key)?;
-    ensure!(
-        previous.is_some()
-            || host
-                .work
-                .existing_job(chat, EXTENSION_PACKAGE_JOB, "extension", owner, key)?
-                .is_none(),
-        "work job idempotency conflict"
-    );
-    let mut input = json!({
-        "schema":MANIFEST, "action":action, "package_id":id, "version":version,
-        "activate":boolean(msg,"activate")?, "chat_id":chat, "source":"", "surface":"websocket"
-    });
-    match action {
-        "install" | "update" => {
-            let source = source_path(msg, "source")?;
-            let identity = match previous {
-                Some(job) => job["input_manifest"]["source_identity"].clone(),
-                None => ext.source_identity(source)?,
-            };
-            ensure!(
-                (id.is_empty() || identity["package_id"] == id)
-                    && (version.is_empty() || identity["version"] == version)
-                    && ["digest", "package_digest"].iter().all(|key| msg
-                        .get(key)
-                        .is_none_or(|v| *v == identity["package_digest"])),
-                "extension source does not match the requested package"
-            );
-            input["source"] = json!(source);
-            input["source_identity"] = identity;
-        }
-        "rollback" => ensure!(!id.is_empty(), "a valid package_id is required"),
-        "promote_dev_mount" => {
-            ensure!(!id.is_empty(), "a valid package_id is required");
-            input["source_digest"] = match previous {
-                Some(job) => job["input_manifest"]["source_digest"].clone(),
-                None => ext.dev_mount_digest(chat, id)?.into(),
-            };
-        }
-        _ => bail!("unsupported package action"),
-    }
-    Ok(json!({
-        "kind":JOB, "owner_kind":"extension","owner_id":owner,
-        "scope":{"chat_id":chat}, "input_manifest":input, "max_attempts":1,
-        "idempotency_key":key
-    }))
-}
-
 fn validate_job(job: &Value) -> Result<()> {
     let input = &job["input_manifest"];
     let chat = field(input, "chat_id");
@@ -106,6 +51,8 @@ fn validate_job(job: &Value) -> Result<()> {
             && !field(job, "idempotency_key").is_empty()
             && input["schema"] == MANIFEST
             && input["surface"] == "websocket"
+            && input["reviewed_request"].is_object()
+            && input["source_identity"]["package_digest"].is_string()
             && !chat.is_empty()
             && job["scope"] == normalize_scope(&json!({"chat_id":chat}))?
             && job["owner"]["kind"] == "extension"
@@ -137,6 +84,7 @@ fn validate_job(job: &Value) -> Result<()> {
 fn execute(ext: &Extensions, ctx: &JobContext) -> Result<Value> {
     let input = &ctx.job()["input_manifest"];
     let cancelled = || ctx.cancellation_requested();
+    let ext = ext.at_reviewed_revision(field(input, "catalog_revision"))?;
     match field(input, "action") {
         action @ ("install" | "update") => ext.install_checked(
             source_path(input, "source")?,
@@ -145,9 +93,10 @@ fn execute(ext: &Extensions, ctx: &JobContext) -> Result<Value> {
             Some(field(&input["source_identity"], "package_digest")),
             action == "update",
         ),
-        "rollback" => ext.rollback(
+        "rollback" => ext.rollback_checked(
             field(input, "package_id"),
             field(input, "version"),
+            Some(field(&input["source_identity"], "package_digest")),
             &cancelled,
         ),
         "promote_dev_mount" => ext.promote_dev_mount_checked(
@@ -183,6 +132,10 @@ fn rejection(error: &anyhow::Error) -> (&'static str, String) {
             "unsupported_operation",
             "This extension operation is unavailable on the native host.".into(),
         ),
+        "review required" => (
+            "ReviewRequired",
+            "Review plugins again in the main window before changing them.".into(),
+        ),
         "scope" => (
             "PermissionError",
             "An attached, authorized chat is required.".into(),
@@ -215,6 +168,7 @@ fn native_job(job: &Value) -> bool {
     let input = &job["input_manifest"];
     input["surface"] == "websocket"
         && input["schema"] == MANIFEST
+        && input["reviewed_request"].is_object()
         && job["owner"]["kind"] == "extension"
         && job["attempt"] == 0
         && job["lease"]["continuation"] == false
@@ -239,7 +193,13 @@ impl Native {
         let input = &ctx.job()["input_manifest"];
         let chat = field(input, "chat_id").to_owned();
         let action = field(input, "action").to_owned();
-        if validate_job(ctx.job()).is_err() || !self.has_session(&chat).await {
+        if validate_job(ctx.job()).is_err()
+            || !self
+                .workspace(&chat)
+                .await
+                .and_then(|(_, workspace)| review::workspace_digest(&workspace))
+                .is_ok_and(|digest| input["workspace_digest"] == digest)
+        {
             return JobOutcome::Failed(
                 "Invalid, expired or previously dispatched extension task.".into(),
             );
@@ -331,7 +291,7 @@ impl Native {
 
     async fn extension_command(
         self: &Arc<Self>,
-        peer: &Peer,
+        peer: &mut Peer,
         msg: &Value,
         op: &str,
         request: &str,
@@ -365,6 +325,15 @@ impl Native {
             readonly || (!request.is_empty() && !request.contains('\0')),
             "request_id is required"
         );
+        if matches!(
+            op,
+            "package" | "pin" | "dev-mount" | "set-enabled" | "rescan"
+        ) {
+            return self
+                .plugin_operation(peer, msg, request, op)
+                .await
+                .map_err(|_| anyhow::anyhow!("review required"));
+        }
         if op == "invoke" {
             let context = json!({"schema":"variant1.plugin-context.v1","request_id":request,"surface":"websocket",
                 "chat_id":chat, "work_scope":normalize_scope(&json!({"chat_id":chat}))?});
@@ -391,28 +360,16 @@ impl Native {
                 .await;
         }
         let host = self.clone();
-        let (chat, msg, request, op) = (
-            chat.to_owned(),
-            msg.clone(),
-            request.to_owned(),
-            op.to_owned(),
-        );
-        spawn_blocking(move || host.extension_control(&chat, &msg, &op, &request)).await?
+        let (chat, msg, op) = (chat.to_owned(), msg.clone(), op.to_owned());
+        spawn_blocking(move || host.extension_control(&chat, &msg, &op)).await?
     }
 
-    fn extension_control(&self, chat: &str, msg: &Value, op: &str, request: &str) -> Result<Value> {
+    fn extension_control(&self, chat: &str, msg: &Value, op: &str) -> Result<Value> {
         let ext = &self.integrations.extensions;
         let plugins = &self.integrations.plugins;
         let id = field(msg, "package_id");
         let version = field(msg, "version");
         let cancelled = || *self.stopping.borrow();
-        let list = |query: &str, limit| {
-            let mut rows = ext.plugins(query, limit)?;
-            if !self.trial && msg["guarded_activation"] == true {
-                review::attach(ext, &mut rows)?;
-            }
-            Ok::<_, anyhow::Error>(rows)
-        };
         ensure!(!cancelled(), "scope");
         match op {
             "list" => {
@@ -421,7 +378,7 @@ impl Native {
                     .filter(|n| *n != 0)
                     .unwrap_or(100)
                     .clamp(1, 500);
-                Ok(json!(list(field(msg, "query"), limit as usize)?))
+                Ok(json!(ext.plugins(field(msg, "query"), limit as usize)?))
             }
             "status" => Ok(
                 json!({"schema":"variant1.extension-runtime.v2","started":true,
@@ -430,21 +387,6 @@ impl Native {
                 "limitations":{"oauth_pkce":"not_implemented","remote_marketplace":"not_implemented",
                     "worker_isolation":"process_and_import_path_isolation_not_os_sandbox","mcp_control":"scoped_operator"}}),
             ),
-            "rescan" => {
-                let scan = ext.rescan_cancellable(&cancelled)?;
-                Ok(json!({"scan":scan,"plugins":list("",500)?}))
-            }
-            "set-enabled" => {
-                ensure!(
-                    !id.is_empty() && !id.starts_with("invalid:"),
-                    "a valid package_id is required"
-                );
-                if msg.get("guarded_activation").is_some() || msg.get("activation_review").is_some()
-                {
-                    return review::set_enabled(ext, msg, id, &cancelled);
-                }
-                ext.set_enabled(id, boolean(msg, "enabled")?)
-            }
             "get" => {
                 let mut result = ext.inspect(id, version, field(msg, "digest"))?;
                 result["contributions"] = json!(ext.list_contributions(id, chat)?);
@@ -456,13 +398,6 @@ impl Native {
                 msg["resource"].as_str().unwrap_or_default(),
                 chat,
             ),
-            "package" => {
-                let command = package_request(self, chat, msg, request)?;
-                ensure!(!cancelled(), "scope");
-                self.work.enqueue(&command).map(public_job)
-            }
-            "pin" => ext.pin(chat, id, version),
-            "dev-mount" => ext.dev_mount(source_path(msg, "path")?, chat),
             "operation" => {
                 let row = plugins.operation(field(msg, "operation_id"))?;
                 let context = &row["context"];

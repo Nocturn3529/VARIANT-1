@@ -328,11 +328,8 @@ impl Manifest {
     }
 
     pub fn check(&self, host: &Version, python: impl FnOnce() -> Result<Version>) -> Result<()> {
+        self.check_platform(host)?;
         let compatibility = &self.raw["compatibility"];
-        ensure!(
-            permits(host, text(compatibility, "variant1", ""))?,
-            "package is incompatible with this VARIANT-1 version"
-        );
         let requested = text(compatibility, "python", "");
         if !requested.is_empty() {
             ensure!(
@@ -340,6 +337,15 @@ impl Manifest {
                 "package is incompatible with this Python version"
             );
         }
+        Ok(())
+    }
+
+    pub(super) fn check_platform(&self, host: &Version) -> Result<()> {
+        let compatibility = &self.raw["compatibility"];
+        ensure!(
+            permits(host, text(compatibility, "variant1", ""))?,
+            "package is incompatible with this VARIANT-1 version"
+        );
         if let Some(platforms) = compatibility["platforms"].as_array() {
             let os = match std::env::consts::OS {
                 "macos" => "darwin",

@@ -70,7 +70,11 @@ impl Extensions {
         Ok(String::from_utf8_lossy(&result.stdout).into_owned())
     }
 
-    fn prepare(&self, path: &Path, cancelled: &dyn Fn() -> bool) -> Result<(Snapshot, Manifest)> {
+    fn inspect_source(
+        &self,
+        path: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Snapshot, Manifest)> {
         let snapshot = Snapshot::read(path, cancelled)?;
         legacy::check_source(&catalog::connect(&self.root, false)?, &snapshot.digest)?;
         let manifest = Manifest::read(path, &snapshot)?;
@@ -80,6 +84,11 @@ impl Extensions {
                     .map_err(|_| anyhow::anyhow!("invalid MCP server configuration"))?;
             }
         }
+        Ok((snapshot, manifest))
+    }
+
+    fn prepare(&self, path: &Path, cancelled: &dyn Fn() -> bool) -> Result<(Snapshot, Manifest)> {
+        let (snapshot, manifest) = self.inspect_source(path, cancelled)?;
         manifest.check(&self.version, || {
             let text = self.python_command(path, Action::Version, cancelled)?;
             Ok(Version::parse(text.trim())?)
@@ -149,7 +158,9 @@ impl Extensions {
 
     pub fn source_identity(&self, path: &Path) -> Result<Value> {
         let source = self.install_source(path)?;
-        let (snapshot, manifest) = self.prepare(&source, &|| false)?;
+        // Reviews must not run a version probe, install dependencies or execute package code.
+        let (snapshot, manifest) = self.inspect_source(&source, &|| false)?;
+        manifest.check_platform(&self.version)?;
         Ok(json!({
             "package_id": manifest.id,
             "version": manifest.version.to_string(),
@@ -251,6 +262,7 @@ impl Extensions {
             if enable {
                 self.transaction(|db| {
                     check(cancelled)?;
+                    self.verify_installed(db, id, hash, cancelled)?;
                     consume_mount(db)?;
                     activate(db, id, hash)?;
                     check(cancelled)
@@ -371,11 +383,30 @@ impl Extensions {
     }
 
     pub fn dev_mount(&self, path: impl AsRef<Path>, chat: &str) -> Result<Value> {
+        self.dev_mount_checked(path.as_ref(), chat, None, &|| false)
+    }
+
+    pub fn dev_mount_checked(
+        &self,
+        path: &Path,
+        chat: &str,
+        expected: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
         catalog::validate_chat(chat)?;
         catalog::check_chat(&catalog::connect(&self.root, false)?, chat)?;
-        let root = Directory::open(path.as_ref(), false)?.path;
-        let (snapshot, manifest) = self.prepare(&root, &|| false)?;
+        let root = Directory::open(path, false)?.path;
+        let (snapshot, manifest) = self.prepare(&root, cancelled)?;
+        ensure!(
+            expected.is_none_or(|digest| digest == snapshot.digest),
+            "developer mount changed since approval"
+        );
         self.transaction(|db| {
+            check(cancelled)?;
+            ensure!(
+                snapshot.matches(&root, cancelled)?,
+                "developer mount changed during review"
+            );
             catalog::check_chat(db, chat)?;
             legacy::check_source(db, &snapshot.digest)?;
             db.execute(
@@ -417,6 +448,13 @@ impl Extensions {
     }
 
     pub fn dev_mount_digest(&self, chat: &str, id: &str) -> Result<String> {
+        Ok(self.dev_mount_identity(chat, id)?["package_digest"]
+            .as_str()
+            .context("missing digest")?
+            .into())
+    }
+
+    pub fn dev_mount_identity(&self, chat: &str, id: &str) -> Result<Value> {
         let (root, digest) = self
             .dev_path(id, chat)?
             .context("developer mount is unavailable")?;
@@ -425,7 +463,7 @@ impl Extensions {
             identity["package_id"] == id && identity["package_digest"] == digest,
             "developer mount changed; validate and mount it again"
         );
-        Ok(digest)
+        Ok(identity)
     }
 
     pub fn promote_dev_mount_checked(

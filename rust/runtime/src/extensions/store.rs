@@ -177,8 +177,24 @@ impl Extensions {
     pub(super) fn transaction<T>(&self, write: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut db = catalog::connect(&self.root, true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(revision) = &self.reviewed_revision else {
+            let value = write(&tx)?;
+            tx.commit()?;
+            return Ok(value);
+        };
+        let mut expected = revision
+            .lock()
+            .map_err(|_| anyhow::anyhow!("plugin review unavailable"))?;
+        ensure!(
+            *expected == super::review::current_revision(&tx)?,
+            "plugin catalog changed"
+        );
         let value = write(&tx)?;
+        // A rescan may install several packages. Advance its comparison only
+        // to the snapshot produced by this write under the same SQLite lock.
+        let next = super::review::current_revision(&tx)?;
         tx.commit()?;
+        *expected = next;
         Ok(value)
     }
 
@@ -229,16 +245,68 @@ impl Extensions {
         }
     }
 
+    fn target(db: &Connection, id: &str, version: &str, rollback: bool) -> Result<String> {
+        let current:Option<(String,String)> = db.query_row(
+            "SELECT package_digest,predecessor_digest FROM extension_activation_v2 WHERE package_id=?",
+            [id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+        if rollback {
+            ensure!(current.is_some(), "package is not active");
+        }
+        if !version.is_empty() {
+            return db.query_row("SELECT package_digest FROM extension_package_v2 WHERE package_id=? AND version=? AND status='ready'",
+                [id,version], |r|r.get(0)).context("package version is unavailable");
+        }
+        current
+            .map(|(active, prior)| if rollback { prior } else { active })
+            .filter(|v| !v.is_empty())
+            .context("package revision unavailable")
+    }
+
+    pub fn target_identity(
+        &self,
+        id: &str,
+        version: &str,
+        rollback: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let db = catalog::connect(&self.root, false)?;
+        let hash = Self::target(&db, id, version, rollback)?;
+        self.verify_installed(&db, id, &hash, cancelled)?;
+        let version: String = db.query_row(
+            "SELECT version FROM extension_package_v2 WHERE package_id=? AND package_digest=?",
+            [id, &hash],
+            |r| r.get(0),
+        )?;
+        Ok(json!({"package_id":id, "version":version, "package_digest":hash}))
+    }
+
     pub fn rollback(&self, id: &str, version: &str, cancelled: &dyn Fn() -> bool) -> Result<Value> {
-        let hash=self.transaction(|db|{
+        self.rollback_checked(id, version, None, cancelled)
+    }
+
+    pub fn rollback_checked(
+        &self,
+        id: &str,
+        version: &str,
+        expected: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let hash = self.transaction(|db| {
             check(cancelled)?;
-            let mut hash:String=db.query_row("SELECT predecessor_digest FROM extension_activation_v2 WHERE package_id=?",[id],|r|r.get(0)).context("package is not active")?;
-            if !version.is_empty(){
-                hash=db.query_row("SELECT package_digest FROM extension_package_v2 WHERE package_id=? AND version=? AND status='ready'",[id,version],|r|r.get(0)).context("rollback target is unavailable")?;
-            }
-            ensure!(!hash.is_empty(),"rollback target is unavailable");
-            let revision=activate(db,id,&hash)?;
-            event(db,"package.rolled_back",id,&hash,json!({"catalog_revision":revision}))?;
+            let hash = Self::target(db, id, version, true)?;
+            ensure!(
+                expected.is_none_or(|digest| digest == hash),
+                "rollback target changed since approval"
+            );
+            self.verify_installed(db, id, &hash, cancelled)?;
+            let revision = activate(db, id, &hash)?;
+            event(
+                db,
+                "package.rolled_back",
+                id,
+                &hash,
+                json!({"catalog_revision":revision}),
+            )?;
             check(cancelled)?;
             Ok(hash)
         })?;
@@ -246,16 +314,26 @@ impl Extensions {
     }
 
     pub fn pin(&self, chat: &str, id: &str, version: &str) -> Result<Value> {
+        self.pin_checked(chat, id, version, None, &|| false)
+    }
+
+    pub fn pin_checked(
+        &self,
+        chat: &str,
+        id: &str,
+        version: &str,
+        expected: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
         ensure!(!chat.trim().is_empty(), "extension pin requires chat_id");
         self.transaction(|db|{
             catalog::check_chat(db, chat)?;
-            let hash:String=if version.is_empty(){
-                db.query_row("SELECT package_digest FROM extension_activation_v2 WHERE package_id=?",[id],|r|r.get(0))
-            }else{
-                db.query_row("SELECT package_digest FROM extension_package_v2 WHERE package_id=? AND version=? AND status='ready'",[id,version],|r|r.get(0))
-            }.context("package version is unavailable")?;
+            let hash = Self::target(db, id, version, false)?;
+            ensure!(expected.is_none_or(|digest| digest == hash), "pin target changed since approval");
+            self.verify_installed(db, id, &hash, cancelled)?;
             let revision=sha(format!("{id}:{hash}").as_bytes());
             db.execute("INSERT OR REPLACE INTO extension_pin_v2 VALUES(?,?,?,?,?)",params![chat,id,hash,revision,now()])?;
+            check(cancelled)?;
             Ok(json!({"chat_id":chat,"package_id":id,"package_digest":hash,"catalog_revision":revision}))
         })
     }

@@ -57,7 +57,7 @@ Choose the same **Read** action again to check the connection or review **Stop c
 
 Open **Settings → Tools → Plugins** in the main window of a regular native profile. Select **Review enable…** or **Review switch…** to compare the latest installed version and SHA-256 digest with the active version. Plugins can run local code when used. Approve only versions you trust. Existing chat pins stay in place when enabling or switching.
 
-**Review disable…** shows the active version and how many chat pins will be cleared across the profile. Installed files and developer mounts stay in place. Choose **Back** to decline a change or **Refresh** to read the current list again. Each review expires after two minutes.
+**Review disable…** shows the active version and how many chat pins will be cleared across the profile. Installed files and developer mounts stay in place. Choose **Back** to decline a change or **Refresh** to read the current list again. Each review is valid once for up to two minutes. If a change is unconfirmed, refresh the installed list and check the active version before deciding again.
 
 To inspect local packages, choose **Inspect folder**. Only direct folders in `config/plugins` are considered. Unsupported and ambiguous packages are skipped. Select **Review install…** and check the folder, version, digest and file totals. **Install disabled** copies one package without enabling it, launching its code or installing dependencies. Any active version stays in place. Select **Refresh** for a separate review before enabling or switching.
 
@@ -65,11 +65,13 @@ To inspect local packages, choose **Inspect folder**. Only direct folders in `co
 
 ## Connect an MCP server
 
-In the native host, open **Settings → Tools → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat. In a trial profile, this list is read-only. Use a regular profile to connect, change or remove servers and call their tools.
+In the main window, open **Settings → Tools → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat. In a trial profile, this list is read-only. To change connections, use a regular profile and finish the current turn first.
 
-1. Give the server a unique ID. Choose **Local** for an executable and enter its absolute path with one argument per line. **HTTP** and **SSE** use an HTTPS URL. A loopback IP address can use HTTP.
+1. Give the server a unique ID. Selecting a saved server fills in its ID only. To replace its configuration, enter the full details again. Choose **Local** for an executable and enter its absolute path with one argument per line. **HTTP** and **SSE** use an HTTPS URL without sign-in details, a query or a fragment. A loopback IP address can use HTTP.
 2. Use **Add credential** to name each environment variable or HTTP header. Choose a header prefix if needed. Keep secrets out of the ID, URL and arguments. Those details are part of the saved configuration.
 3. Select **Review connection** and verify the server, destination and arguments. Local programs run with your account permissions. Enter values only in the masked fields, then choose **Connect**. This saves or replaces the server configuration in the profile. Only the reviewed connection in this chat receives the values. Reconnecting requires another review and fresh values.
-4. To stop a connection, select its server and confirm **Disconnect…**. **Remove…** deletes the registration across the profile. If a confirmation is lost, refresh before making another change. The app won’t replay it.
+4. To close the connection in this chat, select its server, choose **Disconnect…** and confirm **Disconnect server**. To delete the registration across the profile, choose **Remove…** and confirm **Remove from profile**.
+
+A connection review is valid once for up to two minutes. If the review expires or another window changes the registration, select **Refresh servers**, check the current state and review the connection again. Also refresh if a change is unconfirmed. The app won’t replay it.
 
 The `--mcp-grant` smoke test uses a loopback server and a generated value. It checks cancellation, connection, disconnect, removal and relaunch, and scans the disposable profile for the test inputs.
