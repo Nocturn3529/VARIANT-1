@@ -128,6 +128,17 @@ and checks that they match before writing to `automation/cua-driver-bump`.
 An unchanged draft needs no push. Marking the PR ready for review pauses
 automatic refresh while the PR is open.
 
+Setup keeps one archive per target in `bin/.cua-driver-<platform>-<arch>.archive`.
+Each run checks the archive against the pinned SHA-256 and compares the installed
+driver with a fresh extraction. On macOS it also checks the bundle signature,
+team and identifier. The first run after upgrading from a stamp-only install
+may need a download. For offline setup, place the pinned archive under its
+original release filename in `bin/cua-driver/`.
+
+If setup stops during replacement, rerun it before using desktop control.
+Setup can repair the payload from the verified archive and writes `VERSION`
+last. The archive stays outside the packaged driver.
+
 1. To check immediately, run **Actions → cua-driver bump → Run workflow**
    on `main`. Leave the version blank for discovery. For a rollback, enter a
    known-good exact version. Mark the rollback draft ready before the next

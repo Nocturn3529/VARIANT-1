@@ -2,7 +2,12 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {ASSETS, assetFor, VERSION} = require('../driver/install-cua-driver');
+const child = require('node:child_process');
+const {createHash} = require('node:crypto');
+const sync = require('node:fs');
+const https = require('node:https');
+const {Readable} = require('node:stream');
+const {ASSETS, assetFor, driverEntry, installCuaDriver, VERSION} = require('../driver/install-cua-driver');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
@@ -43,6 +48,205 @@ test('pinned cua-driver covers the install platforms', () => {
     assert.ok(asset.name.startsWith('cua-driver-rs-' + VERSION + '-'), asset.name);
   }
   assert.equal(assetFor('freebsd', 'x64'), null);
+});
+
+const unix = {skip: process.platform === 'win32'};
+
+async function driverFixture(t, platform) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cua-setup-'));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const arch = 'x64';
+  const directory = path.join(root, 'bin', 'cua-driver');
+  const binary = path.join(directory, driverEntry(platform));
+  const stamp = path.join(directory, 'VERSION');
+  const payload = path.join(root, 'payload', driverEntry(platform));
+  await fs.mkdir(path.dirname(payload), {recursive: true});
+  await fs.writeFile(payload, 'pinned bytes', {mode: 0o755});
+  const archive = path.join(root, 'fixture.tar');
+  child.execFileSync('tar', ['-cf', archive, '-C', path.join(root, 'payload'), '.']);
+  const bytes = await fs.readFile(archive);
+  const asset = assetFor(platform, arch);
+  const original = asset.sha256;
+  asset.sha256 = createHash('sha256').update(bytes).digest('hex');
+  t.after(() => { asset.sha256 = original; });
+
+  const get = t.mock.method(https, 'get', (url, _options, respond) => {
+    assert.ok(url.endsWith('/' + asset.name));
+    const stream = Readable.from([bytes]);
+    stream.statusCode = 200;
+    queueMicrotask(() => respond(stream));
+    return stream;
+  });
+  const install = () => installCuaDriver({platform, arch, root});
+  return {root, directory, binary, stamp, install, get, asset};
+}
+
+for (const platform of ['linux', 'win32']) {
+  test(platform + ' verifies bytes on reuse and repairs a damaged executable offline',
+    platform === 'linux' ? unix : {}, async t => {
+      const {binary, stamp, install, get} = await driverFixture(t, platform);
+      assert.equal(await install(), binary);
+      const original = await fs.stat(binary);
+      await install();
+      assert.equal((await fs.stat(binary)).ino, original.ino);
+      await fs.writeFile(binary, 'broken bytes');
+      assert.equal(await fs.readFile(stamp, 'utf8'), VERSION + '\n');
+      await install();
+      assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+      await fs.writeFile(stamp, VERSION + ' '.repeat(80));
+      await install();
+      assert.equal(await fs.readFile(stamp, 'utf8'), VERSION + '\n');
+      assert.equal(get.mock.callCount(), 1);
+    });
+}
+
+test('Linux restores execute permission and replaces links without writing through them', unix, async t => {
+  const {root, binary, stamp, install} = await driverFixture(t, 'linux');
+  await install();
+  await fs.chmod(binary, 0o644);
+  await install();
+  assert.equal((await fs.stat(binary)).mode & 0o7777, 0o755);
+  const other = path.join(root, 'unrelated');
+  await fs.writeFile(other, 'untouched');
+  for (const file of [binary, stamp]) {
+    await fs.unlink(file);
+    await fs.symlink(other, file);
+  }
+  await install();
+  assert.equal(await fs.readFile(other, 'utf8'), 'untouched');
+  assert.ok((await fs.lstat(binary)).isFile());
+  assert.ok((await fs.lstat(stamp)).isFile());
+});
+
+test('a stale cache can be replaced offline using the pinned release file', async t => {
+  const {root, directory, binary, install, asset, get} = await driverFixture(t, 'win32');
+  await install();
+  const cache = path.join(root, 'bin', '.cua-driver-win32-x64.archive');
+  await fs.copyFile(cache, path.join(directory, asset.name));
+  await fs.writeFile(cache, 'bad cache');
+  await fs.unlink(binary);
+  await install();
+  assert.equal(get.mock.callCount(), 1);
+  assert.equal(createHash('sha256').update(await fs.readFile(cache)).digest('hex'), asset.sha256);
+  assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+});
+
+test('a pin change and wrong download never replace the installed executable or stamp', async t => {
+  const {binary, stamp, install, asset, get} = await driverFixture(t, 'win32');
+  await install();
+  await fs.writeFile(stamp, 'older\n');
+  asset.sha256 = '0'.repeat(64);
+  await assert.rejects(install(), /checksum mismatch/);
+  assert.equal(get.mock.callCount(), 2);
+  assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+  assert.equal(await fs.readFile(stamp, 'utf8'), 'older\n');
+});
+
+test('a failed executable rename preserves the prior file, and a missed stamp can be repaired', async t => {
+  const {binary, stamp, install, get} = await driverFixture(t, 'win32');
+  await install();
+  await fs.writeFile(binary, 'old bytes');
+  await fs.writeFile(stamp, 'older\n');
+  const rename = sync.renameSync;
+  let fail = binary;
+  t.mock.method(sync, 'renameSync', (from, to) => {
+    if (to === fail) throw new Error('interrupted');
+    rename(from, to);
+  });
+  await assert.rejects(install(), /interrupted/);
+  assert.equal(await fs.readFile(binary, 'utf8'), 'old bytes');
+  assert.equal(await fs.readFile(stamp, 'utf8'), 'older\n');
+  fail = stamp;
+  await assert.rejects(install(), /interrupted/);
+  assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+  assert.equal(await fs.readFile(stamp, 'utf8'), 'older\n');
+  fail = null;
+  await install();
+  assert.equal(await fs.readFile(stamp, 'utf8'), VERSION + '\n');
+  assert.equal(get.mock.callCount(), 1);
+});
+
+function fakeCodesign(t) {
+  const exec = child.execFileSync;
+  const checks = [];
+  t.mock.method(child, 'execFileSync', (command, args, options) => {
+    if (command !== '/usr/bin/codesign') return exec(command, args, options);
+    assert.deepEqual(args.slice(0, -1), ['--verify', '--deep', '--strict']);
+    checks.push(args.at(-1));
+  });
+  const show = t.mock.method(child, 'spawnSync', () => ({
+    status: 0, stderr: 'Identifier=com.trycua.driver\nTeamIdentifier=YCK386LBJ7\n',
+  }));
+  return {checks, show};
+}
+
+test('macOS verifies both signatures on reuse, checks resources and rejects a wrong team', unix, async t => {
+  const {binary, directory, install, stamp} = await driverFixture(t, 'darwin');
+  const {checks, show} = fakeCodesign(t);
+  const app = path.join(directory, 'CuaDriver.app');
+  await install();
+  checks.length = 0;
+  await install();
+  assert.equal(checks.length, 2);
+  assert.equal(checks[1], app);
+  const extra = path.join(app, 'Contents', 'unexpected');
+  await fs.writeFile(extra, 'extra');
+  await install();
+  assert.ok(!sync.existsSync(extra));
+  show.mock.mockImplementation(() => ({status: 0, stderr: 'Identifier=com.trycua.driver\nTeamIdentifier=WRONG'}));
+  await fs.writeFile(stamp, 'older\n');
+  await assert.rejects(install(), /not signed by trycua/);
+  assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+  assert.equal(await fs.readFile(stamp, 'utf8'), 'older\n');
+});
+
+test('macOS restores the previous app on failure between moves or before the stamp', unix, async t => {
+  const {binary, directory, stamp, install, get} = await driverFixture(t, 'darwin');
+  fakeCodesign(t);
+  await install();
+  await fs.writeFile(binary, 'older app');
+  await fs.writeFile(stamp, 'older\n');
+  const rename = sync.renameSync;
+  const app = path.join(directory, 'CuaDriver.app');
+  let fail;
+  t.mock.method(sync, 'renameSync', (from, to) => {
+    if (to === fail) {
+      fail = null;
+      throw new Error('interrupted');
+    }
+    rename(from, to);
+  });
+  for (const target of [app, stamp]) {
+    fail = target;
+    await assert.rejects(install(), /interrupted/);
+    assert.equal(await fs.readFile(binary, 'utf8'), 'older app');
+    assert.equal(await fs.readFile(stamp, 'utf8'), 'older\n');
+  }
+  await install();
+  assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+  assert.equal(await fs.readFile(stamp, 'utf8'), VERSION + '\n');
+  assert.equal(get.mock.callCount(), 1);
+});
+
+test('macOS retains a failed rollback and can complete the next install offline', unix, async t => {
+  const {binary, directory, install, get} = await driverFixture(t, 'darwin');
+  fakeCodesign(t);
+  await install();
+  await fs.writeFile(binary, 'old bytes');
+  const rename = sync.renameSync;
+  let previous;
+  const fault = t.mock.method(sync, 'renameSync', (from, to) => {
+    if (from === path.join(directory, 'CuaDriver.app')) previous = to;
+    if (to === path.join(directory, 'CuaDriver.app')) throw new Error('move failed');
+    rename(from, to);
+  });
+  await assert.rejects(install(), /move failed/);
+  assert.ok(!sync.existsSync(binary));
+  assert.equal(await fs.readFile(path.join(previous, 'Contents/MacOS/cua-driver'), 'utf8'), 'old bytes');
+  fault.mock.restore();
+  await install();
+  assert.equal(await fs.readFile(binary, 'utf8'), 'pinned bytes');
+  assert.equal(get.mock.callCount(), 1);
 });
 
 function published(version) {
