@@ -1,5 +1,6 @@
 mod budget;
 mod calls;
+mod delivery;
 mod observation;
 mod pause;
 mod queue;
@@ -9,6 +10,7 @@ mod terminal;
 mod tombstone;
 
 pub use calls::CallPermit;
+pub(super) use delivery::Delivery;
 pub use pause::Pause;
 
 use super::{id, now, trimmed};

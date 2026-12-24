@@ -189,6 +189,36 @@ impl Generation {
         })
     }
 
+    // A failed listing may display previously qualified IDs, but cannot add
+    // them to the live model set, renew a receipt or extend its authority.
+    fn last_listing(&self, provider: &str) -> Option<Value> {
+        let previous = self.connections.get(provider)?;
+        if previous["state"] == "unavailable" {
+            return previous.get("last_known_listing").cloned();
+        }
+        if previous["state"] != "ready" {
+            return None;
+        }
+        let checked_at = previous["checked_at"].as_f64()?;
+        let reported = self.reported.get(provider)?;
+        let group = self
+            .models
+            .providers
+            .as_array()?
+            .iter()
+            .find(|row| row["id"] == provider && row["discovery"] == "live")?;
+        let ids: Vec<_> = group["models"]
+            .as_array()?
+            .iter()
+            .filter(|row| {
+                row["selectable"] == true && reported.iter().any(|live| live["id"] == row["id"])
+            })
+            .filter_map(|row| row["id"].as_str())
+            .take(100)
+            .collect();
+        (!ids.is_empty()).then(|| json!({"checked_at":checked_at,"ids":ids,"selectable":false}))
+    }
+
     pub(super) fn effective(&self, settings: &Value) -> Result<ModelCatalog> {
         if !self.reported.is_empty() {
             ensure!(binding(settings)? == self.binding, "model settings changed");
@@ -450,9 +480,19 @@ impl Catalog {
         let next = document::inspect(&self.dir, |settings| {
             self.verify_cloud(settings)?;
             let mut next = self.snapshot().state.as_ref().clone();
-            Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), status.clone());
-            let records = Arc::make_mut(&mut next.reported);
             let helper = DesktopProvider::named(&probe.provider);
+            let mut report = status.clone();
+            if helper.is_none()
+                && !subscription::chat_scoped(&probe.provider)
+                && sessions.is_none()
+                && status["state"] == "unavailable"
+            {
+                if let Some(listing) = next.last_listing(&probe.provider) {
+                    report["last_known_listing"] = listing;
+                }
+            }
+            Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), report);
+            let records = Arc::make_mut(&mut next.reported);
             let ready = if helper.is_some() {
                 status["state"] == "service_ready"
             } else {

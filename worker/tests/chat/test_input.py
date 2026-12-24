@@ -1,7 +1,11 @@
 """Admission and safe delivery through real WebSocket connections to the native host."""
 
 import json
+import sqlite3
 import uuid
+import zlib
+from contextlib import closing
+from threading import Event
 
 import pytest
 
@@ -141,3 +145,165 @@ def test_reconnect_observation_and_tool_proof_never_repeat_a_cell(tmp_path, prov
             assert frame(ws, "chat:execution", ticket_id=ticket)["submission"]["status"] == "settled"
             assert (tmp_path / "tested").read_text() == "x" and len(provider.calls) == 2
             host.shutdown()
+
+
+def saved_snapshot(root, run):
+    with closing(sqlite3.connect(root / "data/agent/snapshots.sqlite3")) as db:
+        row = db.execute(
+            "SELECT state_blob FROM agent_snapshots WHERE run_id=? ORDER BY seq DESC LIMIT 1",
+            (run,),
+        ).fetchone()
+        assert row is not None
+        return json.loads(zlib.decompress(row[0]))
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_checkpoint_follows_committed_tickets_past_a_tool(tmp_path, provider, stopped):
+    reached, release = Event(), Event()
+
+    def answer(user):
+        if user == "hold":
+            return {"category": "build", "code": "open('once','a').write('x')"}
+        if stopped and user == "now":
+            reached.set()
+            release.wait(12)
+
+    provider.tool = answer
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        submit(ws, sid, "root", "hold")
+        start = frame(ws, "start", ticket_id="root")
+        assert provider.hold.wait(4)
+        queue(ws, sid, start, "later", "follow_up")
+        queue(ws, sid, start, "now", "steer")
+        provider.release.set()
+        execution = frame(ws, "activity", event="tool:start")["call_id"]
+        if stopped:
+            try:
+                assert reached.wait(10)
+                send(ws, sid, "cancel", "stop", **fence(start))
+                frame(ws, "cancelling", accepted=True)
+            finally:
+                release.set()
+        done = frame(ws, "done", status="cancelled" if stopped else "ok", durable=True)
+        assert "persistence_warning" not in done, done
+        frame(ws, "run:settled", **fence(start))
+        host.shutdown()
+
+    snapshot = saved_snapshot(tmp_path, start["run_id"])
+    rows = snapshot["messages"]
+    roles = ["user", "assistant", "tool", "user"]
+    if not stopped:
+        roles.extend(["assistant", "user"])
+    assert [r["role"] for r in rows] == [*roles, "assistant"]
+    assert json.loads(rows[2]["content"])["execution_id"] == execution
+    assert rows[2]["tool_call_id"] == rows[1]["tool_calls"][0]["id"]
+    delivered = [{"ticket_id": "now", "message_index": 3}]
+    if not stopped:
+        delivered.append({"ticket_id": "later", "message_index": 5})
+    assert snapshot["input"]["delivered"] == delivered
+    assert snapshot["status"] == ("cancelled" if stopped else "completed")
+    assert ("evidence_acceptance" in snapshot) == stopped
+    expected = [r["content"] for r in rows if r["role"] != "tool" and not r.get("tool_calls")]
+    requests = len(provider.calls)
+    for _ in range(2):
+        with running(tmp_path, mode="native") as host, host.ws() as ws:
+            assert native_session(ws) == sid
+            send(ws, sid, "chat:session:get", "read", id=sid)
+            session = frame(ws, "chat:session")["session"]
+            assert [m["text"] for m in session["messages"]] == expected
+            for ticket in ["root", *[d["ticket_id"] for d in delivered]]:
+                send(ws, sid, "chat:execution:get", ticket, ticket_id=ticket, **fence(start))
+                event = frame(ws, "chat:execution", request_id=ticket)
+                assert event["submission"]["status"] == "settled"
+            assert len(provider.calls) == requests and (tmp_path / "once").read_text() == "x"
+            host.shutdown()
+        assert saved_snapshot(tmp_path, start["run_id"]) == snapshot
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_interrupted_ticket_only_recovers_saved_input(tmp_path, provider, initial):
+    ticket = "root" if initial else "now"
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        with closing(sqlite3.connect(tmp_path / "data/astb/astb.sqlite3")) as db, db:
+            db.execute(f"""CREATE TRIGGER lost_ticket BEFORE UPDATE OF transcript_committed_at
+                ON astb_input_ticket WHEN NEW.ticket_id='{ticket}'
+                BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+        submit(ws, sid, "root", "hold")
+        if initial:
+            frame(ws, "chat:rejected", error="ticket_receipt_unconfirmed")
+        else:
+            start = frame(ws, "start")
+            assert provider.hold.wait(4)
+            queue(ws, sid, start, "now", "steer")
+            provider.release.set()
+            done = frame(ws, "done", durable=False)
+            assert "ticket" in done["persistence_warning"]
+        host.shutdown()
+    with closing(sqlite3.connect(tmp_path / "data/astb/astb.sqlite3")) as db, db:
+        db.execute("DROP TRIGGER lost_ticket")
+    for _ in range(2):
+        with running(tmp_path, mode="native") as host, host.ws() as ws:
+            assert native_session(ws) == sid
+            send(ws, sid, "chat:execution:get", "proof", ticket_id=ticket)
+            item = frame(ws, "chat:execution", request_id="proof")["submission"]
+            assert item["status"] == "unknown" and item["transcript_saved"]
+            send(ws, sid, "chat:session:get", "check", id=sid)
+            rows = frame(ws, "chat:session")["session"]["messages"]
+            assert [r["ticket_id"] for r in rows if r["role"] == "user"] == (
+                ["root"] if initial else ["root", "now"]
+            )
+            assert len(provider.calls) == (0 if initial else 1)
+            host.shutdown()
+
+
+@pytest.mark.parametrize("loss", ["checkpoint", "cell", "tool"])
+def test_partial_recording_never_replays_a_cell(tmp_path, provider, monkeypatch, loss):
+    from tests.host import test_host
+
+    provider.tool = {"category": "build", "code": "open('effect','a').write('x')"}
+    cells = tmp_path / "data/astb/kernel-cells.sqlite3"
+    ledger = tmp_path / "data/astb/astb.sqlite3"
+    if loss == "checkpoint":
+        original = test_host.environment
+        monkeypatch.setattr(test_host, "environment", lambda profile, owner: {
+            **original(profile, owner), "VARIANT1_MAX_SNAPSHOT_STATE_BYTES": "1024",
+        })
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        if loss != "checkpoint":
+            with closing(sqlite3.connect(cells if loss == "cell" else ledger)) as db, db:
+                event = ("INSERT ON kernel_cell_ledger" if loss == "cell"
+                         else "UPDATE OF state ON astb_outer_tool_call WHEN NEW.state='succeeded'")
+                db.execute(f"CREATE TRIGGER interrupt_recording BEFORE {event} BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        submit(ws, sid, "ticket", "once")
+        start = frame(ws, "start")
+        execution = frame(ws, "activity", event="tool:start")["call_id"]
+        done = frame(ws, "done")
+        assert loss in done["persistence_warning"].lower(), done
+        assert done["status"] == ("ok" if loss == "checkpoint" else "error")
+        frame(ws, "run:settled", **fence(start))
+        if loss != "checkpoint":
+            with closing(sqlite3.connect(cells if loss == "cell" else ledger)) as db, db:
+                db.execute("DROP TRIGGER interrupt_recording")
+        host.shutdown()
+    for _ in range(2):
+        with running(tmp_path, mode="native") as host, host.ws() as ws:
+            assert native_session(ws) == sid
+            send(ws, sid, "chat:session:get", "show", id=sid)
+            rows = frame(ws, "chat:session")["session"]["messages"]
+            assert [r["text"] for r in rows] == ["once", done["text"]]
+            send(ws, sid, "chat:execution:get", "verify", ticket_id="ticket",
+                 call_ids=[execution], **fence(start))
+            event = frame(ws, "chat:execution", request_id="verify")
+            assert event["calls"][0]["state"] == ("succeeded" if loss == "checkpoint" else "unknown_effect")
+            submit(ws, sid, "ticket", "once")
+            assert frame(ws, "chat:execution", ticket_id="ticket")["submission"]["status"] == "settled"
+            assert len(provider.calls) == (2 if loss == "checkpoint" else 1)
+            assert (tmp_path / "effect").read_text() == "x"
+            host.shutdown()
+        with closing(sqlite3.connect(cells)) as db:
+            assert db.execute("SELECT execution_id,status FROM kernel_cell_ledger").fetchall() == [
+                (execution, "unknown_effect" if loss == "cell" else "ok")
+            ]

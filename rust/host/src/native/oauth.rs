@@ -7,22 +7,69 @@ use anyhow::{ensure, Context, Result};
 use owner::{Owners, Ticket};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use variant1_host::credentials::subscription::{self, Change};
 
 const FAILED: &str = "Could not verify or save this account. Refresh settings and try again.";
 const INVALID: &str = "Interactive sign-in is unavailable for this provider or request.";
 
+// Each provider serializes token exchange. A queued caller re-reads the saved
+// credential under this lock. A failed or abandoned exchange defers further
+// attempts for the same login even if another catalog setting changes.
+#[derive(Default)]
+struct RefreshGate {
+    last: Option<(String, Instant)>,
+    failed: u8,
+    usable: bool,
+}
+
+impl RefreshGate {
+    fn ready(&self, principal: &str, now: Instant) -> bool {
+        self.last
+            .as_ref()
+            .is_none_or(|(prior, next)| prior != principal || now >= *next)
+    }
+
+    fn begin(&mut self, principal: String, now: Instant) {
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|(prior, _)| prior != &principal)
+        {
+            self.failed = 0;
+        }
+        self.usable = false;
+        self.failed = self.failed.saturating_add(1).min(4);
+        self.last = Some((principal, now + self.delay()));
+    }
+
+    fn delay(&self) -> Duration {
+        Duration::from_secs(15 << self.failed.saturating_sub(1))
+    }
+
+    fn finish(&mut self, succeeded: bool, allow_previous: bool, now: Instant) {
+        self.usable = succeeded || allow_previous;
+        if succeeded {
+            self.failed = 0;
+        }
+        let delay = self.delay();
+        if let Some((_, next)) = &mut self.last {
+            *next = now + delay;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct OAuth {
     owners: Owners,
     pub(super) personal: bool,
-    global: Mutex<()>,
-    china: Mutex<()>,
-    codex: Mutex<()>,
-    workspace: Mutex<()>,
-    google: Mutex<()>,
-    xai: Mutex<()>,
+    global: Mutex<RefreshGate>,
+    china: Mutex<RefreshGate>,
+    codex: Mutex<RefreshGate>,
+    workspace: Mutex<RefreshGate>,
+    google: Mutex<RefreshGate>,
+    xai: Mutex<RefreshGate>,
 }
 
 impl OAuth {
@@ -386,15 +433,22 @@ impl Native {
             "xai" => &self.oauth.xai,
             _ => return Ok(()),
         };
-        let _guard = gate.lock().await;
+        let mut guard = gate.lock().await;
         let Some(original) = Original::for_refresh(&self.catalog, provider)? else {
             return Ok(());
         };
         ensure!(
-            epoch.ptr_eq(&self.catalog.model_generation()) && self.oauth.owners.idle(provider),
+            self.oauth.owners.idle(provider) && original.current(&self.catalog),
             FAILED
         );
+        let principal = original.principal()?;
+        if !guard.ready(&principal, Instant::now()) {
+            ensure!(guard.usable && original.unexpired(), FAILED);
+            return Ok(());
+        }
+        ensure!(epoch.ptr_eq(&self.catalog.model_generation()), FAILED);
         let account = original.open(&self.catalog)?;
+        guard.begin(principal, Instant::now());
         let mut stop = self.stopping.subscribe();
         let result = tokio::select! {
             biased;
@@ -407,14 +461,15 @@ impl Native {
                 && original.current(&self.catalog),
             FAILED
         );
-        match result {
-            Ok(change) => {
-                original.publish(&self.catalog, Some(change), true)?;
-                Ok(())
-            }
-            Err(_) if !subscription::chat_scoped(provider) && original.unexpired() => Ok(()),
-            Err(_) => anyhow::bail!(FAILED),
-        }
+        // A local publication failure can indicate a changed owner. Permit
+        // the old token only after a failed exchange on a non-workspace route.
+        let allow_previous =
+            result.is_err() && !subscription::chat_scoped(provider) && original.unexpired();
+        let published =
+            result.and_then(|change| original.publish(&self.catalog, Some(change), true));
+        guard.finish(published.is_ok(), allow_previous, Instant::now());
+        ensure!(guard.usable, FAILED);
+        Ok(())
     }
 }
 

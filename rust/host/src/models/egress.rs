@@ -84,70 +84,155 @@ fn call_id(value: &Value) -> Option<&str> {
     })
 }
 
+#[derive(Default)]
+struct Links(HashMap<String, Pair>);
+
+impl Links {
+    fn start(&mut self, id: &Value, valid: bool, args: String) {
+        if let Some(id) = call_id(id) {
+            self.0
+                .entry(id.to_owned())
+                .and_modify(|pair| *pair = Pair::Invalid)
+                .or_insert(if valid {
+                    Pair::Pending(args)
+                } else {
+                    Pair::Invalid
+                });
+        }
+    }
+
+    fn end(&mut self, id: &Value, valid: bool, result: String) {
+        if let Some(id) = call_id(id) {
+            let slot = self.0.entry(id.to_owned()).or_insert(Pair::Invalid);
+            if let Pair::Pending(args) = std::mem::replace(slot, Pair::Invalid) {
+                if valid {
+                    *slot = Pair::Complete(args, result);
+                }
+            }
+        }
+    }
+
+    fn anthropic(&mut self, row: &Value, i: usize) {
+        for (j, part) in row["content"].as_array().into_iter().flatten().enumerate() {
+            let valid = complete(row) && complete(part);
+            match part["type"].as_str() {
+                Some("tool_use") => self.start(
+                    &part["id"],
+                    valid
+                        && row["role"] == "assistant"
+                        && part["name"] == "ipython"
+                        && part["input"].is_object(),
+                    format!("/messages/{i}/content/{j}/input"),
+                ),
+                Some("tool_result") => self.end(
+                    &part["tool_use_id"],
+                    valid
+                        && row["role"] == "user"
+                        && part["content"].is_string()
+                        && part.get("is_error").is_none_or(Value::is_boolean),
+                    format!("/messages/{i}/content/{j}/content"),
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    fn gemini(&mut self, row: &Value, i: usize) {
+        for (j, part) in row["parts"].as_array().into_iter().flatten().enumerate() {
+            let valid = complete(row) && complete(part);
+            if let Some(call) = part.get("functionCall") {
+                self.start(
+                    &call["id"],
+                    valid
+                        && complete(call)
+                        && row["role"] == "model"
+                        && part.get("functionResponse").is_none()
+                        && call["name"] == "ipython"
+                        && call["args"].is_object(),
+                    format!("/contents/{i}/parts/{j}/functionCall/args"),
+                );
+            }
+            if let Some(result) = part.get("functionResponse") {
+                self.end(
+                    &result["id"],
+                    valid
+                        && complete(result)
+                        && row["role"] == "user"
+                        && part.get("functionCall").is_none()
+                        && result["name"] == "ipython"
+                        && result["response"]["result"].is_string(),
+                    format!("/contents/{i}/parts/{j}/functionResponse/response/result"),
+                );
+            }
+        }
+    }
+}
+
+fn complete(row: &Value) -> bool {
+    row.get("status").is_none_or(|v| v == "completed")
+}
+
 fn history(payload: &Value) -> HashMap<String, Mask> {
     let mut masks = HashMap::new();
-    for key in ["messages", "input"] {
+    for key in ["messages", "input", "contents"] {
         let Some(rows) = payload[key].as_array() else {
             continue;
         };
-        let mut calls = HashMap::new();
+        let mut links = Links::default();
+        let mut anthropic = Links::default();
         for (i, row) in rows.iter().enumerate() {
-            let complete = row.get("status").is_none_or(|v| v == "completed");
-            let mut call = |id: &Value, valid: bool, path: String| {
-                if let Some(id) = call_id(id) {
-                    calls
-                        .entry(id.to_owned())
-                        .and_modify(|v| *v = Pair::Invalid)
-                        .or_insert(if valid && complete {
-                            Pair::Pending(path)
-                        } else {
-                            Pair::Invalid
-                        });
-                }
-            };
-            if key == "messages" {
-                if let Some(items) = row["tool_calls"].as_array() {
-                    for (j, item) in items.iter().enumerate() {
+            match key {
+                "contents" => links.gemini(row, i),
+                "messages" => {
+                    anthropic.anthropic(row, i);
+                    for (j, item) in row["tool_calls"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
                         let function = &item["function"];
-                        call(
+                        links.start(
                             &item["id"],
-                            row["role"] == "assistant"
+                            complete(row)
+                                && row["role"] == "assistant"
                                 && item.get("type").is_none_or(|t| t == "function")
-                                && item.get("status").is_none_or(|t| t == "completed")
+                                && complete(item)
                                 && function["name"] == "ipython"
                                 && function["arguments"].is_string(),
                             format!("/messages/{i}/tool_calls/{j}/function/arguments"),
                         );
                     }
+                    if row["role"] == "tool" {
+                        links.end(
+                            &row["tool_call_id"],
+                            complete(row)
+                                && row["content"].is_string()
+                                && row.get("name").is_none_or(|v| v == "ipython"),
+                            format!("/messages/{i}/content"),
+                        );
+                    }
                 }
-            } else if row["type"] == "function_call" {
-                call(
+                _ if row["type"] == "function_call" => links.start(
                     &row["call_id"],
-                    row["name"] == "ipython"
+                    complete(row)
+                        && row["name"] == "ipython"
                         && row["arguments"].is_string()
                         && row.get("role").is_none(),
                     format!("/input/{i}/arguments"),
-                );
-            }
-            let (id, field) = match key {
-                "messages" if row["role"] == "tool" => (&row["tool_call_id"], "content"),
-                "input" if row["type"] == "function_call_output" => (&row["call_id"], "output"),
-                _ => continue,
-            };
-            if let Some(id) = call_id(id) {
-                let slot = calls.entry(id.to_owned()).or_insert(Pair::Invalid);
-                if let Pair::Pending(path) = std::mem::replace(slot, Pair::Invalid) {
-                    if complete
-                        && row[field].is_string()
+                ),
+                _ if row["type"] == "function_call_output" => links.end(
+                    &row["call_id"],
+                    complete(row)
+                        && row["output"].is_string()
                         && row.get("name").is_none_or(|v| v == "ipython")
-                        && (key == "messages" || row.get("role").is_none())
-                    {
-                        *slot = Pair::Complete(path, format!("/{key}/{i}/{field}"));
-                    }
-                }
+                        && row.get("role").is_none(),
+                    format!("/input/{i}/output"),
+                ),
+                _ => {}
             }
         }
-        for pair in calls.into_values() {
+        for pair in links.0.into_values().chain(anthropic.0.into_values()) {
             if let Pair::Complete(args, result) = pair {
                 masks.insert(args, Mask::Arguments);
                 masks.insert(result, Mask::Output);
@@ -312,6 +397,27 @@ impl<'a> Filter<'a> {
     ) -> Checked {
         if depth > 64 {
             return Err(Check::Invalid);
+        }
+        // Structured arguments are one field, just like JSON-encoded OpenAI arguments.
+        // Only the validated top-level pair can grant a mask, never a nested lookalike.
+        if scope == Scope::Envelope
+            && value.is_object()
+            && self.masks.get(path) == Some(&Mask::Arguments)
+        {
+            let size = path.len();
+            let checked = self.visit(value, field, path, depth, Scope::Arguments);
+            path.truncate(size);
+            if checked == Err(Check::Suspect) {
+                let marker = format!("# {WITHHELD}");
+                self.remaining = self
+                    .remaining
+                    .checked_sub(marker.len())
+                    .ok_or(Check::Invalid)?;
+                *value = json!({"code":marker});
+                self.visit(value, field, path, depth, Scope::Embedded)?;
+                return Ok(true);
+            }
+            return checked;
         }
         let mut changed = false;
         let start = path.len();

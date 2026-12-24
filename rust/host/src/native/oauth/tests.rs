@@ -149,3 +149,53 @@ fn only_unbundled_personal_controls_accept_an_exact_billing_and_revision_review(
         }
     }
 }
+
+#[tokio::test]
+async fn simultaneous_refreshes_share_one_attempt_and_failed_backoff_is_per_login() {
+    let gate = Mutex::new(RefreshGate::default());
+    let now = Instant::now();
+    let attempt = |id: &'static str, at, ok| {
+        let gate = &gate;
+        async move {
+            let mut state = gate.lock().await;
+            if !state.ready(id, at) {
+                return false;
+            }
+            state.begin(id.into(), at);
+            tokio::task::yield_now().await;
+            state.finish(ok, false, at);
+            true
+        }
+    };
+    let at = |seconds| now + Duration::from_secs(seconds);
+    assert_eq!(
+        tokio::join!(attempt("A", now, false), attempt("A", now, false)),
+        (true, false)
+    );
+    assert!(!attempt("A", at(14), false).await);
+    assert!(attempt("A", at(15), false).await);
+    assert!(!attempt("A", at(44), false).await);
+    assert!(attempt("A", at(45), false).await);
+    assert!(attempt("B", at(46), true).await);
+    assert!(!attempt("B", at(47), true).await);
+    assert!(attempt("B", at(61), true).await);
+}
+
+#[test]
+fn abandoned_refresh_or_failed_publication_cannot_reuse_a_previous_success() {
+    let mut gate = RefreshGate::default();
+    let now = Instant::now();
+    gate.begin("A".into(), now);
+    gate.finish(true, false, now);
+    assert!(gate.usable);
+    let second = now + Duration::from_secs(16);
+    gate.begin("A".into(), second);
+    assert!(!gate.ready("A", second) && !gate.usable);
+    gate.finish(false, false, second);
+    assert!(!gate.usable);
+    let third = second + Duration::from_secs(20);
+    gate.begin("A".into(), third);
+    gate.finish(false, true, third);
+    assert!(!gate.ready("A", third) && gate.usable);
+    assert!(gate.ready("B", third));
+}

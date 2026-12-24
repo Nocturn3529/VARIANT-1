@@ -500,7 +500,8 @@ impl Account {
     }
 
     pub fn due(provider: &str, row: &Value, at: u64) -> bool {
-        let skew = if provider == "xai" { 3600 } else { 120 };
+        // A one-hour skew would expire xAI's default one-hour token immediately.
+        let skew = 120;
         principal(provider, row).is_some()
             && sealed(&row["refresh_token"])
             && !usable(row, at.saturating_add(skew))

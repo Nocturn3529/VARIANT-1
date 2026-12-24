@@ -241,6 +241,11 @@ pub(super) fn prepare(
     }
     if options.ipython {
         payload["tools"] = tool(endpoint)?;
+        // Only the built-in Anthropic route opts into caching. End the
+        // prefix at the static tool schema, before system and chat content.
+        if endpoint == Endpoint::Anthropic && profile.builtin == Some("anthropic") {
+            payload["tools"][0]["cache_control"] = json!({"type":"ephemeral"});
+        }
     }
     Ok(payload)
 }

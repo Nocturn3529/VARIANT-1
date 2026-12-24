@@ -654,3 +654,80 @@ async fn text_only_messages_fixtures_without_block_headers_cannot_start_tools() 
     ]);
     assert!(play(Endpoint::Anthropic, broken).await.is_err());
 }
+
+#[tokio::test]
+async fn gemini_intermediate_markers_allow_repeated_text_and_require_a_real_finish() {
+    for marker in [Value::Null, json!("FINISH_REASON_UNSPECIFIED")] {
+        let mut part = candidate(json!([{}, {"text":""}, {"text":"ha"}, gemini_part()]));
+        part["candidates"][0]["finishReason"] = marker;
+        let empty = candidate(json!([]));
+        let (turn, _) = play(
+            Endpoint::Gemini,
+            events(&[part.clone(), empty, part.clone(), gemini_end("STOP")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(turn.text, "haha");
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert_eq!(turn.tool_calls[0].id, "once");
+        assert_eq!(
+            turn.tool_calls[0].provider_replay["gemini"]["thought_signature"],
+            "opaque"
+        );
+        assert_eq!(
+            play(Endpoint::Gemini, events(&[part.clone()]))
+                .await
+                .unwrap_err(),
+            ResponseError::Stream(StreamError::IncompleteEof)
+        );
+        let mut changed = part.clone();
+        changed["candidates"][0]["content"]["parts"][3]["thoughtSignature"] = json!("other");
+        assert_eq!(
+            play(
+                Endpoint::Gemini,
+                events(&[part, changed, gemini_end("STOP")])
+            )
+            .await
+            .unwrap_err(),
+            ResponseError::Stream(StreamError::MalformedToolStream)
+        );
+    }
+}
+
+#[test]
+fn every_adapter_rejects_interleaving_or_ambiguous_tool_results() {
+    let host = "http://127.0.0.1:8321";
+    let call = json!({"id":"a","type":"function","function":{"name":"ipython","arguments":{"code":"x=1"}}});
+    let batch = json!({"role":"assistant", "content":"", "tool_calls":[call,{"id":"b","function":call["function"]}]});
+    let first = json!({"role":"tool","tool_call_id":"a","content":"ok"});
+    let last = json!({"role":"tool","tool_call_id":"b","content":"error","is_error":true});
+    for profile in [
+        ChatProfile::anthropic(host, "model").unwrap(),
+        ChatProfile::gemini(host, "model").unwrap(),
+        ChatProfile::responses(host, "model").unwrap(),
+        ChatProfile::local(host, "model", None).unwrap(),
+    ] {
+        let rows = [batch.clone(), first.clone(), last.clone()];
+        let request = profile.prepare(&rows, &options()).unwrap();
+        if profile.endpoint() == Endpoint::Anthropic {
+            let results = &request.payload["messages"][1]["content"];
+            assert!(results[0].get("is_error").is_none());
+            assert_eq!(results[1]["is_error"], true);
+        }
+        for invalid in [
+            json!({"role":"user","content":"interleaved"}),
+            json!({"role":"tool","content":"ambiguous"}),
+            json!({"role":"tool","tool_call_id":"a","name":"other","content":"wrong"}),
+            json!({"role":"tool","tool_call_id":"a","id":"b","content":"conflict"}),
+            json!({"role":"tool","tool_call_id":false,"id":"a","content":"malformed"}),
+            json!({"role":"tool","tool_call_id":"a","is_error":"true","content":"bad type"}),
+            last.clone(),
+        ] {
+            let rows = [batch.clone(), invalid, last.clone()];
+            assert!(matches!(
+                profile.prepare(&rows, &options()),
+                Err(ResponseError::InvalidMessages)
+            ));
+        }
+    }
+}

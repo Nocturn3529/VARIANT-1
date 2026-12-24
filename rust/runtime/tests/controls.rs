@@ -175,6 +175,57 @@ async fn targeted_interrupt_works_without_releasing_a_busy_generation() -> Resul
 }
 
 #[tokio::test]
+async fn ignored_steer_keeps_the_cell_deadline_and_accepts_a_timely_done() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let Some(mut config) = config(root.path())? else {
+        return Ok(());
+    };
+    config.interrupt_grace = Duration::from_millis(500);
+    config.cell_timeout = Duration::from_millis(1500);
+    let manager = KernelManager::open(config)?;
+    let (_keep, cancel) = watch::channel(false);
+    let (progress, mut events) = mpsc::channel(16);
+    let cell = request(
+        root.path(),
+        "steer-deadline",
+        1,
+        r#"
+import asyncio
+try:
+    print("ready", flush=True)
+    await asyncio.sleep(30)
+except (asyncio.CancelledError, KeyboardInterrupt):
+    print("steered", flush=True)
+    await asyncio.sleep(30)
+"#,
+    );
+    let host = manager.clone();
+    let task = tokio::spawn(async move { host.execute(cell, reject(), cancel, progress).await });
+    timeout(Duration::from_secs(30), async {
+        while let Some(event) = events.recv().await {
+            if event["type"] == "stdout" {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+        bail!("missing ready marker")
+    })
+    .await??;
+    let steer = manager.interrupt("demo", Some(1), "steer")?;
+    assert_eq!(steer["status"], "requested");
+    assert_eq!(steer["hard_kill_on_grace"], false);
+    let result = timeout(Duration::from_secs(6), task).await???;
+    assert!(result.text.contains("steered"), "{}", result.to_dict());
+    assert_eq!(result.status, "timeout", "{}", result.to_dict());
+    assert!(!result.retired);
+    assert_eq!(result.to_dict()["error"]["code"], "kernel_timeout");
+    let history = manager.history("demo", 0, 2, None, false)?;
+    assert_eq!(history["items"][0]["status"], "timeout");
+    let recent = manager.recent_cells("demo")?;
+    assert_eq!(recent["items"][0]["status"], "timed_out");
+    manager.shutdown().await
+}
+
+#[tokio::test]
 async fn recover_interrupted_admission_without_invoking_a_worker() -> Result<()> {
     let root = tempfile::tempdir()?;
     let Some(config) = config(root.path())? else {

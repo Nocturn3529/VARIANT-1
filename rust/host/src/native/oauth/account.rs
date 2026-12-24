@@ -93,6 +93,10 @@ impl Original {
         })
     }
 
+    pub(super) fn principal(&self) -> Result<String> {
+        subscription::principal(&self.provider, &self.previous).context(FAILED)
+    }
+
     pub(super) fn current(&self, catalog: &Catalog) -> bool {
         self.generation.ptr_eq(&catalog.model_generation())
     }

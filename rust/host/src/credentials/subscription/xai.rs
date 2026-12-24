@@ -428,8 +428,8 @@ mod tests {
         let at = row["expires_at"].as_u64().unwrap();
         assert!(owned(PROVIDER, &row));
         assert!(active(PROVIDER, &row, at));
-        assert!(Account::due(PROVIDER, &row, at - 3600));
-        assert!(!Account::due(PROVIDER, &row, at - 3601));
+        assert!(Account::due(PROVIDER, &row, at - 120));
+        assert!(!Account::due(PROVIDER, &row, at - 121));
         assert!(!owned("openai-codex", &row));
         for (field, value) in [
             ("client_id", json!("external")),
@@ -717,6 +717,32 @@ mod tests {
         let change = reply.finish(pending, row, OLD).unwrap();
         std::fs::write(&key, fernet::Fernet::generate_key()).unwrap();
         rejected(change.finish(PROVIDER));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_and_explicit_lifetimes_do_not_post_on_every_turn() {
+        let (_dir, key) = vault();
+        for lifetime in [None, Some(3600), Some(7200)] {
+            let account = Account::open(PROVIDER, &key).unwrap();
+            let mut body = json!({"access_token":MARKER,"refresh_token":OLD});
+            if let Some(seconds) = lifetime {
+                body["expires_in"] = json!(seconds);
+            }
+            let start = now().unwrap();
+            let row = complete(serde_json::from_value(body).unwrap(), account)
+                .unwrap()
+                .finish(PROVIDER)
+                .unwrap();
+            let expires = row["expires_at"].as_u64().unwrap();
+            let issued = expires - lifetime.unwrap_or(3600);
+            assert!((start..=now().unwrap()).contains(&issued));
+            for clock in [issued, issued + 1, expires - 121] {
+                assert!(!Account::due(PROVIDER, &row, clock));
+            }
+            assert!(Account::due(PROVIDER, &row, expires - 120));
+            assert!(Account::due(PROVIDER, &row, expires));
+        }
     }
 
     #[cfg(unix)]

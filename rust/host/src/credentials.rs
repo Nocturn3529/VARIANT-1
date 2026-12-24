@@ -203,6 +203,7 @@ pub enum CredentialSource {
 }
 
 pub struct Lease {
+    pub(crate) cooldown_slot: [u8; 32],
     provider: String,
     credential_id: String,
     source: CredentialSource,

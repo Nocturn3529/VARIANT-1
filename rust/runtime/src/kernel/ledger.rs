@@ -222,8 +222,8 @@ impl Ledger {
                 "schema":"variant1.kernel-execution.v1", "status":"unknown_effect",
                 "execution_id":record["execution_id"],"chat_id":record["chat_id"],
                 "kernel_generation":record["kernel_generation"], "duration_ms":null,
-                "text":"The host exited before cell completion. Inspect the recorded effects before retrying.",
-                "error":{"code":"kernel_host_interrupted","message":"Cell completion was not observed."}
+                "text":"The cell was admitted, but no completion record was found. Check for changes before retrying.",
+                "error":{"code":"kernel_host_interrupted","message":"Cell completion could not be confirmed."}
             });
             self.record(&record, &result)?;
         }
@@ -349,15 +349,32 @@ impl Ledger {
         )?;
         ensure!(generation == request.generation, "stale kernel generation");
         Self::check_fresh(&tx, request)?;
-        tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO kernel_cell_admission(execution_id,instance_id,payload_json,created_at) VALUES (?,?,?,?)",
             params![request.execution_id,self.owner.identity["instance_id"].as_str(),record.to_string(),now()]
         )?;
+        ensure!(inserted == 1, "cell admission was not recorded");
         tx.commit()?;
         Ok(record)
     }
 
-    pub fn settle(&self, record: Value, result: &mut CellResult, evidence: Value) -> Result<()> {
+    pub fn settle(&self, record: Value, mut result: CellResult, evidence: Value) -> CellResult {
+        if self.persist(&record, &mut result, evidence).is_err() {
+            let code = "cell_settlement_unconfirmed";
+            result.details["ledger"] = json!({"source_ref":record["source_ref"],"error":code});
+            result.details["observed_status"] = json!(result.status);
+            result.details["error"] = json!({
+                "code":code,
+                "message":"The cell completion record could not be confirmed. Check for changes before retrying."
+            });
+            result.details["terminate"] = false.into();
+            result.conclusion = None;
+            result.status = "unknown_effect".into();
+        }
+        result
+    }
+
+    fn persist(&self, record: &Value, result: &mut CellResult, evidence: Value) -> Result<()> {
         let reference =
             self.artifacts
                 .put_json(&evidence, "kernel_output_evidence", &result.chat_id)?;
@@ -369,7 +386,7 @@ impl Ledger {
         info["ref"] = json!(reference);
         info["bytes"] = json!(metadata.bytes);
         info["sha256"] = json!(metadata.sha256);
-        let (seq, artifact) = self.record(&record, &result.to_dict())?;
+        let (seq, artifact) = self.record(record, &result.to_dict())?;
         result.details["ledger"] = json!({
             "sequence":seq,"source_ref":record["source_ref"],"result_ref":artifact,"error":null,
         });
@@ -387,7 +404,7 @@ impl Ledger {
             .put_json(result, "kernel_cell_result", field("chat_id")?)?;
         let completed = now();
         let db = self.connection()?;
-        db.execute(
+        let inserted = db.execute(
             "INSERT INTO kernel_cell_ledger(
                 execution_id,chat_id,run_id,outer_tool_call_id,kernel_generation,workspace_revision,
                 workspace_fingerprint,workspace_root_ids_json,work_scope_json,source_ref,source_sha256,
@@ -406,6 +423,7 @@ impl Ledger {
                 result["error"]["code"].as_str().unwrap_or(""),completed,
             ],
         )?;
+        ensure!(inserted == 1, "cell completion was not recorded");
         Ok((db.last_insert_rowid(), artifact))
     }
 }
@@ -446,6 +464,7 @@ impl Ledger {
             let generation = row.get::<_, u64>(1)?;
             let count = row.get::<_, u64>(2)?;
             let status = match row.get_ref(3)?.as_str()? {
+                "timeout" => "timed_out",
                 s @ ("ok" | "error" | "cancelled" | "timed_out" | "kernel_died" | "interrupted"
                 | "unknown_effect") => s,
                 _ => "unknown",
@@ -622,6 +641,121 @@ impl super::KernelManager {
                 json_extract(payload_json,'$.outer_tool_call_id')
             )",
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod settlement_tests {
+    use super::*;
+
+    fn fixture() -> Result<(tempfile::TempDir, KernelConfig, Ledger, CellRequest)> {
+        let dir = tempfile::tempdir()?;
+        let config = KernelConfig {
+            root: dir.path().join("data/astb"),
+            instance_id: "owner".into(),
+            ..KernelConfig::settings()
+        };
+        let ledger = Ledger::open(&config)?;
+        let request = CellRequest {
+            chat_id: "chat".into(),
+            run_id: "run".into(),
+            outer_tool_call_id: "call".into(),
+            execution_id: "execution".into(),
+            generation: 1,
+            cwd: dir.path().to_owned(),
+            namespace: json!({"capabilities":[]}),
+            code: "print(42)".into(),
+            timeout: None,
+        };
+        ledger.begin_generation(&request.chat_id, request.generation)?;
+        Ok((dir, config, ledger, request))
+    }
+
+    fn completed() -> CellResult {
+        CellResult {
+            status: "ok".into(),
+            execution_id: "execution".into(),
+            chat_id: "chat".into(),
+            generation: 1,
+            pid: 1,
+            text: "42".into(),
+            terminal: json!({"type":"done","status":"ok"}),
+            retired: false,
+            conclusion: Some("done".into()),
+            details: json!({"terminate":true,"reply_status":"ok"}),
+        }
+    }
+
+    #[test]
+    fn failed_cell_settlement_keeps_the_observation_and_recovers_once() -> Result<()> {
+        let (_dir, mut config, ledger, mut request) = fixture()?;
+        let admission = ledger.admit(&request)?;
+        let source = admission["source_ref"].clone();
+        ledger.connection()?.execute_batch(
+            "CREATE TEMP TRIGGER fail_settlement BEFORE INSERT ON kernel_cell_ledger
+             BEGIN SELECT RAISE(ABORT, 'private storage error'); END;",
+        )?;
+        let result = ledger.settle(admission, completed(), json!({"events":[]}));
+        let body = result.to_dict();
+        assert_eq!(result.status, "unknown_effect");
+        assert_eq!(result.terminal["status"], "ok");
+        assert_eq!(body["observed_status"], "ok");
+        assert_eq!(body["execution_id"], "execution");
+        assert_eq!(body["text"], "42");
+        assert_eq!(body["terminate"], false);
+        assert!(result.conclusion("chat", "execution").is_none());
+        assert_eq!(body["ledger"]["error"], "cell_settlement_unconfirmed");
+        assert_eq!(body["ledger"]["source_ref"], source);
+        assert!(body["ledger"]["sequence"].is_null());
+        assert!(!body.to_string().contains("private storage error"));
+        assert_eq!(ledger.history_head("chat")?, 0);
+        drop(ledger);
+
+        let mut prior = None;
+        for instance in ["first", "second"] {
+            config.instance_id = instance.into();
+            let reopened = Ledger::open(&config)?;
+            let history = reopened.history("chat", 0, 10, None, false)?;
+            assert_eq!(history["items"].as_array().unwrap().len(), 1);
+            let row = &history["items"][0];
+            assert_eq!(row["execution_id"], "execution");
+            assert_eq!(row["run_id"], "run");
+            assert_eq!(row["outer_tool_call_id"], "call");
+            assert_eq!(row["source_ref"], source);
+            assert_eq!(row["status"], "unknown_effect");
+            assert_eq!(row["error_code"], "kernel_host_interrupted");
+            assert!(row["duration_ms"].is_null());
+            if let Some(previous) = prior.replace(history.clone()) {
+                assert_eq!(previous, history);
+            }
+            for (id, call) in [("execution", "other"), ("different", "call")] {
+                request.execution_id = id.into();
+                request.outer_tool_call_id = call.into();
+                let error = reopened.preflight(&request).unwrap_err();
+                assert!(error.to_string().contains("already admitted as execution"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ignored_writes_cannot_authorize_execution_or_confirm_success() -> Result<()> {
+        let (_dir, _config, ledger, request) = fixture()?;
+        ledger.connection()?.execute_batch(
+            "CREATE TEMP TRIGGER skip_admission BEFORE INSERT ON kernel_cell_admission
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        assert!(ledger.admit(&request).is_err());
+        ledger.connection()?.execute_batch(
+            "DROP TRIGGER skip_admission;
+             CREATE TEMP TRIGGER skip_result BEFORE INSERT ON kernel_cell_ledger
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        let admission = ledger.admit(&request)?;
+        let result = ledger.settle(admission, completed(), json!({"events":[]}));
+        assert_eq!(result.status, "unknown_effect");
+        assert_eq!(ledger.history_head("chat")?, 0);
         Ok(())
     }
 }

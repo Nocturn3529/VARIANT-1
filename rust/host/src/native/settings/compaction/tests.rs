@@ -162,9 +162,9 @@ fn incomplete_foreign_or_protected_tools_and_non_text_users_are_rejected() {
         rows[index][field] = value;
         assert!(Summary::plan(&rows).is_err());
     }
-    let mut straddling = batch();
-    straddling.pop();
-    assert!(Summary::plan(&straddling).is_err());
+    let mut partial = batch();
+    partial.remove(3);
+    assert!(Summary::plan(&partial).is_err());
     assert!(Summary::plan(&long_history()[..10]).is_err());
     assert!(Summary::plan(&vec![user("retain every row"); 20]).is_err());
     let mut no_saving = vec![user("retain"); 11];
@@ -202,4 +202,36 @@ fn bounded_evidence_preserves_unicode_edges_and_handles_repeated_compaction() {
             .count(),
         1
     );
+}
+
+#[test]
+fn recent_and_straddling_tool_batches_remain_atomic_and_keep_large_users() {
+    for tail in [0, 3, 7, 8] {
+        let mut history = long_history()[..10].to_vec();
+        history[0] = user(&"large request".repeat(2000));
+        history.extend_from_slice(&batch()[..4 + tail]);
+        let original = history.clone();
+        let plan = Summary::plan(&history).unwrap();
+        let instructions = plan.prompt()[1]["content"].as_str().unwrap();
+        for expected in [
+            "tool_call t1",
+            "tool_call t2",
+            "tool result t1",
+            "tool result t2 ipython [FAILED]",
+        ] {
+            assert_eq!(instructions.matches(expected).count(), 1);
+        }
+        assert!(
+            variant1_host::models::InputSize::projected(plan.retained()) > threshold(true, None)
+        );
+        assert_eq!(plan.retained()[0], history[0]);
+        assert!(plan.finish("cancelled").is_err());
+        assert_eq!(history, original);
+        let result = Summary::plan(&history).unwrap().finish(&valid()).unwrap();
+        assert!(!json!(result).to_string().contains("PRIVATE_"));
+        assert!(result
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .eq(history.iter().filter(|m| m["role"] == "user")));
+    }
 }

@@ -302,6 +302,9 @@ impl Native {
             let ledger = Ledger::open(&profile)?;
             ledger.tombstone(&store.pending_tombstones()?)?;
             ledger.startup()?;
+            if ledger.reconcile_inputs(&store).is_err() {
+                eprintln!("[op] level=warn source=run event=ticket_reconciliation_pending");
+            }
             let work = WorkService::open(&profile, &owner, 4)?;
             work.goal(&json!({"action":"startup"}))?;
             let integrations = Integrations::open(

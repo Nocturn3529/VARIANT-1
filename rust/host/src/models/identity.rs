@@ -79,6 +79,12 @@ impl ChatProfile {
         )
     }
 
+    /// Opaque API-key slot for transient rate limiting only. Subscription
+    /// principals are already part of the wire identity.
+    pub fn cooldown_slot(&self) -> Option<[u8; 32]> {
+        self.grant.as_ref().and_then(|grant| grant.cooldown_slot())
+    }
+
     pub fn projection_route(&self, provider: &str, account_id: &str) -> Value {
         json!({
             "mode":if self.endpoint()==Endpoint::Local {"local"} else {"cloud"},

@@ -92,7 +92,7 @@ impl Authority {
 pub struct ModelAccess {
     google: Option<subscription::google::Source>,
     retired: Arc<AtomicBool>,
-    pools: CredentialPools,
+    pools: Arc<CredentialPools>,
     snapshots: HashMap<String, [u8; 32]>,
     identity: Arc<()>,
     selector: PathBuf,
@@ -100,6 +100,8 @@ pub struct ModelAccess {
 
 #[derive(Clone)]
 pub(super) struct Grant {
+    pools: Weak<CredentialPools>,
+    cooldown_slot: Option<[u8; 32]>,
     retired: Arc<AtomicBool>,
     identity: Weak<()>,
     provider: Arc<str>,
@@ -112,6 +114,17 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    pub(super) fn cooldown_slot(&self) -> Option<[u8; 32]> {
+        if self.pending() && self.principal.is_none() {
+            // Listing a backup must not consume a key, nor cache the slot
+            // that happened to be next when the catalog was created.
+            return self
+                .pools
+                .upgrade()?
+                .next_model_slot(&self.provider, now().ok()?);
+        }
+        self.cooldown_slot
+    }
     pub(super) fn pending(&self) -> bool {
         self.consumed.is_none()
     }
@@ -217,7 +230,7 @@ impl ModelAccess {
         Ok(Self {
             google: google.cloned(),
             retired: Arc::new(AtomicBool::new(false)),
-            pools,
+            pools: Arc::new(pools),
             snapshots,
             identity: Arc::new(()),
             selector: key.to_owned(),
@@ -401,6 +414,8 @@ impl ModelAccess {
             .validate(settings, provider, base, fixed, now().ok()?)?
             .principal();
         Some(Grant {
+            pools: Arc::downgrade(&self.pools),
+            cooldown_slot: None,
             retired: self.retired.clone(),
             identity: Arc::downgrade(&self.identity),
             provider: provider.into(),
@@ -602,6 +617,7 @@ impl ModelAccess {
                 .pools
                 .resolve_model(provider, profile.base_url(), at)?
                 .ok_or(CredentialError::Unavailable)?;
+            grant.cooldown_slot = Some(lease.cooldown_slot);
             let target = profile.url().to_owned();
             lease
                 .with_secret_for(&target, |key| {

@@ -4,7 +4,8 @@ use super::{
 };
 use crate::models::{validate_messages, ToolCall};
 use crate::sessions::{
-    context::Canonical, now, state, store::resolve, transcript::decode, SessionHead, SessionStore,
+    context::Canonical, interactive::Delivery, now, state, store::resolve, transcript::decode,
+    SessionHead, SessionStore,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
@@ -55,7 +56,12 @@ struct Proof {
 }
 
 impl Proof {
-    fn read(db: &Connection, head: &SessionHead, selected: &Value) -> Result<Self> {
+    fn read(
+        db: &Connection,
+        head: &SessionHead,
+        selected: &Value,
+        inputs: &[Delivery],
+    ) -> Result<Self> {
         ensure!(
             resolve(db, &head.session_id)? == *head,
             "checkpoint head changed"
@@ -105,6 +111,17 @@ impl Proof {
                 );
             }
         }
+        let mut expected_node = None;
+        for input in inputs {
+            ensure!(
+                input.run == run
+                    && expected_node
+                        .as_deref()
+                        .is_none_or(|id| id == input.previous_node()),
+                "ticket chain changed"
+            );
+            expected_node = Some(input.verify(db, head)?);
+        }
         let (request,answer,metadata): (String,String,String) = db.query_row(
             "SELECT u.content_json,a.content_json,a.metadata_json FROM conversation_turn t
              JOIN conversation_node a ON a.node_id=t.assistant_node_id AND a.turn_id=t.turn_id
@@ -117,8 +134,9 @@ impl Proof {
                AND json_extract(a.metadata_json,'$.run_chat_id')=?5
                AND json_extract(a.metadata_json,'$.run_id')=?4
                AND coalesce(json_extract(u.metadata_json,'$.ticket_id'),'')!=''
-               AND coalesce(json_extract(u.metadata_json,'$.transcript_id'),'turn:'||?4)='turn:'||?4",
-            params![head.conversation_id,head.branch_id,head.head_node_id,run,head.session_id],
+               AND ((?6 IS NULL AND coalesce(json_extract(u.metadata_json,'$.transcript_id'),'turn:'||?4)='turn:'||?4)
+                    OR u.node_id=?6)",
+            params![head.conversation_id,head.branch_id,head.head_node_id,run,head.session_id,expected_node],
             |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).context("missing canonical reply for this run")?;
         let mut metadata: Value = serde_json::from_str(&metadata)?;
         let prior = state::field(db, head, "context_projection")?.unwrap_or_else(|| json!({}));
@@ -138,7 +156,13 @@ impl Proof {
         self.receipt["status"] == "cancelled"
     }
 
-    fn validate_results(&self, rows: &[Value], head: &SessionHead) -> Result<()> {
+    fn validate_results(
+        &self,
+        rows: &[Value],
+        head: &SessionHead,
+        canonical: &[Value],
+        inputs: &[Delivery],
+    ) -> Result<()> {
         let count = self.receipt["tool_calls"]
             .as_u64()
             .context("missing tool count")? as usize;
@@ -147,7 +171,31 @@ impl Proof {
         let mut results = 0;
         let stored = self.steps.as_array().map(Vec::as_slice).unwrap_or_default();
         let offset = count.saturating_sub(stored.len());
-        for item in rows {
+        let prefix = inputs
+            .first()
+            .map_or(canonical.len(), |root| root.index.saturating_add(1));
+        ensure!(
+            prefix <= canonical.len() && rows.starts_with(&canonical[..prefix]),
+            "checkpoint history mismatch"
+        );
+        let mut delivered = inputs.iter().skip(1).peekable();
+        let mut expected = canonical[prefix..].iter();
+        for (index, item) in rows.iter().enumerate().skip(prefix) {
+            if let Some(input) = delivered.peek() {
+                if index == input.index || (input.follows_answer() && index + 1 == input.index) {
+                    let user = index == input.index;
+                    ensure!(
+                        pending.is_empty()
+                            && item["role"] == if user { "user" } else { "assistant" }
+                            && expected.next() == Some(item),
+                        "interleaved input changed"
+                    );
+                    if user {
+                        delivered.next();
+                    }
+                    continue;
+                }
+            }
             ensure!(
                 item["variant1_compaction"] != true
                     && item["content"].is_string()
@@ -220,7 +268,11 @@ impl Proof {
             }
         }
         ensure!(
-            pending.is_empty() && results == count && seen.len() == count,
+            delivered.next().is_none()
+                && expected.next().is_none()
+                && pending.is_empty()
+                && results == count
+                && seen.len() == count,
             "incomplete tool results"
         );
         Ok(())
@@ -234,8 +286,23 @@ impl SessionStore {
         route: &Value,
         history: &[Value],
     ) -> Result<Value> {
+        self.checkpoint_delivered(head, route, history, &[], None)
+    }
+
+    pub(in crate::sessions) fn checkpoint_delivered(
+        &self,
+        head: &SessionHead,
+        route: &Value,
+        history: &[Value],
+        inputs: &[Delivery],
+        receipt: Option<&Value>,
+    ) -> Result<Value> {
         let route = selected_route(route);
-        let proof = self.read(|s| Proof::read(s.db, head, &route))?;
+        let proof = self.read(|s| Proof::read(s.db, head, &route, inputs))?;
+        ensure!(
+            receipt.is_none_or(|expected| *expected == proof.receipt),
+            "settlement differs from the transcript receipt"
+        );
         serde_json::to_writer(Budget(state_limit()?), history)?;
         let mut view = self.provider_projection(head, &route)?;
         let Value::Array(mut messages) = view["messages"].take() else {
@@ -249,13 +316,11 @@ impl SessionStore {
                 && answer.get("tool_calls").is_none()
                 && answer["variant1_compaction"] != true
                 && user["role"] == "user"
-                && user["content"] == proof.request
-                && history.starts_with(&messages),
+                && user["content"] == proof.request,
             "checkpoint history mismatch"
         );
-        let added = &history[messages.len()..];
-        proof.validate_results(added, head)?;
-        messages.extend_from_slice(added);
+        proof.validate_results(history, head, &messages, inputs)?;
+        messages = history.to_vec();
         let cancelled = proof.cancelled();
         let coverage = view["cursor"].take();
         if cancelled {
@@ -302,6 +367,13 @@ impl SessionStore {
             "tools":{},"input":{"delivered":[]},"orchestration":{},"vision":{"degraded":false},
             "browser":{},"desktop":{},"observability":[],"errors":[],"config_name":""
         });
+        if inputs.len() > 1 {
+            graph["input"]["delivered"] = inputs
+                .iter()
+                .skip(1)
+                .map(|input| json!({"ticket_id":input.ticket,"message_index":input.index}))
+                .collect();
+        }
         messages.push(answer);
         graph["messages"] = Value::Array(messages);
         let mut records = vec![Serialized::from_state(&graph)?];
@@ -335,7 +407,7 @@ impl SessionStore {
         self.mutate(&head.session_id, |tx, current| {
             ensure!(
                 current == head
-                    && proof == Proof::read(tx, head, &route)?
+                    && proof == Proof::read(tx, head, &route, inputs)?
                     && Canonical::read(tx, head, &Value::Null)?.cursor == coverage,
                 "checkpoint owner changed"
             );

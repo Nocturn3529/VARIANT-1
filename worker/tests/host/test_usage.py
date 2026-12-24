@@ -63,7 +63,8 @@ def wire(tmp_path, provider):
 
             try:
                 if state.events is not None:
-                    for event in state.events:
+                    events = state.events(len(state.requests)) if callable(state.events) else state.events
+                    for event in events:
                         emit(event)
                     self.wfile.write(b"data: [DONE]\n\n")
                     return
@@ -136,6 +137,108 @@ def usage_rows(path, *, manifest=None, chat=None):
             "AND (? IS NULL OR session_id=?) ORDER BY ordinal", (manifest, manifest, chat, chat))
         return [{**row, "response": json.loads(row["response_json"]),
                  "usage": json.loads(row["usage_json"]) if row["usage_json"] else None} for row in rows]
+
+
+@pytest.mark.parametrize("disposition", ["invalid_tools", "truncated", "truncated_tools"])
+@pytest.mark.parametrize("correct", [False, True])
+def test_correction_has_one_separate_receipt_and_never_runs_a_rejected_sibling(tmp_path, wire, disposition, correct):
+    def stream(attempt):
+        usage = {"prompt_tokens": 20, "completion_tokens": 8}
+        delta = {}
+        reason = "length"
+        if attempt > 1 and correct:
+            delta = {"content": "short answer"}
+            reason = "stop"
+        elif disposition != "truncated":
+            delta["tool_calls"] = [
+                {"index": 0, "type": "function", "id": "first",
+                 "function": {"name": "ipython", "arguments": json.dumps({"category": "build"})}}
+            ]
+            if disposition == "invalid_tools":
+                reason = "tool_calls"
+                delta["tool_calls"].append({
+                    "index": 1, "type": "function", "id": "second",
+                    "function": {"name": "ipython", "arguments": json.dumps({"code": ""})},
+                })
+        return [
+            {"choices": [{"index": 0, "delta": delta}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}], "usage": usage},
+        ]
+
+    wire.events = stream
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "correct", "test a complete answer")
+            start = frame(ws, "start", ticket_id="correct")
+            events = []
+            while True:
+                event = json.loads(ws.recv(timeout=8))
+                events.append(event)
+                if event["type"] == "run:settled" and event["run_id"] == start["run_id"]:
+                    break
+            assert not any(event.get("event") in {"tool:start", "tool:result"} for event in events)
+            done, = [event for event in events if event["type"] == "done"]
+            assert done["status"] == ("ok" if correct else "error")
+            attempts = [e for e in events if e["type"] == "model:request_manifest" and e["outcome"] != "pending"]
+            assert [e["route"]["retry_kind"] for e in attempts] == ["initial", "correction"]
+            assert len(wire.requests) == 2
+            first, second = wire.requests
+            assert first["model"] == second["model"]
+            assert second["messages"][:-1] == first["messages"]
+            assert second["messages"][-1]["role"] == "system"
+            assert "shorter" in second["messages"][-1]["content"]
+            rows = usage_rows(ledger_path(tmp_path), chat=sid)
+            assert [r["manifest_id"] for r in rows] == [e["manifest_id"] for e in attempts]
+            assert [r["outcome"] for r in rows] == ["failed", "succeeded" if correct else "failed"]
+            assert [r["response"]["disposition"] for r in rows] == [disposition, "stop" if correct else disposition]
+            assert [r["usage"]["output_tokens"] for r in rows] == [8, 8]
+            assert json.loads(rows[1]["metadata_json"])["retry_kind"] == "correction"
+        host.shutdown()
+
+
+def test_correction_reuses_only_rejected_ids_and_keeps_prior_receipts_on_restart(tmp_path, wire):
+    def stream(attempt):
+        if attempt <= 3:
+            identity = "before" if attempt == 1 else "after"
+            category = "build" if attempt == 1 else "explore"
+            calls = [{"index": 0, "id": identity, "type": "function",
+                      "function": {"name": "ipython", "arguments": json.dumps({"category": category})}}]
+            if attempt == 2:
+                calls.append({"index": 1, "id": "invalid", "type": "function",
+                              "function": {"name": "ipython", "arguments": "{}"}})
+            delta, reason = {"tool_calls": calls}, "tool_calls"
+        else:
+            delta, reason = {"content": "complete"}, "stop"
+        return [
+            {"choices": [{"index": 0, "delta": delta}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+             "usage": {"prompt_tokens": 20, "completion_tokens": 8}},
+        ]
+
+    wire.events = stream
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "correct-once", "select categories")
+            assert finish(ws, sid, "correct-once") == "complete"
+            assert len(wire.requests) == 4
+            assert [[row["tool_call_id"] for row in req["messages"] if row["role"] == "tool"]
+                    for req in wire.requests] == [[], ["before"], ["before"], ["before", "after"]]
+            assert "shorter" in wire.requests[2]["messages"][-1]["content"]
+            assert wire.requests[2]["messages"][-1] not in wire.requests[3]["messages"]
+            rows = usage_rows(ledger_path(tmp_path), chat=sid)
+            assert [r["outcome"] for r in rows] == ["succeeded", "failed", "succeeded", "succeeded"]
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            for row in rows:
+                stored, = query(ws, session_id=sid, manifest_id=row["manifest_id"])["items"]
+                assert stored["outcome"] == row["outcome"]
+                assert (stored["route"].get("retry_kind") == "correction") == (row == rows[2])
+            assert len(wire.requests) == 4
+        host.shutdown()
 
 
 def test_detached_manifest_isolation_drilldown_and_restart(tmp_path, wire):
