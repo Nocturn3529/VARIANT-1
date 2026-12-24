@@ -25,7 +25,8 @@ use std::{
 #[cfg(any(target_os = "macos", test))]
 use {anyhow::ensure, std::thread};
 
-pub const DRIVER_VERSION: &str = "0.57.0";
+pub const DRIVER_VERSION: &str =
+    include_str!("../../../scripts/driver/cua-driver.version").trim_ascii();
 
 #[derive(Copy, Clone, Default, PartialEq, Debug)]
 struct Grants {

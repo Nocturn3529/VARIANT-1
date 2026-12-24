@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 fn install() -> Installation {
     Installation {
-        version: "0.57.0".into(),
+        version: crate::DRIVER_VERSION.into(),
         executable: "/synthetic-driver".into(),
         identity: (1, 2, 3, 4),
     }
@@ -60,7 +60,8 @@ fn revoked_grants_are_cached_and_never_trigger_an_action_or_prompt() {
         done
     "#,
     );
-    let mut proxy = Proxy::actions(&mut command, "0.57.0", &shared, &|| false).unwrap();
+    let mut proxy =
+        Proxy::actions(&mut command, crate::DRIVER_VERSION, &shared, &|| false).unwrap();
     recheck(&mut proxy, &driver, &shared, &|| false).unwrap();
     assert!(recheck(&mut proxy, &driver, &shared, &|| false).is_err());
     assert_eq!(shared.state().grants.recording, Some(false));
@@ -75,7 +76,7 @@ fn session_rechecks_then_retires_only_its_private_fixture_on_revocation() {
     let base = app.path().join("bin/cua-driver");
     let executable = base.join("CuaDriver.app/Contents/MacOS/cua-driver");
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    fs::write(base.join("VERSION"), "0.57.0").unwrap();
+    fs::write(base.join("VERSION"), crate::DRIVER_VERSION).unwrap();
     fs::write(
         &executable,
         r#"#!/bin/sh
@@ -115,7 +116,7 @@ fn session_rechecks_then_retires_only_its_private_fixture_on_revocation() {
     );
     let extra = profile.path().join("extra");
     command.env("EXTRA", &extra);
-    let proxy = Proxy::actions(&mut command, "0.57.0", &shared, &|| false).unwrap();
+    let proxy = Proxy::actions(&mut command, crate::DRIVER_VERSION, &shared, &|| false).unwrap();
     let daemon = Daemon::fixture(&config, &driver).unwrap();
     let mut session = Session {
         connection: Some((proxy, daemon)),

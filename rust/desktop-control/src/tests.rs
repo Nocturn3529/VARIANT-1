@@ -24,7 +24,7 @@ impl Fixture {
             _ => "cua-driver",
         });
         fs::create_dir_all(driver.parent().unwrap()).unwrap();
-        fs::write(base.join("VERSION"), b"0.57.0\n").unwrap();
+        fs::write(base.join("VERSION"), format!("{DRIVER_VERSION}\n")).unwrap();
         fs::write(&driver, b"inert driver fixture").unwrap();
         #[cfg(unix)]
         {
@@ -53,7 +53,7 @@ fn status_is_passive_and_never_claims_grants_from_an_installed_file() {
     let f = Fixture::new("darwin");
     let desktop = DesktopControl::from_config(f.config("darwin", true, &[]));
     let initial = json!({"platform":"darwin","can_request_permissions":true,"permissions":{"accessibility":null,"screen_recording":null},
-        "driver":{"available":true,"version":"0.57.0","state":"stopped"}});
+        "driver":{"available":true,"version":DRIVER_VERSION,"state":"stopped"}});
     assert_eq!(desktop.status(), initial);
     assert_eq!(desktop.status(), initial);
     assert!(desktop.worker.lock().unwrap().is_none());
@@ -99,7 +99,7 @@ fn windows_and_linux_status_match_the_desktop_wire() {
     let desktop = DesktopControl::from_config(win.config("win32", true, &[]));
     assert_eq!(
         desktop.status(),
-        json!({"platform":"win32","can_request_permissions":false,"driver":{"available":true,"version":"0.57.0","state":"stopped"}})
+        json!({"platform":"win32","can_request_permissions":false,"driver":{"available":true,"version":DRIVER_VERSION,"state":"stopped"}})
     );
     assert!(desktop.start(|_, _, _| panic!("must not start")).is_err());
     let linux = Fixture::new("linux");

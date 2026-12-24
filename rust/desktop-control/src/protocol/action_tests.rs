@@ -5,10 +5,10 @@ pub(crate) fn fixture(script: &str) -> Command {
     let init = r#"
         IFS= read -r input || exit 1
         case "$input" in *'"id":1,"method":"initialize"'*) ;; *) exit 2 ;; esac
-        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"version":"0.57.0"}}}'
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"version":"@VERSION@"}}}'
         IFS= read -r note || exit 3
         case "$note" in *'"method":"notifications/initialized"'*) ;; *) exit 4 ;; esac
-    "#;
+    "#.replace("@VERSION@", crate::DRIVER_VERSION);
     let mut command = Command::new("/bin/sh");
     command
         .env_clear()
@@ -146,7 +146,8 @@ fn synthetic_pipe_rechecks_grants_then_delivers_exactly_one_command() {
     "#,
     );
     let shared = Shared::default();
-    let mut proxy = Proxy::actions(&mut command, "0.57.0", &shared, &|| false).unwrap();
+    let mut proxy =
+        Proxy::actions(&mut command, crate::DRIVER_VERSION, &shared, &|| false).unwrap();
     assert!(proxy.permissions(&shared, &|| false).unwrap().complete());
     assert_eq!(
         proxy
@@ -178,7 +179,8 @@ fn no_replay_after_wrong_id_duplicate_reply_or_unconfirmed_result() {
         );
         command.env("RECEIPT", &receipt).env("REPLY", raw);
         let shared = Shared::default();
-        let mut proxy = Proxy::actions(&mut command, "0.57.0", &shared, &|| false).unwrap();
+        let mut proxy =
+            Proxy::actions(&mut command, crate::DRIVER_VERSION, &shared, &|| false).unwrap();
         for _ in 0..2 {
             let error = proxy
                 .call("fixture", &json!({}), &shared, &|| false)
@@ -197,7 +199,8 @@ fn cancellation_bounds_writes_and_responses_and_reaps_the_mock() {
     ] {
         let mut command = fixture(script);
         let shared = Shared::default();
-        let mut proxy = Proxy::actions(&mut command, "0.57.0", &shared, &|| false).unwrap();
+        let mut proxy =
+            Proxy::actions(&mut command, crate::DRIVER_VERSION, &shared, &|| false).unwrap();
         let args = json!({"text":"x".repeat(220*1024)});
         let start = Instant::now();
         assert!(proxy

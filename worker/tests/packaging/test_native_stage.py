@@ -223,12 +223,13 @@ def test_stage_rejects_unverified_driver_without_launching_it(tmp_path):
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_bytes(b"#!/bin/sh\n: > \"$HOME/driver-started\"\n")
     binary.chmod(0o700)
-    for contents in (None, b"0.0.0", b"0.57.0" + b" " * 70):
+    pin = (ROOT / "scripts/driver/cua-driver.version").read_bytes().strip()
+    for contents in (None, b"0.0.0", pin + b" " * 70):
         if contents is not None:
             version.write_bytes(contents)
         result = stage(tmp_path, desktop, WORKER, app, 1, opt, source)
         assert result["reason"] == "desktop_driver_unverified" and not app.exists()
-    version.write_bytes(b"0.57.0\n")
+    version.write_bytes(pin + b"\n")
     if sys.platform == "darwin":
         result = stage(tmp_path, desktop, WORKER, app, 1, opt, source)
         assert result["reason"] == "desktop_driver_unverified" and not app.exists()

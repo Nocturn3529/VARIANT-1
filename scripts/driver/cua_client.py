@@ -75,7 +75,7 @@ def driver_command() -> list[str]:
     return [str(binary), "mcp"]
 
 
-DRIVER_VERSION = "0.57.0"
+DRIVER_VERSION = Path(__file__).with_name("cua-driver.version").read_text(encoding="ascii").strip()
 
 
 @contextmanager
