@@ -3,8 +3,8 @@
 ## Desktop and host ownership
 
 The [desktop](../rust/desktop) renders the interface and starts the matching
-[Rust host](../rust/host). The [runtime](../rust/runtime) owns the model
-loop, tool dispatch, storage and worker supervision. The desktop connects to
+[Rust host](../rust/host). The [host driver](../rust/host/src/native/driver.rs) runs the model loop.
+The [runtime](../rust/runtime) dispatches tools and supervises workers. The desktop connects to
 the host over authenticated IPv4 loopback. It checks the launch record,
 instance, runtime and trial status. A detached window connects to that host
 with a chat-scoped view.
@@ -202,8 +202,8 @@ The owning chat's model reads and sets the goal with `session.get_goal`,
 blocked, or paused at the user's request. The composer offers pause, resume,
 edit, clear, and confirmed replacement. Stop cancels the turn and reports the
 goal pause separately. A failed durable pause suppresses local continuation
-until the pause succeeds or the user explicitly resumes. The goal can still be
-active after a process restart if persistence failed. Each turn binds to the goal it can act on. A provider request carries
+until the pause succeeds or the user explicitly resumes. When the host starts, it pauses any goals still recorded as active.
+Each turn binds to the goal it can act on. A provider request carries
 its goal identity from dispatch through settlement, including requests made
 by children with inherited scope. The goal's counter adds uncached input and
 output tokens, with cumulative usage applied once per request independently
@@ -212,8 +212,28 @@ gives the running turn a wrap-up note before its next call. Automatic
 continuations end at that boundary. Three empty automatic turns or three turns
 of failed execution block a goal. A turn-ending error blocks it, and a provider
 quota error marks it `usage_limited`. Resources keep their chat and tool
-lifetimes. After a restart, active goals continue when their chat is idle.
-Unfinished goals from the previous engine are carried over paused.
+lifetimes. [Startup recovery](../rust/runtime/src/goals/storage.rs) clears
+prior activations and keeps accumulated charges. Review the last turn before
+explicitly resuming. Closing a window grants no background permission.
+
+### Extension and worker boundaries
+
+Use the narrowest operation that fits the task. A
+[versioned project search](host/sessions.md#search-the-current-project)
+offers a bounded read with a declared input type, advertised capability,
+connection owner and explicit result. Old clients continue using their own
+methods. A missing capability never authorizes a broader fallback.
+
+The [Rust broker](../rust/runtime/src/broker.rs) validates individual tool
+calls and their scope. Short scripts can compose brokered calls, but limiting
+calls or execution time does not isolate a Python script's own file or network
+access. The [worker launch policy](../rust/runtime/src/kernel/worker.rs)
+limits inherited environment variables. CPython still runs as the local user.
+Use a separate OS account or an external sandbox for untrusted workloads.
+A repository file is data until reviewed. Opening a project does not grant
+its instructions permission to run tools.
+
+## Provider accounting and capacity
 
 Provider model listing retains exact-ID context-window metadata for the current
 router lifetime. Explicit `cloud.context_windows` or provider overrides take
