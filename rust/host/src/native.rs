@@ -731,6 +731,9 @@ impl Native {
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"});
             hello["speech_reply"] = hello["speech_sample"].clone();
+            if peer.pinned.is_none() && !self.trial {
+                hello["project_search_version"] = 1.into();
+            }
             send(&peer.out, hello).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -894,6 +897,25 @@ impl Native {
         }
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
+        }
+        if kind == "chat:search:project" {
+            let denied = || {
+                json!({"type":"error", "error":"project_search_unavailable",
+                "request_id":request,"session_id":peer.viewed})
+            };
+            if self.trial || pinned.is_some() || sid != peer.viewed {
+                return send(out, denied()).await;
+            }
+            let Some(_owner) = self.claim_window(sid, &peer.id) else {
+                return send(out, denied()).await;
+            };
+            let reply = self
+                .store
+                .reader()
+                .project_search(msg, &peer.viewed)
+                .await
+                .unwrap_or_else(|_| denied());
+            return send(out, reply).await;
         }
         if kind == "chat:history:before" {
             return self.earlier_messages(peer, msg).await;

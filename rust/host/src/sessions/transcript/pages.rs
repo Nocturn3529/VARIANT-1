@@ -105,6 +105,9 @@ impl Snapshot<'_> {
             return Ok(None);
         };
         let owner = store::resolve(self.db, sid)?;
+        if entry["project"].is_object() {
+            entry["branch_id"] = json!(owner.branch_id);
+        }
         let ids = history::ordered(self.db, &cid, &head)?;
         let total = ids.len();
         let (end, limit) = match before {
