@@ -1360,10 +1360,6 @@ impl Smoke {
                         .collect::<Vec<_>>();
                     assert_eq!(recent, ["restart-indigo", "restart-amber"]);
                 }
-                #[cfg(target_os = "macos")]
-                {
-                    app.browser.open = env::var_os("VARIANT1_NATIVE_WEB_PROBE").is_some();
-                }
                 app.change(Some(&self.second));
             }
             31 if app.deck.ready() && app.deck.active == self.second => {
@@ -1397,6 +1393,10 @@ impl Smoke {
                 }
                 #[cfg(target_os = "macos")]
                 if let Ok(port) = env::var("VARIANT1_NATIVE_WEB_PROBE") {
+                    if !app.browser.open {
+                        app.browser.open = true;
+                        return;
+                    }
                     assert!(
                         app.browser
                             .restored(&self.second, port.parse().unwrap(), &["other"])
@@ -1447,6 +1447,10 @@ impl Smoke {
                 }
                 #[cfg(target_os = "macos")]
                 if let Ok(port) = env::var("VARIANT1_NATIVE_WEB_PROBE") {
+                    if !app.browser.open {
+                        app.browser.open = true;
+                        return;
+                    }
                     assert!(app.browser.restored(
                         &self.first,
                         port.parse().unwrap(),

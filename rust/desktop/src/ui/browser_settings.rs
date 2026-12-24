@@ -101,6 +101,7 @@ impl Desktop {
         if choice == Some(Hit::Review) && prefs.can_manage(&self.deck) {
             prefs.cancel_managed();
             prefs.confirm_managed = true;
+            self.leave_settings();
             self.settings.review_browser();
         } else if let Some(Hit::Decide(clicked)) = choice {
             let command = prefs.decide(&self.deck, clicked, Instant::now());

@@ -234,3 +234,49 @@ fn settings_show_exact_destinations_saved_access_and_managed_startup_before_conf
         }
     }
 }
+
+#[test]
+fn changing_pages_keeps_the_search_decision_without_reissuing_it() {
+    let now = Instant::now();
+    for case in ["accepted", "expired", "reconnected"] {
+        let mut p = loaded(now);
+        let mut d = deck();
+        p.review(0, now);
+        let cmd = p.decide(true, now).unwrap();
+        let mut settings = Settings {
+            open: true,
+            search: Some(Box::new(p)),
+            ..Default::default()
+        };
+        assert!(settings.saving());
+        let mut receipts = Receipts::default();
+        receipts.leave(&mut settings, &mut d, now);
+        settings.guide = true;
+        assert!(
+            settings.open && settings.page() == Page::Guide && receipts.waiting(Page::WebSearch)
+        );
+        let reply = ack(&cmd);
+        let mut stale = reply.clone();
+        stale["request_id"] = "wrong".into();
+        receipts.poll(&mut d, Some(&stale), now, false);
+        assert!(receipts.pending());
+        if case == "reconnected" {
+            d.online(8);
+        }
+        let time = if case == "expired" {
+            now + Duration::from_secs(20)
+        } else {
+            now
+        };
+        receipts.poll(&mut d, Some(&reply), time, false);
+        assert!(!receipts.pending());
+        assert!(!d.notice.is_empty());
+        assert_eq!(
+            d.notice.contains("Search settings saved"),
+            case == "accepted"
+        );
+        d.notice.clear();
+        receipts.poll(&mut d, Some(&reply), time, false);
+        assert!(d.notice.is_empty());
+    }
+}

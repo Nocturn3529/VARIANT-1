@@ -32,7 +32,7 @@ variant1-workbench-files = { path = "../workbench-files" }
 zeroize = "1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
@@ -45,9 +45,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSUserDefaults", "NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKNavigation", "WKFrameInfo", "WKFindConfiguration", "WKFindResult", "WKDownload", "WKDownloadDelegate", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWindowFeatures", "block2", "objc2-app-kit"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

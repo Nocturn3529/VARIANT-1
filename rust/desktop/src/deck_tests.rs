@@ -39,6 +39,29 @@ fn start(deck: &mut Deck, cmd: &Value) {
         "run_id":"r","admission_id":"m","ticket_id":cmd["ticket_id"]}));
 }
 
+#[test]
+fn partial_persistence_notice_survives_durable_status_without_resubmission() {
+    for durable in [true, false] {
+        let (mut deck, _) = ready();
+        let cmd = send(&mut deck, "Run once");
+        start(&mut deck, &cmd);
+        let warning = "Checkpoint missing. Check history.";
+        let mut msg = json!({"type":"done","session_id":"a","admission_id":"m",
+            "ticket_id":cmd["ticket_id"],"run_id":"other","text":"Saved result",
+            "status":"ok","durable":durable,"persistence_warning":warning});
+        assert!(deck.ingest(msg.clone()).is_empty());
+        assert!(!deck.chats["a"].notice.contains(warning));
+        msg["run_id"] = "r".into();
+        assert!(deck.ingest(msg.clone()).is_empty());
+        assert!(deck.ingest(msg).is_empty());
+        let chat = &deck.chats["a"];
+        assert_eq!(chat.notice.matches(warning).count(), 1);
+        assert_eq!(chat.notice.contains("could not be confirmed"), !durable);
+        assert!(chat.pending.is_none() && chat.draft.is_empty());
+        assert_eq!(chat.lines.last().unwrap().text, "Saved result");
+    }
+}
+
 fn navigate(deck: &mut Deck, id: &str) {
     let cmd = deck.navigate(Some(id)).unwrap();
     let mut msg = session(id);

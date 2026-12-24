@@ -1497,6 +1497,17 @@ impl Deck {
                         {
                             self.recovery.unknown();
                         }
+                        // A saved transcript can still lack its checkpoint or ticket receipt.
+                        if let Some(warning) = msg["persistence_warning"].as_str().filter(|s| {
+                            s.len() <= 256
+                                && !s.trim().is_empty()
+                                && !s.chars().any(char::is_control)
+                        }) {
+                            if !chat.notice.is_empty() {
+                                chat.notice.push(' ');
+                            }
+                            chat.notice.push_str(warning);
+                        }
                     }
                     "cancelling" if msg["accepted"] == false => {
                         turn.stopping = false;

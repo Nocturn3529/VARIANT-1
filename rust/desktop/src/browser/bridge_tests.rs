@@ -293,6 +293,7 @@ fn read_rejects_a_changed_document_and_limits_unicode_by_character() {
         },
         tab: "one".into(),
         movement: None,
+        navigation_serial: None,
         capture: None,
         page: Some(document::Operation::fixture(
             document,
@@ -446,4 +447,68 @@ fn page_controls_require_the_original_owner_tab_and_document() {
     assert_eq!(group.tabs[group.current].meta.id, "current");
     assert_eq!(group.bound, "current");
     assert!(!h.browser.open);
+}
+
+#[test]
+fn page_driven_blank_clears_address_title_and_saved_record_without_losing_tabs() {
+    let mut h = Harness::new();
+    let mut group = Group::new(&h.browser.profile, "a");
+    group.add();
+    group.tabs[0].record_commit("https://stable.invalid/".into(), false);
+    group.add();
+    let tab = &mut group.tabs[1];
+    let id = tab.meta.id.clone();
+    tab.record_commit("https://previous.invalid/".into(), false);
+    *tab.title.borrow_mut() = "Previous".into();
+    Saved::write(&h.browser.profile, "a", 1, &group.tabs).unwrap();
+    let tab = &mut group.tabs[1];
+    group.dirty = tab.record_commit("about:blank".into(), true);
+    assert!(group.dirty);
+    assert!(tab.address.is_empty());
+    assert!(tab.loaded.is_empty());
+    assert!(tab.title.borrow().is_empty());
+    tab.address = "draft".into();
+    assert!(!tab.record_commit("about:blank".into(), false));
+    assert_eq!(tab.address, "draft");
+    h.browser.groups.insert("a".into(), group);
+    let rows = h.call("a", json!({"action":"tabs"}));
+    assert_eq!(rows["tabs"][1]["id"], id);
+    assert_eq!(rows["tabs"][1]["url"], "about:blank");
+    assert_eq!(rows["tabs"][1]["title"], "");
+    let saved = Saved::load(&h.browser.profile, "a").unwrap();
+    assert_eq!(saved.current, 1);
+    assert_eq!(saved.addresses, ["https://stable.invalid/", ""]);
+}
+
+#[test]
+fn failed_or_superseded_navigation_never_reports_the_old_page_as_success() {
+    let mut h = Harness::new();
+    h.call("a", json!({"action":"new_page","tab_id":"one"}));
+    let group = h.browser.groups.get_mut("a").unwrap();
+    let mut job = Job {
+        envelope: Envelope {
+            id: "open".into(),
+            owner: "a".into(),
+            body: json!({"action":"navigate"}),
+            received: Instant::now(),
+        },
+        tab: "one".into(),
+        page: None,
+        capture: None,
+        movement: None,
+        navigated: true,
+        navigation_serial: Some(42),
+    };
+    assert_eq!(
+        job.poll(group, &h.ctx).unwrap()["code"],
+        "NAVIGATION_UNCONFIRMED"
+    );
+    let tab = &group.tabs[0];
+    job.navigation_serial = Some(tab.tracker.borrow().serial());
+    super::super::navigation::Observer::new(tab).invalidate();
+    assert_eq!(
+        job.poll(group, &h.ctx).unwrap()["code"],
+        "NAVIGATION_UNCONFIRMED"
+    );
+    assert_eq!(group.tabs.len(), 1);
 }

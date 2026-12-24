@@ -100,7 +100,7 @@ fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
     from.draft_mentions = false;
 }
 
-fn idle(view: &Desktop) -> bool {
+pub(super) fn idle(view: &Desktop) -> bool {
     view.deck.ready()
         && !view.continuity.writing()
         && !view.attachments.busy()
@@ -326,7 +326,17 @@ impl Window {
                 self.view.post(Some(self.handoff.session()));
             }
         }
-        self.view.attachments.poll(&mut self.view.deck);
+        if self.handoff.phase == Phase::Live
+            && self.view.link.is_some()
+            && self.view.deck.active == self.handoff.owner
+            && self.view.deck.epoch == self.handoff.epoch
+        {
+            self.view.attachments.poll(&mut self.view.deck);
+        } else {
+            // Never apply a read from a previous handoff, even after returning
+            // to the same chat and transport epoch.
+            self.view.attachments = Default::default();
+        }
         if std::mem::take(&mut self.dock) && self.handoff.phase == Phase::Live {
             if idle(&self.view) {
                 self.request(main, Phase::Returning)
@@ -437,6 +447,10 @@ impl Window {
                     self.view.conversation(ui, body);
                 }
                 self.view.footer(ui, foot);
+                #[cfg(any(windows, target_os = "linux", test))]
+                if !quitting {
+                    self.view.attachment_modal(&ctx, self.dock);
+                }
                 self.view.footer_surfaces(
                     &ctx,
                     quitting || self.dock || self.view.attachments.reviewing(),

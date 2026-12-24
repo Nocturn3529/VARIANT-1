@@ -5,6 +5,8 @@ mod messaging;
 mod navigation;
 mod peers;
 mod plugins;
+mod receipts;
+pub(super) use receipts::Receipts;
 mod routing;
 mod server;
 mod service_keys;
@@ -215,7 +217,13 @@ impl Settings {
     }
 
     pub(super) fn saving(&self) -> bool {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.managed.as_ref().is_some_and(|panel| panel.saving()) {
+            return true;
+        }
         self.external.as_ref().is_some_and(|p| p.sending_export())
+            || self.plugins.as_ref().is_some_and(|p| p.saving())
+            || self.search.as_ref().is_some_and(|p| p.saving())
             || self
                 .messaging
                 .as_ref()
@@ -648,8 +656,17 @@ impl Desktop {
         if !page.enabled(&self.deck) {
             return None;
         }
+        if self.settings_receipts.waiting(page)
+            || (self.settings.page() == page && self.settings.saving())
+        {
+            self.note_settings_change(format!(
+                "Waiting for {}. Check the result before making another change.",
+                page.name()
+            ));
+            return None;
+        }
         self.menu = false;
-        self.settings.discard_external(&mut self.deck);
+        self.leave_settings();
         self.settings = Settings {
             open: true,
             ..Default::default()
@@ -847,6 +864,8 @@ impl Desktop {
         if !self.settings.open {
             return;
         }
+        let pending = (self.settings.external.is_none() && self.settings.saving())
+            .then(|| self.settings.page());
         let owner = self
             .queued_recipe_owner()
             .then_some((self.deck.epoch, self.deck.active.as_str()));
@@ -910,6 +929,14 @@ impl Desktop {
             self.settings.messaging = None;
             self.settings.diagnostics = None;
         }
+        if let Some(page) = pending
+            && !self.settings.saving()
+        {
+            self.note_settings_change(format!(
+                "{} · Change unconfirmed. Check the current settings before trying again.",
+                page.name()
+            ));
+        }
         let mut close = false;
         let mut next = None;
         let mut pick = false;
@@ -930,6 +957,10 @@ impl Desktop {
                     } else {
                         "Settings"
                     });
+                    if self.settings_receipts.pending() {
+                        ui.spinner()
+                            .on_hover_text("Waiting for a settings change to be confirmed.");
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let button = ui.add(Button::new("Close").frame(false));
                         self.manager.watch("Close settings", &button);
@@ -948,6 +979,11 @@ impl Desktop {
                         }
                     });
                 });
+                let latest = &self.settings_receipts.latest;
+                if !latest.is_empty() && latest == &self.deck.notice {
+                    ui.add(Label::new(latest.as_str()).truncate())
+                        .on_hover_text(latest.as_str());
+                }
                 ui.add_space(6.);
                 ui.separator();
                 ui.add_space(7.);
@@ -1126,7 +1162,7 @@ impl Desktop {
                     });
             });
         if close || modal.should_close() {
-            self.settings.discard_external(&mut self.deck);
+            self.leave_settings();
             self.settings.toggle();
         } else if let Some(page) = next {
             let query = self.settings_page(page);

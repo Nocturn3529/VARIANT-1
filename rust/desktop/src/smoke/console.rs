@@ -47,20 +47,20 @@ impl Smoke {
                 assert!(c.rows.is_empty());
                 "New terminal"
             }
-            (13, 2 | 8) if running => {
+            (13, 2 | 9) if running => {
                 assert_eq!(c.rows.len(), 1);
                 let r = row.unwrap();
                 assert_eq!(r.mode, if first { Mode::Pty } else { Mode::Pipes });
                 assert_eq!(PathBuf::from(&r.cwd), project);
                 "Terminal input"
             }
-            (13, 3 | 9) => {
+            (13, 3 | 10) => {
                 self.input
                     .push(Event::Text(if first { AMBER } else { INDIGO }.into()));
                 ""
             }
             (13, 4) if c.line.as_str() == AMBER => "Send terminal line",
-            (13, 10) if c.line.as_str() == INDIGO => {
+            (13, 11) if c.line.as_str() == INDIGO => {
                 for pressed in [true, false] {
                     self.input.push(Event::Key {
                         key: eframe::egui::Key::Enter,
@@ -83,27 +83,31 @@ impl Smoke {
                 app.change(Some(&self.second));
                 ""
             }
-            (13, 7) if ready && second => {
+            (13, 7) if second => {
+                assert!(!c.open && !ready);
+                "Terminal"
+            }
+            (13, 8) if ready && second => {
                 assert!(c.rows.is_empty() && text.is_empty() && c.line.is_empty());
                 "New terminal"
             }
-            (13, 11) if running && text.contains(INDIGO) => {
+            (13, 12) if running && text.contains(INDIGO) => {
                 assert_eq!(text.matches(INDIGO).count(), 1);
                 assert!(!text.contains(AMBER));
                 "Review terminal stop"
             }
-            (13, 12) if c.confirming() => "Cancel terminal stop",
-            (13, 13) if running && !c.confirming() => "Review terminal stop",
-            (13, 14) if c.confirming() => "Confirm terminal stop",
-            (13, 15) if ready && row.is_some_and(|r| !r.live()) => {
+            (13, 13) if c.confirming() => "Cancel terminal stop",
+            (13, 14) if running && !c.confirming() => "Review terminal stop",
+            (13, 15) if c.confirming() => "Confirm terminal stop",
+            (13, 16) if ready && row.is_some_and(|r| !r.live()) => {
                 assert!(second);
                 assert_eq!(text.matches(INDIGO).count(), 1);
                 app.post(Some(json!({"type":"process:start","chat_id":self.second,
                 "command":["/usr/bin/printf","%s",PROCESS],"request_id":uuid::Uuid::new_v4().to_string()})));
                 ""
             }
-            (13, 16) => "Refresh terminals",
-            (13, 17) if ready => {
+            (13, 17) => "Refresh terminals",
+            (13, 18) if ready => {
                 let Some(index) = c
                     .rows
                     .iter()
@@ -115,24 +119,24 @@ impl Smoke {
                 session = format!("Session {index}");
                 &session
             }
-            (13, 18) if ready && text.contains(PROCESS) => {
+            (13, 19) if ready && text.contains(PROCESS) => {
                 assert_eq!(row.unwrap().mode, Mode::Process);
                 assert_eq!(row.unwrap().code, Some(0));
                 assert_eq!(text, PROCESS);
                 self.snapshot(ctx, "process");
                 ""
             }
-            (13, 19) if self.output.join("process.png").exists() => {
+            (13, 20) if self.output.join("process.png").exists() => {
                 app.change(Some(&self.first));
                 ""
             }
-            (13, 20) | (32, 1) if first && ready && text.contains(AMBER) => {
+            (13, 21) | (32, 1) if first && ready && text.contains(AMBER) => {
                 assert_eq!(c.rows.len(), 1);
                 assert!(!text.contains(INDIGO) && !text.contains(PROCESS));
                 assert_eq!(row.unwrap().live(), self.step == 13);
                 "Hide terminal"
             }
-            (13, 21) | (32, 2) if !c.open => return false,
+            (13, 22) | (32, 2) if !c.open => return false,
             _ => return true,
         };
         if !hit.is_empty() {

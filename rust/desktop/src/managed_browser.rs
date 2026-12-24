@@ -63,6 +63,16 @@ impl Registration {
         self.ready
     }
 
+    /// Only registration is safe to repeat. The connection owns this timer
+    /// and reset drops it along with the prior connection's capabilities.
+    pub fn retry(&mut self, now: Instant) -> Option<Value> {
+        if now < self.waiting.as_ref()?.deadline {
+            return None;
+        }
+        self.waiting = None;
+        self.register(self.revoke, now)
+    }
+
     pub fn permits(&self, command: &Value, now: Instant) -> bool {
         self.waiting
             .as_ref()
@@ -73,9 +83,13 @@ impl Registration {
         let Some(r) = self.waiting.as_ref().filter(|r| r.matches(msg)) else {
             return false;
         };
-        self.ready = now < r.deadline
-            && *msg
-                == json!({"type":"browser:host:registered","request_id":msg["request_id"],
+        if now >= r.deadline {
+            // The event queue may drain before the timer runs. Leave the
+            // expired request in place for retry, without accepting its reply.
+            return true;
+        }
+        self.ready = *msg
+            == json!({"type":"browser:host:registered","request_id":msg["request_id"],
                               "available":true,"embedded":false,"schema":SCHEMA,"active_runs":[]});
         self.waiting = None;
         true
@@ -167,6 +181,14 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pub fn saving(&self) -> bool {
+        matches!(
+            &self.waiting,
+            Some((Step::Save { .. } | Step::Revoke { .. }, _))
+        )
+    }
+
     #[cfg(all(feature = "smoke", any(target_os = "windows", target_os = "linux")))]
     pub fn smoke_step(&self) -> &'static str {
         match (&self.waiting, &self.current, self.reviewing) {
@@ -316,5 +338,65 @@ impl Panel {
             _ => (),
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod registration_tests {
+    use super::*;
+
+    fn ack(command: &Value) -> Value {
+        json!({"type":"browser:host:registered","request_id":command["request_id"],
+            "available":true,"embedded":false,"schema":SCHEMA,"active_runs":[]})
+    }
+
+    #[test]
+    fn only_expired_registration_retries_and_only_current_id_can_enable_it() {
+        for late_arrival in [false, true] {
+            let mut reg = Registration::default();
+            let now = Instant::now();
+            let deadline = now + TIMEOUT;
+            let first = reg.register(true, now).unwrap();
+            assert!(reg.retry(deadline - Duration::from_millis(1)).is_none());
+            if late_arrival {
+                assert!(reg.receive(&ack(&first), deadline));
+            }
+            assert!(!reg.permits(&first, deadline));
+            let next = reg.retry(deadline).unwrap();
+            assert_ne!(next["request_id"], first["request_id"]);
+            assert_eq!(
+                next,
+                json!({"type":"browser:host:register-managed",
+                "request_id":next["request_id"],"schema":SCHEMA})
+            );
+            assert!(reg.revoke);
+            assert!(reg.retry(deadline).is_none());
+            assert!(!reg.receive(&ack(&first), deadline));
+            assert!(!reg.ready());
+            assert!(reg.permits(&next, deadline));
+            assert!(reg.receive(&ack(&next), deadline));
+            assert!(reg.ready());
+            assert!(reg.retry(deadline + TIMEOUT).is_none());
+        }
+    }
+
+    #[test]
+    fn reset_and_on_time_refusal_cancel_registration_retry() {
+        for disconnected in [false, true] {
+            let mut reg = Registration::default();
+            let now = Instant::now();
+            let request = reg.register(false, now).unwrap();
+            if disconnected {
+                reg.reset();
+            } else {
+                assert!(reg.receive(
+                    &json!({"type":"error","request_id":request["request_id"]}),
+                    now
+                ));
+            }
+            assert!(reg.retry(now + TIMEOUT).is_none());
+            assert!(!reg.receive(&ack(&request), now + TIMEOUT));
+            assert!(!reg.ready());
+        }
     }
 }

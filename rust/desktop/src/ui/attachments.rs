@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod detached_tests;
 mod paste;
 use crate::deck::attachments::{Chip, File, MAX_FILES};
 use std::{
@@ -542,7 +544,7 @@ mod tests {
         }
     }
 
-    fn attachment_deck() -> Deck {
+    pub(super) fn attachment_deck() -> Deck {
         let mut deck = Deck::default();
         deck.recovery.native = true;
         deck.online(1);

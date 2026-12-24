@@ -130,6 +130,19 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn saving(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.selection.is_some())
+            || self.service.as_ref().is_some_and(|s| s.saving())
+    }
+
+    pub(super) fn background(&mut self, now: Instant) -> Option<&'static str> {
+        if let Some(service) = self.service.as_mut() {
+            return service.background(now);
+        }
+        self.tick(now);
+        (!self.saving()).then_some(self.notice.unwrap_or(UNCONFIRMED))
+    }
+
     pub(super) fn open(deck: &Deck, now: Instant) -> Option<(Self, Value)> {
         if !Page::WebSearch.enabled(deck) {
             return None;

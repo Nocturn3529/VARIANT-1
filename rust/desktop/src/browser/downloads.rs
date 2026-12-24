@@ -39,14 +39,14 @@ impl Local {
     pub fn install(
         &mut self,
         view: &WebView,
-        document: Rc<Cell<u64>>,
+        navigation: super::navigation::Observer,
         ctx: &Context,
         main: MainThreadMarker,
     ) {
         self.delegate = native::Delegate::install(
             &view.webview(),
             self.signals.clone(),
-            document,
+            navigation,
             ctx.clone(),
             main,
         );

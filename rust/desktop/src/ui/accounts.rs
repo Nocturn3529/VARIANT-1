@@ -468,7 +468,9 @@ impl Desktop {
         if !visible || !self.settings.open || !self.settings.accounts || self.deck.epoch == 0 {
             self.settings.accounts = false;
             if let Some(mut panel) = self.accounts.take() {
-                self.post(panel.cancel(now));
+                let cancel = panel.cancel(now);
+                self.settings_receipts.hold_account(panel, self.deck.epoch);
+                self.post(cancel);
             }
         } else if let Some(panel) = &self.accounts {
             if !matches!(

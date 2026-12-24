@@ -1,8 +1,11 @@
 use super::*;
 use std::collections::HashMap;
 
+const RECENT_LAYOUTS: usize = 64;
+
 #[derive(Default)]
 pub(super) struct View {
+    rail: Option<f32>,
     pub(super) hidden: bool,
     pub(super) customized: bool,
     pub(super) minimized: Vec<Pane>,
@@ -11,6 +14,7 @@ pub(super) struct View {
     pub(super) sizes: HashMap<(Pane, Pane, bool), f32>,
 }
 
+#[derive(Default)]
 pub(super) struct Saved {
     tiles: Tiles,
     focus: Pane,
@@ -22,29 +26,49 @@ impl Dock {
         self.show_folder = Some(owner.to_owned());
     }
 
-    fn bind(&mut self, owner: &str) -> Option<Vec<Pane>> {
-        if self.owner == owner || owner.is_empty() {
-            return None;
-        }
+    fn bind(&mut self, owner: &str, open: &[Pane], locked: impl Fn(&str) -> bool) -> Vec<Pane> {
         self.cancel_drag();
         self.visible.clear();
-        let next = self.layouts.remove(owner);
+        let next = self
+            .layouts
+            .iter()
+            .position(|(id, _)| id == owner)
+            .and_then(|i| self.layouts.remove(i))
+            .map(|(_, layout)| layout)
+            .unwrap_or_default();
+        // A header close or a programmatic reveal may have changed the open
+        // flags since the previous frame drew its tiles.
+        self.tiles.sync(open, &mut self.focus);
         let old = std::mem::replace(&mut self.owner, owner.to_owned());
-        if !old.is_empty() && self.view.customized {
-            self.layouts.insert(
-                old,
-                Saved {
-                    tiles: self.tiles.clone(),
-                    focus: self.focus,
-                    view: std::mem::take(&mut self.view),
-                },
-            );
+        let saved = Saved {
+            tiles: std::mem::replace(&mut self.tiles, next.tiles),
+            focus: std::mem::replace(&mut self.focus, next.focus),
+            view: std::mem::replace(&mut self.view, next.view),
+        };
+        if !old.is_empty()
+            && (saved.view.customized || saved.view.rail.is_some() || open.iter().any(|p| p.tool()))
+        {
+            self.layouts.push_front((old, saved));
         }
-        let next = next?;
-        self.tiles = next.tiles;
-        self.focus = next.focus;
-        self.view = next.view;
-        Some(self.tiles.items().collect())
+        if self.layouts.len() > RECENT_LAYOUTS {
+            let mut rank = 0;
+            self.layouts.retain(|(id, _)| {
+                rank += 1;
+                rank <= RECENT_LAYOUTS || locked(id)
+            });
+        }
+        self.tiles.items().collect()
+    }
+
+    pub(in crate::ui) fn forget_chats(&mut self, affected: &[String]) {
+        self.layouts.retain(|(id, _)| !affected.contains(id));
+        if self
+            .show_folder
+            .as_ref()
+            .is_some_and(|id| affected.contains(id))
+        {
+            self.show_folder = None;
+        }
     }
 
     pub(in crate::ui) fn reveal(&mut self, pane: Pane) {
@@ -183,6 +207,7 @@ impl Desktop {
             237.
         };
         self.dock
+            .view
             .rail
             .unwrap_or(natural)
             .clamp(180., (width - 510.).clamp(180., 380.))
@@ -190,16 +215,17 @@ impl Desktop {
 
     pub(in crate::ui) fn history_resize(&mut self, ui: &mut Ui, area: Rect) {
         let grip = Rect::from_center_size(area.right_center(), vec2(6., area.height()));
+        let id = Id::unique(("history width", &self.deck.active, self.deck.epoch));
         let hit = ui
-            .interact(grip, Id::unique("history width"), Sense::click_and_drag())
+            .interact(grip, id, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeHorizontal);
         if hit.double_clicked() {
-            self.dock.rail = None;
+            self.dock.view.rail = None;
             ui.ctx().request_repaint();
         } else if hit.dragged()
             && let Some(p) = hit.interact_pointer_pos()
         {
-            self.dock.rail = Some((p.x - area.left()).clamp(180., 380.));
+            self.dock.view.rail = Some((p.x - area.left()).clamp(180., 380.));
             ui.ctx().request_repaint();
         }
         if hit.hovered() || hit.dragged() {
@@ -209,9 +235,17 @@ impl Desktop {
     }
 
     pub(in crate::ui) fn bind_workbench(&mut self) {
-        if let Some(open) = self.dock.bind(&self.deck.active) {
+        if self.dock.owner != self.deck.active {
+            let previous = self.open_panes();
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            let locked = |id: &str| self.files.locked(id);
+            #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+            let locked = |_: &str| false;
+            let open = self.dock.bind(&self.deck.active, &previous, locked);
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             {
+                self.file_preview = None;
+                self.files.changes.poll(None, self.deck.epoch);
                 self.files.open = open.contains(&Pane::Files);
                 self.files.changes.open = open.contains(&Pane::Changes);
             }
@@ -273,7 +307,6 @@ impl Desktop {
         ui.separator();
         if ui.button("Reset panel layout").clicked() {
             self.dock.cancel_drag();
-            self.dock.rail = None;
             self.dock.tiles = Tiles::default();
             self.dock.view = View {
                 customized: true,
@@ -289,18 +322,32 @@ impl Desktop {
 fn visibility_is_per_conversation_and_minimization_keeps_the_tool() {
     let mut dock = Dock::default();
     let open = [Pane::Chat, Pane::Files, Pane::Browser];
-    dock.bind("first");
+    dock.bind("first", &[Pane::Chat], |_| false);
     dock.reveal(Pane::Files);
     dock.view.minimized.push(Pane::Files);
     dock.view.hidden = true;
+    dock.view.tabs = true;
+    dock.view.rail = Some(308.);
+    let divider = (Pane::Chat, Pane::Files, true);
+    dock.view.sizes.insert(divider, 0.6);
     let masked = dock.shown(&open, false);
     assert_eq!(masked.items().collect::<Vec<_>>(), [Pane::Chat]);
-    dock.bind("second");
+    assert_eq!(dock.bind("second", &open, |_| false), [Pane::Chat]);
+    assert_eq!(dock.focus, Pane::Chat);
+    assert!(!dock.view.hidden && dock.view.minimized.is_empty());
+    assert!(!dock.view.tabs && dock.view.rail.is_none() && dock.view.sizes.is_empty());
+    assert_eq!(dock.tiles, Tiles::default());
     dock.reveal(Pane::Terminal);
     dock.shown(&[Pane::Chat, Pane::Terminal], false);
     assert!(!dock.view.hidden);
-    assert_eq!(dock.bind("first").unwrap(), open);
+    assert_eq!(
+        dock.bind("first", &[Pane::Chat, Pane::Terminal], |_| false),
+        open
+    );
     assert!(dock.view.hidden);
+    assert!(dock.view.tabs);
+    assert_eq!(dock.view.rail, Some(308.));
+    assert_eq!(dock.view.sizes.get(&divider), Some(&0.6));
     dock.view.hidden = false;
     let restored = dock.shown(&open, false);
     assert_eq!(
@@ -309,4 +356,52 @@ fn visibility_is_per_conversation_and_minimization_keeps_the_tool() {
     );
     dock.reveal(Pane::Files);
     assert_eq!(dock.shown(&open, false).items().collect::<Vec<_>>(), open);
+}
+
+#[test]
+fn switching_before_the_next_paint_saves_open_flags_and_resets_transient_state() {
+    let mut dock = Dock::default();
+    dock.bind("a", &[Pane::Chat], |_| false);
+    dock.shown(&[Pane::Chat, Pane::Files, Pane::Changes], false);
+    dock.reveal(Pane::Files);
+    dock.view.zoom = Some(Pane::Files);
+    dock.visible.push((Pane::Files, Rect::EVERYTHING));
+    dock.preview = Some(Rect::EVERYTHING);
+    // Changes was closed from its header after the previous layout pass.
+    let open = [Pane::Chat, Pane::Files];
+    assert_eq!(dock.bind("b", &open, |_| false), [Pane::Chat]);
+    assert!(dock.preview.is_none() && dock.visible.is_empty() && dock.view.zoom.is_none());
+    // Programmatic opens can bypass the layout customization controls.
+    let other = [Pane::Chat, Pane::Browser];
+    assert_eq!(dock.bind("a", &other, |_| false), open);
+    assert_eq!(dock.view.zoom, Some(Pane::Files));
+    assert_eq!(dock.focus, Pane::Files);
+    assert_eq!(dock.bind("b", &open, |_| false), other);
+    assert_eq!(dock.bind("", &other, |_| false), [Pane::Chat]);
+    assert_eq!(dock.bind("fresh", &open, |_| false), [Pane::Chat]);
+}
+
+#[test]
+fn recent_layouts_keep_locked_owners_and_retire_deleted_branches() {
+    let mut dock = Dock::default();
+    let open = [Pane::Chat, Pane::Files];
+    let locked = |id: &str| matches!(id, "draft" | "pending");
+    dock.bind("draft", &[Pane::Chat], locked);
+    dock.view.hidden = true;
+    dock.bind("pending", &open, locked);
+    for i in 0..=RECENT_LAYOUTS {
+        dock.bind(&i.to_string(), &open, locked);
+    }
+    assert_eq!(dock.layouts.len(), RECENT_LAYOUTS + 2);
+    assert_eq!(dock.bind("draft", &open, locked), open);
+    assert!(dock.view.hidden);
+    assert_eq!(dock.bind("0", &open, locked), [Pane::Chat]);
+    assert_eq!(dock.bind("pending", &[Pane::Chat], locked), open);
+    dock.follow_folder("pending");
+    dock.bind("", &open, locked);
+    dock.forget_chats(&["pending".into(), "draft".into()]);
+    assert!(dock.show_folder.is_none());
+    assert_eq!(dock.bind("draft", &[Pane::Chat], locked), [Pane::Chat]);
+    assert_eq!(dock.bind("pending", &[Pane::Chat], locked), [Pane::Chat]);
+    assert!(dock.layouts.len() <= RECENT_LAYOUTS);
 }

@@ -24,7 +24,7 @@ use std::{cell::Cell, ptr, rc::Rc};
 pub(super) struct State {
     prior: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
     signals: Rc<Signals>,
-    document: Rc<Cell<u64>>,
+    navigation: super::super::navigation::Observer,
     context: Context,
     view: usize,
 }
@@ -78,9 +78,46 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn started(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            let state = self.ivars();
+            if state.view == ptr::from_ref(view) as usize
+                && let Some(token) = navigation
+            {
+                state
+                    .navigation
+                    .tracker
+                    .borrow_mut()
+                    .started(token.retain());
+            }
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn provisional_failure(
+            &self,
+            view: &WKWebView,
+            navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            self.navigation_failed(view, navigation);
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn load_failure(
+            &self,
+            view: &WKWebView,
+            navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            self.navigation_failed(view, navigation);
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
         fn commit(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
             let state = self.ivars();
+            if state.view != ptr::from_ref(view) as usize || !state.navigation.matches(navigation) {
+                return;
+            }
             state.signals.invalidate();
             state.signals.converted.set(false);
             unsafe { state.prior.webView_didCommitNavigation(view, navigation) }
@@ -88,6 +125,16 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn finish(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            let state = self.ivars();
+            if state.view != ptr::from_ref(view) as usize
+                || !state
+                    .navigation
+                    .tracker
+                    .borrow_mut()
+                    .settle(navigation, false)
+            {
+                return;
+            }
             unsafe {
                 self.ivars()
                     .prior
@@ -97,6 +144,12 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn terminated(&self, view: &WKWebView) {
+            let state = self.ivars();
+            if state.view != ptr::from_ref(view) as usize {
+                return;
+            }
+            state.navigation.invalidate();
+            state.context.request_repaint();
             self.ivars().signals.invalidate();
             unsafe {
                 self.ivars()
@@ -168,10 +221,17 @@ define_class!(
 );
 
 impl Delegate {
+    fn navigation_failed(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+        let state = self.ivars();
+        if state.view == ptr::from_ref(view) as usize && state.navigation.fail(navigation) {
+            state.context.request_repaint();
+        }
+    }
+
     pub fn install(
         view: &WKWebView,
         signals: Rc<Signals>,
-        document: Rc<Cell<u64>>,
+        navigation: super::super::navigation::Observer,
         context: Context,
         main: MainThreadMarker,
     ) -> Option<Retained<Self>> {
@@ -192,7 +252,7 @@ impl Delegate {
         let delegate = Self::alloc(main).set_ivars(State {
             prior,
             signals,
-            document,
+            navigation,
             context,
             view: ptr::from_ref(view) as usize,
         });
@@ -225,7 +285,7 @@ impl Delegate {
             let eligible = data.signals.gate.accept(
                 Request {
                     view: ptr::from_ref(view) as usize,
-                    document: data.document.get(),
+                    document: data.navigation.document.get(),
                     main_frame: main
                         && frame.isMainFrame()
                         && frame.webView().is_some_and(owner)

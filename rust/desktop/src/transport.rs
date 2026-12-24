@@ -494,17 +494,49 @@ fn desktop_frame(mut frame: Value) -> Option<Value> {
 }
 
 impl Link {
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        Self {
+            open: None,
+            events: mpsc::channel().1,
+            out: mpsc::sync_channel(1).0,
+            stop: Arc::new(AtomicBool::new(true)),
+            worker: None,
+        }
+    }
+
     #[cfg(feature = "smoke")]
     pub(crate) fn interrupt(&self) {
         self.stop.store(true, Ordering::Release);
     }
     pub fn launch(config: Config, ctx: egui::Context) -> Self {
+        Self::launch_after(None, config, ctx)
+    }
+
+    pub fn retry(
+        slot: &mut Option<Self>,
+        failure: &mut Option<String>,
+        config: Config,
+        ctx: egui::Context,
+    ) {
+        if failure.take().is_some() {
+            *slot = Some(Self::launch_after(slot.take(), config, ctx));
+        }
+    }
+
+    fn launch_after(previous: Option<Self>, config: Config, ctx: egui::Context) -> Self {
         let (tx, events) = mpsc::sync_channel(128);
         let (open, requests) = mpsc::sync_channel::<window::Open>(4);
         let (out, commands) = mpsc::sync_channel::<(u64, Outbound)>(32);
         let stop = Arc::new(AtomicBool::new(false));
         let quitting = stop.clone();
         let worker = thread::spawn(move || {
+            // Retire the old channels and join its host drain here, never in the
+            // Retry click handler. The profile lock outlives Host::drop.
+            drop(previous);
+            if quitting.load(Ordering::Acquire) {
+                return;
+            }
             let notify = |event| {
                 if tx.send(event).is_err() {
                     return false;
@@ -521,7 +553,6 @@ impl Link {
             };
             #[cfg(feature = "smoke")]
             let mut accounts = crate::smoke::accounts::Fixture::load();
-            let mut epoch = 0;
             let mut misses = 0;
             while !quitting.load(Ordering::Acquire) {
                 if !host.running() {
@@ -541,7 +572,10 @@ impl Link {
                     thread::sleep(Duration::from_millis(300));
                     continue;
                 };
-                epoch += 1;
+                // A replacement transport must not reuse the previous generation.
+                static NEXT_EPOCH: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
                 let mut authenticated = false;
                 let mut chat_windows = false;
                 let connected_at = Instant::now();
@@ -680,6 +714,13 @@ impl Link {
         }
     }
 
+    pub(crate) fn send_history(link: Option<&Self>, deck: &mut crate::deck::Deck, value: Value) {
+        let receipt = serde_json::json!({"type":value["type"], "session_id":value["session_id"], "request_id":value["request_id"]});
+        if !Self::send(link, deck.epoch, value) {
+            deck.failed_send(&receipt);
+        }
+    }
+
     pub fn send(link: Option<&Self>, epoch: u64, value: Value) -> bool {
         let outbound = Outbound(value);
         epoch > 0 && link.is_some_and(|link| link.out.try_send((epoch, outbound)).is_ok())
@@ -700,6 +741,49 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn retry_retires_the_previous_receiver_without_waiting_for_its_profile_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let lock = std::fs::File::create(root.path().join("desktop.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (release, drain) = mpsc::channel();
+        let (events, old_rx) = mpsc::channel();
+        events
+            .send(Event::Failed("old authentication failure".into()))
+            .unwrap();
+        let old = Link {
+            open: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            out: mpsc::sync_channel(1).0,
+            events: old_rx,
+            worker: Some(thread::spawn(move || {
+                drain.recv_timeout(Duration::from_secs(10)).unwrap();
+                drop(lock);
+            })),
+        };
+        let (ready, replacement) = mpsc::channel();
+        let ui = thread::spawn(move || {
+            let mut failure = Some("The host did not accept this window.".into());
+            let mut slot = Some(old);
+            let ctx = egui::Context::default();
+            Link::retry(&mut slot, &mut failure, config.clone(), ctx.clone());
+            let stop = slot.as_ref().unwrap().stop.clone();
+            Link::retry(&mut slot, &mut failure, config, ctx);
+            assert!(Arc::ptr_eq(&stop, &slot.as_ref().unwrap().stop));
+            ready.send(slot.unwrap()).unwrap();
+        });
+        let next = replacement.recv_timeout(Duration::from_secs(3)).unwrap();
+        ui.join().unwrap();
+        assert!(next.events.try_recv().is_err());
+        release.send(()).unwrap();
+        // Only a new launch which successfully acquired desktop.lock can
+        // reach this pre-spawn metadata check. No executable is provided.
+        let event = next.events.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(event, Event::Failed(s) if s == "Missing application metadata"));
+        assert!(events.send(Event::Offline).is_err());
+    }
 
     #[test]
     fn application_version_is_the_full_package_string_or_unavailable() {

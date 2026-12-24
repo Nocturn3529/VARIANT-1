@@ -55,6 +55,11 @@ Closing the main window or using the quit shortcut checks for unsent drafts, ope
 
 If work is present or the activity check fails, choose **Keep working**, **Minimize** or explicitly quit. Minimizing leaves the app running. Quitting discards unsaved work and can interrupt tasks. Requests already sent can still take effect. Wait for file operations to finish before quitting. A forced exit can bypass this check. Closing a detached chat window docks that chat.
 
+On macOS, **Quit** from the application menu, Command-Q and **Quit**
+from the Dock use the same review. An unanswered settings change can still
+take effect after you close its panel. If the desktop cannot confirm the
+result, check the saved value before sending another change.
+
 ### Choose how the Mac app starts
 
 The app normally starts with a window. In a regular Mac app bundle using its standard profile, go to **Settings → Workspace → General → Startup** and choose **Read startup settings**. Review each change before confirming it.

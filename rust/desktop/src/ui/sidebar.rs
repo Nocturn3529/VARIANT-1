@@ -97,6 +97,7 @@ impl Desktop {
             .clicked()
         {
             self.menu = false;
+            self.leave_settings();
             self.settings = Default::default();
             self.tasks.open();
             ui.ctx().request_repaint();

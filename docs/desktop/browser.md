@@ -30,6 +30,11 @@ With the managed browser installed, `--managed-browser` opens the review and cho
 
 ## Choose a browser on macOS
 
+The built-in browser denies website requests for the camera and
+microphone, including requests from embedded frames and pop-ups.
+For a call, open the site in a browser where you can review its device
+permissions. The desktop's own voice controls are separate.
+
 In **Settings → Browser**, check which browser this chat uses and whether it inherits the default. **Refresh** checks the chat’s tab inventory without opening a tab. **List saved recordings** shows names and sizes of completed recordings owned by this chat.
 
 If you start an HTTP or HTTPS download from the main page of a visible built-in tab, check the source and choose **Save…**. In the macOS dialog, choose a new filename in a local folder outside the app and its profile. Cancel to decline. The limit is 256 MiB. An existing file is never replaced. Stay on the same page while the download finishes. The file stays local and is not shared with the chat. Use the main tab for downloads.

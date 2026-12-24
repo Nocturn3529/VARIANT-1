@@ -189,3 +189,10 @@ fn hidden_pane_drops_pending_capture_and_find_state() {
     assert!(tab.find.is_none() && !tab.meta.presented);
     assert!(!browser.capture_available && !browser.take_capture_request());
 }
+
+#[test]
+fn wry_without_the_optional_popup_delegate_also_denies_media() {
+    for kind in [wry::PermissionKind::Camera, wry::PermissionKind::Microphone] {
+        assert!(matches!(permission(kind), wry::PermissionResponse::Deny));
+    }
+}

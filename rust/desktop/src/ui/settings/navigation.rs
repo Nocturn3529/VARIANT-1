@@ -65,7 +65,7 @@ const GROUPS: &[(&str, &[Page])] = &[
 ];
 
 impl Page {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Guide => "Get started",

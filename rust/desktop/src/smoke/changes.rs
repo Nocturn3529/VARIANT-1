@@ -82,20 +82,23 @@ impl Smoke {
                 ""
             }
             (13, 8) if app.deck.active == self.second && !active => {
-                assert!(view.list.is_none() && patch.is_none());
-                "Refresh changes"
+                assert!(!view.open && view.list.is_none() && patch.is_none());
+                "Review changes"
             }
             (13, 9) if active && app.deck.active == self.second && view.list.is_some() => {
+                "Refresh changes"
+            }
+            (13, 10) if active && app.deck.active == self.second && view.list.is_some() => {
                 "Changed path 1"
             }
-            (13, 10) if patch.is_some() => {
+            (13, 11) if patch.is_some() => {
                 let p = patch.unwrap();
                 assert_eq!(p.lines, ["+Notebook • Δelta"]);
                 app.change(Some(&self.first));
                 ""
             }
-            (13, 11) if first && !active && patch.is_none() => "Hide changes",
-            (13, 12) | (32, 2) if !view.open => return false,
+            (13, 12) if first && !active && patch.is_none() => "Hide changes",
+            (13, 13) | (32, 2) if !view.open => return false,
             _ => return true,
         };
         if !hit.is_empty() {

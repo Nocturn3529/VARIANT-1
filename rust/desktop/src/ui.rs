@@ -19,6 +19,8 @@ mod dock;
 use dock::{Dock, Pane};
 mod engine;
 mod exit;
+#[cfg(target_os = "macos")]
+pub(crate) use exit::install_quit;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod files;
 #[cfg(target_os = "macos")]
@@ -130,6 +132,7 @@ pub struct Desktop {
     pub(crate) browser: crate::windows_browser::Browser,
     pub menu: bool,
     pub(crate) settings: settings::Settings,
+    settings_receipts: settings::Receipts,
     pub(crate) server: Option<Box<crate::local_server::Panel>>,
     pub(crate) accounts: Option<crate::accounts::Accounts>,
     pub(super) models: picker::Picker,
@@ -230,6 +233,7 @@ impl Desktop {
             focus_request: None,
             exit: Default::default(),
             activity: Default::default(),
+            settings_receipts: Default::default(),
             footer_ui: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             status_menu: Default::default(),
@@ -640,10 +644,7 @@ impl Desktop {
             value["type"].as_str(),
             Some("chat:history:before" | "chat:history:around")
         ) {
-            let receipt = serde_json::json!({"type":"chat:history:before","session_id":value["session_id"],"request_id":value["request_id"]});
-            if !Link::send(self.link.as_ref(), self.deck.epoch, value) {
-                self.deck.failed_send(&receipt);
-            }
+            Link::send_history(self.link.as_ref(), &mut self.deck, value);
             return;
         }
         if value["type"] == "chat"
@@ -886,9 +887,16 @@ impl Desktop {
                             self.post(Some(options));
                         }
                         self.post(command);
+                    } else {
+                        self.settings_receipts.account_reply(
+                            &mut self.deck,
+                            Some(reply),
+                            std::time::Instant::now(),
+                        );
                     }
                 }
                 Wire::Frame(mut value) => {
+                    self.poll_settings_receipts(Some(&value));
                     if self.footer_ui.receive(&value, &self.deck) {
                         continue;
                     }
@@ -1274,14 +1282,16 @@ impl Desktop {
                     #[cfg(target_os = "macos")]
                     self.startup_window.failed(ctx);
                     self.activity.offline(false);
-                    self.settings.discard_external(&mut self.deck);
+                    self.leave_settings();
                     self.drop_recent();
                     self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
                     self.server = None;
-                    self.accounts = None;
+                    if let Some(panel) = self.accounts.take() {
+                        self.settings_receipts.hold_account(panel, self.deck.epoch);
+                    }
                     self.tasks.offline();
                     self.attachments.managed = None;
                     self.attachments.managed_available = false;
@@ -1296,14 +1306,16 @@ impl Desktop {
                     self.startup_window.failed(ctx);
                     self.activity.offline(true);
                     self.application_version = None;
-                    self.settings.discard_external(&mut self.deck);
+                    self.leave_settings();
                     self.drop_recent();
                     self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
                     self.server = None;
-                    self.accounts = None;
+                    if let Some(panel) = self.accounts.take() {
+                        self.settings_receipts.hold_account(panel, self.deck.epoch);
+                    }
                     self.tasks.offline();
                     self.attachments.managed = None;
                     self.attachments.managed_available = false;
@@ -1315,6 +1327,13 @@ impl Desktop {
                     self.menu = false
                 }
             }
+        }
+        self.poll_settings_receipts(None);
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if !self.pinned
+            && let Some(command) = self.deck.managed_browser.retry(std::time::Instant::now())
+        {
+            self.post_managed_browser(command);
         }
         #[cfg(target_os = "macos")]
         {
@@ -1372,6 +1391,7 @@ impl Desktop {
         self.finish_sidebar_detach(ctx);
         self.tick_footer(ctx);
         self.tick_continuity(ctx);
+        self.bind_workbench();
         self.tick_console(ctx);
         if self.computer.waiting() {
             let cmd = self
@@ -1448,7 +1468,7 @@ impl Desktop {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
-            self.settings.discard_external(&mut self.deck);
+            self.leave_settings();
             self.settings.toggle();
             self.menu = false;
             return;
@@ -1749,9 +1769,12 @@ impl Desktop {
                         self.menu = false;
                     } else {
                         if retry {
-                            self.link.take();
-                            self.link = Some(Link::launch(self.config.clone(), ui.ctx().clone()));
-                            self.failure = None
+                            Link::retry(
+                                &mut self.link,
+                                &mut self.failure,
+                                self.config.clone(),
+                                ui.ctx().clone(),
+                            );
                         }
                         self.deck.notice.clear();
                         if let Some(c) = self.deck.chats.get_mut(&active) {

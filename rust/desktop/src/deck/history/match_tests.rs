@@ -43,6 +43,23 @@ fn open(d: &mut Deck, now: Instant) -> Value {
     cmd
 }
 
+#[test]
+fn rejected_local_send_clears_only_the_matching_history_request() {
+    use crate::transport::Link;
+    for action in [Action::ViewMatch, Action::Earlier] {
+        let now = Instant::now();
+        let mut deck = found(true);
+        let cmd = deck.history_action(action, now).unwrap();
+        let mut stale = cmd.clone();
+        stale["request_id"] = "old".into();
+        Link::send_history(None, &mut deck, stale);
+        assert!(deck.history_header(now).unwrap().waiting);
+        Link::send_history(None, &mut deck, cmd);
+        assert!(!deck.history_header(now).unwrap().waiting);
+        assert_eq!(deck.chats["a"].draft, "Keep this draft");
+    }
+}
+
 fn reply(cmd: &Value) -> Value {
     let messages: Vec<_> = (0..5)
         .map(|i| {

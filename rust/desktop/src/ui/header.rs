@@ -162,7 +162,7 @@ impl Desktop {
         let preferences = tool(ui, "Settings", settings, Icon::Gear, self.settings.open);
         self.manager.watch("Settings", &preferences);
         if preferences.clicked() {
-            self.settings.discard_external(&mut self.deck);
+            self.leave_settings();
             self.settings.toggle();
             self.menu = false;
         }

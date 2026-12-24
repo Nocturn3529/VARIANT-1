@@ -73,6 +73,19 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn saving(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            p.receipt
+                .as_ref()
+                .is_some_and(|r| r["changed"] == true || r["cancelled"] == true)
+        })
+    }
+
+    pub(super) fn background(&mut self, now: Instant) -> Option<&'static str> {
+        self.expire(now);
+        (!self.saving()).then_some(self.notice)
+    }
+
     pub(super) fn new(deck: &Deck) -> Option<Self> {
         if !(deck.plugin_review || deck.plugin_queue) || !deck.ready() {
             return None;

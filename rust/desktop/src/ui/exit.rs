@@ -8,7 +8,11 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "macos")]
+mod macos;
 mod review;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::install_quit;
 #[cfg(test)]
 mod tests;
 
@@ -58,6 +62,7 @@ impl Local {
     fn count(&mut self, app: &Desktop) {
         self.count_chats(&app.deck);
         self.count_settings(&app.settings, app.accounts.as_ref());
+        self.pending += usize::from(app.settings_receipts.pending());
         if app.exit.available != Some(true)
             && app
                 .settings
@@ -72,6 +77,8 @@ impl Local {
         self.edits += usize::from(app.tasks.editor.is_some());
         self.pending += usize::from(
             app.console.writing()
+                || app.console.direct.pending()
+                || app.server.as_ref().is_some_and(|s| s.saving())
                 || app.attachments.busy()
                 || app.dictating()
                 || app.computer.pending.is_some()
@@ -80,6 +87,19 @@ impl Local {
                 || app.continuity.writing()
                 || app.tools.writing(),
         );
+        #[cfg(target_os = "macos")]
+        {
+            use crate::voice::{reply, sample};
+            self.pending += usize::from(
+                app.manual_reply
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.step, reply::Step::Waiting))
+                    || matches!(
+                        app.settings.voice.as_ref().and_then(|p| p.sample_step()),
+                        Some(sample::Step::Waiting { .. } | sample::Step::Cancelling)
+                    ),
+            );
+        }
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             self.files += app.files.dirty_count();
@@ -96,6 +116,7 @@ impl Local {
         self.edits += usize::from(settings.editing());
         self.pending += usize::from(settings.saving());
         if let Some(account) = accounts {
+            self.pending += usize::from(account.saving());
             match &account.stage {
                 Stage::EditAccess(edit) => {
                     self.edits += usize::from(edit.next != edit.status.saved)
@@ -104,16 +125,11 @@ impl Local {
                 | Stage::ReviewKey(_)
                 | Stage::EditFoundry(_)
                 | Stage::ReviewFoundry(_) => self.edits += 1,
-                Stage::SavingAccess { .. }
-                | Stage::SavingKey { .. }
-                | Stage::SavingFoundry { .. }
-                | Stage::Waiting { .. }
-                | Stage::Canceling { .. } => self.pending += 1,
-                Stage::Endpoints(panel) => match panel.page {
-                    Page::Form { .. } | Page::Review(_) => self.edits += 1,
-                    Page::Saving { .. } => self.pending += 1,
-                    _ => (),
-                },
+                Stage::Endpoints(panel)
+                    if matches!(panel.page, Page::Form { .. } | Page::Review(_)) =>
+                {
+                    self.edits += 1
+                }
                 _ => (),
             }
         }
@@ -169,6 +185,8 @@ impl Desktop {
             return;
         }
         let shortcut = self.windows.take_quit();
+        #[cfg(target_os = "macos")]
+        let shortcut = macos::take_request() || shortcut;
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let action = self.status_menu.poll();
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

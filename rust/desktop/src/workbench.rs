@@ -4,6 +4,8 @@ mod disk;
 #[cfg(windows)]
 #[path = "workbench/windows.rs"]
 mod disk;
+#[cfg(test)]
+mod retention_tests;
 #[cfg(all(test, not(windows)))]
 mod tests;
 #[cfg(all(unix, any(test, target_os = "linux")))]
@@ -17,7 +19,7 @@ mod windows_tests;
 use crate::deck::Summary;
 use disk::{Listing, Location, Node, Snapshot};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Error},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, channel},
@@ -339,11 +341,16 @@ struct Pending {
     rx: Receiver<io::Result<Done>>,
 }
 
+// A single workspace can retain sixteen pairs of 512 KiB editor buffers.
+// Keep recent owners in addition to any drafts and outstanding file work.
+const RECENT_WORKSPACES: usize = 8;
+
 #[derive(Default)]
 pub(crate) struct Files {
     pub changes: changes::Changes,
     pub open: bool,
     workspaces: HashMap<Owner, Workspace>,
+    recent: VecDeque<Owner>,
     pending: Option<Pending>,
 }
 
@@ -371,7 +378,38 @@ impl Files {
     pub(crate) fn forget_project(&mut self, chat: &str) {
         if !self.locked(chat) {
             self.workspaces.retain(|owner, _| owner.chat != chat);
+            self.recent.retain(|owner| owner.chat != chat);
         }
+    }
+
+    fn trim(&mut self) {
+        if self.recent.len() <= RECENT_WORKSPACES {
+            return;
+        }
+        let mut rank = 0;
+        self.recent.retain(|owner| {
+            rank += 1;
+            if rank <= RECENT_WORKSPACES
+                || self.pending.as_ref().is_some_and(|p| p.owner == *owner)
+                || self
+                    .workspaces
+                    .get(owner)
+                    .is_some_and(|w| w.tabs.iter().any(Tab::dirty))
+            {
+                return true;
+            }
+            self.workspaces.remove(owner);
+            false
+        });
+    }
+
+    fn visit(&mut self, owner: &Owner) -> &mut Workspace {
+        if self.recent.front() != Some(owner) {
+            self.recent.retain(|o| o != owner);
+            self.recent.push_front(owner.clone());
+            self.trim();
+        }
+        self.workspaces.entry(owner.clone()).or_default()
     }
 
     pub fn workspace(&mut self, owner: &Owner) -> &mut Workspace {
@@ -383,7 +421,7 @@ impl Files {
         {
             self.start(owner, Action::Refresh);
         }
-        self.workspaces.entry(owner.clone()).or_default()
+        self.visit(owner)
     }
 
     pub fn file_view(
@@ -421,11 +459,11 @@ impl Files {
                 None
             };
             if let Some(message) = warning {
-                self.workspaces.entry(owner.clone()).or_default().error = Some(message.into());
+                self.visit(owner).error = Some(message.into());
                 return;
             }
         }
-        let state = self.workspaces.entry(owner.clone()).or_default();
+        let state = self.visit(owner);
         let Some(task) = state.request(action) else {
             return;
         };
@@ -465,5 +503,6 @@ impl Files {
             state.complete(done);
         }
         self.pending = None;
+        self.trim();
     }
 }

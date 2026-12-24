@@ -6,6 +6,7 @@ mod chrome_tests;
 mod downloads;
 mod find;
 pub(crate) mod manual;
+mod navigation;
 mod popup;
 pub(crate) mod preferences;
 mod store;
@@ -57,6 +58,12 @@ fn permitted(url: &str) -> bool {
     })
 }
 
+// The embedded browser has no user review flow for device permissions.
+// Keep Wry closed even if the optional pop-up delegate cannot be installed.
+fn permission(_: wry::PermissionKind) -> wry::PermissionResponse {
+    wry::PermissionResponse::Deny
+}
+
 fn target(address: &str) -> Option<String> {
     let input = address.trim();
     if input.is_empty() {
@@ -77,6 +84,7 @@ struct Tab {
     popup: popup::Local,
     find: Option<find::Find>,
     viewport: viewport::Viewport,
+    tracker: navigation::Tracker,
     loading: Rc<Cell<bool>>,
     document: Rc<Cell<u64>>,
     previous_document: Rc<Cell<u64>>,
@@ -90,6 +98,15 @@ struct Tab {
 
 impl Tab {
     fn record_commit(&mut self, url: String, editing: bool) -> bool {
+        if url == "about:blank" {
+            let dirty = !self.loaded.is_empty();
+            if self.address == self.loaded || (dirty && !editing) {
+                self.address.clear();
+            }
+            self.loaded.clear();
+            self.title.borrow_mut().clear();
+            return dirty;
+        }
         if url == self.loaded || !permitted(&url) {
             return false;
         }
@@ -140,7 +157,7 @@ impl Tab {
         bounds: wry::Rect,
         storage: &Storage,
         url: &str,
-    ) -> wry::Result<()> {
+    ) -> Result<(), ()> {
         let main = MainThreadMarker::new().expect("WebKit views run on the app thread");
         let config = unsafe {
             let config = WKWebViewConfiguration::new(main);
@@ -167,6 +184,7 @@ impl Tab {
             .with_autoplay(false)
             .with_background_color((10, 11, 11, 255))
             .with_navigation_handler(|value| value == "about:blank" || permitted(&value))
+            .with_permission_handler(permission)
             .with_download_started_handler(|_, _| false)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_document_title_changed_handler(move |text| {
@@ -183,11 +201,12 @@ impl Tab {
                 }
                 refresh.request_repaint()
             })
-            .build_as_child(frame)?;
+            .build_as_child(frame)
+            .map_err(|_| ())?;
         self.downloads
-            .install(&view, self.document.clone(), ctx, main);
+            .install(&view, navigation::Observer::new(self), ctx, main);
         self.popup.install(&view, self.document.clone(), ctx, main);
-        view.load_url(url)?;
+        self.load(&view, url)?;
         self.view = Some(view);
         Ok(())
     }

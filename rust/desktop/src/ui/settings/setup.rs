@@ -172,6 +172,7 @@ impl Desktop {
     pub(in crate::ui) fn open_setup(&mut self, ctx: &Context) {
         if !self.pinned {
             self.menu = false;
+            self.leave_settings();
             self.settings = Settings {
                 open: true,
                 guide: true,

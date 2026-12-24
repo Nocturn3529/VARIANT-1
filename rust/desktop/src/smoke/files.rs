@@ -61,17 +61,26 @@ impl Smoke {
             (13, 6) if draft.is_none() => "File row 0",
             (13, 7) if draft == Some(AMBER) => {
                 assert_eq!(view.unwrap().tabs.len(), 1);
+                "Hide right panel"
+            }
+            (13, 8) if app.manager.targets.contains_key("Show right panel") => {
+                assert_eq!(draft, Some(AMBER));
+                assert!(!app.manager.targets.contains_key("Edit file"));
                 app.change(Some(&self.second));
                 ""
             }
-            (13, 8) if app.deck.active == self.second && draft.is_none() => "File row 0",
-            (13, 9) if draft == Some("# Field notes\n\n") => "Edit file",
-            (13, 10) => {
+            (13, 9) if app.deck.active == self.second => {
+                assert!(!shown && draft.is_none());
+                "Project files"
+            }
+            (13, 10) if app.deck.active == self.second && draft.is_none() => "File row 0",
+            (13, 11) if draft == Some("# Field notes\n\n") => "Edit file",
+            (13, 12) => {
                 self.replace_editor(INDIGO);
                 ""
             }
-            (13, 11) if draft == Some(INDIGO) => "Save file",
-            (13, 12)
+            (13, 13) if draft == Some(INDIGO) => "Save file",
+            (13, 14)
                 if draft == Some(INDIGO) && !view.as_ref().unwrap().current().unwrap().dirty() =>
             {
                 #[cfg(windows)]
@@ -83,8 +92,13 @@ impl Smoke {
                 app.change(Some(&self.first));
                 ""
             }
-            (13, 13) if app.deck.active == self.first && draft == Some(AMBER) => "Save file",
-            (13, 14) if draft == Some(AMBER) && view.as_ref().unwrap().error.is_some() => {
+            (13, 15) if app.deck.active == self.first => {
+                assert_eq!(draft, Some(AMBER));
+                assert!(!app.manager.targets.contains_key("Edit file"));
+                "Show right panel"
+            }
+            (13, 16) if app.deck.active == self.first && draft == Some(AMBER) => "Save file",
+            (13, 17) if draft == Some(AMBER) && view.as_ref().unwrap().error.is_some() => {
                 assert!(view.as_ref().unwrap().current().unwrap().dirty());
                 assert_eq!(
                     fs::read_to_string(project.join("Notes 東京.md")).unwrap(),
@@ -93,7 +107,7 @@ impl Smoke {
                 self.snapshot(ctx, "conflict");
                 ""
             }
-            (13, 15) if self.output.join("conflict.png").exists() => {
+            (13, 18) if self.output.join("conflict.png").exists() => {
                 for pressed in [true, false] {
                     self.input.push(Event::Key {
                         key: eframe::egui::Key::Q,
@@ -105,11 +119,11 @@ impl Smoke {
                 }
                 ""
             }
-            (13, 16) => "Keep editing",
-            (13, 17) if !quitting && draft == Some(AMBER) => "Close file",
-            (13, 18) if view.as_ref().is_some_and(|w| w.confirming) => "Discard edits",
-            (13, 19) if draft.is_none() && clean => "Hide files",
-            (13, 20) if !shown => return false,
+            (13, 19) => "Keep editing",
+            (13, 20) if !quitting && draft == Some(AMBER) => "Close file",
+            (13, 21) if view.as_ref().is_some_and(|w| w.confirming) => "Discard edits",
+            (13, 22) if draft.is_none() && clean => "Hide files",
+            (13, 23) if !shown => return false,
             (32, 2) if draft == Some(INDIGO) => "Hide files",
             (32, 3) if !shown => return false,
             _ => return true,
