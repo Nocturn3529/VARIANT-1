@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from tests.host import test_host as host_api
 from tests.host.test_host import BINARY, execution, native_session, running
 
 
@@ -19,6 +20,7 @@ HIDDEN = {
 COMMAND = """
 import os
 assert os.environ["FIXTURE"] == "visible" and os.environ["VARIANT1_RUSTIC"] == "ordinary"
+assert all(k not in os.environ for k in ("PYTHONPATH", "PYTHONSTARTUP", "DATABASE_URL", "UNRELATED"))
 assert not any(k.upper().startswith("VARIANT1_RUST_") for k in os.environ)
 assert not any(k.upper() == "VARIANT1_SECRETSTORE_KEY" for k in os.environ)
 """
@@ -32,7 +34,16 @@ def stored(path, process):
 
 
 @native
-def test_native_process_stores_only_effective_overrides(tmp_path):
+def test_native_process_stores_only_effective_overrides(tmp_path, monkeypatch):
+    original = host_api.environment
+    monkeypatch.setattr(host_api, "environment", lambda profile, owner: {
+        **original(profile, owner),
+        "FIXTURE": "ambient-marker",
+        "PYTHONPATH": "ambient-marker",
+        "PYTHONSTARTUP": "ambient-marker",
+        "DATABASE_URL": "ambient-marker",
+        "UNRELATED": "ambient-marker",
+    })
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         chat = native_session(ws)
         row = execution(ws, chat, "process:start", command=[sys.executable, "-I", "-B", "-c", COMMAND],
@@ -42,3 +53,5 @@ def test_native_process_stores_only_effective_overrides(tmp_path):
         assert row["recipe"]["environment"] == done["recipe"]["environment"] == VISIBLE
     raw = stored(tmp_path / "data/execution/execution.sqlite3", row["id"])
     assert json.loads(raw)["environment"] == VISIBLE
+    assert "ambient-marker" not in raw + json.dumps([row, done])
+    assert b"ambient-marker" not in host.log.read_bytes()
