@@ -152,3 +152,19 @@ assert not view.get('image') and not view.snapshot.get('screenshot_artifact_ref'
 print('verified')
 """)
     assert visits == ["/draft"]
+
+
+def test_optional_null_target_keeps_the_selected_page_but_invalid_ids_still_fail(tmp_path, provider, forms):
+    site, visits = forms
+    execute(tmp_path, provider, site, """
+view = browser.navigate(site + '/draft')
+assert browser.read(target_id=None).page.id == view.page.id
+try:
+    browser.navigate(site + '/block', target_id='')
+except Exception as exc:
+    assert exc.receipt['status'] == 'failed'
+else:
+    raise AssertionError('An empty target is not the default page')
+print('verified')
+""")
+    assert visits == ["/draft"]
