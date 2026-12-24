@@ -11,7 +11,7 @@ import pytest
 from tests.artifact_fixture import ContentAddressedArtifactStore
 from tests.host import test_host as host
 from tests.host.test_host import BINARY, finish, frame, inventory, loopback_provider, submit, worker_reply
-from tests.tools.test_catalog_controls import catalog
+from tests.tools.test_catalog_controls import catalog, control
 from tests.profiles.test_electron_profile import desktop, selected
 from tests.packaging.test_packaged import SUFFIX
 from tests.profiles.test_profile_check import snapshot
@@ -153,6 +153,57 @@ def rehearse_interrupted_install(home, package, inspector, interrupt_and_restore
         }
 
 
+# These two layouts differ only in computer.focus's foreground verification
+# description. A different structural change needs its own review.
+FOCUS_CATALOGS = (
+    "astb.catalog.a1f79b4bf969b3674a051191.v0",
+    "astb.catalog.8d7cb2504dacfd9ea37ee9b9.v0",
+)
+
+
+def review_focus_catalog(ws, sid, before, *, returning=False):
+    """Exercise explicit approval only in the disposable handoff chat."""
+    state = catalog(ws)
+    if state["rebase_required"] is False:
+        return None
+    prior, target = FOCUS_CATALOGS[::-1] if returning else FOCUS_CATALOGS
+    hint = state["rebase_hint"]
+    revision = state["mount_revision"]
+    # A stale view suppresses permissions. Check the previous host's fresh
+    # observation as well, before requesting any change.
+    if not (
+        before["rebase_required"] is False and before["source"] == "native"
+        and before["catalog_release_id"] == before["current_catalog_release_id"] == prior
+        and before["mount_revision"] == revision and before["mutation_enabled"] is False
+        and before["active_slots"] == [] and before["selected_category_id"] is None
+        and state["rebase_required"] is True and state["source"] == "native" and state["exists"] is True
+        and state["catalog_release_id"] == prior and state["current_catalog_release_id"] == target
+        and hint["reason"] == "stale_catalog_release"
+        and hint["expected_release_id"] == prior and hint["target_release_id"] == target
+        and hint["expected_mount_revision"] == revision and hint["requires_idle"] is True
+        and hint["requires_kernel_restart"] is True
+        and state["mutation_enabled"] is False and state["active_slots"] == []
+        and state["selected_category_id"] is None and not inventory(ws)
+    ):
+        raise AssertionError("unexpected catalog transition in handoff fixture")
+    assert control(ws, sid, state, "rebase", confirmed=False) == "invalid_catalog_request"
+    assert control(ws, sid, state, "rebase", expected_mount_revision=revision + 1) == "stale_catalog"
+    assert catalog(ws) == state
+    receipt = control(ws, sid, state, "rebase", ok=True, expected_rebase_reason=hint["reason"])
+    assert receipt["changed"] and receipt["rebased_from"] == prior
+    assert receipt["catalog_release_id"] == target and receipt["discarded_rows"] == 0
+    assert receipt["mount_revision"] == revision + 1
+    assert control(ws, sid, state, "rebase") == "stale_catalog"
+    after = catalog(ws)
+    assert after["catalog_release_id"] == target and after["rebase_required"] is False
+    assert after["mount_revision"] == receipt["mount_revision"]
+    assert after["mutation_enabled"] is False and after["active_slots"] == [] and not inventory(ws)
+    assert host.runtime_status(ws, sid)["kernel"]["state"] == "absent"
+    return {"from": prior, "to": target, "revision": receipt["mount_revision"],
+            "discarded_rows": receipt["discarded_rows"], "mutation_state_discarded": receipt["mutation_state_discarded"],
+            "unconfirmed_rejected": True, "stale_revision_rejected": True, "replay_rejected": True}
+
+
 def rehearse(home, package=None, *, previous_host=None, previous_package=None,
              install_candidate=None, restore_previous=None):
     assert not previous_package or previous_host == previous_package / "bin" / ("variant1-host" + SUFFIX)
@@ -177,6 +228,7 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None,
             check_chat(session, sid, [])
             assert not provider.calls
             turn(ws, sid, "initial", prompts[0])
+            original_catalog = catalog(ws)
         saved = ContentAddressedArtifactStore(str(source / "data/astb/artifacts")).put_bytes(
             b"handoff fixture", scope="chat:" + sid, kind="attachment", media_type="text/plain"
         )
@@ -191,7 +243,7 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None,
         assert ready["artifact_integrity"]["objects"] >= 1
         with trial_chat(trial, binary, package) as (ws, session):
             check_chat(session, sid, prompts)
-            assert catalog(ws)["rebase_required"] is False
+            upgrade_review = review_focus_catalog(ws, sid, original_catalog)
             assert len(provider.calls) == 1
             provider.tool = cell(effect, sid, bool(package))
             prompts.append("Run one cell")
@@ -203,6 +255,7 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None,
         with trial_chat(trial, binary, package) as (ws, session):
             check_chat(session, sid, prompts)
             rejections = reject_duplicates(ws, sid, "initial", "trial")
+            trial_catalog = catalog(ws)
             assert not inventory(ws)
         after = selected(binary, source, "check", "--verify-history", trial, "--verify-upgrade", "--verify-artifacts")
         assert after["verified_history"]["extended_branches"] == 1
@@ -219,7 +272,8 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None,
             assert recovered["verified_copy"] == baseline["verified_copy"]
         with previous(trial) as (ws, session):
             check_chat(session, sid, prompts)
-            assert catalog(ws)["rebase_required"] is False
+            return_review = review_focus_catalog(ws, sid, trial_catalog, returning=True)
+            assert bool(upgrade_review) == bool(return_review)
             rejections += reject_duplicates(ws, sid, "initial", "trial")
             assert len(provider.calls) == 3
             prompts.append("After rollback")
@@ -256,6 +310,7 @@ def rehearse(home, package=None, *, previous_host=None, previous_package=None,
         assert len(session["messages"]) == 6 and rejections == 5
         return {
             "layout": "relocated" if package else "source",
+            **({"catalog_reviews": [upgrade_review, return_review]} if upgrade_review else {}),
             "turns": len(prompts), "messages": len(session["messages"]),
             "provider_calls": len(provider.calls), "cell_executions": effect.stat().st_size,
             **({"rollback_cell_executions": returned.stat().st_size} if previous_package else {}),

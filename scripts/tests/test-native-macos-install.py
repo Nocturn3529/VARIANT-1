@@ -270,6 +270,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
             sid = session["id"]
             fixture.check_chat(session, sid, [])
             fixture.turn(ws, sid, "initial", prompts[0])
+            original_catalog = fixture.catalog(ws)
         artifact = fixture.ContentAddressedArtifactStore(str(original / "data/astb/artifacts")).put_bytes(
             b"Mac installation fixture", scope="chat:" + sid, kind="attachment", media_type="text/plain")
         before = fixture.snapshot(original)
@@ -278,7 +279,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
         first = backup(binary, original, trial)
         with fixture.trial_chat(trial, binary, root) as (ws, session):
             fixture.check_chat(session, sid, prompts)
-            assert fixture.catalog(ws)["rebase_required"] is False
+            upgrade_review = fixture.review_focus_catalog(ws, sid, original_catalog)
             assert len(provider.calls) == 1
             provider.tool = fixture.cell(effect, sid, True)
             prompts.append("One trial cell")
@@ -289,6 +290,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
         with fixture.trial_chat(trial, binary, root) as (ws, session):
             fixture.check_chat(session, sid, prompts)
             rejected = fixture.reject_duplicates(ws, sid, "initial", "trial")
+            trial_catalog = fixture.catalog(ws)
             assert not fixture.inventory(ws)
         after = profile_check(binary, original, "--verify-history", trial)
         assert after["verified_receipts"]["run_settlements"] == 1
@@ -301,7 +303,8 @@ def exercise_saved_data(home, live, upgrade, rollback):
         profile_check(binary, saved, "--verify-copy", trial)
         with fixture.previous_chat(trial, binary, root) as (ws, session):
             fixture.check_chat(session, sid, prompts)
-            assert fixture.catalog(ws)["rebase_required"] is False
+            return_review = fixture.review_focus_catalog(ws, sid, trial_catalog, returning=True)
+            assert bool(upgrade_review) == bool(return_review)
             rejected += fixture.reject_duplicates(ws, sid, "initial", "trial")
             assert len(provider.calls) == 3
             provider.tool = fixture.cell(returned, sid, True)
@@ -327,6 +330,7 @@ def exercise_saved_data(home, live, upgrade, rollback):
         assert len(provider.calls) == 5 and len(session["messages"]) == 6 and rejected == 5
         assert effect.read_bytes() == returned.read_bytes() == b"x" and not (trial / "backend.json").exists()
         return {"turns": len(prompts), "messages": len(session["messages"]), "loopback_requests": len(provider.calls),
+                **({"catalog_reviews": [upgrade_review, return_review]} if upgrade_review else {}),
                 "trial_effects": effect.stat().st_size, "return_effects": returned.stat().st_size,
                 "rejected_duplicates": rejected, "receipts": retained["verified_receipts"],
                 "retained_artifacts": retained["verified_artifacts"]["retained"],
