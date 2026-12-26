@@ -2,6 +2,21 @@ use eframe::egui::*;
 
 #[derive(Clone, Copy, Debug, Hash)]
 pub enum Icon {
+    Clip,
+    People,
+    Chat,
+    Display,
+    Cloud,
+    Plug,
+    Key,
+    Voice,
+    Info,
+    Sliders,
+    Book,
+    Bulb,
+    #[cfg(target_os = "macos")]
+    Image,
+    Check,
     Sidebar,
     Detach,
     Folder,
@@ -22,7 +37,6 @@ pub enum Icon {
     Dock,
     Pulse,
     Close,
-    #[cfg(any(target_os = "macos", windows))]
     Globe,
     Refresh,
     More,
@@ -36,8 +50,6 @@ pub enum Icon {
     Copy,
     Windows,
     Layout,
-    Minimize,
-    Maximize,
     Resize,
     Grip,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -55,6 +67,29 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Clip => "M20 11 11 20a5.5 5.5 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8",
+            Self::People => {
+                "M2 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M5 7a3.5 3.5 0 1 1 7 0 3.5 3.5 0 1 1-7 0Zm10-3a3.5 3.5 0 0 1 0 7m2 2a5 5 0 0 1 5 5v2"
+            }
+            Self::Chat => "M14 14H8l-5 4V4h13v7M10 17h6l5 4V9h-2",
+            Self::Display => "M3 4h18v13H3Zm6 17h6m-3 0v-4",
+            Self::Cloud => "M6 18a4.5 4.5 0 1 1 0-9A6.5 6.5 0 0 1 19 11a3.5 3.5 0 0 1-1 7Z",
+            Self::Plug => "M8 3v6m8-6v6M5 9h14v3a7 7 0 0 1-14 0Zm7 10v3",
+            Self::Key => "M15 3a6 6 0 1 1-1 12l-3 3H8v3H3v-5l6-6a6 6 0 0 1 6-7ZM17 7l.01.01",
+            Self::Voice => "M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4",
+            Self::Info => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 8v.2M11 12h1v5m-1 0h2",
+            Self::Sliders => {
+                "M3 7h10m4 0h4M3 17h4m4 0h10M13 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0ZM7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0Z"
+            }
+            Self::Book => {
+                "M3 5c3-1.5 6-1.5 9 0 3-1.5 6-1.5 9 0v15c-3-1.5-6-1.5-9 0-3-1.5-6-1.5-9 0ZM12 5v15"
+            }
+            Self::Bulb => "M9 17h6c0-3 4-4 4-9a7 7 0 0 0-14 0c0 5 4 6 4 9ZM10 21h4",
+            #[cfg(target_os = "macos")]
+            Self::Image => {
+                "M3 4h18v16H3Zm0 12 5-5 5 5 3-3 5 5M15 9a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0Z"
+            }
+            Self::Check => "M4 13l5 5L20 6",
             Self::Sidebar => "M3 4h18v16H3ZM8 4v16",
             Self::Detach => "M13 3h8v8M21 3 11 13M9 5H3v16h16v-6",
             Self::Folder => "M3 6h7l2 2h9v12H3Z",
@@ -77,7 +112,6 @@ impl Icon {
             Self::Dock => "M3 4h18v16H3Zm13 0v16",
             Self::Pulse => "M3 12h4l2.5-6 5 12L17 12h4",
             Self::Close => "m6 6 12 12M6 18 18 6",
-            #[cfg(any(target_os = "macos", windows))]
             Self::Globe => {
                 "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"
             }
@@ -95,9 +129,7 @@ impl Icon {
             Self::Copy => "M9 9h11v11H9ZM5 15H4V4h11v1",
             Self::Windows => "M4 8h12v12H4Zm4-4h12v12",
             Self::Layout => "M3 4h18v16H3Zm9 0v16M3 12h18",
-            Self::Minimize => "M5 12h14",
             Self::Resize => "M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6",
-            Self::Maximize => "M5 5h14v14H5Z",
             Self::Grip => "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Collapse => "M5 3v18m15-9H9m5-5-5 5 5 5",
@@ -148,8 +180,12 @@ fn texture(ctx: &Context, icon: Icon, size: u32) -> TextureHandle {
 }
 
 pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
+    symbol_at(p, center, icon, color, 16.);
+}
+
+pub fn symbol_at(p: &Painter, center: Pos2, icon: Icon, color: Color32, points: f32) {
     let ppp = p.pixels_per_point();
-    let size = (16. * ppp).round().clamp(12., 96.) as u32;
+    let size = (points * ppp).round().clamp(12., 96.) as u32;
     let length = size as f32 / ppp;
     let origin = pos2(
         ((center.x - length / 2.) * ppp).round() / ppp,

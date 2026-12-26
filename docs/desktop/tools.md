@@ -20,6 +20,8 @@ Use **Refresh list** after an update. Details are unavailable during cleanup. Th
 
 Open **Cache → Manage kernels** in an idle chat on the native Rust service. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
 
+**Manage kernels** also lists live sessions. When the worker reports memory use, hover over the graph for the recent sample count and peak. The graph starts over for a new process or generation. Choose **Open chat** to switch to the session’s chat when it is available in the main window. To act on that kernel, review the controls in the owning chat.
+
 If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
 
 Automatic restore requires the same Python patch version and platform. If a mismatch blocks a cell, the cell hasn’t run. Keep the stopped profile copy and reopen it in the original environment to recover your variables. To start empty, choose **Save checkpoints** or **No checkpoints** under **Cache → Manage kernels**, select **Apply settings** and submit the cell again. A later checkpoint can replace the saved one.
@@ -44,12 +46,14 @@ To start empty instead, choose **Save checkpoints** or **No checkpoints** and co
 
 ## Manage a chat’s tools
 
-With the native Rust service, open **Chats and windows → Tool catalog** or choose **Context → Tools** beside the model. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
+With the native Rust service, open **Chats and windows → Tool catalog** or choose **Context → Tools** beside the model. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish the current turn and pause any active goal first. **Reset tools** requires an empty queue.
+
+In the main window of a regular profile, choose **Review tools** in the message queue. If every message is **On hold**, Python is already closed and the catalog needs an update or repair, review the held message count and confirm the catalog change. While messages are on hold, the catalog panel cannot close Python for you. A changed queue or expired review requires a fresh check. The messages stay on hold. Choose **Back to message queue** and use **Continue** only when you’re ready to send.
 
 - **Reset tools** keeps the same catalog. It clears the selected category and revokes grants and saved tool references. When Mutation can write, active slots return to their original versions or empty slots. With Mutation off or frozen, activated tools stay in place. Drafts and version history survive. A host that supports reset while Python is idle keeps ordinary variables in the running process.
 - **Update catalog** is offered for incompatible releases. It removes native category history, grants, activations, drafts, versions, trial and run records, and receipts for this chat, even with Mutation frozen. The native authoring preference is kept. For a legacy Python catalog the original stays intact and native authoring starts off.
 - **Repair catalog** appears when the saved custom tools fail verification or the older Python catalog changed. Repair uses the current release, which may already be installed. It clears the selected category and grants, archives the existing custom tool records and turns off Mutation writes for this chat. Saved tool references stop working. If the reason changes during review, start a fresh review.
-- **Close Python** appears first if the operation requires a stopped process. Closing Python can lose in-memory work and has its own confirmation. Review the refreshed catalog separately before changing it.
+- With an empty queue, **Close Python** appears first if the operation requires a stopped process. Closing Python can lose in-memory work and has its own confirmation. Review the refreshed catalog separately before changing it.
 
 Each confirmation lasts 30 seconds. Escape or **Cancel** dismisses it. Switching chats, a changed revision or a disconnect invalidates it. Refresh after an uncertain result. The desktop never retries a change automatically.
 

@@ -61,7 +61,8 @@ pub(super) fn model(value: &str) -> bool {
 }
 
 pub(super) enum Change {
-    Draft(Draft),
+    Draft(Draft, bool),
+    Activate,
     Remove,
     Set(Zeroizing<String>),
     Clear,
@@ -92,8 +93,11 @@ pub(super) fn parse(v: &Value) -> Result<Submission> {
         Problem(BAD_FORM)
     );
     let action = text(v, "action")?;
-    let new = action == "create";
-    let row = if matches!(action, "edit" | "create") {
+    let new = matches!(action, "create" | "create_default");
+    let row = if matches!(
+        action,
+        "edit" | "create" | "create_default" | "edit_default"
+    ) {
         &v["endpoint"]
     } else {
         v
@@ -105,9 +109,9 @@ pub(super) fn parse(v: &Value) -> Result<Submission> {
         Problem(BAD_FORM)
     );
     let change = match action {
-        "create" | "edit" => {
+        "create" | "edit" | "create_default" | "edit_default" => {
             ensure!(
-                n == 6
+                n == 6 + usize::from(v.get("options").is_some())
                     && row
                         .as_object()
                         .is_some_and(|obj| obj.len() == if new { 4 } else { 5 })
@@ -117,9 +121,37 @@ pub(super) fn parse(v: &Value) -> Result<Submission> {
                 Problem(BAD_FORM)
             );
             let mut draft = Draft::parse(row, false)?;
-            draft.row["discover_models"] = false.into();
-            Change::Draft(draft)
+            draft.activate = action.ends_with("_default");
+            ensure!(
+                !draft.activate || v.get("options").is_some(),
+                Problem(BAD_FORM)
+            );
+            let mut fixed = false;
+            if let Some(options) = v.get("options") {
+                ensure!(
+                    options
+                        .as_object()
+                        .is_some_and(|obj| obj.len() == if new { 2 } else { 1 })
+                        && options["discover_models"].is_boolean(),
+                    Problem(BAD_FORM)
+                );
+                draft.row["discover_models"] = options["discover_models"].clone();
+                if new {
+                    let requested = options["provider_id"].as_str().context(Problem(BAD_FORM))?;
+                    if !requested.is_empty() {
+                        ensure!(form::id(requested), Problem(BAD_FORM));
+                        draft.row["id"] = requested.into();
+                        fixed = true;
+                    }
+                }
+            } else if new {
+                draft.row["discover_models"] = false.into();
+            } else {
+                draft.row.as_object_mut().unwrap().remove("discover_models");
+            }
+            Change::Draft(draft, fixed)
         }
+        "activate" if n == 7 => Change::Activate,
         "remove" if n == 7 => Change::Remove,
         "clear_key" if n == 7 => Change::Clear,
         "set_key" if n == 8 => {

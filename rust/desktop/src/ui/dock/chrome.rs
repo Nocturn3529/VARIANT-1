@@ -16,7 +16,7 @@ impl Desktop {
             let response = layout::tab_button(ui, rect, pane, &name, selected);
             self.manager.watch(&name, &response);
             if response.clicked() {
-                self.dock.focus = pane;
+                self.dock.reveal(pane);
                 ui.ctx().request_repaint();
             }
         }
@@ -54,29 +54,6 @@ impl Desktop {
         }
     }
 
-    pub(super) fn owner_caption(&self) -> String {
-        let title = self.deck.title();
-        let same_title = self
-            .deck
-            .sessions
-            .iter()
-            .filter(|s| !s.archived && s.title == title)
-            .nth(1)
-            .is_some();
-        if same_title {
-            format!(
-                "{} · {}",
-                self.deck
-                    .active
-                    .get(self.deck.active.len().saturating_sub(6)..)
-                    .unwrap_or(&self.deck.active),
-                title
-            )
-        } else {
-            title.to_owned()
-        }
-    }
-
     pub(super) fn pane_bar(
         &mut self,
         ui: &mut Ui,
@@ -85,51 +62,16 @@ impl Desktop {
         can_drag: bool,
         owner: &str,
     ) -> (bool, bool) {
-        let header = Rect::from_min_size(
+        let mut handle = Rect::from_min_size(
             rect.min,
-            vec2(rect.width(), if pane == Pane::Chat { HEADER } else { 24. }),
+            vec2(rect.width(), if pane == Pane::Chat { HEADER } else { 19. }),
         );
-        let mut handle = header;
-        let mut close = false;
-        if pane != Pane::Chat {
-            handle.max.x -= 4.;
-            let mut control = |ui: &mut Ui, name: &str, icon: Icon| {
-                let r =
-                    Rect::from_center_size(handle.right_center() - vec2(11., 0.), Vec2::splat(22.));
-                handle.max.x -= 22.;
-                tool(ui, name, r, icon, false)
-            };
-            let action = control(ui, pane.close(), Icon::Close);
-            self.manager.watch(pane.close(), &action);
-            close = action.clicked();
-            let zoom = self.dock.view.zoom == Some(pane);
-            let title = format!(
-                "{} {}",
-                if zoom { "Restore size of" } else { "Maximize" },
-                pane.label()
-            );
-            let maximize = control(
-                ui,
-                &title,
-                if zoom { Icon::Windows } else { Icon::Maximize },
-            );
-            self.manager.watch(&title, &maximize);
-            if maximize.clicked() {
-                self.dock.view.customized = true;
-                self.dock.view.zoom = (!zoom).then_some(pane);
-                self.dock.focus = pane;
-                ui.ctx().request_repaint();
+        let quiet = pane == Pane::Chat && owner.is_empty();
+        if quiet {
+            if !can_drag {
+                return (false, false);
             }
-            let title = format!("Minimize {}", pane.label());
-            let minimize = control(ui, &title, Icon::Minimize);
-            self.manager.watch(&title, &minimize);
-            if minimize.clicked() {
-                self.dock.restore_zoom();
-                self.dock.view.customized = true;
-                self.dock.view.minimized.push(pane);
-                self.dock.focus = Pane::Chat;
-                ui.ctx().request_repaint();
-            }
+            handle.max.x = handle.min.x + 16.;
         }
         let drag = ui.interact(
             handle,
@@ -137,66 +79,194 @@ impl Desktop {
             if can_drag {
                 Sense::click_and_drag()
             } else {
-                Sense::hover()
+                Sense::click()
             },
         );
         self.manager.watch(&format!("Move {}", pane.title()), &drag);
+        let start = can_drag && drag.drag_started_by(PointerButton::Primary);
         let p = ui.painter().with_clip_rect(handle);
-        let y = handle.center().y;
-        let mut x = handle.left() + 10.;
-        if can_drag {
-            symbol(
-                &p,
-                pos2(x + 2., y),
-                Icon::Grip,
-                if drag.hovered() || drag.dragged() {
-                    PAPER
-                } else {
-                    MUTED
-                },
-            );
-            x += 14.;
+        if quiet {
+            if drag.hovered() || drag.dragged() {
+                symbol(&p, handle.center(), Icon::Grip, PAPER);
+            }
+            drag.on_hover_cursor(CursorIcon::Grab)
+                .on_hover_text("Drag to rearrange the chat");
+            return (start, false);
+        }
+        let grip = can_drag && (drag.hovered() || drag.dragged());
+        if grip {
+            symbol(&p, handle.right_center() - vec2(12., 0.), Icon::Grip, MUTED);
         }
         fit(
             &p,
-            Rect::from_min_max(pos2(x, handle.top()), handle.max - vec2(5., 0.)),
+            Rect::from_min_max(
+                handle.min + vec2(10., 0.),
+                handle.max - vec2(if grip { 24. } else { 5. }, 0.),
+            ),
             owner,
             12.,
             SECONDARY,
         );
-        if matches!(pane, Pane::Changes | Pane::Terminal) {
-            let bar = Rect::from_min_size(header.left_bottom(), vec2(header.width(), HEADER));
-            let tab = Rect::from_min_size(
-                bar.min,
-                vec2(if pane == Pane::Terminal { 96. } else { 85. }, HEADER),
+        let mut close = false;
+        if pane.tool() {
+            let zoom = self.dock.view.zoom == Some(pane);
+            let name = format!(
+                "{} {}",
+                if zoom { "Restore size of" } else { "Maximize" },
+                pane.label()
             );
-            symbol(
-                ui.painter(),
-                tab.left_center() + vec2(18., 0.),
-                pane.icon(),
-                SECONDARY,
-            );
-            label(
-                ui.painter(),
-                tab.left_center() + vec2(32., 0.),
-                pane.label(),
-                11.5,
-                PAPER,
-            );
-            ui.painter()
-                .hline(bar.x_range(), bar.bottom() - 0.5, (1., SOFT_LINE));
-            ui.painter()
-                .hline(tab.shrink(8.).x_range(), bar.bottom() - 1., (2., PAPER));
+            let mut pop = drag.double_clicked();
+            drag.context_menu(|ui| {
+                let max = ui.button(&name);
+                self.manager.watch(&name, &max);
+                if max.clicked() {
+                    pop = true;
+                    ui.close();
+                }
+                if pane != Pane::Browser
+                    && self.can_detach(ui.ctx(), pane)
+                    && ui.button(format!("Detach {}", pane.label())).clicked()
+                {
+                    self.detach_panel(ui.ctx(), pane);
+                    ui.close();
+                }
+                if ui.button(format!("Minimize {}", pane.label())).clicked() {
+                    self.dock.minimize(pane);
+                    ui.close();
+                }
+                if ui.button(pane.close()).clicked() {
+                    close = true;
+                    ui.close();
+                }
+            });
+            if pop {
+                self.dock.zoom(pane);
+                ui.ctx().request_repaint();
+            }
         }
-        let start = can_drag && drag.drag_started_by(PointerButton::Primary);
-        if can_drag {
+        let drag = if can_drag {
             drag.on_hover_cursor(CursorIcon::Grab)
-                .on_hover_text(format!(
-                    "{owner}\nDrag to an edge to split or to the center to swap."
-                ));
         } else {
-            drag.on_hover_text(owner);
-        }
+            drag
+        };
+        let tip = match (can_drag, pane.tool()) {
+            (true, true) => "Drag to rearrange. Double-click to expand or restore.",
+            (_, true) => "Double-click to expand or restore.",
+            _ => "Drag to rearrange.",
+        };
+        drag.on_hover_text(format!("{owner}\n{tip}"));
         (start, close)
+    }
+
+    // Browser owns a real multi-tab strip. The other three tools share
+    // this strip in both the workbench and their native window.
+    pub(super) fn panel_tabs(
+        &mut self,
+        ui: &mut Ui,
+        pane: Pane,
+        rect: &mut Rect,
+        window: bool,
+    ) -> bool {
+        let bar = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
+        let mut tabs = sub(ui, bar, ("tool tabs", pane));
+        let ui = &mut tabs;
+        let right = |idx: f32| {
+            Rect::from_center_size(
+                bar.right_center() - vec2(15. + idx * 29., 0.),
+                Vec2::splat(26.),
+            )
+        };
+        let mut end = bar.right();
+        if !window {
+            let name = format!("Minimize {}", pane.label());
+            let hit = tool(ui, &name, right(0.), Icon::ChevronDown, false);
+            self.manager.watch(&name, &hit);
+            if hit.clicked() {
+                self.dock.minimize(pane);
+                ui.ctx().request_repaint();
+                return false;
+            }
+            end -= 29.;
+            if self.can_detach(ui.ctx(), pane) {
+                let name = format!("Detach {} panel", pane.label());
+                let hit = tool(ui, &name, right(1.), Icon::Detach, false);
+                self.manager.watch(&name, &hit);
+                if hit.clicked() {
+                    self.detach_panel(ui.ctx(), pane);
+                    return false;
+                }
+                end -= 29.;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if pane == Pane::Files {
+            let hit = tool(
+                ui,
+                "Open folder preview",
+                Rect::from_center_size(pos2(end - 15., bar.center().y), Vec2::splat(26.)),
+                Icon::Plus,
+                false,
+            );
+            self.manager.watch("Open folder preview", &hit);
+            if hit.clicked() {
+                self.dock.folders.pick(ui.ctx(), self.deck.epoch);
+            }
+            end -= 29.;
+        }
+        let width: f32 = match pane {
+            Pane::Terminal => 112.,
+            Pane::Changes => 100.,
+            _ => 88.,
+        };
+        let tab = Rect::from_min_size(bar.min, vec2(width.min((end - bar.left()).max(1.)), HEADER));
+        let close = Rect::from_center_size(tab.right_center() - vec2(14., 0.), Vec2::splat(22.));
+        let label = Rect::from_min_max(tab.min, pos2(close.left(), tab.bottom()));
+        let p = ui.painter();
+        p.hline(bar.x_range(), bar.bottom() - 0.5, (1., SOFT_LINE));
+        symbol(p, label.left_center() + vec2(17., 0.), pane.icon(), PAPER);
+        fit(
+            p,
+            Rect::from_min_max(label.min + vec2(31., 0.), label.max),
+            pane.label(),
+            11.5,
+            PAPER,
+        );
+        p.hline(
+            (tab.left() + 8.)..=(tab.right() - 2.),
+            tab.bottom() - 1.,
+            (2., PAPER),
+        );
+        let hit = tool(ui, pane.close(), close, Icon::Close, false);
+        self.manager.watch(pane.close(), &hit);
+        if hit.clicked() {
+            self.set_pane(pane, false);
+            ui.ctx().request_repaint();
+            return false;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if pane == Pane::Files {
+            let browse = ui
+                .interact(label, ui.make_persistent_id("Browse files"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Browse project files");
+            browse.widget_info(|| {
+                WidgetInfo::labeled(Role::Button, browse.enabled(), "Browse files")
+            });
+            self.manager.watch("Browse files", &browse);
+            if browse.clicked() {
+                #[cfg(target_os = "macos")]
+                self.dock.folders.dismiss();
+                if let Some(owner) = self.files_owner()
+                    && !self.files.busy()
+                    && self.deck.ready()
+                {
+                    self.file_preview = None;
+                    self.files
+                        .start(&owner, crate::workbench::Action::Select(None));
+                }
+            }
+        }
+        rect.min.y = bar.bottom();
+        rect.is_positive()
     }
 }

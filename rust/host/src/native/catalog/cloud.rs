@@ -97,6 +97,13 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
     }
     let cloud = &settings["cloud"];
     let selected = field(cloud, "provider");
+    let account = selected.trim().to_ascii_lowercase();
+    if subscription::supported(&account)
+        || account == "google-antigravity"
+        || subscription::xai_restricted(cloud, selected)
+    {
+        return None;
+    }
     let mut registered = ChatProfile::builtin_providers()
         .chain(ChatProfile::subscription_providers())
         .collect::<Vec<_>>();
@@ -110,11 +117,13 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
                 .filter_map(Value::as_str),
         )
         .chain(registered)
-        .filter(|name| !subscription::chat_scoped(name))
         .find_map(|name| {
             let id = ChatProfile::builtin_providers()
                 .chain(ChatProfile::subscription_providers())
                 .find(|id| id.eq_ignore_ascii_case(name.trim()))?;
+            if subscription::chat_scoped(id) || subscription::xai_restricted(cloud, id) {
+                return None;
+            }
             let named = field(cloud, &format!("{id}_model"));
             let model = if named.is_empty() && selected == id {
                 field(cloud, "model")
@@ -136,6 +145,7 @@ pub(super) struct Generation {
     pub(super) client: ChatClient,
     pub(super) lmstudio: Option<DesktopSession>,
     pub(super) configured: Value,
+    xai_per_chat: bool,
     fallback: Option<Value>,
     pub(super) policy: RequestPolicy,
     binding: [u8; 32],
@@ -143,6 +153,11 @@ pub(super) struct Generation {
 }
 
 impl Generation {
+    pub(super) fn chat_scoped(&self, provider: &str) -> bool {
+        subscription::chat_scoped(provider)
+            || self.xai_per_chat && provider.trim().eq_ignore_ascii_case("xai")
+    }
+
     pub(super) fn new_chat_fallback(&self, catalog: &Catalog) -> Option<Value> {
         let route = self.fallback.as_ref()?;
         let settings = document::load(&catalog.dir).ok()?;
@@ -173,6 +188,7 @@ impl Generation {
             models.default.clone()
         };
         Ok(Self {
+            xai_per_chat: settings["cloud"]["xai_credential_policy"] == subscription::XAI_PER_CHAT,
             configured,
             fallback: fallback(settings, &models),
             policy: RequestPolicy::from_settings(settings),
@@ -224,6 +240,7 @@ impl Generation {
             ensure!(binding(settings)? == self.binding, "model settings changed");
         }
         ModelCatalog::with_discovered(settings, self.access.as_deref(), &self.reported)
+            .map(ModelCatalog::direct_routes)
     }
 
     pub(super) fn select(
@@ -427,7 +444,14 @@ impl Catalog {
                 );
                 let row = &mut cloud["oauth"][id];
                 ensure!(subscription::owned(id, row), "unverified workspace");
-                if id == subscription::google::PROVIDER {
+                if id == subscription::CHATGPT {
+                    subscription::update_chatgpt_listing(
+                        self.credential_path()
+                            .context("credential store unavailable")?,
+                        row,
+                        details,
+                    )?;
+                } else if id == subscription::google::PROVIDER {
                     self.google()
                         .context("client unavailable")?
                         .update_listing(

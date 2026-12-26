@@ -415,16 +415,64 @@ fn bound_options(provider: &str, binding: &str) -> Value {
 }
 
 #[test]
+fn editing_effort_on_a_current_account_does_not_authorize_switching_to_another() {
+    for provider in ["chatgpt", "xai"] {
+        let mut deck = loaded();
+        let binding = "9b".repeat(32);
+        let mut options = bound_options(provider, &binding);
+        let current =
+            json!({"mode":"cloud","provider":provider,"model":"A","reasoning_effort":"low"});
+        options["type"] = "model:options".into();
+        options["current"] = current.clone();
+        options["session_id"] = "first".into();
+        options["request_id"] = deck.refresh_models()["request_id"].clone();
+        deck.ingest(options);
+        let cmd = deck.select(0, Pick::Effort("high".into())).unwrap();
+        assert_eq!(
+            cmd,
+            json!({"type":"reasoning:effort:set","scope":"session","id":"first",
+            "request_id":cmd["request_id"],"effort":"high","expected_account_binding":binding})
+        );
+        let mut ack = json!({"type":"session:settings:ack","operation":"mode:set","status":"rejected",
+            "error":"unsupported_reasoning_effort","request_id":cmd["request_id"],"session_id":"first"});
+        deck.ingest(ack.clone());
+        assert!(!deck.ready());
+        ack["operation"] = cmd["type"].clone();
+        let refresh = deck.ingest(ack);
+        assert_eq!(deck.current().unwrap().route, current);
+        assert!(
+            refresh
+                .iter()
+                .any(|request| request["type"] == "model:options")
+        );
+        let mut deck = loaded();
+        deck.catalog = catalog(&bound_options(provider, &binding));
+        deck.chats.get_mut("first").unwrap().route = current;
+        let choice = deck.select(0, Pick::Session).unwrap();
+        assert_eq!(choice["type"], "mode:set");
+        assert_eq!(choice["expected_account_binding"], binding);
+    }
+}
+
+#[test]
 fn session_choices_bind_the_reviewed_subscription_without_persisting_it() {
     let token = "5b".repeat(32);
-    for id in ["opencode-go-workspace", "google-antigravity-native"] {
+    for id in [
+        "openai-codex",
+        "opencode-go-workspace",
+        "google-antigravity-native",
+        "minimax-oauth",
+        "minimax-oauth-cn",
+    ] {
+        assert!(catalog(&bound_options(id, &token)).is_empty());
+    }
+    {
+        let id = "chatgpt";
         let frame = bound_options(id, &token);
         let rows = catalog(&frame);
-        if id == "google-antigravity-native" && !cfg!(all(unix, not(feature = "bundled"))) {
-            assert!(rows.is_empty());
-            continue;
-        }
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].access(), Some("ChatGPT plan"));
+        assert_eq!(rows[0].provider_name, "ChatGPT plan");
         for (slot, pick) in [
             (0, Pick::Session),
             (0, Pick::Effort("high".into())),
@@ -469,8 +517,25 @@ fn session_choices_bind_the_reviewed_subscription_without_persisting_it() {
 }
 
 #[test]
+fn reviewed_xai_key_after_disconnect_is_bound_to_the_chat_and_labeled_as_paid_api() {
+    let token = "a3".repeat(32);
+    let options = bound_options("xai", &token);
+    let rows = catalog(&options);
+    assert_eq!(rows[0].access(), Some("API key"));
+    assert_eq!(rows[0].provider_name, "xAI API");
+    assert!(rows[0].request("chat", Pick::Default, "").is_none());
+    let (_, req) = rows[0].request("chat", Pick::Session, "").unwrap();
+    assert_eq!(req["expected_account_binding"], token);
+    assert!(catalog(&bound_options("xai", "malformed")).is_empty());
+}
+
+#[test]
 fn missing_duplicate_or_malformed_subscription_authority_is_not_selectable() {
-    for id in ["opencode-go-workspace", "google-antigravity-native"] {
+    for id in [
+        "chatgpt",
+        "opencode-go-workspace",
+        "google-antigravity-native",
+    ] {
         for invalid in [
             "".into(),
             "5".repeat(63),

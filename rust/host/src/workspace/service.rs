@@ -101,6 +101,35 @@ impl WorkService {
         self.write(|db| variant1_runtime::goals::apply(db, request))
     }
 
+    // Goal commands use the same writer. Do not let a goal start between
+    // validating the reviewed state and editing this chat's catalog.
+    pub fn with_inactive_goal<T>(
+        &self,
+        chat: &str,
+        apply: impl FnOnce(Option<(String, u64)>) -> Result<T>,
+    ) -> Result<T> {
+        self.access(|db| {
+            let mut query = db.prepare_cached(
+                "SELECT goal_id,version,status FROM chat_goal WHERE chat_id=? AND cleared_at IS NULL",
+            )?;
+            let mut rows = query.query([chat])?;
+            let goal = if let Some(row) = rows.next()? {
+                ensure!(
+                    matches!(
+                        row.get::<_, String>(2)?.as_str(),
+                        "paused" | "blocked" | "budget_limited" | "usage_limited" | "complete"
+                    ),
+                    "session_busy"
+                );
+                Some((row.get(0)?, row.get(1)?))
+            } else {
+                None
+            };
+            ensure!(rows.next()?.is_none(), "session_busy");
+            apply(goal)
+        })
+    }
+
     pub(super) fn child_reader(&self) -> Result<(&WorkReader, watch::Receiver<u64>)> {
         ensure!(!*self.0.shutdown.borrow(), "work service stopped");
         Ok((&self.0.reader, self.0.changed.subscribe()))

@@ -272,19 +272,24 @@ fn settings_use_distinct_revisions_and_default_requires_confirmation() {
 }
 
 #[test]
-fn saved_recordings_list_only_completed_names_and_sizes_from_the_requested_chat() {
+fn recordings_list_only_scoped_names_and_sizes_and_never_open_unverified_paths() {
     let now = Instant::now();
     let mut p = Preferences::default();
     let mut d = ready();
     let query = p.recordings(&d, now).unwrap();
     assert_eq!(query["chat_id"], "a");
     let mut msg = json!({"type":"browser:recordings","request_id":query["request_id"],"chat_id":"b",
-        "items":[{"complete":true,"name":"東京.webm","bytes":3,"path":"private"},{"complete":false}]});
+        "items":[{"complete":true,"name":"東京.webm","bytes":3,"path":"private"},{"complete":false,"name":"pending.webm","bytes":2}]});
     p.receive(&d, &msg, now);
     assert!(p.recordings.is_none() && p.busy());
     msg["chat_id"] = "a".into();
     p.receive(&d, &msg, now);
-    assert_eq!(p.recordings, Some(vec![("東京.webm".into(), 3)]));
+    let rows = p.recordings.as_ref().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].name, "東京.webm");
+    assert_eq!(rows[0].bytes, 3);
+    assert!(rows[0].complete && !rows[0].playable());
+    assert!(!rows[1].complete && !rows[1].playable());
     msg["items"][0]["name"] = "../unexpected.webm".into();
     assert!(recordings(&msg).is_none());
     d.active = "b".into();
@@ -305,6 +310,51 @@ fn catalog(cmd: &Value, enabled: bool) -> Value {
 fn managed(mode: &str, cmd: &Value) -> Value {
     json!({"type":"browser:state", "state":mode, "selection_source":"chat","chat_id":"a",
            "request_id":cmd["request_id"],"revision":1,"selection":Target::Managed.selection()})
+}
+
+#[test]
+fn checking_a_stall_reads_only_matching_chat_status_without_replaying() {
+    let mut d = turn();
+    let now = Instant::now();
+    let mut p = Preferences::default();
+    p.sync(&d, now);
+    assert!(p.help(&d, false, now).is_none());
+    let hint = p.help(&d, true, now).unwrap();
+    p.dismiss_help(hint);
+    assert!(p.help(&d, true, now).is_none());
+    for state in ["connecting", "login_required", "connection_failed", "ready"] {
+        let check = p.check_status(&d, now).unwrap();
+        assert_eq!(
+            check,
+            json!({"type":"browser:state:get","chat_id":"a","request_id":check["request_id"]})
+        );
+        assert!(p.check_status(&d, now).is_none());
+        assert!(p.receive(&d, &managed(state, &check), now).is_none());
+        assert!(p.prompt().is_none() && !p.busy());
+        if state != "ready" {
+            assert!(p.help(&d, false, now).is_some());
+        }
+    }
+    d.chats.get_mut("a").unwrap().pending = None;
+    assert!(p.help(&d, false, now).is_none());
+    d.active = "b".into();
+    assert!(p.check_status(&d, now).is_none());
+    assert!(p.help(&d, true, now).is_none());
+}
+
+#[test]
+fn browser_hint_never_replaces_a_pending_decision_or_save() {
+    let now = Instant::now();
+    let (mut p, d, cmd) = choose(now);
+    assert!(p.help(&d, true, now).is_none());
+    assert!(p.check_status(&d, now).is_none());
+    let read = p.receive(&d, &saved(&cmd), now).unwrap();
+    p.receive(&d, &updated(&read), now);
+    assert_eq!(p.prompt(), Some(Action::Retry));
+    assert!(p.help(&d, true, now).is_none());
+    assert!(p.check_status(&d, now).is_none());
+    assert_eq!(p.prompt(), Some(Action::Retry));
+    assert!(!p.busy());
 }
 
 #[test]
@@ -525,3 +575,6 @@ fn trace_reapproval_is_explicit_even_on_an_already_approved_managed_browser() {
     p.allow_next_trace = true;
     assert!(p.allow_managed(&d, now).is_none());
 }
+
+#[path = "preferences/options_tests.rs"]
+mod advanced;

@@ -61,6 +61,7 @@ struct Pending {
 
 pub(super) struct Panel {
     viewer: String,
+    filter: String,
     epoch: u64,
     installed: bool,
     queue_available: bool,
@@ -73,6 +74,11 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    #[cfg(target_os = "macos")]
+    pub(super) fn listing(&self) -> bool {
+        self.inventory.is_some() && self.pending.is_none() && self.selection.is_none()
+    }
+
     pub(super) fn saving(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| {
             p.receipt
@@ -92,6 +98,7 @@ impl Panel {
         }
         Some(Self {
             viewer: deck.active.clone(),
+            filter: String::new(),
             epoch: deck.epoch,
             installed: deck.plugin_review,
             queue_available: deck.plugin_queue,
@@ -293,17 +300,20 @@ impl Panel {
             .and_then(|approved| self.decide(approved, now));
         }
         let mut command = None;
-        ui.horizontal_wrapped(|ui| {
-            let sources = self.inventory.as_ref().is_some_and(|r| r.sources.is_some());
-            ui.strong(if self.queue.is_some() {
+        let sources = self.inventory.as_ref().is_some_and(|r| r.sources.is_some());
+        forms::section(
+            ui,
+            if self.queue.is_some() {
                 "Queued plugin requests"
             } else if sources {
                 "Plugin folder"
             } else if !self.installed {
-                "Plugins"
+                "Plugin requests"
             } else {
                 "Installed plugins"
-            });
+            },
+        );
+        ui.horizontal_wrapped(|ui| {
             if self.installed {
                 let button = ui.add_enabled(
                     self.pending.is_none(),
@@ -336,7 +346,6 @@ impl Panel {
                 command = self.read_queue(now);
             }
         });
-        ui.separator();
         if self.pending.is_some() {
             ui.weak("Waiting for the host…");
         }
@@ -349,8 +358,18 @@ impl Panel {
             self.choose_queued(index, now);
         }
         if let Some(review) = &self.inventory {
+            if !review.rows.is_empty() || !self.filter.is_empty() {
+                ui.add(
+                    TextEdit::singleline(&mut self.filter)
+                        .id_salt("plugin filter")
+                        .hint_text("Filter by plugin, version, kind or folder")
+                        .char_limit(96)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            let query = self.filter.trim().to_ascii_lowercase();
             if let Some(stats) = &review.sources {
-                if let Some(index) = stats.draw(ui, manager, &review.rows) {
+                if let Some(index) = stats.draw(ui, manager, &review.rows, &query) {
                     self.choose(index, Action::Install, now);
                 }
                 return command;
@@ -364,9 +383,19 @@ impl Panel {
                 ui.weak("Latest installed version of each plugin. Review a change to compare exact versions and digests.");
             }
             let mut chosen = None;
+            let mut found = false;
             for (i, row) in review.rows.iter().enumerate() {
+                if !matches_filter(row, &query) {
+                    continue;
+                }
+                found = true;
                 ui.add_space(5.);
-                ui.monospace(string(&row["package_id"]));
+                ui.label(
+                    RichText::new(string(&row["package_id"]))
+                        .monospace()
+                        .size(14.)
+                        .color(PAPER),
+                );
                 ui.label(description(row));
                 ui.horizontal_wrapped(|ui| {
                     for action in [Action::Enable, Action::Disable] {
@@ -389,12 +418,30 @@ impl Panel {
                 });
                 ui.separator();
             }
+            if !found && !review.rows.is_empty() {
+                ui.weak("No matching installed plugins.");
+            }
             if let Some((index, action)) = chosen {
                 self.choose(index, action, now);
             }
         }
         command
     }
+}
+
+fn matches_filter(row: &Value, query: &str) -> bool {
+    query.is_empty()
+        || ["package_id", "version", "folder"].iter().any(|key| {
+            row[*key]
+                .as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().contains(query))
+        })
+        || row["kinds"].as_array().is_some_and(|kinds| {
+            kinds
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|s| s.to_ascii_lowercase().contains(query))
+        })
 }
 
 fn description(row: &Value) -> String {
@@ -426,7 +473,7 @@ fn decision(
         Action::Disable => ("Disable plugin for this profile?", "Disable and clear pins"),
         Action::Install => ("Install this plugin disabled?", "Install disabled"),
     };
-    ui.strong(title);
+    forms::subheading(ui, title);
     ui.separator();
     ui.monospace(string(&row["package_id"]));
     if action == Action::Install {

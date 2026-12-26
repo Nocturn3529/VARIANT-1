@@ -116,7 +116,8 @@ impl<'a> Git<'a> {
         )
     }
 
-    pub fn patch(&self, change: &Change) -> Check<Vec<u8>> {
+    pub fn patch(&self, change: &Change, context: usize) -> Check<Vec<u8>> {
+        let unified = format!("--unified={}", context.clamp(3, 1000));
         let mut args = vec![
             "diff",
             "--no-ext-diff",
@@ -124,7 +125,7 @@ impl<'a> Git<'a> {
             "--ignore-submodules=all",
             "--no-renames",
             "--no-color",
-            "--unified=3",
+            &unified,
         ];
         if change.side == Side::Staged {
             args.push("--cached");
@@ -134,6 +135,20 @@ impl<'a> Git<'a> {
     }
 
     pub(super) fn run(&self, args: &[&str], limit: usize) -> Check<Vec<u8>> {
+        self.run_with_objects(args, limit, self.objects)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn directory(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    pub(super) fn run_with_objects(
+        &self,
+        args: &[&str],
+        limit: usize,
+        objects: &Path,
+    ) -> Check<Vec<u8>> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(PROCESS);
         }
@@ -158,7 +173,7 @@ impl<'a> Git<'a> {
             .env("XDG_CONFIG_HOME", dir)
             .env("GIT_DIR", dir)
             .env("GIT_WORK_TREE", self.root)
-            .env("GIT_OBJECT_DIRECTORY", self.objects)
+            .env("GIT_OBJECT_DIRECTORY", objects)
             .envs([
                 ("LC_ALL", "C"),
                 ("GIT_CONFIG_NOSYSTEM", "1"),

@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub(super) const MAX_MODELS: usize = 500;
+const MINIMAX_MODELS: [&str; 3] = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"];
 
 pub struct ModelCatalog {
     pub providers: Value,
@@ -271,10 +272,22 @@ impl Group {
             && match (id, profile.adapter()) {
                 ("anthropic", "anthropic.messages") => normalized(name).starts_with("claude-"),
                 ("gemini", "gemini.generate_content") => normalized(name).starts_with("gemini-"),
+                ("minimax" | "minimax-cn", "anthropic.messages") => {
+                    !profile.is_loopback() && MINIMAX_MODELS.contains(&name)
+                }
+                ("opencode-go", _) => {
+                    !profile.is_loopback() && observed.is_some() && super::chatgpt::slug(name)
+                }
                 (_, "anthropic.messages") => ChatProfile::subscription_base(id).is_some(),
                 _ => false,
             };
         let supported = match id {
+            crate::credentials::subscription::CHATGPT => {
+                profile.adapter() == super::chatgpt::ADAPTER
+                    && [super::chatgpt::ADAPTER, "openai.responses"]
+                        .iter()
+                        .all(|adapter| qualification(rules, id, name, adapter) != Some(false))
+            }
             crate::credentials::subscription::WORKSPACE => {
                 workspace::supported(rules, name, profile.adapter())
             }
@@ -298,6 +311,12 @@ impl Group {
         );
         let limit = context_limit(cloud, id, name, source, observed);
         let mut row = json!({"id":name, "label":name, "selectable":true, "context_length":limit});
+        if id == crate::credentials::subscription::CHATGPT {
+            row["label"] = source["label"].clone();
+            if let Some(vision) = source["vision"].as_bool() {
+                row["vision"] = vision.into();
+            }
+        }
         controls.write(&mut row);
         self.rows.push(row);
         self.entries.insert(
@@ -366,7 +385,18 @@ impl Group {
             Some(grant)
         };
         let selected = configured_model(cloud, id);
-        let fallback = selected.map(Value::from);
+        let mut fallback = selected.map(Value::from).into_iter().collect::<Vec<_>>();
+        // Neither region advertises a documented M Plan model-list request.
+        // Suggest supported text models only. Keep explicit overrides intact
+        // and never select or use one simply because a key was saved.
+        if fixed && matches!(id, "minimax" | "minimax-cn") && options.get("models").is_none() {
+            fallback.extend(
+                MINIMAX_MODELS
+                    .into_iter()
+                    .filter(|id| Some(*id) != selected)
+                    .map(|id| json!({"id":id, "context_length":1_000_000})),
+            );
+        }
         let models = match options.get("models") {
             Some(Value::Array(rows)) => rows.as_slice(),
             None => fallback.as_slice(),
@@ -661,12 +691,37 @@ impl ModelCatalog {
         self.entries.is_empty()
     }
 
+    /// A previously stored subscription may still be disconnected from Settings.
+    /// Only authorized identities can be selected in the running application.
+    pub fn direct_routes(mut self) -> Self {
+        self.entries.retain(|_, group| {
+            group.retain(|_, model| {
+                !model
+                    .profile
+                    .grant
+                    .as_ref()
+                    .is_some_and(super::access::Grant::legacy_subscription)
+            });
+            !group.is_empty()
+        });
+        if let Some(groups) = self.providers.as_array_mut() {
+            groups.retain(|group| self.entries.contains_key(field(group, "id")));
+        }
+        if !self.entries.contains_key(field(&self.default, "provider")) {
+            self.default = Value::Null;
+        }
+        self
+    }
+
     pub fn providers_for(&self, current: &Value) -> Value {
         let mut providers = self.providers.clone();
         if let Some(rows) = providers.as_array_mut() {
             let id = field(current, "provider");
             first(rows, id);
-            if let Some(row) = rows.first_mut().filter(|row| row["id"] == id) {
+            if let Some(row) = rows
+                .first_mut()
+                .filter(|row| row["id"] == id && id != crate::credentials::subscription::CHATGPT)
+            {
                 if let Some(models) = row["models"].as_array_mut() {
                     first(models, field(current, "model"));
                 }
@@ -685,7 +740,10 @@ impl ModelCatalog {
         }
         let provider = field(route, "provider");
         let name = field(route, "model");
-        if provider == google::PROVIDER && (route["provider"] != provider || route["model"] != name)
+        if matches!(
+            provider,
+            google::PROVIDER | crate::credentials::subscription::CHATGPT
+        ) && (route["provider"] != provider || route["model"] != name)
         {
             return None;
         }

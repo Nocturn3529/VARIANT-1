@@ -329,7 +329,13 @@ impl Web {
             Update::Settings(msg, review) => {
                 let prior = snapshot.tools["web_search"]["searxng"].clone();
                 if let Some(review) = &review {
-                    review.select(&mut snapshot.tools["web_search"], &config::provider(&msg)?)?;
+                    if let Some(edit) = msg.get("searxng") {
+                        ensure!(review.valid(*state), FAILED);
+                        review.configure(&mut snapshot.tools["web_search"], edit)?;
+                    } else {
+                        review
+                            .select(&mut snapshot.tools["web_search"], &config::provider(&msg)?)?;
+                    }
                 } else {
                     config::update(&mut snapshot.tools, &msg)?;
                 }
@@ -347,9 +353,18 @@ impl Web {
                     |settings| {
                         ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
                         if let Some(review) = &review {
-                            ensure!(search.active["provider"] == msg["provider"], FAILED);
-                            let choice = self.choice(settings, config, field(&msg, "provider"))?;
-                            ensure!(review.accepts(*state, &choice), FAILED);
+                            if msg.get("searxng").is_some() {
+                                ensure!(
+                                    review.valid(*state)
+                                        && self.passive_status()["provider"] == msg["provider"],
+                                    FAILED
+                                );
+                            } else {
+                                ensure!(search.active["provider"] == msg["provider"], FAILED);
+                                let choice =
+                                    self.choice(settings, config, field(&msg, "provider"))?;
+                                ensure!(review.accepts(*state, &choice), FAILED);
+                            }
                             verify(settings, state.generation, None)?;
                         } else if msg.get("provider").is_some() {
                             let provider = config::provider(&msg)?;

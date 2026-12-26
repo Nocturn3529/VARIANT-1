@@ -326,6 +326,10 @@ fn desktop_frame(mut frame: Value) -> Option<Value> {
             }
             if let Some(rows) = frame["adapters"].as_array_mut() {
                 for row in rows {
+                    let schema = setup
+                        .then(|| crate::messaging::schema::project(row))
+                        .flatten();
+                    let telegram = schema.is_some() && row["id"] == "telegram";
                     if let Some(fields) = row.as_object_mut() {
                         fields.retain(|key, _| {
                             matches!(
@@ -340,9 +344,13 @@ fn desktop_frame(mut frame: Value) -> Option<Value> {
                             )
                         });
                     }
+                    if let Some(schema) = schema {
+                        row["setup_schema"] = schema;
+                    }
                     if let Some(config) = row.get_mut("config").and_then(Value::as_object_mut) {
-                        config.retain(|key, _| {
-                            (key == "prefix" && (policy || setup))
+                        config.retain(|key, v| {
+                            (key == "poll_timeout" && telegram && v.is_i64())
+                                || (key == "prefix" && (policy || setup))
                                 || matches!(
                                     key.as_str(),
                                     "enabled"
@@ -384,9 +392,7 @@ fn desktop_frame(mut frame: Value) -> Option<Value> {
             });
         }
         "thinking" => {
-            if frame["summary_source"] != "provider_summary" {
-                return None;
-            }
+            crate::deck::ReasoningSource::parse(&frame["summary_source"])?;
             frame.as_object_mut()?.retain(|key, _| {
                 matches!(
                     key.as_str(),
@@ -399,6 +405,7 @@ fn desktop_frame(mut frame: Value) -> Option<Value> {
                         | "segment"
                         | "summary_id"
                         | "summary_revision"
+                        | "summary_page"
                         | "summary_source"
                         | "status"
                         | "text"
@@ -1247,7 +1254,7 @@ mod tests {
     #[test]
     fn public_summary_frames_are_typed_and_projected() {
         let message = json!({"type":"thinking","summary_source":"provider_summary","text":"outline","run_id":"r"});
-        for source in [Value::Null, json!("provider_reasoning"), json!("summary")] {
+        for source in [Value::Null, json!("reasoning.encrypted"), json!("summary")] {
             assert!(
                 incoming(json!({"type":"thinking","summary_source":source,"text":"omitted"}))
                     .is_none()
@@ -1257,7 +1264,12 @@ mod tests {
         full["reasoning"] = json!("excluded");
         full["reasoning_details"] = json!([{"type":"reasoning.text","text":"excluded"}]);
         full["private"] = json!("excluded");
-        assert_eq!(desktop_frame(full), Some(message));
+        for source in ["provider_reasoning", "provider_summary"] {
+            let mut expected = message.clone();
+            full["summary_source"] = json!(source);
+            expected["summary_source"] = json!(source);
+            assert_eq!(desktop_frame(full.clone()), Some(expected));
+        }
     }
     #[cfg(target_os = "macos")]
     #[test]

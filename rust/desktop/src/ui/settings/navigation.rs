@@ -1,10 +1,12 @@
 use super::*;
+pub(super) mod find;
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Page {
+pub(in crate::ui) enum Page {
     General,
+    About,
     Guide,
     Diagnostics,
     Usage,
@@ -26,48 +28,45 @@ pub(super) enum Page {
     Control,
 }
 
-const GROUPS: &[(&str, &[Page])] = &[
-    (
-        "Workspace",
-        &[
-            Page::General,
-            Page::Guide,
-            Page::External,
-            Page::Usage,
-            Page::Diagnostics,
-        ],
-    ),
+pub(in crate::ui) const GROUPS: &[(&str, &[Page])] = &[
+    ("Workspace", &[Page::General, Page::Guide]),
     (
         "Models",
         &[
             Page::Accounts,
             Page::Local,
             Page::Server,
-            Page::Recipes,
             Page::Routing,
+            Page::Recipes,
         ],
     ),
     (
         "Tools",
         &[
-            Page::Voice,
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            Page::Browser,
-            Page::Mcp,
-            Page::Plugins,
-            Page::WebSearch,
             Page::ServiceKeys,
-            Page::Peers,
-            Page::Messaging,
+            Page::WebSearch,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            Page::Browser,
             Page::Control,
+            Page::Voice,
+            Page::Messaging,
+            Page::Peers,
+            Page::Plugins,
+            Page::Mcp,
+            Page::External,
         ],
+    ),
+    (
+        "Application",
+        &[Page::Usage, Page::Diagnostics, Page::About],
     ),
 ];
 
 impl Page {
-    pub(super) fn name(self) -> &'static str {
+    pub(in crate::ui) fn name(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::About => "About",
             Self::Guide => "Get started",
             Self::Diagnostics => "Diagnostics",
             Self::Usage => "Usage",
@@ -101,7 +100,30 @@ impl Page {
         }
     }
 
-    pub(super) fn enabled(self, deck: &Deck) -> bool {
+    fn listed(self, deck: &Deck, owned: bool) -> bool {
+        match self {
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            Self::Browser => owned && deck.managed_browser.ready(),
+            Self::WebSearch => owned && deck.web_search_choices,
+            Self::ServiceKeys => owned && deck.service_key_review,
+            Self::Usage => owned && deck.usage_summary,
+            Self::Routing | Self::External => owned,
+            Self::Plugins => owned && (deck.plugin_review || deck.plugin_queue),
+            _ => true,
+        }
+    }
+
+    pub(in crate::ui) fn available(self, deck: &Deck, owned: bool) -> bool {
+        self.listed(deck, owned)
+            && self.enabled(deck)
+            && (owned
+                || !matches!(
+                    self,
+                    Self::Peers | Self::Local | Self::Server | Self::Messaging | Self::Diagnostics
+                ))
+    }
+
+    pub(in crate::ui) fn enabled(self, deck: &Deck) -> bool {
         match self {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             Self::Browser => {
@@ -139,7 +161,7 @@ impl Settings {
         if self.diagnostics.is_some() {
             return Page::Diagnostics;
         }
-        if self.external.is_some() {
+        if self.external.is_some() || self.external_switch.is_some() {
             return Page::External;
         }
         if self.usage.is_some() {
@@ -177,10 +199,49 @@ impl Settings {
             Page::Recipes
         } else if self.voice.is_some() {
             Page::Voice
+        } else if self.about_open {
+            Page::About
         } else if self.guide {
             Page::Guide
         } else {
             Page::General
+        }
+    }
+}
+
+/// Keep the complete index visible on typical laptop screens. On short screens
+/// drop the group captions first, then allow scrolling instead of shrinking type.
+struct Rail {
+    title: f32,
+    group: f32,
+    row: f32,
+    captions: bool,
+}
+
+impl Rail {
+    fn fit(height: f32, count: usize, menu: bool) -> Self {
+        if menu {
+            return Self {
+                title: 0.,
+                group: 24.,
+                row: 30.,
+                captions: true,
+            };
+        }
+        let title = if height < 550. { 40. } else { 56. };
+        let captions = height >= title + GROUPS.len() as f32 * 22. + count as f32 * 21. + 8.;
+        let group = if captions {
+            if height < 645. { 22. } else { 26. }
+        } else {
+            7.
+        };
+        let body = height - title - group * GROUPS.len() as f32 - 8.;
+        let row = (body / count.max(1) as f32).floor().clamp(20., 32.);
+        Self {
+            title,
+            group,
+            row,
+            captions,
         }
     }
 }
@@ -193,120 +254,192 @@ pub(super) fn sections(
     manager: &mut sidebar::Manager,
 ) -> (Rect, Option<Page>) {
     let bounds = ui.available_rect_before_wrap();
-    let compact = bounds.width() < 650. || bounds.height() < 364.;
-    let show_keys = owned && deck.service_key_review;
-    let dense = !compact && owned;
-    let height = if dense {
-        22. - u8::from(deck.plugin_review || deck.plugin_queue) as f32
-            - u8::from(deck.usage_summary) as f32
-    } else {
-        27.
-    };
+    let menu = bounds.width() < 650. || bounds.height() < 364.;
+    let count = GROUPS
+        .iter()
+        .flat_map(|(_, p)| *p)
+        .filter(|p| p.listed(deck, owned))
+        .count();
+    let layout = Rail::fit(bounds.height(), count, menu);
     let mut next = None;
-    let mut list = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.y = if dense { 1. } else { 2. };
-        if dense {
-            ui.spacing_mut().button_padding.y = 1.;
-            ui.spacing_mut().interact_size.y = height;
-        }
+    let list = |ui: &mut Ui| {
+        let width = ui.available_width();
+        let start = ui.next_widget_position();
+        let mut y = start.y;
         for &(group, pages) in GROUPS {
-            if group != GROUPS[0].0 {
-                ui.add_space(if dense { 6. } else { 10. });
+            let p = ui.painter();
+            if layout.captions {
+                p.text(
+                    pos2(start.x + 16., y + layout.group * 0.52),
+                    Align2::LEFT_CENTER,
+                    group.to_uppercase(),
+                    FontId::monospace(11.),
+                    MUTED,
+                );
+            } else if group != GROUPS[0].0 {
+                p.hline(
+                    start.x + 16. ..=start.x + width - 16.,
+                    y + layout.group / 2.,
+                    (1., EDGE),
+                );
             }
-            ui.label(
-                RichText::new(group.to_ascii_uppercase())
-                    .size(10.5)
-                    .color(MUTED),
-            );
-            ui.add_space(2.);
+            y += layout.group;
             for &page in pages {
-                #[cfg(any(target_os = "windows", target_os = "linux"))]
-                if page == Page::Browser && (!owned || !deck.managed_browser.ready()) {
+                if !page.listed(deck, owned) {
                     continue;
                 }
-                if page == Page::WebSearch && (!owned || !deck.web_search_choices) {
-                    continue;
+                let rect = Rect::from_min_size(pos2(start.x, y), vec2(width, layout.row));
+                y += layout.row;
+                let active = page == current;
+                let enabled = page.available(deck, owned);
+                let response = ui.interact(
+                    rect,
+                    ui.make_persistent_id(("section", page)),
+                    if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                let hover = enabled && (response.hovered() || response.has_focus());
+                if active || hover {
+                    p.rect_filled(rect, 0., Color32::from_gray(if active { 35 } else { 26 }));
                 }
-                if (page == Page::ServiceKeys && !show_keys)
-                    || (page == Page::Usage && (!owned || !deck.usage_summary))
-                    || (matches!(page, Page::Routing | Page::External) && !owned)
-                    || (page == Page::Plugins
-                        && !(owned && (deck.plugin_review || deck.plugin_queue)))
-                {
-                    continue;
+                if response.has_focus() {
+                    p.rect_stroke(rect.shrink(1.), 0., (1., MUTED), StrokeKind::Inside);
                 }
-                let selected = page == current;
-                let mut button = Button::new((
-                    RichText::new(page.name()).size(if dense { 12. } else { 12.5 }),
-                    Atom::grow(),
-                ))
-                .min_size(vec2(ui.available_width(), height))
-                .frame_when_inactive(selected);
-                if selected {
-                    button = button.fill(Color32::from_gray(40)).stroke(Stroke::NONE);
-                }
-                let response = ui
-                    .add_enabled(
-                        page.enabled(deck)
-                            && (owned
-                                || !matches!(
-                                    page,
-                                    Page::Peers
-                                        | Page::Local
-                                        | Page::Server
-                                        | Page::Messaging
-                                        | Page::Diagnostics
-                                )),
-                        button,
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                if selected {
-                    let bar = Rect::from_center_size(
-                        response.rect.left_center() + vec2(1., 0.),
-                        vec2(2., 15.),
+                let color = match (enabled, active || hover) {
+                    (false, _) => Color32::from_gray(126),
+                    (_, true) => PAPER,
+                    _ => SECONDARY,
+                };
+                let at = rect.left_center();
+                symbol_at(
+                    p,
+                    at + vec2(23., 0.),
+                    page.icon(),
+                    if active || hover || !enabled {
+                        color
+                    } else {
+                        MUTED
+                    },
+                    15.,
+                );
+                let size = if layout.row < 23. { 12.5 } else { 13. };
+                let font = if active {
+                    forms::strong(ui, size)
+                } else {
+                    FontId::proportional(size)
+                };
+                fit_font(
+                    p,
+                    Rect::from_min_max(rect.min + vec2(40., 0.), rect.max - vec2(25., 0.)),
+                    page.name(),
+                    font,
+                    color,
+                );
+                if active {
+                    p.rect_filled(
+                        Rect::from_center_size(rect.right_center() - vec2(15., 0.), vec2(10., 5.)),
+                        0.,
+                        GREEN,
                     );
-                    ui.painter().rect_filled(bar, 0., GREEN);
                 }
-                manager.watch(page.target(), &response);
-                if response.clicked() {
-                    if compact {
-                        ui.close();
-                    }
-                    if !selected {
+                response
+                    .widget_info(|| WidgetInfo::selected(Role::Tab, enabled, active, page.name()));
+                if enabled {
+                    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                    manager.watch(page.target(), &response);
+                    if response.clicked() {
+                        if menu {
+                            ui.close();
+                        }
                         next = Some(page);
                     }
+                } else {
+                    response.on_hover_text(page.unavailable(deck, owned));
                 }
             }
         }
+        ui.allocate_space(vec2(width, y - start.y));
     };
-    if compact {
+    if menu {
+        let h = 44.;
+        let strip = Rect::from_min_size(bounds.min, vec2(bounds.width(), h));
+        let p = ui.painter();
+        p.rect_filled(strip, 0., INK);
+        p.hline(strip.x_range(), strip.bottom(), (1., EDGE));
+        p.text(
+            strip.left_center() + vec2(12., 0.),
+            Align2::LEFT_CENTER,
+            "SETTINGS",
+            FontId::monospace(11.),
+            SECONDARY,
+        );
+        let mut bar = sub(
+            ui,
+            Rect::from_min_max(strip.min + vec2(82., 6.), strip.max - vec2(12., 4.)),
+            "settings index",
+        );
         let button = ComboBox::from_id_salt("settings section")
-            .width(bounds.width())
+            .width(bar.available_width().min(230.))
             .selected_text(current.name())
-            .show_ui(ui, list)
+            .show_ui(&mut bar, list)
             .response;
         manager.watch("Settings section", &button);
-        (
-            Rect::from_min_max(
-                bounds.min + vec2(0., button.rect.height() + 12.),
-                bounds.max,
-            ),
-            next,
-        )
-    } else {
-        let x = bounds.left() + 163.;
-        let mut nav = sub(
-            ui,
-            Rect::from_min_max(bounds.min, pos2(x - 14., bounds.bottom())),
-            "settings sections",
-        );
-        ScrollArea::vertical()
-            .id_salt("settings groups")
-            .show(&mut nav, &mut list);
-        ui.painter().vline(x, bounds.y_range(), (1., EDGE));
-        (
-            Rect::from_min_max(pos2(x + 18., bounds.top()), bounds.max),
-            next,
-        )
+        return (Rect::from_min_max(strip.left_bottom(), bounds.max), next);
+    }
+    let x = bounds.left() + if bounds.width() < 760. { 192. } else { 212. };
+    let rail = Rect::from_min_max(bounds.min, pos2(x, bounds.bottom()));
+    let p = ui.painter();
+    p.rect_filled(rail, 0., INK);
+    p.text(
+        bounds.min + vec2(16., layout.title * 0.53),
+        Align2::LEFT_CENTER,
+        "Settings",
+        forms::strong(ui, 18.),
+        PAPER,
+    );
+    p.hline(rail.x_range(), bounds.top() + layout.title - 1., (1., EDGE));
+    p.vline(x, bounds.y_range(), (1., EDGE));
+    let mut nav = sub(
+        ui,
+        Rect::from_min_max(bounds.min + vec2(0., layout.title), rail.max),
+        "settings sections",
+    );
+    ScrollArea::vertical()
+        .id_salt("settings groups")
+        .show(&mut nav, list);
+    (
+        Rect::from_min_max(pos2(x + 1., bounds.top()), bounds.max),
+        next,
+    )
+}
+
+impl Page {
+    fn icon(self) -> Icon {
+        match self {
+            Self::General => Icon::Gear,
+            Self::Guide => Icon::Book,
+            Self::External => Icon::Folder,
+            Self::Usage => Icon::Gauge,
+            Self::Diagnostics => Icon::Pulse,
+            Self::Accounts => Icon::Cloud,
+            Self::Local => Icon::Model,
+            Self::Server => Icon::Display,
+            Self::Recipes => Icon::Bulb,
+            Self::Routing => Icon::Sliders,
+            Self::Voice => Icon::Voice,
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            Self::Browser => Icon::Globe,
+            Self::Mcp => Icon::Plug,
+            Self::Plugins => Icon::Layout,
+            Self::WebSearch => Icon::Search,
+            Self::ServiceKeys => Icon::Key,
+            Self::Peers => Icon::People,
+            Self::Messaging => Icon::Chat,
+            Self::Control => Icon::Windows,
+            Self::About => Icon::Info,
+        }
     }
 }

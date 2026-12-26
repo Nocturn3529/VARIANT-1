@@ -90,6 +90,8 @@ impl Authority {
 }
 
 pub struct ModelAccess {
+    #[cfg(test)]
+    inspect_historical_records: bool,
     google: Option<subscription::google::Source>,
     retired: Arc<AtomicBool>,
     pools: Arc<CredentialPools>,
@@ -114,6 +116,9 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    pub(super) fn legacy_subscription(&self) -> bool {
+        self.principal.is_some() && subscription::legacy_only(&self.provider)
+    }
     pub(super) fn cooldown_slot(&self) -> Option<[u8; 32]> {
         if self.pending() && self.principal.is_none() {
             // Listing a backup must not consume a key, nor cache the slot
@@ -167,6 +172,14 @@ impl Grant {
 }
 
 impl ModelAccess {
+    // Explicitly opt in only in the offline compatibility tests. Inspection
+    // never authorizes transport, even in those tests.
+    #[cfg(test)]
+    pub(in crate::models) fn inspect_fixture(mut self) -> Self {
+        self.inspect_historical_records = true;
+        self
+    }
+
     pub fn permits_shared_key(cloud: &Value, provider: &str) -> bool {
         let options = &cloud["provider_options"][provider];
         !provider.starts_with("service-")
@@ -228,6 +241,8 @@ impl ModelAccess {
             }
         }
         Ok(Self {
+            #[cfg(test)]
+            inspect_historical_records: false,
             google: google.cloned(),
             retired: Arc::new(AtomicBool::new(false)),
             pools: Arc::new(pools),
@@ -502,12 +517,18 @@ impl ModelAccess {
             {
                 return None;
             }
+            if provider == subscription::CHATGPT {
+                let store = CredentialStore::open(&self.selector).ok()?;
+                subscription::chatgpt::verify(&store, &cloud["oauth"][provider]).ok()?;
+            }
             let principal = subscription::principal(provider, &cloud["oauth"][provider])?;
             return Some(Authority::Subscription(principal.into()));
         }
         if !subscription::permits_key(&settings["cloud"], provider)
             || Url::parse(base).ok()?.as_str().trim_end_matches('/') != base.trim_end_matches('/')
-            || !self.pools.admits_model(provider, base, fixed, at).ok()?
+            // Historical Go credentials predate the new inference origin
+            // path. Only a credential reviewed for this exact base may leave.
+            || !self.pools.admits_model(provider, base, fixed && provider != "opencode-go", at).ok()?
         {
             return None;
         }
@@ -559,8 +580,18 @@ impl ModelAccess {
                 profile.is_xai_subscription()
             } else if matches!(
                 provider,
-                subscription::WORKSPACE | subscription::google::PROVIDER
+                subscription::CHATGPT | subscription::WORKSPACE | subscription::google::PROVIDER
             ) {
+                if provider == subscription::CHATGPT {
+                    let row = &settings["cloud"]["oauth"][provider];
+                    if row["listing_unavailable"] == true
+                        || !row["workspace_models"].as_array().is_some_and(|offers| {
+                            offers.iter().any(|offer| offer["id"] == profile.model())
+                        })
+                    {
+                        return Err(CredentialError::StaleLease);
+                    }
+                }
                 ChatProfile::subscription(provider, profile.model()).is_ok_and(|expected| {
                     expected.url() == profile.url()
                         && expected.base_url() == profile.base_url()

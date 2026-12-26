@@ -1,14 +1,51 @@
 mod blocks;
 mod code;
 mod inline;
+mod links;
+pub(super) mod run;
 #[cfg(test)]
 mod tests;
+pub(super) mod transcript;
 
 use crate::art::{EDGE, GREEN, MUTED, PANEL, PAPER};
 use blocks::Block;
 use eframe::egui::*;
 use inline::{layout, prose};
 use std::time::Duration;
+
+pub(super) fn prompt(ui: &mut Ui, text: &str, width: f32) {
+    if text.is_empty() {
+        return;
+    }
+    let roomy = !crate::ui::settings::compact(ui.ctx());
+    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+        let frame = Frame::NONE
+            .fill(Color32::from_gray(29))
+            .inner_margin(if roomy {
+                Margin::symmetric(15, 11)
+            } else {
+                Margin::symmetric(12, 8)
+            });
+        let body = frame.show(ui, |ui| {
+            ui.set_max_width((width * 0.83 - 30.).max(1.));
+            ui.add(
+                Label::new(
+                    RichText::new(text)
+                        .size(14.)
+                        .line_height(Some(20.))
+                        .color(PAPER),
+                )
+                .wrap()
+                .selectable(true)
+                .halign(Align::Min),
+            );
+        });
+        let r = body.response.rect;
+        ui.painter()
+            .vline(r.right() - 1., r.y_range(), (2., Color32::from_gray(88)));
+    });
+    ui.add_space(if roomy { 20. } else { 14. });
+}
 
 pub(super) fn highlight_code(line: &str, language: &str) -> text::LayoutJob {
     code::highlight(line, language)
@@ -41,9 +78,9 @@ fn copy(ui: &mut Ui, label: &'static str, text: &str) {
     let caption = if copied {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64((until - now).min(2.)));
-        RichText::new("Copied").size(11.5).color(GREEN)
+        RichText::new("Copied").monospace().size(11.5).color(GREEN)
     } else {
-        RichText::new(label).size(11.5).color(MUTED)
+        RichText::new(label).monospace().size(11.5).color(MUTED)
     };
     let response = ui.add(Button::new(caption).frame_when_inactive(false).wrap());
     if response.clicked() {
@@ -115,7 +152,7 @@ fn table(ui: &mut Ui, columns: &[Align], rows: &[Vec<&str>]) {
 
 fn block(ui: &mut Ui, block: Block<'_>, live: bool) {
     let paragraph = |text| {
-        Label::new(layout(text, prose(13.5, false)))
+        Label::new(layout(text, prose(14., false)))
             .wrap()
             .selectable(true)
     };
@@ -124,12 +161,10 @@ fn block(ui: &mut Ui, block: Block<'_>, live: bool) {
             ui.add(paragraph(text));
         }
         Block::Heading(level, text) => {
-            let size = [20., 18., 16., 15., 14., 13.5][level - 1];
-            let label = ui.add(
-                Label::new(layout(text, prose(size, true)))
-                    .wrap()
-                    .selectable(true),
-            );
+            let size = [21., 18., 16., 15., 14., 14.][level - 1];
+            let mut format = prose(size, true);
+            format.font_id = crate::widgets::forms::strong(ui, size);
+            let label = ui.add(Label::new(layout(text, format)).wrap().selectable(true));
             ui.ctx().accesskit_node_builder(label.id, |node| {
                 node.set_role(Role::Heading);
                 node.set_level(level - 1);
@@ -210,9 +245,14 @@ fn plain(ui: &mut Ui, text: &str, live: bool) {
     }
     let shown = &text[page_boundary(text, page)..page_boundary(text, page + 1)];
     ui.add(
-        Label::new(RichText::new(shown).size(13.5).color(PAPER))
-            .wrap()
-            .selectable(true),
+        Label::new(
+            RichText::new(shown)
+                .size(14.)
+                .line_height(Some(20.))
+                .color(PAPER),
+        )
+        .wrap()
+        .selectable(true),
     );
 }
 
@@ -241,13 +281,14 @@ pub(super) fn show(ui: &mut Ui, key: impl AsIdSalt, text: &str, live: bool) {
         } else {
             plain(ui, text, live);
         }
+        ui.add_space(2.);
         ui.horizontal_wrapped(|ui| {
             copy(ui, if live { "Copy so far" } else { "Copy response" }, text);
             if formatted {
                 let title = if raw { "Show formatted" } else { "Show source" };
                 if ui
                     .add(
-                        Button::new(RichText::new(title).color(MUTED).size(11.5))
+                        Button::new(RichText::new(title).monospace().color(MUTED).size(11.5))
                             .frame_when_inactive(false)
                             .wrap(),
                     )
@@ -256,6 +297,7 @@ pub(super) fn show(ui: &mut Ui, key: impl AsIdSalt, text: &str, live: bool) {
                     ui.data_mut(|d| d.insert_temp(id, !raw));
                 }
             }
+            links::controls(ui, text, live || !formatted || raw);
         });
     });
     ui.add_space(11.);

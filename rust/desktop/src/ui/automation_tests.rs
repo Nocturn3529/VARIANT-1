@@ -12,6 +12,46 @@ fn schedules(items: Value) -> Automations {
     tasks
 }
 
+#[test]
+fn modal_and_utility_each_show_the_current_automation_title_once() {
+    let ctx = Context::default();
+    ctx.set_fonts(crate::art::desktop_fonts());
+    let check = |tasks: &Automations, expected: &str| {
+        let title = panel_title(tasks);
+        assert_eq!(title, expected);
+        for detached in [false, true] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(460., 390.))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if detached {
+                    crate::ui::windows::utility_title(ui, title);
+                }
+                ui.horizontal(|ui| body_heading(ui, title, detached));
+            });
+            output.textures_delta.clear();
+            let count = output
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    Shape::Text(text) => text.galley.text().contains(title),
+                    _ => false,
+                })
+                .count();
+            assert_eq!(count, 1, "{title}, detached={detached}");
+        }
+    };
+    let mut tasks = schedules(json!([{"id":"one","name":"Daily","trigger":{"type":"daily"}}]));
+    check(&tasks, "Automations");
+    tasks.edit(Some(tasks.tasks[0].clone()), &Deck::default());
+    check(&tasks, "Edit automation");
+    tasks.cancel();
+    tasks.confirm = Some((Action::Run, tasks.tasks[0].clone()));
+    check(&tasks, "Run now");
+    assert!(tasks.tick(true).is_none());
+}
+
 fn panel(tasks: &mut Automations, trial: bool) -> HashSet<String> {
     let mut manager = sidebar::Manager::default();
     let mut deck = Deck::default();
@@ -227,4 +267,54 @@ fn a_calendar_preview_never_arms_or_changes_a_paused_draft() {
         }
         assert!(tasks.tick(true).is_none() && tasks.confirm.is_none());
     }
+}
+
+#[test]
+fn event_and_latest_result_are_visible_without_credentials_or_schedule_controls() {
+    let mut tasks = schedules(json!([]));
+    let secret = "private-event-token";
+    tasks.receive(&json!({"type":"automations","items":[{
+        "id":"hook","name":"Event","prompt":"Summarize","enabled":true,
+        "webhook_text_editable":true,"definition_revision":"a".repeat(64),
+        "trigger":{"type":"webhook","token":secret},"schedule":secret
+    }],"latest_results":{
+        "hook":{"status":"failed","finished_at":1000.0,"summary":secret},
+        "gone":{"status":"ok","finished_at":2000.0}
+    }}));
+    let mut deck = Deck::default();
+    deck.online(1);
+    deck.recovery.native = true;
+    deck.automation_revision = true;
+    let mut manager = sidebar::Manager::default();
+    let mut draw = |tasks: &mut Automations| {
+        let mut output = Context::default().run_ui(RawInput::default(), |ui| {
+            if let Some(edit) = &mut tasks.editor {
+                manager.editor(ui, edit);
+            } else {
+                assert!(manager.list(ui, tasks, &deck, false).is_none());
+            }
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let list = draw(&mut tasks);
+    assert!(list.contains("Webhook") && list.contains("Last result · Failed"));
+    assert!(list.contains("Edit instructions") && !list.contains("Run now"));
+    assert!(!list.contains(secret));
+    assert_eq!(tasks.latest.as_ref().unwrap().len(), 1);
+    tasks.edit(Some(tasks.tasks[0].clone()), &deck);
+    let edit = draw(&mut tasks);
+    assert!(edit.contains("Event · Webhook") && edit.contains("stays enabled"));
+    assert!(
+        !edit.contains(secret) && !edit.contains("Skip missed runs") && !edit.contains("Schedule")
+    );
+    assert!(tasks.tick(true).is_none() && !tasks.busy());
 }

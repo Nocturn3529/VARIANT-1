@@ -7,6 +7,7 @@ pub use review::Review;
 
 use crate::deck::{Deck, string};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -136,6 +137,7 @@ impl Fields {
 #[derive(Clone, PartialEq)]
 pub struct Task {
     definition: Option<Definition>,
+    webhook_text_editable: bool,
     pub id: String,
     pub fields: Fields,
     pub schedule: String,
@@ -153,6 +155,15 @@ impl Task {
         self.worker_snapshot.is_some()
     }
 
+    pub fn can_edit_webhook(&self, deck: &Deck) -> bool {
+        self.webhook_text_editable
+            && self.fields.frequency == "webhook"
+            && deck.recovery.native
+            && self.editable(deck)
+            && !self.invalid
+            && !self.busy
+    }
+
     fn parse(row: &Value) -> Option<Self> {
         let id = row["id"].as_str()?.trim();
         if id.is_empty() {
@@ -161,6 +172,10 @@ impl Task {
         let fields = Fields::read(row);
         Some(Self {
             definition: Definition::parse(row),
+            webhook_text_editable: row["webhook_text_editable"] == true
+                && row["name"].is_string()
+                && row["prompt"].is_string()
+                && row["enabled"].is_boolean(),
             id: id.into(),
             schedule: if fields.supported() {
                 string(&row["schedule"])
@@ -207,7 +222,6 @@ impl Editor {
         if f.name.trim().is_empty() || f.prompt.trim().is_empty() {
             return Err("Enter a name and instructions.");
         }
-        let trigger = f.trigger()?;
         let policy = if f.skip { "skip" } else { "latest" };
         if let Some(task) = &self.original {
             let mut out = json!({"type":"automation:update","id":task.id});
@@ -218,17 +232,30 @@ impl Editor {
             if f.prompt != before.prompt {
                 out["prompt"] = json!(f.prompt);
             }
-            if f.skip != before.skip {
-                out["misfire_policy"] = policy.into();
-            }
-            if before.trigger().as_ref() != Ok(&trigger) || task.invalid {
-                out["trigger"] = trigger;
+            if before.supported() {
+                let trigger = f.trigger()?;
+                if f.skip != before.skip {
+                    out["misfire_policy"] = policy.into();
+                }
+                if before.trigger().as_ref() != Ok(&trigger) || task.invalid {
+                    out["trigger"] = trigger;
+                }
+            } else {
+                // A webhook edit is text only. Never rebuild a trigger from
+                // display data, which intentionally omits the webhook secret.
+                let mut allowed = before.clone();
+                allowed.name.clone_from(&f.name);
+                allowed.prompt.clone_from(&f.prompt);
+                if !task.can_edit_webhook(deck) || &allowed != f {
+                    return Err("This event trigger cannot be changed here.");
+                }
             }
             if out.as_object().unwrap().len() == 2 {
                 return Err("No changes to save.");
             }
             return Ok(out);
         }
+        let trigger = f.trigger()?;
         if !deck.ready()
             || deck.active != self.chat_id
             || self.model.is_empty()
@@ -272,11 +299,20 @@ struct Pending {
 }
 
 #[derive(Default)]
+pub struct UtilityWindow {
+    pub listed: bool,
+    pub focus: bool,
+}
+
+#[derive(Default)]
 pub struct Automations {
     pub receipts: Vec<receipt::Receipt>,
+    // Only the in-window dialog blocks interaction with the root deck.
     pub open: bool,
+    pub window: Option<UtilityWindow>,
     pub tasks: Vec<Task>,
     pub runs: Vec<Run>,
+    pub latest: Option<HashMap<String, (String, f64)>>,
     pub history: bool,
     pub editor: Option<Editor>,
     pub confirm: Option<(Action, Task)>,
@@ -289,7 +325,25 @@ pub struct Automations {
 }
 
 impl Automations {
+    pub fn visible(&self) -> bool {
+        self.open || self.window.is_some()
+    }
+    pub fn detach(&mut self) {
+        if self.open {
+            self.open = false;
+            self.window = Some(UtilityWindow::default());
+        }
+    }
+    pub fn dock(&mut self) {
+        if self.window.take().is_some() {
+            self.open = true;
+        }
+    }
     pub fn open(&mut self) {
+        if let Some(window) = &mut self.window {
+            window.focus = true;
+            return;
+        }
         self.open = true;
         self.history = false;
         self.loaded = false;
@@ -369,7 +423,7 @@ impl Automations {
             || !self.loaded
             || self.refresh
             || deck.epoch == 0
-            || !self.open
+            || !self.visible()
             || (self.confirm.is_none() && self.editor.is_none() && self.review.is_none())
         {
             return None;
@@ -435,14 +489,14 @@ impl Automations {
         {
             self.interrupted();
         }
-        if !online || !self.open || self.busy() || !self.refresh {
+        if !online || !self.visible() || self.busy() || !self.refresh {
             return None;
         }
         self.refresh = false;
         let command = if self.history {
             json!({"type":"automations:history","limit":100})
         } else {
-            json!({"type":"automation:list"})
+            json!({"type":"automation:list","include_latest":true})
         };
         Some(self.request(command))
     }
@@ -525,7 +579,7 @@ impl Automations {
             return;
         }
         if kind == "automations" {
-            if !self.open {
+            if !self.visible() {
                 return;
             }
             if key.is_empty() {
@@ -539,6 +593,16 @@ impl Automations {
                 return;
             };
             self.replace_list(items);
+            self.latest = msg["latest_results"].as_object().map(|results| {
+                self.tasks
+                    .iter()
+                    .filter_map(|task| {
+                        let result = results.get(&task.id)?;
+                        let finished = result["finished_at"].as_f64().filter(|time| *time > 0.)?;
+                        Some((task.id.clone(), (string(&result["status"]), finished)))
+                    })
+                    .collect()
+            });
             self.check_review();
             self.loaded = true;
             if !key.is_empty() {

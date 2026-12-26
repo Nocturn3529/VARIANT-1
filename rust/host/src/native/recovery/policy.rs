@@ -177,6 +177,10 @@ fn revision(config: &Value) -> Result<String> {
 
 pub(super) fn validate(catalog: &Catalog, settings: &Value, route: &Value) -> Result<()> {
     let provider = field(route, "provider");
+    ensure!(
+        !variant1_host::credentials::subscription::xai_restricted(&settings["cloud"], provider),
+        Invalid(PROVIDER)
+    );
     let model = field(route, "model");
     let local = route["mode"] == "local";
     if DesktopProvider::named(provider).is_some() || provider == variant1_host::models::foundry::ID

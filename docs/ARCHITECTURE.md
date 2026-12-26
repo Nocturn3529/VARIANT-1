@@ -78,16 +78,19 @@ The picker offers the configured local model here only when it is usable.
 When Local is selected without a usable runtime and model, the first chat in
 an empty store and newly requested chats can use a connected cloud model.
 The resolver checks the preferred provider, configured fallback chain, linked
-accounts and remaining providers against the support matrix. OpenCode Go
-workspace choices must belong to that workspace. The picker marks this
+accounts and remaining providers against the support matrix. An unavailable
+selected subscription cannot promote an unrelated paid key. ChatGPT plan
+choices require a per-chat selection bound to the verified account and its
+current model list. For eligible automatic defaults the picker marks this
 selection **Auto**. Resolving it neither writes preferences nor sends a prompt.
 Reopening or sending in an existing chat does not run this fallback.
 
 **Effort** lists levels available for the exact provider and model.
 **Reasoning** offers a switch where the provider exposes only on and off.
-Models that manage their own reasoning have no manual control. The Go
-workspace refresh saves only recognized reasoning metadata alongside the
-model IDs. A local table covers older connections and key-based providers.
+Models that manage their own reasoning have no manual control. ChatGPT
+offers the reasoning levels returned for the selected account and model.
+An effort change checks both chat ownership and the current account binding.
+A local table covers older connections and key-based providers.
 The [OpenCode Go catalog](https://models.dev/experimental/v2.0/providers/opencode-go.json)
 and [Zen catalog](https://models.dev/experimental/v2.0/providers/opencode.json)
 can differ for the same ID. The
@@ -568,8 +571,9 @@ profiles resolve model-specific Chat Completions, Messages, Responses or Gemini
 transports before admission and dispatch. Zen and Go may route the same model
 name differently. Requests carry VARIANT-1's own client identity and its opaque
 durable-chat key in `x-opencode-session`, including auxiliary calls. Public
-catalog access is not authenticated inference qualification; no OpenCode OAuth
-or anonymous Free profile is shipped.
+catalog access alone does not confirm the key’s quota or model access.
+See [direct subscription access](host/providers.md#direct-subscription-access)
+for the ChatGPT authorization and inference contract and legacy removal.
 
 The desktop requests a graceful stop and waits for its host. The host
 monitors its desktop owner independently of the socket, drains turns and

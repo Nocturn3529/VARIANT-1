@@ -49,6 +49,30 @@ impl Harness {
 }
 
 #[test]
+fn stalled_browser_hint_is_owner_scoped_and_ignores_inventory() {
+    let mut h = Harness::new();
+    for (id, owner, action) in [
+        ("1", "a", "tabs"),
+        ("2", "b", "read"),
+        ("3", "c", "downloads"),
+    ] {
+        h.browser
+            .receive(&json!({"type":"browser:host:command","id":id,
+            "command":{"owner_chat_id":owner,"action":action}}));
+    }
+    let received = h.browser.bridge.queue[1].received;
+    assert!(!h.browser.slow_action("b", received));
+    let later = received + Duration::from_millis(2500);
+    assert!(h.browser.slow_action("b", later));
+    for other in ["", "a", "c"] {
+        assert!(!h.browser.slow_action(other, later));
+    }
+    assert_eq!(h.browser.bridge.queue.len(), 3);
+    h.browser.disconnect();
+    assert!(!h.browser.slow_action("b", later));
+}
+
+#[test]
 fn reject_cross_chat_ids_and_conflicting_targets_before_navigation() {
     let mut h = Harness::new();
     let create = json!({"action":"new_page","tab_id":"url:one"});

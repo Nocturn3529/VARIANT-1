@@ -386,7 +386,7 @@ fn disposable_vault() -> (tempfile::TempDir, std::path::PathBuf) {
 #[cfg(unix)]
 #[tokio::test]
 async fn device_grant_binds_the_account_and_vault_through_refresh() {
-    use super::super::{principal, status, with_access, Account, Pending};
+    use super::super::{inspect_token, principal, status, Account, Pending};
 
     let (_root, key) = disposable_vault();
     let expiry = now().unwrap() + 3600;
@@ -412,7 +412,12 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
     assert!(!row.to_string().contains("synthetic-v1"));
     assert!(!row.to_string().contains("fixture."));
     let view = status(PROVIDER, &row, expiry - 1800);
-    assert!(view["stored"] == true && view["usable"] == true && view["account_id_present"] == true);
+    assert!(
+        view["stored"] == true
+            && view["usable"] == false
+            && view["disconnect_only"] == true
+            && view["account_id_present"] == true
+    );
     for private in ["fixture-owner", "fixture-only", "fernet:", &id] {
         assert!(!view.to_string().contains(private));
     }
@@ -421,7 +426,7 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
     let mut changed = row.clone();
     changed["account_id"] = "other-owner".into();
     assert_ne!(principal(PROVIDER, &changed).as_ref(), Some(&id));
-    assert!(with_access(&account().store, PROVIDER, &changed, expiry - 121, |_| ()).is_err());
+    assert!(inspect_token(&account().store, PROVIDER, &changed, expiry - 121, |_| ()).is_err());
     let renewal = refresh_at(PROVIDER, "synthetic-v1", server.address)
         .await
         .unwrap();
@@ -433,7 +438,7 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
     assert_eq!(principal(PROVIDER, &next).unwrap(), id);
     assert!(next["account_id"] == "fixture-owner" && next["scope"] == "fixture-only");
     assert!(
-        with_access(&account().store, PROVIDER, &next, now().unwrap(), |v| v
+        inspect_token(&account().store, PROVIDER, &next, now().unwrap(), |v| v
             == "synthetic-access")
         .unwrap()
     );

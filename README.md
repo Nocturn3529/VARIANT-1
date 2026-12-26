@@ -103,11 +103,7 @@ catalogs do not certify inference access; the retired anonymous Free connection
 is no longer offered.
 
 Model weights and native inference binaries are not stored in this repository.
-For native chat, add a Claude Console or Google AI Studio API key under
-**Settings → API keys**. Eligible subscribers can apply developer credits to API usage. [Account setup and billing](docs/SETUP.md#claude-and-google-accounts-in-native-chat)
-Google subscription OAuth also requires an authorized client configuration that
-this source preview does not bundle. See [Setup](docs/SETUP.md) for requirements
-and limitations before choosing a connection.
+Use **Settings → Accounts** for eligible [ChatGPT plan sign-in](docs/desktop/accounts.md#chatgpt), OpenCode Go and MiniMax plan keys, or separate provider API keys. See [account setup and billing](docs/SETUP.md#claude-and-google-accounts-in-native-chat) for Google and Claude.
 
 ## Run from source
 

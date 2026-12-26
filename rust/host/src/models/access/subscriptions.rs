@@ -87,10 +87,21 @@ impl ModelAccess {
             profile.headers.insert("chatgpt-account-id", value);
         }
         let store = CredentialStore::open(&self.selector)?;
-        let value = subscription::with_access(&store, provider, record, at, |key| {
-            profile.with_api_key(key)
-        })?
-        .map_err(|_| CredentialError::InvalidToken)?;
+        let attach = |key: &str| {
+            if provider == subscription::CHATGPT {
+                profile.with_bearer(key)
+            } else {
+                profile.with_api_key(key)
+            }
+        };
+        #[cfg(test)]
+        if self.inspect_historical_records && subscription::legacy_only(provider) {
+            let fixture = subscription::inspect_token(&store, provider, record, at, attach)?
+                .map_err(|_| CredentialError::InvalidToken)?;
+            return Ok((fixture, lease));
+        }
+        let value = subscription::with_access(&store, provider, record, at, attach)?
+            .map_err(|_| CredentialError::InvalidToken)?;
         Ok((value, lease))
     }
 
@@ -114,7 +125,11 @@ impl ModelAccess {
             return Err(INVALID);
         }
         let mut grant = self.grant(settings, provider, base, true).ok_or(INVALID)?;
-        let model = if provider == XAI {
+        let model = if provider == subscription::CHATGPT {
+            // Discovery is independent of whether the previous list was empty.
+            // This placeholder is only for constructing a GET request.
+            "listing"
+        } else if provider == XAI {
             crate::models::catalog::configured_model(&settings["cloud"], provider)
                 .unwrap_or("grok-4.6")
         } else if matches!(
@@ -128,7 +143,10 @@ impl ModelAccess {
             ChatProfile::subscription_default(provider).ok_or(INVALID)?
         };
         let profile = ChatProfile::subscription(provider, model).map_err(|_| INVALID)?;
-        let valid = if provider == XAI {
+        let valid = if provider == subscription::CHATGPT {
+            profile.endpoint() == Endpoint::Responses
+                && Discovery::target(&profile) == crate::models::chatgpt::MODELS
+        } else if provider == XAI {
             profile.is_xai_subscription()
                 && Discovery::target(&profile) == "https://api.x.ai/v1/models"
         } else if provider == subscription::google::PROVIDER {

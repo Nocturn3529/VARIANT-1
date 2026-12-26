@@ -34,9 +34,7 @@ impl Exit {
 impl Local {
     fn count_chats(&mut self, deck: &Deck) {
         for (id, chat) in &deck.chats {
-            self.drafts += usize::from(
-                !chat.draft.is_empty() || !chat.files.is_empty() || !chat.mentions.is_empty(),
-            );
+            self.drafts += usize::from(chat.has_draft() || chat.has_rejected());
             self.edits += usize::from(chat.goals.editor.is_some());
             self.pending += usize::from(
                 chat.pending.is_some()

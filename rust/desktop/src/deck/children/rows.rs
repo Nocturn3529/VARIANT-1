@@ -107,10 +107,31 @@ impl Agent {
 
 pub(crate) struct Snapshot {
     pub rows: Vec<Agent>,
+    // Aligned with the visible rows, in milliseconds. A running interval is
+    // bounded by the observation, never by time spent looking at the panel.
+    pub intervals: Vec<Option<(u64, u64)>>,
     pub total: u64,
     pub active: u64,
     pub blocked: u64,
 }
+
+pub(super) fn interval(item: &Value, observed: u64) -> Option<(u64, u64)> {
+    if !item["cleanup"].is_null() {
+        return None;
+    }
+    let time = |name: &str| {
+        let s = item[name].as_f64()?;
+        (s > 0. && s < 253402300800.).then(|| (s * 1000.).round() as u64)
+    };
+    let start = time("started_at")?;
+    let end = if item["status"] == "running" && item["completed_at"].is_null() {
+        observed
+    } else {
+        time("completed_at")?
+    };
+    (start <= end && end <= observed).then_some((start, end))
+}
+
 impl Snapshot {
     pub(super) fn parse(msg: &Value, owner: &str) -> Option<Self> {
         if msg["type"] != "children:snapshot" || msg["schema"] != "variant1.children-snapshot.v1" {
@@ -157,14 +178,16 @@ impl Snapshot {
                 current = next;
             }
         }
-        let rows = rows
+        let observed = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let (rows, intervals) = rows
             .into_iter()
             .enumerate()
             .filter(|(i, _)| !omitted.contains(i))
-            .map(|(_, row)| row)
-            .collect();
+            .map(|(i, row)| (row, interval(&items[i], observed)))
+            .unzip();
         Some(Self {
             rows,
+            intervals,
             total,
             active,
             blocked,

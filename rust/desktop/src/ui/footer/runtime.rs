@@ -19,7 +19,9 @@ struct Row {
     state: &'static str,
     cell: Option<String>,
     queued: u64,
+    pid: Option<u64>,
     rss: Option<u64>,
+    memory: std::collections::VecDeque<u64>,
     age: Option<u64>,
     idle: Option<u64>,
     last: Option<&'static str>,
@@ -86,7 +88,11 @@ impl Row {
             cell,
             last,
             queued: row["queued_cells"].as_u64().unwrap_or(0),
+            pid: row["resources"]["process"]["pid"]
+                .as_u64()
+                .filter(|v| (2..=u32::MAX as u64).contains(v)),
             rss: row["resources"]["process"]["rss_bytes"].as_u64(),
+            memory: Default::default(),
             age: seconds(&row["age_s"]),
             idle: seconds(&row["idle_s"]),
         })
@@ -136,7 +142,7 @@ impl Session {
         }
         self.request = None;
         self.observed = None;
-        self.rows.clear();
+        let prior = std::mem::take(&mut self.rows);
         let Some(items) = frame["items"].as_array().filter(|v| v.len() <= 512) else {
             return;
         };
@@ -151,9 +157,36 @@ impl Session {
             return;
         }
         rows.sort_by_key(|r| r.owner != self.owner);
+        for row in &mut rows {
+            if let (Some(_), Some(bytes)) = (row.pid, row.rss) {
+                if let Some(old) = prior.iter().find(|old| {
+                    old.owner == row.owner && old.generation == row.generation && old.pid == row.pid
+                }) {
+                    row.memory.clone_from(&old.memory);
+                }
+                row.memory.push_back(bytes);
+                if row.memory.len() > 20 {
+                    row.memory.pop_front();
+                }
+            }
+        }
         self.rows = rows;
         self.observed = Some(Instant::now());
     }
+    fn can_visit(&self, deck: &Deck, row: &Row) -> bool {
+        self.current(deck)
+            && self.fresh()
+            && deck.ready()
+            && row.owner != deck.active
+            && deck
+                .sessions
+                .iter()
+                .any(|s| s.id == row.owner && !s.archived)
+            && row
+                .pid
+                .is_some_and(|pid| deck.workers.get(&row.owner) == Some(&(pid, row.generation)))
+    }
+
     fn fresh(&self) -> bool {
         self.observed
             .is_some_and(|t| t.elapsed() < Duration::from_secs(6))
@@ -304,6 +337,14 @@ impl Desktop {
 
     pub(super) fn kernel_manager(&mut self, ui: &mut Ui) {
         let panel = &self.footer_ui.runtime;
+        let mut visit = None;
+        let can_navigate = !self.pinned
+            && !self.quit_active()
+            && !self.continuity.writing()
+            && !self.continuity.release_waiting()
+            && self.continuity.release_preview().is_none()
+            && self.continuity.reviewing().is_none()
+            && self.continuity.preview().is_none();
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Live Python sessions").font(semibold(13.)));
@@ -344,6 +385,11 @@ impl Desktop {
                             ui.label(RichText::new(name).font(semibold(13.)));
                             if current {
                                 ui.label(RichText::new("This chat").size(11.).color(GREEN));
+                            } else if ui.add_enabled(can_navigate && panel.can_visit(&self.deck,row), Button::new("Open chat").small())
+                                .on_hover_text("Go to this chat. Review its current Python session there.")
+                                .on_disabled_hover_text("Refresh the inventory and finish any pending review. The owning chat must be available.")
+                                .clicked() {
+                                visit = Some(row);
                             }
                             ui.weak(format!("Gen {}", row.generation));
                             ui.label(row.state);
@@ -358,7 +404,19 @@ impl Desktop {
                                 ui.label(format!("{} queued", row.queued));
                             }
                             if let Some(bytes) = row.rss {
-                                ui.weak(format!("{:.1} MB interpreter", bytes as f64 / 1048576.));
+                                ui.weak(format!("{:.1} MiB interpreter", bytes as f64 / 1048576.));
+                                if row.memory.len() > 1 {
+                                    let peak = *row.memory.iter().max().unwrap_or(&bytes);
+                                    let (area, hit) = ui.allocate_exact_size(vec2(68., 16.), Sense::hover());
+                                    let points: Vec<_> = row.memory.iter().enumerate().map(|(i,rss)| {
+                                        pos2(area.left() + area.width() * i as f32 / (row.memory.len()-1) as f32,
+                                            area.bottom() - area.height() * *rss as f32 / peak.max(1) as f32)
+                                    }).collect();
+                                    ui.painter().add(Shape::line(points, Stroke::new(1., GREEN)));
+                                    hit.on_hover_text(format!("Interpreter memory · {} recent samples · peak {:.1} MiB",row.memory.len(),peak as f64/1048576.));
+                                }
+                            } else {
+                                ui.weak("Memory unavailable");
                             }
                             if let Some(age) = row.age {
                                 ui.weak(format!("Age {}", elapsed(age)));
@@ -371,6 +429,19 @@ impl Desktop {
                         });
                     });
             }
+        }
+        if let Some(row) = visit
+            && can_navigate
+            && panel.can_visit(&self.deck, row)
+        {
+            let owner = row.owner.clone();
+            self.continuity.cancel();
+            self.drop_recent();
+            self.footer_ui.dialog = None;
+            self.footer_ui.runtime = Session::default();
+            self.change(Some(&owner));
+            ui.ctx().request_repaint();
+            return;
         }
         if refresh {
             self.footer_ui.runtime.last = None;
@@ -389,6 +460,44 @@ impl Desktop {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn kernel_jump_requires_matching_worker_and_never_reuses_memory_between_generations() {
+        let mut deck = Deck::default();
+        deck.online(1);
+        deck.active = "a".into();
+        deck.chats.entry("a".into()).or_default().loaded = true;
+        deck.sessions.push(crate::deck::Summary {
+            id: "b".into(),
+            ..Default::default()
+        });
+        deck.workers.insert("b".into(), (42, 3));
+        let mut panel = Session::start(&deck);
+        fn sample(panel: &mut Session, deck: &Deck, generation: u64, bytes: u64) {
+            panel.request = Some("r".into());
+            panel.receive(
+                &json!({"type":"kernel:inventory:result","request_id":"r",
+                "items":[{"chat_id":"b","state":"ready","generation":generation,
+                    "resources":{"process":{"pid":42,"rss_bytes":bytes}}}]}),
+                deck,
+            );
+        }
+        for bytes in 0..32 {
+            sample(&mut panel, &deck, 3, bytes);
+        }
+        assert!(panel.can_visit(&deck, &panel.rows[0]));
+        assert_eq!(panel.rows[0].memory.len(), 20);
+        sample(&mut panel, &deck, 4, 100);
+        assert!(!panel.can_visit(&deck, &panel.rows[0]));
+        assert_eq!(panel.rows[0].memory.len(), 1);
+        deck.workers.insert("b".into(), (42, 4));
+        assert!(panel.can_visit(&deck, &panel.rows[0]));
+        deck.sessions[0].archived = true;
+        assert!(!panel.can_visit(&deck, &panel.rows[0]));
+        deck.sessions[0].archived = false;
+        deck.epoch += 1;
+        assert!(!panel.can_visit(&deck, &panel.rows[0]));
+    }
 
     #[test]
     fn only_current_cache_measurements_show_zero_or_warm() {

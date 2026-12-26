@@ -156,7 +156,7 @@ impl Report {
 
     pub(super) fn draw(&self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Profile totals");
+            forms::subheading(ui, "Profile totals");
             if self.start == self.end {
                 ui.weak(format!("{} UTC", self.end));
             } else {
@@ -177,7 +177,7 @@ impl Report {
         }
         let t = &self.totals;
         ui.add_space(4.);
-        for (name, value) in [
+        let metrics = [
             ("Requests", t.requests.to_string()),
             ("Succeeded", t.successful_requests.to_string()),
             ("Failed", t.failed_requests.to_string()),
@@ -186,21 +186,32 @@ impl Report {
             ("Cloud", t.cloud_requests.to_string()),
             ("Known tokens", t.tokens.to_string()),
             ("Cost", t.cost()),
-        ] {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_sized(
-                    [110., 16.],
-                    Label::new(RichText::new(name).color(MUTED)).halign(Align::Min),
-                );
-                ui.monospace(value);
-            });
-        }
+        ];
+        forms::inset(ui, |ui| {
+            let count = if ui.available_width() >= 520. { 4 } else { 2 };
+            for (index, row) in metrics.chunks(count).enumerate() {
+                if index != 0 {
+                    ui.separator();
+                }
+                ui.columns(count, |columns| {
+                    for (column, (label, value)) in columns.iter_mut().zip(row) {
+                        column.spacing_mut().item_spacing.y = 3.;
+                        column.label(RichText::new(*label).size(12.).color(MUTED));
+                        let size = if value.len() > 10 { 12. } else { 16. };
+                        column.add(
+                            Label::new(RichText::new(value).monospace().size(size).color(PAPER))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    }
+                });
+            }
+        });
         if matches!(t.cost_status, Price::Partial) {
             ui.weak("Some requests have no price. The amount includes known costs only.");
         }
         ui.add_space(4.);
-        ui.separator();
-        ui.strong("Recent requests in this chat");
+        forms::subheading(ui, "Recent requests in this chat");
         ui.weak("Newest first, from the last 32 requests across all chats since launch. The selected date range applies only to profile totals.");
         if self.recent.is_empty() {
             ui.label("No requests from this chat in the recent list.");

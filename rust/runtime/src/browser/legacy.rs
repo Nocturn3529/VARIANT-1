@@ -278,6 +278,42 @@ fn selection_key(selection: &Value) -> Result<String> {
     ))
 }
 
+pub(super) fn copies(db: &Path, profiles: &Path, chat: &str, scope: &Value) -> Result<Vec<Value>> {
+    check_chat(chat)?;
+    ensure!(scope["chat_id"] == chat, INVALID);
+    let candidates = database::inspect(db, |db| {
+        let mut query = db.prepare(&format!(
+            "{QUERY}
+             WHERE json_extract(s.scope_json,'$.chat_id')=?1
+             AND json_extract(s.metadata_json,'$.browser_settings.mode')='personal'
+             ORDER BY s.session_id LIMIT {}",
+            MAX_ROWS + 1
+        ))?;
+        let mut rows = query.query([chat])?;
+        let mut candidates = Vec::new();
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            count += 1;
+            ensure!(count <= MAX_ROWS, INVALID);
+            let owner = Session::read(row, chat)?;
+            let selection = owner.meta.browser_settings.context(INVALID)?;
+            ensure!(selection["mode"] == "personal", INVALID);
+            if super::settings::normalize(&selection).is_ok() && !candidates.contains(&selection) {
+                ensure!(candidates.len() < 32, INVALID);
+                candidates.push(selection);
+            }
+        }
+        Ok(candidates)
+    })?;
+    Ok(candidates
+        .into_iter()
+        .filter(|selection| {
+            bound_profile(db, profiles, chat, selection)
+                .is_ok_and(|v| v.is_some_and(|(_, pins)| permits(&pins, scope)))
+        })
+        .collect())
+}
+
 pub(super) fn profile(
     db: &Path,
     profiles: &Path,

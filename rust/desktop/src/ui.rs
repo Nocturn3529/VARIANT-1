@@ -8,6 +8,8 @@ mod budget;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod changes;
 mod children;
+mod commands;
+mod composer;
 mod computer;
 mod console;
 mod continuity;
@@ -31,6 +33,8 @@ mod history;
 mod local_models;
 mod mcp;
 mod mentions;
+#[cfg(target_os = "macos")]
+mod native_menu;
 mod picker;
 #[cfg(target_os = "macos")]
 mod playback;
@@ -52,7 +56,7 @@ mod voice;
 mod windows;
 use crate::{
     art::*,
-    deck::{Deck, Outcome, Step, turns::Pause},
+    deck::{Deck, turns::Pause},
     host::Config,
     transport::{Event as Wire, Link},
     widgets::*,
@@ -60,6 +64,29 @@ use crate::{
 use eframe::egui::*;
 use serde_json::Value;
 use std::time::Duration;
+
+// consume_key uses logical matching, which also accepts extra Shift and Alt.
+// Match the modifiers on each event (keys may be released before this frame).
+fn take_key(input: &mut InputState, chord: Modifiers, expected: Key) -> bool {
+    let mut accepted = false;
+    input.events.retain(|event| {
+        if let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            repeat,
+            ..
+        } = event
+            && *key == expected
+            && modifiers.matches_exact(chord)
+        {
+            accepted |= !*repeat || matches!(expected, Key::ArrowUp | Key::ArrowDown);
+            return false;
+        }
+        true
+    });
+    accepted
+}
 
 #[cfg(target_os = "macos")]
 fn menu_overlaps_page(ctx: &Context, bounds: Rect) -> bool {
@@ -151,7 +178,8 @@ pub struct Desktop {
     #[cfg(target_os = "macos")]
     pub(super) dictation: Option<crate::voice::dictation::Dictation>,
     review_view: review::View,
-    animate: bool,
+    commands: Option<commands::Palette>,
+    compose: composer::State,
     focus_search: bool,
     pub composer: Rect,
     pub send: Rect,
@@ -217,6 +245,8 @@ impl Desktop {
         signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         desktop_style(ctx);
+        #[cfg(target_os = "macos")]
+        native_menu::install(ctx);
         let link = Link::launch(config.clone(), ctx.clone());
         let mut desktop = Self::surface(config, link, logo(ctx), false);
         desktop.focus_request = Some(activation);
@@ -284,7 +314,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             dictation: None,
             review_view: Default::default(),
-            animate: true,
+            commands: None,
+            compose: Default::default(),
             focus_search: false,
             logo,
             composer: Rect::NOTHING,
@@ -548,6 +579,9 @@ impl Desktop {
                     | "service-keys:clear"
                     | "speech:credential:save"
                     | "inference:install:cancel"
+                    | "cloud:custom-endpoint:validate"
+                    | "peers:send"
+                    | "peers:reply"
                     | "peers:grok:delivery"
                     | "peers:grok:setup"
                     | "peers:grok:sessions"
@@ -573,6 +607,8 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "mcp-v2:server"
+                    | "desktop:release:check"
+                    | "desktop:health:get"
                     | "external-context:request"
                     | "provider-recovery:edit"
                     | "provider-recovery:confirm"
@@ -603,6 +639,11 @@ impl Desktop {
                     | "kernel:capsule:inspect"
                     | "kernel:capsule:restore"
                     | "terminal:write"
+                    | "peers:inspect"
+                    | "capabilities:get"
+                    | "cloud:custom-endpoint:validate"
+                    | "peers:send"
+                    | "peers:reply"
                     | "peers:grok:delivery"
                     | "peers:grok:setup"
                     | "peers:grok:sessions"
@@ -714,6 +755,15 @@ impl Desktop {
             return;
         }
         let cmd = self.deck.navigate(id);
+        if let Some(request) = &cmd {
+            self.compose.new_chat = if id.is_none() {
+                request["request_id"]
+                    .as_str()
+                    .map(|key| (self.deck.epoch, key.to_owned()))
+            } else {
+                None
+            };
+        }
         self.post(cmd);
         self.menu = false;
         self.list_only = false;
@@ -896,6 +946,12 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if !self.pinned
+                        && !self.trial_profile
+                        && !self.windows.contains(&self.deck.active)
+                    {
+                        self.activity.observe(&self.deck, &value);
+                    }
                     self.poll_settings_receipts(Some(&value));
                     if self.footer_ui.receive(&value, &self.deck) {
                         continue;
@@ -1264,10 +1320,7 @@ impl Desktop {
                         self.browser.receive(&value);
                         continue;
                     }
-                    if self.activity_visible() {
-                        self.activity.observe(&self.deck, &value);
-                    }
-                    for cmd in self.deck.ingest(value) {
+                    for cmd in self.receive_chat_frame(ctx, value) {
                         self.post(Some(cmd));
                     }
                     #[cfg(target_os = "macos")]
@@ -1441,8 +1494,13 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
     }
+    fn draft_had_focus(&self, ctx: &Context) -> bool {
+        let draft = Id::unique(("draft", &self.deck.active));
+        // Escape clears current focus in egui before the desktop sees it.
+        ctx.memory(|m| m.has_focus(draft) || m.focused().is_none() && m.had_focus_last_frame(draft))
+    }
     fn keyboard(&mut self, ctx: &Context, width: f32) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+        if ctx.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::Q)) {
             self.request_exit(ctx);
             return;
         }
@@ -1464,10 +1522,13 @@ impl Desktop {
         {
             return;
         }
-        if self.terminal_keyboard(ctx) {
+        if self.commands.is_some() {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+        if !self.dock.detached(Pane::Terminal) && self.terminal_keyboard(ctx) {
+            return;
+        }
+        if ctx.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::Comma)) {
             self.leave_settings();
             self.settings.toggle();
             self.menu = false;
@@ -1488,22 +1549,46 @@ impl Desktop {
         {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+        if !self.menu && !Popup::is_any_open(ctx) && !self.dock.dragging() {
+            if ctx.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::K)) {
+                self.open_commands(ctx);
+                return;
+            }
+            if self.dock_keys(ctx) {
+                return;
+            }
+            if ctx.input_mut(|i| take_key(i, Modifiers::CTRL, Key::Backtick)) {
+                self.toggle_pane(Pane::Terminal);
+                return;
+            }
+        }
+        if ctx.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::N)) {
             self.change(None)
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
-            self.toggle_list(width, true)
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::B)) {
+        if ctx.input_mut(|i| take_key(i, Modifiers::COMMAND | Modifiers::ALT, Key::B)) {
             self.toggle_right();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+        } else if ctx.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::B)) {
             self.toggle_list(width, false)
         }
 
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if ctx.input_mut(|i| take_key(i, Modifiers::NONE, Key::Escape)) {
             if self.footer_ui.dismiss_popup() || self.dock.cancel_drag() || Popup::is_any_open(ctx)
             {
                 Popup::close_all(ctx);
+                return;
+            }
+            if self.list_only {
+                self.list_only = false;
+                return;
+            }
+            if !self.menu && self.windows.escape_inline(ctx, self.deck.epoch) {
+                return;
+            }
+            let draft_focus =
+                self.draft_had_focus(ctx) && self.dock.visible(Pane::Chat) && !self.list_only;
+            if (draft_focus || self.dock.focus == Pane::Chat && !self.windows.has_inline())
+                && self.dismiss_composer(ctx)
+            {
                 return;
             }
             #[cfg(target_os = "macos")]
@@ -1537,15 +1622,19 @@ impl Desktop {
                 self.continuity.cancel();
             } else if self.tools.confirming() {
                 self.tools.cancel();
+            } else if draft_focus && self.deck.current().is_some_and(|c| c.pending.is_some()) {
+                let cmd = self.deck.cancel();
+                self.post(cmd);
             } else if self.dock.restore_zoom() {
                 ctx.request_repaint();
             } else if !self.deck.library.query.is_empty() {
                 self.deck.library.query.clear()
-            } else if self.list_only {
-                self.list_only = false
             } else if let Some(pane) = self.dock.dismissible() {
                 self.toggle_pane(pane);
-            } else if self.deck.current().is_some_and(|c| c.pending.is_some()) {
+            } else if !self.windows.has_inline()
+                && self.dock.visible(Pane::Chat)
+                && self.deck.current().is_some_and(|c| c.pending.is_some())
+            {
                 let cmd = self.deck.cancel();
                 self.post(cmd);
             }
@@ -1603,6 +1692,7 @@ impl Desktop {
                 if let Some(cached) = input.cached {
                     detail.weak(format!("{} cached input tokens", token_count(cached)));
                 }
+                replies::transcript::details(detail, input);
                 detail.weak("Each model request can include different tool results. Usage can drop between turns.");
             } else {
                 detail.label("No input usage reported yet.");
@@ -1652,7 +1742,7 @@ impl Desktop {
         });
     }
 
-    fn conversation(&mut self, ui: &mut Ui, r: Rect) {
+    fn conversation(&mut self, ui: &mut Ui, r: Rect, owns_keys: bool) {
         if self.window_placeholder(ui, r) {
             return;
         }
@@ -1668,16 +1758,15 @@ impl Desktop {
         } else {
             0.
         };
-        let box_rect = Rect::from_center_size(
-            rect.center_bottom() - vec2(0., 68. + files_height / 2.),
-            vec2(w, 108. + files_height),
-        );
+        let box_rect = self.composer_bounds(ui, rect, w, files_height);
         let active = self.deck.active.clone();
         let mut top = box_rect.top() - 10.;
         #[cfg(target_os = "macos")]
         {
             top = self.browser_choice(ui, box_rect, top);
+            top = self.browser_status(ui, box_rect, top, rect.top());
         }
+        top = self.rejected_strip(ui, box_rect, top, rect.top());
         if !self.pinned {
             top = self.recovery_strip(ui, box_rect, top, rect.top());
         } else if self.deck.recovery.status().is_some() {
@@ -1725,8 +1814,12 @@ impl Desktop {
             ui.painter().rect_filled(line, 0., Color32::from_gray(26));
             let message = Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(80., 0.));
             if copy.elided {
-                ui.interact(message, Id::unique("composer notice"), Sense::hover())
-                    .on_hover_text(text);
+                ui.interact(
+                    message,
+                    Id::unique(("composer notice", &active)),
+                    Sense::hover(),
+                )
+                .on_hover_text(text);
             }
             ui.painter().galley(
                 message.left_center() - vec2(0., copy.size().y * 0.5),
@@ -1808,20 +1901,39 @@ impl Desktop {
         #[cfg(target_os = "macos")]
         let mut requested_reply = None;
         let older = self.deck.earlier_lines();
-        let browser_waiting = self.browser_waiting();
+        let waiting = if self.reviews.pending.is_some() || self.computer.pending.is_some() {
+            Some("Waiting for approval")
+        } else if self.deck.questions.pending(&active) {
+            Some("Waiting for your answer")
+        } else if self.browser_waiting() {
+            Some("Waiting for your browser choice…")
+        } else {
+            None
+        };
         if let Some(window) = self.deck.match_window() {
             history::show_match(ui, content, window);
         } else if let Some(chat) = self.deck.current()
             && (!chat.lines.is_empty() || chat.pending.is_some() || older.is_some())
         {
-            let mut area = sub(ui, content, ("messages", &active));
-            let thread = ScrollArea::vertical();
+            let page = older.map(|(_, start)| start);
+            let lines = older.map_or(chat.lines.as_slice(), |(rows, _)| rows);
+            let mut surface = sub(ui, content, ("messages", &active, self.deck.epoch, page));
+            let mut body = content;
+            let mut nav = replies::transcript::Navigator::prepare(
+                &mut surface,
+                &mut body,
+                lines,
+                chat.pending.as_ref(),
+                owns_keys && self.transcript_keys(ui),
+            );
+            let mut area = sub(&mut surface, body, "body");
+            let thread = ScrollArea::vertical().animated(false);
             let thread = if let Some((_, start)) = older {
                 thread.id_salt(("earlier", &active, start))
             } else {
                 thread.id_salt(("thread", &active))
             };
-            thread
+            let output = thread
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(&mut area, |ui| {
@@ -1829,12 +1941,15 @@ impl Desktop {
                     let left = (ui.available_width() - width) * 0.5;
                     ui.add_space(15.);
                     ui.horizontal_top(|ui| {
-                        ui.add_space((left - 7.).max(0.));
+                        ui.add_space(left.max(0.));
                         ui.vertical(|ui| {
                             ui.set_width(width);
-                            let page = older.map(|(_, start)| start);
-                            let lines = older.map_or(chat.lines.as_slice(), |(rows, _)| rows);
+                            let mut number = 0;
                             for (index, line) in lines.iter().enumerate() {
+                                if line.user {
+                                    number += 1;
+                                    nav.prompt(ui, index);
+                                }
                                 if line.omitted {
                                     ui.weak(if line.user {
                                         "You · Message too large for this view."
@@ -1844,10 +1959,20 @@ impl Desktop {
                                     ui.add_space(12.);
                                     continue;
                                 }
-                                activity(ui, &line.steps, &mut self.manager);
+                                replies::transcript::label(ui, line.user, number, Some(&line.meta));
+                                if !line.steps.is_empty() {
+                                    ui.push_id(("activity", index), |ui| {
+                                        replies::run::activity(
+                                            ui,
+                                            &line.steps,
+                                            false,
+                                            &mut self.manager,
+                                        );
+                                    });
+                                }
                                 attachments::chips(ui, &line.chips, width, line.text.is_empty());
                                 if line.user {
-                                    prompt(ui, &line.text, width);
+                                    replies::prompt(ui, &line.text, width);
                                 } else {
                                     replies::show(ui, (&active, page, index), &line.text, false);
                                     #[cfg(target_os = "macos")]
@@ -1865,440 +1990,55 @@ impl Desktop {
                                 }
                             }
                             if let Some(turn) = &chat.pending {
+                                nav.prompt(ui, lines.len());
+                                replies::transcript::label(ui, true, number + 1, None);
                                 attachments::chips(
                                     ui,
                                     &turn.chips,
                                     width,
                                     turn.display_text().is_empty(),
                                 );
-                                prompt(ui, turn.display_text(), width);
-                                activity(ui, &turn.steps, &mut self.manager);
+                                replies::prompt(ui, turn.display_text(), width);
+                                replies::transcript::label(ui, false, number + 1, None);
+                                if !turn.steps.is_empty() {
+                                    ui.push_id(("active-tools", &turn.run), |ui| {
+                                        replies::run::activity(
+                                            ui,
+                                            &turn.steps,
+                                            true,
+                                            &mut self.manager,
+                                        );
+                                    });
+                                }
                                 replies::show(
                                     ui,
                                     (&active, &turn.ticket, &turn.run),
                                     &turn.reply,
                                     true,
                                 );
-                                ui.horizontal(|ui| {
-                                    if browser_waiting && !turn.stopping {
-                                        ui.weak("Waiting for your browser choice…");
-                                        return;
-                                    }
-                                    if turn.stopping || chat.controls.pause != Pause::Paused {
-                                        ui.add(Spinner::new().size(12.).color(GREEN));
-                                    }
-                                    ui.weak(if turn.stopping {
-                                        "Stopping…"
-                                    } else if chat.controls.pause == Pause::Paused {
-                                        "Paused"
-                                    } else if chat.controls.pause == Pause::Pausing {
-                                        "Pausing after the current step…"
-                                    } else {
-                                        "Working…"
-                                    });
-                                });
+                                replies::run::status(ui, turn, chat.controls.pause, waiting);
                             }
                             ui.add_space(10.);
+                            nav.end(ui);
                         });
                     });
                 });
+            nav.finish(&surface, &output);
         } else {
-            welcome(
+            settings::welcome_scene(
                 ui,
                 Rect::from_min_max(r.min, pos2(r.right(), top)),
                 &self.logo,
-                self.animate,
                 self.deck.current().is_some_and(|c| !c.draft.is_empty()),
+                &self.deck.active,
             );
-            self.setup_hint(ui, content);
         }
         #[cfg(target_os = "macos")]
         if let Some(index) = requested_reply {
             self.begin_reply(index);
         }
-        self.composer = box_rect;
-        let focus = Id::unique(("draft", &active));
-        let p = ui.painter().clone();
-        let engaged = ui.memory(|m| m.has_focus(focus));
-        self.paste_images(ui, engaged);
-        p.rect(
-            box_rect,
-            18.,
-            Color32::from_gray(23),
-            Stroke::new(1., Color32::from_gray(if engaged { 79 } else { 54 })),
-            StrokeKind::Inside,
-        );
-        if files_height > 0. {
-            self.draft_files(ui, box_rect);
-        }
-        let input = Rect::from_min_max(
-            box_rect.min + vec2(19., 17. + files_height),
-            box_rect.right_top() + vec2(-16., 55. + files_height),
-        );
-        let ready = self.deck.ready();
-        let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
-        let send_enabled = ready
-            && !self.voice_modal_active()
-            && !self.attachments.busy()
-            && self.deck.recovery.status().is_none()
-            && !self.deck.questions.pending(&active)
-            && self
-                .deck
-                .current()
-                .is_some_and(|c| c.controls_idle() && c.has_input());
-        let enter = engaged
-            && !Popup::is_any_open(ui.ctx())
-            && self.reviews.pending.is_none()
-            && self.computer.pending.is_none()
-            && !self.tasks.open
-            && self.deck.library.edit.is_none()
-            && !self.deck.deletion.active()
-            && !self.menu
-            && !self.settings.open
-            && (!waiting
-                || !self.pinned
-                    && self.deck.current().is_some_and(|c| {
-                        c.controls.ready()
-                            && c.pending
-                                .as_ref()
-                                .is_some_and(|t| !t.stopping && !t.admission.is_empty())
-                    }))
-            && send_enabled
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        if let Some(chat) = self.deck.chats.get_mut(&active) {
-            let mut editor = sub(ui, input, ("editor", &active));
-            ScrollArea::vertical()
-                .id_salt("draft-scroll")
-                .auto_shrink([false, true])
-                .show(&mut editor, |ui| {
-                    let editor = ui.add(
-                        TextEdit::multiline(&mut chat.draft)
-                            .interactive(
-                                !chat.history_unavailable && !self.deck.deletion.committing(),
-                            )
-                            .id(focus)
-                            .font(FontId::proportional(15.))
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(2)
-                            .frame(Frame::NONE)
-                            .hint_text(
-                                RichText::new(if waiting && !self.pinned && chat.controls.synced {
-                                    "Steer with Enter, or choose Follow up…"
-                                } else {
-                                    "Ask VARIANT-1 anything…"
-                                })
-                                .size(14.5)
-                                .color(Color32::from_gray(175)),
-                            )
-                            .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
-                    );
-                    if editor.changed() {
-                        chat.goals.draft_edited();
-                    }
-                    self.manager.watch("Chat draft", &editor);
-                });
-        }
-        let attachment_width = self.attach_button(ui, box_rect);
-        let center = box_rect.left_bottom() + vec2(15. + attachment_width, -30.);
-        let label_text = self
-            .deck
-            .current()
-            .map_or_else(|| "Choose model".into(), |c| c.model_label());
-        let model_w = (label_text.chars().count() as f32 * 6.4 + 60.)
-            .clamp(113., 256.)
-            .min((w - 108. - attachment_width).max(72.));
-        self.model = Rect::from_center_size(center + vec2(model_w * 0.5, 0.), vec2(model_w, 31.));
-        let hit = if self.pinned {
-            ui.interact(self.model, Id::unique("pinned-model"), Sense::hover())
-                .on_hover_text("Dock the chat to change its model")
-        } else {
-            ui.interact(self.model, Id::unique("select-model"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-        };
-        hit.widget_info(|| {
-            WidgetInfo::labeled(Role::Button, ready && !self.pinned, "Select model")
-        });
-        p.rect(
-            self.model,
-            8.,
-            Color32::from_gray(if hit.hovered() { 42 } else { 33 }),
-            Stroke::new(1., Color32::from_gray(54)),
-            StrokeKind::Inside,
-        );
-        symbol(&p, center + vec2(17., 0.), Icon::Model, PAPER);
-        if !self.pinned {
-            symbol(
-                &p,
-                self.model.right_center() - vec2(15., 0.),
-                Icon::ChevronDown,
-                MUTED,
-            );
-        }
-        picker::fit_model(
-            &p,
-            Rect::from_min_max(
-                self.model.min + vec2(32., 0.),
-                self.model.max - vec2(23., 0.),
-            ),
-            &label_text,
-            self.deck
-                .current()
-                .and_then(|c| c.route["provider"].as_str()),
-            12.5,
-            PAPER,
-        );
-        if hit.hovered()
-            && let Some(chat) = self.deck.current()
-            && let (Some(provider), Some(model)) = (
-                chat.route["provider"].as_str(),
-                chat.route["model"].as_str(),
-            )
-        {
-            hit.clone().on_hover_text(format!("{provider} · {model}"));
-        }
-        if !self.pinned && hit.clicked() && ready && !waiting {
-            self.menu = !self.menu;
-            self.models.open();
-        }
-        self.send =
-            Rect::from_center_size(box_rect.right_bottom() - vec2(29., 28.), vec2(35., 35.));
-        #[cfg(not(target_os = "macos"))]
-        let right = self.send.left();
-        #[cfg(target_os = "macos")]
-        let right = if self.pinned {
-            self.send.left()
-        } else {
-            self.dictation_button(ui, waiting)
-        };
-        let goal_button = !self.pinned
-            && self.deck.supports_turn_controls()
-            && !waiting
-            && right - self.model.right() > 156.;
-        if goal_button {
-            let rect =
-                Rect::from_center_size(pos2(right - 36., self.send.center().y), vec2(54., 27.));
-            let hit = ui
-                .put(rect, Button::new("Goal").frame(false))
-                .on_hover_text("Manage this chat’s goal");
-            self.manager.watch("Goal", &hit);
-            if hit.clicked() {
-                self.open_control(turns::Control::Goal)
-            }
-        }
-        if !self.pinned && right - self.model.right() > 90. {
-            let usage =
-                Rect::from_center_size(self.model.right_center() + vec2(46., 0.), vec2(86., 28.));
-            let snapshot = self.deck.current().map(|c| &c.usage);
-            let latest = snapshot.and_then(|u| u.latest.as_ref());
-            let fraction = latest.and_then(|u| u.fraction());
-            let dot = usage.left_center() + vec2(15., 0.);
-            p.circle_stroke(dot, 5.6, Stroke::new(2.5, Color32::from_gray(68)));
-            if let Some(amount) = fraction {
-                let points = (0..=22)
-                    .map(|i| {
-                        dot + Vec2::angled(
-                            std::f32::consts::TAU * (amount.min(1.) * i as f32 / 22. - 0.25),
-                        ) * 5.6
-                    })
-                    .collect();
-                p.add(Shape::line(points, Stroke::new(2.5, GREEN)));
-            }
-            let text = fraction.map_or_else(|| "Context".into(), |f| format!("{:.1}%", 100. * f));
-            label(&p, dot + vec2(13., 0.), &text, 11.5, MUTED);
-            let meter = ui
-                .interact(usage, Id::unique("usage"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_ui(|ui| {
-                    if let Some(input) = latest {
-                        let label = if snapshot.is_some_and(|s| s.previous) {
-                            "Last known input"
-                        } else {
-                            "Latest request input"
-                        };
-                        let estimate = if input.estimated { "estimated " } else { "" };
-                        ui.label(format!(
-                            "{label} · {} {estimate}tokens",
-                            token_count(input.tokens)
-                        ));
-                        ui.weak("Each request can use a different amount.");
-                    } else {
-                        ui.label("View context usage and session budget");
-                    }
-                });
-            meter.widget_info(|| {
-                WidgetInfo::labeled(Role::Button, meter.enabled(), "Context usage")
-            });
-            self.manager.watch("Context", &meter);
-            if meter.clicked() {
-                self.open_control(turns::Control::Usage);
-            }
-        }
-        let goal_shortcut = self
-            .deck
-            .current()
-            .is_some_and(|c| crate::goals::shortcut(&c.draft).is_some());
-        let hit = ui
-            .interact(self.send, Id::unique("submit"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        hit.widget_info(|| {
-            WidgetInfo::labeled(
-                Role::Button,
-                send_enabled || waiting,
-                if waiting {
-                    "Stop"
-                } else if goal_shortcut {
-                    "Set a chat goal"
-                } else {
-                    "Send"
-                },
-            )
-        });
-        p.circle_filled(
-            self.send.center(),
-            17.5,
-            if send_enabled || waiting {
-                PAPER
-            } else {
-                Color32::from_gray(55)
-            },
-        );
-        if waiting {
-            p.rect_filled(
-                Rect::from_center_size(self.send.center(), Vec2::splat(12.)),
-                2.,
-                INK,
-            );
-        } else {
-            symbol(
-                &p,
-                self.send.center(),
-                Icon::Send,
-                if send_enabled { INK } else { MUTED },
-            );
-        }
-        if goal_shortcut && !waiting {
-            hit.clone().on_hover_text("Set a chat goal");
-        }
-        if waiting && hit.clicked() {
-            let cmd = self.deck.cancel();
-            self.post(cmd);
-        } else if goal_shortcut && (enter || hit.clicked() && send_enabled) {
-            if self.can_open_control(turns::Control::Goal) {
-                let cmd = self.deck.submit();
-                self.post(cmd);
-                if self.deck.current().is_some_and(|c| c.notice.is_empty()) {
-                    self.open_control(turns::Control::Goal);
-                }
-            } else if let Some(chat) = self.deck.chats.get_mut(&active) {
-                chat.notice = "Use /goal in the main window with a connected goal service.".into();
-            }
-        } else if waiting && enter {
-            let cmd = self.deck.turn_action(crate::deck::turns::Action::Steer);
-            self.post(cmd);
-            ui.memory_mut(|m| m.request_focus(focus));
-        } else if enter || hit.clicked() && send_enabled {
-            let cmd = if self.attachments.busy() || !self.validate_mentions() {
-                None
-            } else {
-                self.deck.submit()
-            };
-            self.post(cmd);
-            ui.memory_mut(|m| m.request_focus(focus));
-        }
-        if self.menu {
-            self.picker(ui);
-        }
+        self.render_composer(ui, box_rect, files_height);
     }
-}
-
-fn activity(ui: &mut Ui, steps: &[Step], manager: &mut sidebar::Manager) {
-    let mut visible = false;
-    for item in steps {
-        let step = match item {
-            Step::Tool(step) => step,
-            Step::Summary(summary) => {
-                if summary.text.is_empty() {
-                    continue;
-                }
-                visible = true;
-                let (label, color) = if summary.running {
-                    ("Reasoning summary · updating", GREEN)
-                } else {
-                    ("Reasoning summary", MUTED)
-                };
-                let header = CollapsingHeader::new(RichText::new(label).size(12.).color(color))
-                    .id_salt(("provider_summary", &summary.id))
-                    .show(ui, |ui| {
-                        ui.add(
-                            Label::new(RichText::new(&summary.text).size(13.).color(PAPER))
-                                .wrap()
-                                .selectable(true),
-                        );
-                    });
-                manager.watch("Reasoning summary", &header.header_response);
-                if header.fully_open() {
-                    manager.watch("Expanded summary", &header.header_response);
-                }
-                continue;
-            }
-        };
-        visible = true;
-        let name = &step.name;
-        let (text, color) = match step.outcome {
-            Outcome::Running => (format!("Running {name}…"), GREEN),
-            Outcome::Completed => (format!("Ran {name}"), MUTED),
-            Outcome::Cancelled => (format!("{name} stopped"), MUTED),
-            Outcome::Failed => (format!("{name} failed"), Color32::LIGHT_RED),
-            Outcome::Unknown => (format!("{name} · result unconfirmed"), MUTED),
-        };
-        let text = match step.duration {
-            Some(ms) if ms >= 1000 => format!("{text}  ·  {:.1}s", ms as f64 / 1000.),
-            Some(ms) => format!("{text}  ·  {ms}ms"),
-            None => text,
-        };
-        let title = RichText::new(text).size(12.).color(color);
-        if step.preview.is_empty() {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.), Sense::hover());
-                symbol(ui.painter(), r.center(), Icon::Pulse, color);
-                ui.add(Label::new(title).truncate());
-            });
-        } else {
-            CollapsingHeader::new(title)
-                .id_salt(("tool", &step.id))
-                .show(ui, |ui| {
-                    ui.add(
-                        Label::new(RichText::new(&step.preview).monospace().size(12.))
-                            .selectable(true)
-                            .wrap(),
-                    );
-                });
-        }
-    }
-    if visible {
-        ui.add_space(3.);
-    }
-}
-
-fn prompt(ui: &mut Ui, text: &str, w: f32) {
-    if text.is_empty() {
-        return;
-    }
-    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-        let frame = Frame::NONE
-            .fill(Color32::from_gray(34))
-            .inner_margin(Margin::symmetric(11, 7));
-        frame.show(ui, |ui| {
-            ui.set_max_width(w * 0.8 - 24.);
-            ui.add(
-                Label::new(RichText::new(text).size(13.5).color(PAPER))
-                    .wrap()
-                    .selectable(true)
-                    .halign(Align::Min),
-            );
-        });
-    });
-    ui.add_space(18.);
 }
 
 impl eframe::App for Desktop {
@@ -2318,6 +2058,7 @@ impl eframe::App for Desktop {
         }
     }
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.apply_appearance(ctx);
         #[cfg(target_os = "macos")]
         self.startup_window.first_frame(ctx);
         if let Some(focus) = self.focus_request.as_mut()
@@ -2343,6 +2084,7 @@ impl eframe::App for Desktop {
         #[cfg(feature = "smoke")]
         self.manager.targets.clear();
         let r = ui.max_rect();
+        self.dock.set_viewport(r.width());
         self.bind_workbench();
         #[cfg(target_os = "macos")]
         if self.browser.prepare(&ctx, _frame, &self.deck) {
@@ -2350,12 +2092,16 @@ impl eframe::App for Desktop {
             self.list_only = false;
         }
         self.attachments.poll(&mut self.deck);
+        if !self.commands_available() {
+            self.commands = None;
+        }
         self.keyboard(&ctx, r.width());
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
         #[cfg(target_os = "macos")]
         let reviewing = reviewing || self.trace_reviewing();
         let quitting = self.quit_active();
         if reviewing
+            || self.commands.is_some()
             || quitting
             || self.voice_modal_active()
             || self.attachments.reviewing()
@@ -2364,15 +2110,14 @@ impl eframe::App for Desktop {
             self.menu = false;
             ui.disable();
         }
-        let w = if self.compact(r.width()) {
-            if self.list_only { r.width() } else { 0. }
-        } else {
+        let drawer = self.compact(r.width());
+        if !drawer {
             self.list_only = false;
-            if self.sidebar {
-                self.history_width(r.width())
-            } else {
-                0.
-            }
+        }
+        let w = if !drawer && self.sidebar {
+            self.history_width(r.width())
+        } else {
+            0.
         };
         let top = Rect::from_min_size(r.min, vec2(r.width(), 36.));
         let foot = Rect::from_min_size(r.left_bottom() - vec2(0., 25.), vec2(r.width(), 25.));
@@ -2403,16 +2148,25 @@ impl eframe::App for Desktop {
             }
         }
         let _header_menu = self.top(ui, top);
-        let _browser = self.docked(
-            ui,
-            mid,
-            reviewing || quitting || self.attachments.reviewing(),
-        );
+        let _browser = if self.list_only {
+            let mut behind = sub(ui, mid, "behind history");
+            behind.disable();
+            self.docked(&mut behind, mid, true);
+            self.history_drawer(ui, mid);
+            None
+        } else {
+            self.docked(
+                ui,
+                mid,
+                reviewing || quitting || self.attachments.reviewing(),
+            )
+        };
         self.footer(ui, foot);
         #[cfg(any(target_os = "macos", windows))]
         {
             if let Some(bounds) = _browser {
                 let covered = reviewing
+                    || self.commands.is_some()
                     || self.dock.dragging()
                     || self.voice_modal_active()
                     || quitting
@@ -2434,22 +2188,33 @@ impl eframe::App for Desktop {
                     || Popup::is_any_open(&ctx);
                 #[cfg(target_os = "macos")]
                 {
+                    self.browser.set_expanded(self.browser_expanded());
                     self.browser.capture_available = !covered && self.capture_available();
                 }
                 self.browser
                     .panel(ui, _frame, bounds, &self.deck.active, covered);
                 #[cfg(target_os = "macos")]
-                if self.browser.take_capture_request() && !covered {
-                    self.start_tab_capture(&ctx);
-                    ctx.request_repaint();
-                }
-            } else {
+                self.browser_actions(&ctx, covered || !ui.is_enabled(), false);
+            } else if !self.dock.detached(Pane::Browser) {
                 self.browser.hide();
             }
-            #[cfg(target_os = "macos")]
-            for reply in self.browser.finish(&ctx) {
-                self.post(Some(reply));
-            }
+        }
+        self.show_panel_windows(
+            &ctx,
+            _frame,
+            !ui.is_enabled()
+                || self.settings.open
+                || self.tasks.open
+                || self.menu
+                || self.deck.switching.is_some()
+                || self.deck.library.edit.is_some()
+                || self.deck.deletion.active()
+                || self.list_only
+                || self.dock.dragging(),
+        );
+        #[cfg(target_os = "macos")]
+        for reply in self.browser.finish(&ctx) {
+            self.post(Some(reply));
         }
         self.dock.paint_guide(&ctx);
         if quitting {
@@ -2480,6 +2245,9 @@ impl eframe::App for Desktop {
         let blocked =
             reviewing || quitting || self.voice_modal_active() || self.attachments.reviewing();
         self.footer_surfaces(&ctx, blocked);
+        if !quitting && !reviewing {
+            self.command_palette(&ctx);
+        }
         self.show_windows(&ctx);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {

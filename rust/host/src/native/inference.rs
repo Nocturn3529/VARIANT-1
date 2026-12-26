@@ -217,7 +217,7 @@ fn install_job(job: &Value) -> Value {
         "operation":if operation.is_empty() {"install"} else {operation},
         "target_id":field(plan,"target_id"),"target_label":field(plan,"target_label"),
         "status":status,"progress":if status=="done" && number("progress")==0 {100} else {number("progress").min(100)},
-        "step":if step.is_empty() {&title} else {step},"logs":[],
+        "step":if step.is_empty() {&title} else {step},"logs":progress["logs"].as_array().into_iter().flatten().take(26).filter_map(Value::as_str).filter(|s|matches!(*s,"Checking llama.cpp release"|"Downloading llama.cpp"|"Unpacking runtime"|"Verifying llama-server"|"Publishing runtime"|"Activating runtime"|"Installed")).collect::<Vec<_>>(),
         "error":if error {"Installation failed. See local logs."} else {""},
         "backend":property("backend"),"tag":property("tag"),"done_bytes":number("done_bytes"),
         "total_bytes":number("total_bytes"),"created_at":job["created_at"],

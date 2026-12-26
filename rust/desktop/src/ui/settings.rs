@@ -1,4 +1,11 @@
 pub(super) mod about;
+mod appearance;
+mod chrome;
+#[cfg(target_os = "macos")]
+mod folders;
+pub(super) use appearance::{compact, reduced_motion, welcome_scene};
+#[cfg(target_os = "macos")]
+use folders::Folder;
 mod diagnostics;
 mod external;
 mod messaging;
@@ -14,7 +21,7 @@ mod setup;
 mod usage;
 mod web_search;
 use super::*;
-use navigation::Page;
+pub(super) use navigation::{GROUPS, Page};
 use serde_json::json;
 use std::time::Instant;
 use uuid::Uuid;
@@ -23,12 +30,19 @@ use uuid::Uuid;
 pub(crate) struct Settings {
     pub open: bool,
     about: about::About,
+    about_open: bool,
+    find: Option<String>,
+    #[cfg(target_os = "macos")]
+    folders: folders::Folders,
+    pub(super) credential_access: bool,
     #[cfg(target_os = "macos")]
     login: crate::login::Preferences,
     live_logs: bool,
     control: Option<Control>,
     diagnostics: Option<Box<diagnostics::Panel>>,
+    health: diagnostics::Health,
     external: Option<Box<external::Panel>>,
+    external_switch: Option<(u64, String)>,
     usage: Option<Box<usage::Panel>>,
     search: Option<Box<web_search::Panel>>,
     service_keys: Option<Box<service_keys::Panel>>,
@@ -202,6 +216,8 @@ impl Settings {
 
     pub(super) fn editing(&self) -> bool {
         self.external.as_ref().is_some_and(|p| p.editing_export())
+            || self.search.as_ref().is_some_and(|p| p.editing())
+            || self.peers.as_ref().is_some_and(|p| p.editing_message())
             || self.messaging.as_ref().is_some_and(|p| {
                 p.setup.as_ref().is_some_and(|s| s.form.is_some()) || !p.live.idle()
             })
@@ -284,6 +300,9 @@ impl Settings {
             self.browser = false;
         }
         self.external = None;
+        self.external_switch = None;
+        self.about = about::About::default();
+        self.health = diagnostics::Health::default();
         self.usage = None;
         self.routing = None;
         self.plugins = None;
@@ -310,6 +329,21 @@ impl Settings {
     }
 
     pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if value["type"] == "desktop:health" {
+            self.health.receive(value);
+            return true;
+        }
+        if value["type"] == "desktop:release:result" {
+            self.about.receive(value, Instant::now());
+            return true;
+        }
+        if self
+            .local
+            .as_mut()
+            .is_some_and(|p| p.receive_capabilities(value, Instant::now()))
+        {
+            return true;
+        }
         if matches!(
             value["type"].as_str(),
             Some("model:usage:summary" | "performance:summary")
@@ -399,6 +433,9 @@ impl Settings {
     }
 
     pub(super) fn failed(&mut self, value: &Value) -> bool {
+        if self.about.receive(value, Instant::now()) {
+            return true;
+        }
         if self.voice.as_mut().is_some_and(|p| p.failed(value))
             || self.diagnostics.as_mut().is_some_and(|p| p.failed(value))
             || self.usage.as_mut().is_some_and(|p| p.failed(value))
@@ -449,7 +486,7 @@ fn grant(ui: &mut Ui, name: &str, value: Option<bool>) {
     ui.horizontal(|ui| {
         ui.label(name);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.colored_label(color, label);
+            ui.label(RichText::new(label).monospace().color(color));
         });
     });
 }
@@ -463,13 +500,14 @@ fn describe(ui: &mut Ui, info: &Report) {
         Driver::Waiting => ("Waiting for permission", PAPER),
         Driver::Error => ("Check failed", Color32::LIGHT_RED),
     };
-    ui.horizontal_wrapped(|ui| {
-        ui.strong("CuaDriver");
-        if !info.version.is_empty() {
-            ui.weak(&info.version);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.colored_label(color, label);
+    forms::section(ui, "Driver");
+    forms::inset(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            forms::subheading(ui, "CuaDriver");
+            if !info.version.is_empty() {
+                ui.label(RichText::new(&info.version).monospace().weak());
+            }
+            ui.label(RichText::new(label).monospace().color(color));
         });
     });
     if info.driver == Driver::Unavailable {
@@ -481,8 +519,9 @@ fn describe(ui: &mut Ui, info: &Report) {
         return;
     }
     if info.mac {
-        ui.add_space(7.);
+        forms::section(ui, "macOS permissions");
         grant(ui, "Accessibility", info.access);
+        ui.separator();
         grant(ui, "Screen Recording", info.recording);
         ui.add_space(4.);
         ui.weak(match info.driver {
@@ -516,7 +555,7 @@ fn controls(
     }
     ui.add_space(8.);
     if c.confirm {
-        ui.strong("Request access for CuaDriver?");
+        forms::subheading(ui, "Request access for CuaDriver?");
         ui.label("macOS may ask for Accessibility to interact with apps and Screen Recording to see their contents. You can change either permission in System Settings.");
         ui.add_space(5.);
         ui.horizontal_wrapped(|ui| {
@@ -652,7 +691,7 @@ impl Desktop {
         browser
     }
 
-    fn settings_page(&mut self, page: Page) -> Option<Value> {
+    pub(super) fn settings_page(&mut self, page: Page) -> Option<Value> {
         if !page.enabled(&self.deck) {
             return None;
         }
@@ -674,6 +713,16 @@ impl Desktop {
         let now = Instant::now();
         match page {
             Page::General => (),
+            Page::About => {
+                self.settings.about_open = true;
+                if !self.pinned
+                    && !self.windows.contains(&self.deck.active)
+                    && self.deck.recovery.native
+                    && self.deck.epoch > 0
+                {
+                    return Some(self.settings.health.refresh());
+                }
+            }
             Page::Usage => {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
@@ -731,6 +780,9 @@ impl Desktop {
                 if !self.pinned && !self.windows.contains(&self.deck.active) {
                     self.settings.diagnostics =
                         Some(Box::new(diagnostics::Panel::new(self.deck.epoch)));
+                    if self.deck.recovery.native {
+                        return Some(self.settings.health.refresh());
+                    }
                 }
             }
             Page::Accounts => self.settings.accounts = true,
@@ -767,8 +819,9 @@ impl Desktop {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
                 }
-                let (panel, command) =
+                let (mut panel, command) =
                     crate::peers::Panel::open(&self.deck, now, self.trial_profile)?;
+                panel.lookups = self.settings_receipts.peer_lookups.clone();
                 self.settings.peers = Some(panel);
                 return Some(command);
             }
@@ -885,6 +938,21 @@ impl Desktop {
             self.settings.usage = None;
         }
         self.check_external_owner();
+        if self.deck.switching.is_none()
+            && let Some((epoch, target)) = self.settings.external_switch.take()
+        {
+            if epoch == self.deck.epoch
+                && target == self.deck.active
+                && !self.pinned
+                && !self.windows.contains(&target)
+                && let Some((panel, query)) = external::Panel::open(&self.deck, Instant::now())
+            {
+                self.settings.external = Some(Box::new(panel));
+                self.post(Some(query));
+            } else {
+                self.note_settings_change("Couldn’t open context for that session.".into());
+            }
+        }
         if self.settings.plugins.as_ref().is_some_and(|p| {
             self.pinned
                 || self.trial_profile
@@ -940,57 +1008,50 @@ impl Desktop {
         let mut close = false;
         let mut next = None;
         let mut pick = false;
+        let mut credential_access = false;
+        #[cfg(target_os = "macos")]
+        let reveal = !self.pinned
+            && !self.trial_profile
+            && self.deck.epoch > 0
+            && !self.windows.contains(&self.deck.active);
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         let mut preview = None;
         let mut command = None;
         let mut checks = None;
+        let mut run_health = false;
+        let mut focus_find = false;
         let allow_logs = self.activity_visible() && self.settings.page() == Page::General;
         self.settings.live_logs &= allow_logs;
-        let modal = Modal::new(Id::unique("preferences"))
-            .frame(Frame::new().fill(PANEL).inner_margin(20).stroke((1., EDGE)))
+        if !Popup::is_any_open(ctx) && !self.settings.live_logs {
+            if self.settings.find.is_some()
+                && ctx.input_mut(|i| take_key(i, Modifiers::NONE, Key::Escape))
+            {
+                self.settings.find = None;
+            } else if !self.settings.editing()
+                && !self.settings.saving()
+                && ctx.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::F))
+            {
+                self.settings.find = Some(String::new());
+                focus_find = true;
+            }
+        }
+        let id = Id::unique("preferences");
+        let modal = Modal::new(id)
+            .area(Modal::default_area(id).fade_in(false))
+            .backdrop_color(Color32::from_black_alpha(168))
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(0)
+                    .corner_radius(0)
+                    .stroke((1., Color32::from_gray(64)))
+                    .shadow(ctx.global_style().visuals.window_shadow),
+            )
             .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 780.));
-                ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 536.));
-                ui.horizontal(|ui| {
-                    ui.heading(if self.settings.live_logs {
-                        "Live Logs"
-                    } else {
-                        "Settings"
-                    });
-                    if self.settings_receipts.pending() {
-                        ui.spinner()
-                            .on_hover_text("Waiting for a settings change to be confirmed.");
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let button = ui.add(Button::new("Close").frame(false));
-                        self.manager.watch("Close settings", &button);
-                        close = button.clicked();
-                        if allow_logs {
-                            let label = if self.settings.live_logs {
-                                "Back"
-                            } else {
-                                "Live Logs"
-                            };
-                            let button = ui.button(label);
-                            self.manager.watch(label, &button);
-                            if button.clicked() {
-                                self.settings.live_logs = !self.settings.live_logs;
-                            }
-                        }
-                    });
-                });
-                let latest = &self.settings_receipts.latest;
-                if !latest.is_empty() && latest == &self.deck.notice {
-                    ui.add(Label::new(latest.as_str()).truncate())
-                        .on_hover_text(latest.as_str());
-                }
-                ui.add_space(6.);
-                ui.separator();
-                ui.add_space(7.);
-                if self.settings.live_logs {
-                    self.activity.panel(ui);
-                    return;
-                }
+                let size = chrome::bounds(ctx.content_rect().size());
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                forms::settings_style(ui, compact(ctx));
                 let current = self.settings.page();
                 let (bounds, selected) = navigation::sections(
                     ui,
@@ -1000,10 +1061,54 @@ impl Desktop {
                     &mut self.manager,
                 );
                 if let Some(page) = selected {
-                    next = Some(page);
+                    if page != current {
+                        next = Some(page);
+                        ctx.request_discard("Settings page changed");
+                        return;
+                    }
+                    self.settings.find = None;
+                    self.settings.live_logs = false;
+                }
+                let pad = if bounds.width() < 460. {
+                    12.
+                } else if bounds.width() < 610. {
+                    20.
+                } else {
+                    28.
+                };
+                let bounds =
+                    bounds.shrink2(vec2(pad, if bounds.height() < 520. { 10. } else { 20. }));
+                let ui = &mut sub(ui, bounds, "settings content");
+                focus_find |= self.settings.find.is_none();
+                close = self.settings_header(ui, allow_logs, current);
+                if self.settings.live_logs {
+                    self.activity.panel(ui);
                     return;
                 }
-                let ui = &mut sub(ui, bounds, "settings content");
+                if let Some(query) = &mut self.settings.find {
+                    let query_id = ui.make_persistent_id("settings query");
+                    if focus_find {
+                        ui.memory_mut(|m| m.request_focus(query_id));
+                    }
+                    let open_first = ui.memory(|m| m.has_focus(query_id))
+                        && ui.input_mut(|i| take_key(i, Modifiers::NONE, Key::Enter));
+                    ui.add(
+                        TextEdit::singleline(query)
+                            .id(query_id)
+                            .margin(Margin::symmetric(12, 8))
+                            .hint_text("Search pages and settings")
+                            .char_limit(80)
+                            .desired_width(f32::INFINITY),
+                    );
+                    next = navigation::find::results(
+                        ui,
+                        query,
+                        &self.deck,
+                        !self.pinned && !self.windows.contains(&self.deck.active),
+                        open_first,
+                    );
+                    return;
+                }
                 ScrollArea::vertical()
                     .id_salt((
                         "preferences",
@@ -1044,7 +1149,7 @@ impl Desktop {
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.add_space(5.);
+                        ui.add_space(1.);
                         if self.settings.guide {
                             match self.setup_page(ui) {
                                 Some(setup::Action::Page(page)) => next = Some(page),
@@ -1052,23 +1157,75 @@ impl Desktop {
                                 None => (),
                             }
                         } else if let Some(panel) = self.settings.diagnostics.as_mut() {
+                            self.settings.health.draw(ui, &self.deck);
                             checks = panel.draw(ui, self.deck.epoch, &mut self.manager);
                         } else if let Some(panel) = self.settings.usage.as_mut() {
                             command = panel.draw(ui, Instant::now());
                         } else if let Some(panel) = self.settings.search.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
+                            if panel.show_keys_link()
+                                && Page::ServiceKeys.available(
+                                    &self.deck,
+                                    !self.pinned && !self.windows.contains(&self.deck.active),
+                                )
+                            {
+                                ui.separator();
+                                if ui.button("Manage service keys…").clicked() {
+                                    next = Some(Page::ServiceKeys);
+                                }
+                            }
                         } else if let Some(panel) = self.settings.service_keys.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
+                            if command.is_none() && !panel.editing() && !panel.saving() {
+                                ui.horizontal_wrapped(|ui| {
+                                    for page in [Page::Accounts, Page::WebSearch, Page::Local] {
+                                        let label = if page == Page::Accounts {
+                                            "Credential access"
+                                        } else {
+                                            page.name()
+                                        };
+                                        if page.available(
+                                            &self.deck,
+                                            !self.pinned
+                                                && !self.windows.contains(&self.deck.active),
+                                        ) && ui.button(label).clicked()
+                                        {
+                                            next = Some(page);
+                                            credential_access = page == Page::Accounts;
+                                        }
+                                    }
+                                });
+                            }
+                        } else if self.settings.external_switch.is_some() {
+                            ui.weak("Switching sessions…");
                         } else if let Some(panel) = self.settings.external.as_mut() {
-                            command = panel.draw(
-                                ui,
-                                &self.deck,
-                                self.trial_profile,
-                                &mut self.manager,
-                                Instant::now(),
-                            );
+                            if let Some(chat) = panel.chat_jump(ui, &self.deck) {
+                                self.change(Some(&chat));
+                                if self.deck.switching.is_some() {
+                                    self.settings.external = None;
+                                    self.settings.external_switch = Some((self.deck.epoch, chat));
+                                    ctx.request_repaint();
+                                }
+                            } else {
+                                command = panel.draw(
+                                    ui,
+                                    &self.deck,
+                                    self.trial_profile,
+                                    &mut self.manager,
+                                    Instant::now(),
+                                );
+                            }
                         } else if let Some(panel) = self.settings.plugins.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
+                            #[cfg(target_os = "macos")]
+                            if panel.listing() {
+                                self.settings.folders.show(
+                                    ui,
+                                    &self.config.data,
+                                    reveal,
+                                    &[Folder::Plugins],
+                                );
+                            }
                         } else if let Some(panel) = self.settings.routing.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
                         } else if let Some(c) = self.settings.control.as_mut() {
@@ -1085,8 +1242,19 @@ impl Desktop {
                         } else if let Some(mcp) = &mut self.settings.mcp {
                             command = mcp.draw(ui, &self.deck, &mut self.manager);
                         } else if let Some(panel) = self.settings.local.as_mut() {
-                            if let Some(cmd) = local_models::draw(ui, panel, &mut self.manager) {
+                            if let Some(cmd) =
+                                local_models::draw(ui, panel, &self.deck, &mut self.manager)
+                            {
                                 command = Some(cmd);
+                            }
+                            #[cfg(target_os = "macos")]
+                            if !panel.changing() && panel.review().is_none() {
+                                self.settings.folders.show(
+                                    ui,
+                                    &self.config.data,
+                                    reveal,
+                                    &[Folder::Models],
+                                );
                             }
                         } else if let Some(panel) = self.settings.recipes.as_mut() {
                             if let Some(cmd) = recipes::draw(ui, panel, &mut self.manager) {
@@ -1096,6 +1264,22 @@ impl Desktop {
                             if let Some(cmd) = voice::draw(ui, &self.deck, panel, &mut self.manager)
                             {
                                 command = Some(cmd);
+                            }
+                            #[cfg(target_os = "macos")]
+                            if reveal
+                                && !panel.busy()
+                                && panel.review().is_none()
+                                && panel.sample_step().is_none()
+                                && !panel.show_keys
+                                && panel.state().is_some()
+                            {
+                                forms::section(ui, "Local voice models");
+                                self.settings.folders.show(
+                                    ui,
+                                    &self.config.data,
+                                    reveal,
+                                    &[Folder::Whisper, Folder::Kokoro],
+                                );
                             }
                             #[cfg(target_os = "macos")]
                             if !self.speech.notice.is_empty() {
@@ -1121,12 +1305,66 @@ impl Desktop {
                                     preview = Some(revision);
                                 }
                             }
+                        } else if self.settings.about_open {
+                            if !self.pinned {
+                                self.settings.about.show(
+                                    ui,
+                                    &self.logo,
+                                    self.application_version.as_deref(),
+                                );
+                                let owner = !self.windows.contains(&self.deck.active);
+                                command = self.settings.about.update_check(
+                                    ui,
+                                    self.application_version.as_deref(),
+                                    owner
+                                        && !self.trial_profile
+                                        && self.deck.epoch > 0
+                                        && self.deck.recovery.native,
+                                );
+                                self.settings.health.draw(ui, &self.deck);
+                                if ui
+                                    .add_enabled(
+                                        Page::Diagnostics.available(&self.deck, owner),
+                                        Button::new("Run full health check"),
+                                    )
+                                    .clicked()
+                                {
+                                    next = Some(Page::Diagnostics);
+                                    run_health = true;
+                                }
+                            }
+                            forms::section(ui, "Profile folder");
+
+                            ui.add(
+                                Label::new(
+                                    RichText::new(self.config.data.display().to_string())
+                                        .monospace(),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                            #[cfg(target_os = "macos")]
+                            self.settings.folders.show(
+                                ui,
+                                &self.config.data,
+                                reveal,
+                                &[
+                                    Folder::Profile,
+                                    Folder::Configuration,
+                                    Folder::Logs,
+                                    Folder::Models,
+                                    Folder::Plugins,
+                                ],
+                            );
+                            #[cfg(target_os = "macos")]
+                            ui.weak("Each chat keeps its own tabs. Website sign-ins end at Quit.");
                         } else {
-                            ui.strong("Appearance");
-                            ui.checkbox(&mut self.animate, "Animate the welcome screen");
-                            ui.add_space(6.);
-                            ui.strong("Desktop");
-                            ui.label("Rust host with native services");
+                            appearance::controls(
+                                ui,
+                                &self.logo,
+                                &self.config.data,
+                                !self.pinned && !self.trial_profile && self.deck.epoch != 0,
+                            );
                             #[cfg(any(
                                 target_os = "macos",
                                 target_os = "windows",
@@ -1142,21 +1380,19 @@ impl Desktop {
                             if !self.pinned && !self.trial_profile && self.deck.epoch != 0 {
                                 self.settings.login.show(ui, &self.config);
                             }
-                            ui.weak("Native profile");
-                            ui.add(
-                                Label::new(self.config.data.display().to_string())
-                                    .wrap()
-                                    .selectable(true),
-                            );
-                            #[cfg(target_os = "macos")]
-                            ui.weak("Each chat keeps its own tabs. Website sign-ins end at Quit.");
-                            ui.separator();
-                            ui.label("Enter to send    ·    Shift + Enter for a new line");
-                            if !self.pinned {
-                                ui.separator();
-                                self.settings
-                                    .about
-                                    .show(ui, self.application_version.as_deref());
+                            if self.can_open_local_setup() {
+                                forms::section(ui, "Local engine");
+                                if forms::row(
+                                    ui,
+                                    "Local models",
+                                    "Manage installed models and engine startup preferences.",
+                                    160.,
+                                    |ui| ui.button("Manage models"),
+                                )
+                                .clicked()
+                                {
+                                    next = Some(Page::Local);
+                                }
                             }
                         }
                     });
@@ -1166,6 +1402,17 @@ impl Desktop {
             self.settings.toggle();
         } else if let Some(page) = next {
             let query = self.settings_page(page);
+            if run_health
+                && let Some(panel) = self.settings.diagnostics.as_mut()
+                && let Some(commands) = panel.run(self.deck.epoch, Instant::now())
+            {
+                for command in commands {
+                    self.post(Some(command));
+                }
+            }
+            if credential_access && self.settings.accounts {
+                self.settings.credential_access = true;
+            }
             self.post(query);
             ctx.request_repaint();
         } else if pick {
@@ -1176,6 +1423,13 @@ impl Desktop {
             self.menu = true;
             ctx.request_repaint();
         } else if let Some(queries) = checks {
+            if self.deck.recovery.native
+                && !self.pinned
+                && !self.windows.contains(&self.deck.active)
+            {
+                let refresh = self.settings.health.refresh();
+                self.post(Some(refresh));
+            }
             for query in queries {
                 self.post(Some(query));
             }

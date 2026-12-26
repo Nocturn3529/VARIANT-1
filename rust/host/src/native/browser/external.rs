@@ -30,7 +30,10 @@ pub(super) struct Binding {
     scope: Value,
 }
 
-fn owner_scope(store: &variant1_host::sessions::SessionStore, chat: &str) -> Result<Value> {
+pub(super) fn owner_scope(
+    store: &variant1_host::sessions::SessionStore,
+    chat: &str,
+) -> Result<Value> {
     let (head, project, _) = store.project_workspace_at_head(chat)?;
     Ok(
         json!({"chat_id":head.session_id,"conversation_id":head.conversation_id,
@@ -236,6 +239,7 @@ impl Browser {
         revision: i64,
         confirmed: bool,
         managed_epoch: Option<u64>,
+        review_scope: Option<String>,
     ) -> Result<Value> {
         let _guard = self.external.changed.lock().await;
         ensure!(managed_epoch == self.managed_epoch(), preferences::STALE);
@@ -261,6 +265,16 @@ impl Browser {
                         .is_some_and(|m| m.contains(&selection["mode"])),
                     preferences::UNSUPPORTED
                 );
+                if matches!(field(&selection, "mode"), "managed" | "personal")
+                    && selection.get("executable_path").is_none()
+                {
+                    let engine = if selection["headed"] == false {
+                        "headless_available"
+                    } else {
+                        "headed_available"
+                    };
+                    ensure!(catalog[engine] == true, preferences::UNSUPPORTED);
+                }
                 if selection["record_sessions"] == true {
                     ensure!(
                         catalog["fields"].as_array().is_some_and(|fields| fields
@@ -275,6 +289,18 @@ impl Browser {
             } else {
                 owner_scope(&sessions, &id)?
             };
+            if let Some(expected) = review_scope {
+                ensure!(
+                    super::settings::digest(&scope)? == expected,
+                    preferences::STALE
+                );
+                if selection["mode"] == "personal" {
+                    ensure!(
+                        runtime.personal_copies(&id, &scope)?.contains(&selection),
+                        preferences::UNSUPPORTED
+                    );
+                }
+            }
             Ok((prefs, selection, scope))
         })
         .await??;

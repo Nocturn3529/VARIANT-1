@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::forms;
 use eframe::egui::Ui;
 
 impl Panel {
@@ -23,8 +24,9 @@ impl Panel {
             return None;
         }
         let mut refresh = false;
+        forms::context(ui, "This chat", deck.title());
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Managed browser");
+            forms::subheading(ui, "Managed browser");
             if self.waiting.is_none() && !self.reviewing {
                 let button = ui.button("Refresh");
                 watch("Refresh managed browser", &button);
@@ -57,7 +59,9 @@ impl Panel {
                 return None;
             }
             Some(Status::Approved(revision, summary)) => {
-                ui.label(summary);
+                forms::inset(ui, |ui| {
+                    ui.label(summary);
+                });
                 ui.weak("Access applies only to this chat. Video recording is off. Approval ends at disconnect or quit.");
                 if !deck.managed_browser.revoke {
                     return None;

@@ -161,7 +161,7 @@ impl Speech {
         };
         let mut form = Form::new();
         let (url, target, timeout) = if id == "local" {
-            let base = self.shared.whisper.ensure().await?;
+            let base = self.shared.whisper.ensure(cfg).await?;
             form = form
                 .text("response_format", "json")
                 .text("temperature", "0")

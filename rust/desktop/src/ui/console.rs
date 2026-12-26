@@ -1,9 +1,11 @@
 mod chrome;
+mod find;
 mod keys;
+mod split;
 mod surface;
 
 use super::{sidebar::Manager, *};
-use crate::console::{Console, Kind, Mode};
+use crate::console::{Console, Dimensions, Kind, Mode};
 use std::time::Instant;
 
 impl Desktop {
@@ -28,9 +30,10 @@ impl Desktop {
             || Popup::is_any_open(ctx);
         #[cfg(target_os = "macos")]
         let covered = covered || self.trace_reviewing();
-        if covered || !visible || !ctx.input(|i| i.focused) {
+        if covered || !visible || !self.dock.terminal_focused(ctx) {
             self.console.direct.reset();
-            if self.console.paste().is_some() {
+            self.console.output.plain_selection = None;
+            if self.console.paste().is_some() || self.console.draft_review().is_some() {
                 self.console.cancel();
             }
         }
@@ -55,9 +58,30 @@ impl Desktop {
         let now = Instant::now();
         let active =
             console.active(&self.deck) && !self.pinned && !self.windows.contains(&self.deck.active);
+        if active && console.picking_split {
+            let mut picker = sub(ui, rect.shrink(10.), "terminal split picker");
+            let action = split::picker(&mut picker, console, manager, &self.deck, now);
+            self.post(action);
+            return;
+        }
+        if active && console.draft_review().is_some() {
+            let ui = &mut sub(ui, rect.shrink(10.), "review terminal draft");
+            review_output(ui, manager, console, &mut self.deck, now);
+            return;
+        }
         if active && console.reviewing_size() {
+            let fit = console.output.screen.as_ref().and_then(|screen| {
+                let mut measure = sub(
+                    ui,
+                    split::primary(chrome::body(rect), console),
+                    "terminal viewport",
+                );
+                measure.set_invisible();
+                let viewport = output_rect(&mut measure, console, true);
+                surface::fit(&measure, viewport, screen)
+            });
             let ui = &mut sub(ui, rect.shrink(10.), "review terminal size");
-            let action = resize(ui, manager, console, &self.deck, now);
+            let action = resize(ui, manager, console, &self.deck, now, fit);
             self.post(action);
             return;
         }
@@ -68,6 +92,11 @@ impl Desktop {
             return;
         }
         let (body, action) = chrome::panel(ui, manager, console, active);
+        let body = if active && console.ready() && !console.confirming() {
+            split::show(ui, body, console, manager)
+        } else {
+            body
+        };
         let ui = &mut sub(ui, body, "terminal body");
         if !active {
             ui.weak("Waiting for the current chat…");
@@ -75,9 +104,38 @@ impl Desktop {
         }
         let mut command = None;
         match action {
+            Some(chrome::Action::Split) => {
+                if console.watch.is_some() {
+                    console.end_watch()
+                } else {
+                    console.direct.reset();
+                    console.picking_split = true;
+                }
+                ui.ctx().request_repaint();
+                return;
+            }
+            Some(chrome::Action::Find) => {
+                if console.output.search.take().is_none() {
+                    console.open_search();
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(chrome::Action::Latest) => {
+                console.output.jump_bottom = true;
+            }
             Some(chrome::Action::Open) => command = console.start(&self.deck, now),
             Some(chrome::Action::Interrupt) => command = console.interrupt(&self.deck, now),
             Some(chrome::Action::ReviewStop) => console.review_stop(now),
+            Some(chrome::Action::ReviewOutput) => {
+                console.review_output(&self.deck, now);
+                ui.ctx().request_repaint();
+                return;
+            }
+            Some(chrome::Action::Clear) => {
+                console.clear_scrollback(&self.deck);
+                ui.ctx().request_repaint();
+                return;
+            }
             Some(chrome::Action::Resize) => {
                 console.review_resize(now);
                 ui.ctx().request_repaint();
@@ -144,19 +202,14 @@ impl Desktop {
                     }
                 });
             }
-            let input = terminal && running && !console.confirming();
-            if console.output.screen.is_some()
-                && (console.output.clipped
-                    || console
-                        .output
-                        .screen
-                        .as_ref()
-                        .is_some_and(|s| s.discarded > 0))
-            {
-                ui.weak("Showing recent output");
+            if !console.confirming() {
+                find::bar(ui, manager, console);
+            } else {
+                console.output.search = None;
             }
-            let height = (ui.available_height() - if input { 68. } else { 0. }).max(1.);
-            let rect = ui.allocate_space(vec2(ui.available_width(), height)).1;
+            let input =
+                terminal && running && !console.confirming() && console.output.search.is_none();
+            let rect = output_rect(ui, console, input);
             let view = &mut sub(ui, rect, ("output", &key));
             if console.output.screen.is_some() {
                 surface::show(view, console, &self.deck, manager);
@@ -223,10 +276,25 @@ fn open_button(ui: &mut Ui, manager: &mut Manager, folder: Option<&str>, opening
     hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-fn output(ui: &mut Ui, console: &Console, running: bool) {
+fn output_rect(ui: &mut Ui, console: &Console, input: bool) -> Rect {
+    if console
+        .output
+        .screen
+        .as_ref()
+        .is_some_and(|s| console.output.clipped || s.discarded > 0)
+    {
+        ui.weak("Showing recent output");
+    }
+    let height = (ui.available_height() - if input { 68. } else { 0. }).max(1.);
+    ui.allocate_space(vec2(ui.available_width(), height)).1
+}
+
+fn output(ui: &mut Ui, console: &mut Console, running: bool) {
+    let last = std::mem::take(&mut console.output.jump_bottom);
+    let jump = console.output.search.as_mut().and_then(|s| s.take_jump());
     ScrollArea::vertical()
         .auto_shrink([false, false])
-        .stick_to_bottom(true)
+        .stick_to_bottom(console.output.search.is_none())
         .show(ui, |ui| {
             if console.output.clipped {
                 ui.weak("Showing recent output");
@@ -237,6 +305,28 @@ fn output(ui: &mut Ui, console: &Console, running: bool) {
                 } else {
                     "No output"
                 });
+            } else if let Some(search) = &console.output.search {
+                console.output.plain_selection = find::plain(
+                    ui,
+                    &console.output.text,
+                    search,
+                    jump.map(|(_, i)| i),
+                    console.output.cursor,
+                );
+            } else if console.local_terminal() {
+                let mut text = console.output.text.as_str();
+                let mut edit = TextEdit::multiline(&mut text)
+                    .id_salt(("terminal transcript", console.output.cursor))
+                    .frame(Frame::NONE)
+                    .font(FontId::monospace(12.))
+                    .desired_width(f32::INFINITY)
+                    .show(ui);
+                edit.state.clear_undoer();
+                if let Some(cursor) = edit.cursor_range {
+                    let range = cursor.as_sorted_char_range();
+                    console.output.plain_selection =
+                        (!cursor.is_empty()).then_some(range.start.0..range.end.0);
+                }
             } else {
                 ui.add(
                     Label::new(
@@ -247,6 +337,9 @@ fn output(ui: &mut Ui, console: &Console, running: bool) {
                     .wrap()
                     .selectable(true),
                 );
+            }
+            if last {
+                ui.scroll_to_cursor(Some(Align::BOTTOM));
             }
         });
 }
@@ -362,16 +455,57 @@ fn paste(
     .inner
 }
 
+fn review_output(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    console: &mut Console,
+    deck: &mut Deck,
+    now: Instant,
+) {
+    let Some((text, selected, clipped)) = console.draft_review() else {
+        return;
+    };
+    ui.strong(if selected {
+        "Review selection"
+    } else {
+        "Review terminal output"
+    });
+    ui.add(Label::new(format!("Draft · {}", deck.title())).truncate());
+    if clipped {
+        ui.weak("Only the last 12,000 characters are included.");
+    }
+    ui.weak("Check for secrets. Nothing will be sent.");
+    let room = (ui.available_height() - 38.).max(24.);
+    ScrollArea::vertical()
+        .max_height(room)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add(Label::new(RichText::new(text).monospace().size(12.)).wrap());
+        });
+    ui.horizontal_wrapped(|ui| {
+        let cancel = ui.button("Cancel");
+        let add = ui.button("Add to draft");
+        manager.watch("Cancel terminal output", &cancel);
+        manager.watch("Add terminal output to draft", &add);
+        if cancel.clicked() {
+            console.cancel();
+        } else if add.clicked() {
+            console.add_to_draft(deck, now);
+        }
+    });
+}
+
 fn resize(
     ui: &mut Ui,
     manager: &mut Manager,
     console: &mut Console,
     deck: &Deck,
     now: Instant,
+    fit: Option<Dimensions>,
 ) -> Option<Value> {
     let row = console.selected()?;
     let title = format!("PID {}  ·  {}", row.pid?, row.label);
-    let (before, after) = console.resize_draft()?;
+    let (before, after, fitting) = console.resize_draft()?;
     let mut answer = None;
     ScrollArea::vertical().show(ui, |ui| {
         ui.strong("Resize terminal");
@@ -381,6 +515,14 @@ fn resize(
             before.cols, before.rows
         ));
         ui.add_space(5.);
+        if let Some(dim) = fit {
+            let button = ui.button(format!("Fit · {} × {}", dim.cols, dim.rows));
+            manager.watch("Fit terminal to pane", &button);
+            if button.clicked() {
+                *after = dim;
+                *fitting = true;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Columns");
             let cols = ui.add(DragValue::new(&mut after.cols).range(2..=1000));
@@ -388,12 +530,20 @@ fn resize(
             ui.label("Rows");
             let rows = ui.add(DragValue::new(&mut after.rows).range(1..=500));
             manager.watch("Terminal rows", &rows);
+            if cols.changed() || rows.changed() {
+                *fitting = false;
+            }
         });
         ui.add_space(4.);
-        ui.label("Programs in this terminal may redraw or wrap text differently.");
+        let stale = *fitting && fit != Some(*after);
+        if stale {
+            ui.weak("The pane changed. Choose Fit again or enter a size.");
+        } else {
+            ui.label("Programs in this terminal may redraw or wrap text differently.");
+        }
         ui.horizontal_wrapped(|ui| {
             let back = ui.button("Back");
-            let apply = ui.add_enabled(*after != before, Button::new("Resize"));
+            let apply = ui.add_enabled(!stale && *after != before, Button::new("Resize"));
             manager.watch("Cancel terminal resize", &back);
             manager.watch("Confirm terminal resize", &apply);
             if back.clicked() {
@@ -404,7 +554,7 @@ fn resize(
         });
     });
     if answer? {
-        console.resize(deck, now)
+        console.resize(deck, now, fit)
     } else {
         console.cancel();
         None

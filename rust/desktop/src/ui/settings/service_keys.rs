@@ -168,6 +168,7 @@ struct Request {
 pub(super) struct Panel {
     epoch: u64,
     owner: String,
+    filter: String,
     review: Option<Review>,
     pending: Option<Request>,
     edit: Option<Edit>,
@@ -196,6 +197,7 @@ impl Panel {
         let mut panel = Self {
             epoch: deck.epoch,
             owner: deck.active.clone(),
+            filter: String::new(),
             review: None,
             edit: None,
             pending: None,

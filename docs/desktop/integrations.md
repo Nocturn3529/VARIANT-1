@@ -13,6 +13,10 @@
 
 In the main window, open **Settings → Tools → Peers** to read incoming messages, newest first. **Directory** searches chats and registered external peers. Choose **History** to read the messages between the current chat and that peer, oldest first. **Back** returns to the prior page. Updates are indicated until you refresh. Reading these pages sends no peer messages.
 
+To send a message to another native chat, choose **Directory → Message…**. For a received message, choose **Reply…** where offered. Select **Notice** or **Result**, enter the text and choose **Review message**. Verify the chat, message and any reply target before choosing **Send to peer** or **Send reply**. Delivery places the message in the other chat’s inbox. It does not interrupt a turn or send to an external peer.
+
+Open **Sent** to inspect outgoing messages. If a send is unconfirmed, **Check receipt** looks up the original request without sending it again. A missing receipt can still mean the message arrived.
+
 **Grok bridge** shows existing connections for this profile. The native bridge delivers messages to the inbox without waking an agent. If a connected peer still has an older agent prompt preference, choose **Review inbox only…** to check the peer, connection and revision. **Save inbox only** updates this peer across chats in the profile. Conflicting or unverified connections are read-only. Refresh after a timeout or an unconfirmed change. Nothing is installed, launched or retried automatically.
 
 On a regular native source launch, **Review setup…** appears only when the host has enabled setup and published the bridge. Verify the Grok executable and its SHA-256, adapter directory, bridge executable, discovery directory and profile. **Install adapter**, **Repair adapter** or **Switch profile** authorizes Grok to trust and enable the adapter for future connections to that profile. Switching directs future connections from the listed previous profile to the selected one. Setup won’t start a chat or send a message. Cancel to leave the installation unchanged. The review expires after one minute or when you leave the chat. If setup is unconfirmed, inspect Grok’s installed plugins before trying again. Packaged and trial launches keep setup unavailable.
@@ -27,7 +31,9 @@ To check for a tool request, choose **Refresh** in **Grok bridge**. If **Review 
 
 ## Manage service keys
 
-Open **Settings → Tools → Service keys** in the main window to review the current profile. If access is off, enable **Connected services** under **Models → Accounts → Credential access** and restart the app. Only editable services appear. Pick **Add**, **Replace** or **Clear**, verify the service and destination, then confirm. Clearing a key here leaves it valid at the provider. Select **Refresh** to review another change.
+Open **Settings → Tools → Service keys** in the main window to review the current profile. If access is off, enable **Connected services** under **Models → Accounts → Credential access** and restart the app. Only editable services appear. On macOS, **Get a key** opens the service’s signup page in your browser. Pick **Add**, **Replace** or **Clear**, verify the service and destination, then confirm. Clearing a key here leaves it valid at the provider. Select **Refresh** to review another change.
+
+Filter the list by service, provider or address. **Saved in profile** describes local storage. **No saved key** does not tell you whether anonymous access is available. Check the access setting in **Accounts**, then review how **Web search** or **Local models** will use the key.
 
 Changing the selected web provider’s key cancels ongoing searches. A provider you chose anonymously stays anonymous until you disable and reselect it. An older provider selection may use the key on the next search. **Find models** asks separately about key use for each operation. Browser keys are separate from search keys, even at the same address. Saving a key does not open a browser or test a connection.
 
@@ -35,13 +41,17 @@ Changing the selected web provider’s key cancels ongoing searches. A provider 
 
 In the main window, open **Settings → Tools → Web search**. Choose **Review…** to check where searches will go, whether they use a saved key and whether managed SearXNG can start on a regular launch. Confirm **Use provider** or choose **Disable…** and confirm **Disable web search**. Either change applies to all chats and cancels searches in progress. Opening or refreshing this panel makes no search requests. Refresh after two minutes or if another window changes the settings.
 
+Use **Edit SearXNG…** to review and save the server address without changing providers. Automatic startup is available for a managed local HTTP server on 127.0.0.1 or [::1]. It applies on a regular launch when SearXNG is the selected provider. Stop a running managed server before changing its address. Refresh the list if a review expires.
+
 On a regular native profile, choose **SearXNG status** to read the last known state. **Refresh cached status** leaves the server untouched. Review each local action separately. **Check service** reads `/config` and may inspect a saved container. **Start service** can write private settings, start the app’s container or run the displayed local image, then read `/config`. It never pulls an image. Searches can contact external providers. **Stop service** is limited to a verified app container and can interrupt searches in other chats. These actions leave the provider and startup preferences unchanged.
 
 ## Review messaging access
 
 In the main window, open **Settings → Tools → Messaging** to read the profile’s gateway status. **Pending** lists requests, **Paired** lists approved users, and **Policy** summarizes each platform’s allow rules and conversation limits. Opening this page starts no adapters and sends no messages.
 
-Choose **Setup** to edit sender rules or manage the bot token for an inactive Telegram or Discord adapter. Token changes require **Connected services** access. Review the service addresses before saving. Clearing a token removes the local copy. It does not revoke the token at the service. Previous conversations or pairings can prevent adding a replacement. Saving leaves the adapter disabled. Refresh and review activation separately in **Policy**.
+Choose **Setup** for Telegram or Discord. **BotFather** and **Developer Portal** open the service’s bot setup pages. Disable the adapter and stop its connection before editing it. Choose **Edit sender rules…** and expand **Advanced fields** to check allowed users, the message prefix, and either the Telegram long-poll timeout (5–50 seconds) or the Discord mention requirement. Check the conversation IDs too. Choose **Review setup…**, check the full replacement rules, then choose **Save sender rules**.
+
+Token changes require **Connected services** access and separate confirmation. Review the service addresses before saving. Clearing a token removes the local copy. It does not revoke the token at the service. Previous conversations or pairings can prevent adding a replacement. Saving leaves the adapter disabled. Refresh and review activation separately in **Policy**. Other adapter settings live in the profile’s `config/messaging.json`.
 
 Choose **Approve…** or **Deny…** for a pending request, or **Revoke…** for a pairing. Check the exact platform, user ID and conversation before confirming. The change applies to future messages across the profile. Denying a request does not block the user. Revoking a pairing leaves other allow rules in effect. Previously rejected messages are never replayed.
 
@@ -55,7 +65,7 @@ Choose the same **Read** action again to check the connection or review **Stop c
 
 ## Review installed plugins
 
-Open **Settings → Tools → Plugins** in the main window of a regular native profile. Select **Review enable…** or **Review switch…** to compare the latest installed version and SHA-256 digest with the active version. Plugins can run local code when used. Approve only versions you trust. Existing chat pins stay in place when enabling or switching.
+Open **Settings → Tools → Plugins** in the main window of a regular native profile. Filter installed plugins and inspected packages by name, version, kind or folder. On macOS, use **Reveal in Finder** to locate the verified plugin folder. Select **Review enable…** or **Review switch…** to compare the latest installed version and SHA-256 digest with the active version. Plugins can run local code when used. Approve only versions you trust. Existing chat pins stay in place when enabling or switching.
 
 **Review disable…** shows the active version and how many chat pins will be cleared across the profile. Installed files and developer mounts stay in place. Choose **Back** to decline a change or **Refresh** to read the current list again. Each review is valid once for up to two minutes. If a change is unconfirmed, refresh the installed list and check the active version before deciding again.
 

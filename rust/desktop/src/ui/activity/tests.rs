@@ -172,3 +172,124 @@ fn copy_and_clear_are_explicit_and_local_in_small_and_wide_panels() {
         assert!(log.summary().ends_with("Disconnected from the host"));
     }
 }
+
+#[test]
+fn live_turn_progress_records_once_without_retaining_output_or_tool_details() {
+    let (mut deck, mut frame) = turn();
+    let mut log = connected();
+    log.observe(&deck, &frame);
+    deck.ingest(frame.clone());
+    for (kind, action, status) in [
+        ("thinking", "", "running"),
+        ("activity", "tool:start", "running"),
+        ("activity", "tool:result", "ok"),
+        ("chat:queue_progress", "", "delivered"),
+        ("token", "", ""),
+        ("token", "", ""),
+    ] {
+        frame["type"] = json!(kind);
+        frame["event"] = json!(action);
+        frame["status"] = json!(status);
+        frame["state"] = json!(status);
+        frame["summary_source"] = json!("provider_summary");
+        frame["summary_revision"] = json!(1);
+        frame["tool"] = json!("private tool");
+        frame["call_id"] = json!("private call");
+        frame["token"] = json!("private token");
+        frame["result_preview"] = json!("private output");
+        let size = log.entries.len();
+        for key in ["session_id", "ticket_id", "admission_id", "run_id"] {
+            let mut wrong = frame.clone();
+            wrong[key] = json!("foreign");
+            log.observe(&deck, &wrong);
+        }
+        assert_eq!(log.entries.len(), size);
+        log.observe(&deck, &frame);
+        deck.ingest(frame.clone());
+    }
+    frame["type"] = json!("done");
+    frame["status"] = json!("ok");
+    frame["cancelled"] = json!(false);
+    frame["durable"] = json!(true);
+    frame["persistence_warning"] = json!("private path");
+    log.observe(&deck, &frame);
+    assert_eq!(
+        log.entries
+            .iter()
+            .map(|entry| entry.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            EventKind::Connected,
+            EventKind::Started,
+            EventKind::Thinking,
+            EventKind::ToolStarted,
+            EventKind::ToolFinished,
+            EventKind::Delivered,
+            EventKind::Streaming,
+            EventKind::Finished,
+            EventKind::SaveWarning,
+        ]
+    );
+    assert!(!log.summary().contains("private"));
+}
+
+#[test]
+fn chat_and_model_events_follow_the_loaded_session_without_poll_noise() {
+    let mut deck = Deck::default();
+    let mut log = connected();
+    deck.online(4);
+    deck.active = "current".into();
+    let frame = json!({"type":"chat:session","session":{"id":"current","messages":[]}});
+    log.observe(&deck, &frame);
+    deck.chats.entry(deck.active.clone()).or_default().loaded = true;
+    log.observe(&deck, &frame);
+    log.catalog(&deck);
+    deck.catalog_loaded = true;
+    deck.catalog_revision = 8;
+    log.catalog(&deck);
+    log.catalog(&deck);
+    deck.switching = Some(("fresh".to_string(), Instant::now()));
+    let mut switched = json!({"type":"chat:session","session":{"id":"other","messages":[]},
+        "navigation":{"request_id":"late","effective_id":"other","status":"created"}});
+    log.observe(&deck, &switched);
+    switched["navigation"]["request_id"] = json!("fresh");
+    log.observe(&deck, &switched);
+    assert_eq!(
+        log.entries
+            .iter()
+            .map(|entry| entry.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            EventKind::Connected,
+            EventKind::ChatOpened,
+            EventKind::CatalogReady,
+            EventKind::ChatCreated
+        ]
+    );
+    assert!(!log.summary().contains("current") && !log.summary().contains("other"));
+}
+
+#[test]
+fn decline_and_tool_failure_remain_visible_after_clearing_the_log() {
+    let (mut deck, mut frame) = turn();
+    let mut log = connected();
+    log.entries.clear();
+    let denied = json!({"type":"chat:rejected", "session_id":deck.active,"ticket_id":frame["ticket_id"],
+        "error":"sensitive server details"});
+    log.observe(&deck, &denied);
+    deck.ingest(frame.clone());
+    frame["type"] = json!("activity");
+    frame["event"] = json!("tool:result");
+    frame["call_id"] = json!("call");
+    for (status, expected) in [
+        ("failed", EventKind::ToolFailed),
+        ("unknown_effect", EventKind::ToolUnconfirmed),
+    ] {
+        frame["status"] = json!(status);
+        log.observe(&deck, &frame);
+        assert_eq!(log.entries.back().unwrap().kind, expected);
+    }
+    assert_eq!(log.entries.len(), 3);
+    assert_eq!(log.entries.front().unwrap().kind, EventKind::Declined);
+    assert!(!log.summary().contains("sensitive"));
+}

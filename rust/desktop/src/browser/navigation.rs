@@ -21,6 +21,8 @@ pub(super) struct Load<T> {
     failed: bool,
     changed: bool,
     submitted: Option<String>,
+    pub(super) manual: bool,
+    reason: &'static str,
 }
 
 impl<T> Default for Load<T> {
@@ -32,6 +34,8 @@ impl<T> Default for Load<T> {
             failed: false,
             changed: false,
             submitted: None,
+            manual: false,
+            reason: "Page failed to load.",
         }
     }
 }
@@ -51,6 +55,8 @@ impl<T: Deref> Load<T> {
         self.failed = false;
         self.changed = false;
         self.submitted = None;
+        self.manual = false;
+        self.reason = "Page failed to load.";
     }
 
     // A page can initiate its own navigation. A prior callback arriving
@@ -114,7 +120,7 @@ impl Observer {
         self.tracker.borrow().matches(token)
     }
 
-    pub(super) fn fail(&self, token: Option<&WKNavigation>) -> bool {
+    pub(super) fn fail(&self, token: Option<&WKNavigation>, reason: &'static str) -> bool {
         if !self.tracker.borrow_mut().settle(token, true) {
             return false;
         }
@@ -123,6 +129,7 @@ impl Observer {
         if self.loading.get() {
             self.invalidate();
         }
+        self.tracker.borrow_mut().reason = reason;
         true
     }
 
@@ -131,6 +138,7 @@ impl Observer {
         load.same_document();
         load.failed = true;
         load.changed = true;
+        load.reason = "The page stopped responding.";
         self.loading.set(false);
         // A failed load is not proof a dispatched click reached its target.
         self.previous.set(0);
@@ -139,6 +147,19 @@ impl Observer {
 }
 
 impl Tab {
+    pub(super) fn stop_loading(&mut self) {
+        if self.view.is_some() && self.loading.get() {
+            self.stop_inspection();
+            self.outline = None;
+            self.popup.cancel();
+            let observer = Observer::new(self);
+            observer.invalidate();
+            self.tracker.borrow_mut().reason = "Loading stopped.";
+            if let Some(view) = &self.view {
+                unsafe { view.webview().stopLoading() };
+            }
+        }
+    }
     pub(super) fn load(&self, view: &WebView, url: &str) -> Result<(), ()> {
         let ns_url = NSURL::URLWithString(&NSString::from_str(url)).ok_or(())?;
         let request = NSURLRequest::requestWithURL(&ns_url);
@@ -159,10 +180,17 @@ impl Tab {
             return false;
         }
         if load.failed {
-            if load.submitted.take().as_deref() == Some(self.address.as_str()) {
+            let submitted = load.submitted.take();
+            if submitted.as_deref() == Some(self.address.as_str()) {
                 self.address.clone_from(&self.loaded);
             }
             load.changed = false;
+            let retry = submitted.filter(|url| load.manual && super::permitted(url));
+            let reason = load.reason;
+            drop(load);
+            if !self.meta.internal && !self.downloads.converted() {
+                self.address_failure(reason, retry);
+            }
             return false;
         }
         drop(load);
@@ -173,6 +201,7 @@ impl Tab {
         load.changed = false;
         let submitted = load.submitted.take();
         drop(load);
+        self.failure = None;
         let editing =
             self.address != self.loaded && submitted.as_deref() != Some(self.address.as_str());
         if !editing && url == "about:blank" {
@@ -219,15 +248,16 @@ mod tests {
         let observer = Observer::new(&tab);
         let id = tab.meta.id.clone();
         tab.record_commit("https://previous.invalid/".into(), false);
-        for editing in [false, true] {
+        for (manual, editing) in [(false, false), (true, false), (true, true)] {
             tab.loading.set(true);
             tab.previous_document.set(71);
             tab.address = "https://pending.invalid/".into();
             tab.tracker.borrow_mut().submitted = Some(tab.address.clone());
+            tab.tracker.borrow_mut().manual = manual;
             if editing {
                 tab.address = "new draft".into();
             }
-            assert!(!observer.fail(None));
+            assert!(!observer.fail(None, "Page failed to load."));
             assert!(tab.loading.get());
             observer.invalidate();
             assert!(!tab.loading.get());
@@ -236,6 +266,14 @@ mod tests {
             assert_eq!(tab.meta.id, id);
             assert_eq!(tab.loaded, "https://previous.invalid/");
             assert_eq!(tab.address, if editing { "new draft" } else { &tab.loaded });
+            let failure = tab.failure.as_ref().unwrap();
+            assert_eq!(
+                failure.retry.as_deref(),
+                manual.then_some("https://pending.invalid/")
+            );
+            assert_eq!(failure.message, "The page stopped responding.");
+            assert!(!tab.reconcile_navigation());
+            assert!(tab.failure.is_some());
         }
     }
 }

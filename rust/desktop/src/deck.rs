@@ -15,7 +15,9 @@ pub(crate) mod mentions;
 pub(crate) mod provider_recovery;
 pub mod recovery;
 mod summaries;
+pub(crate) mod transcript;
 use summaries::PublicSummary;
+pub(crate) use summaries::ReasoningSource;
 
 #[path = "turns.rs"]
 pub mod turns;
@@ -45,6 +47,7 @@ pub struct Summary {
 }
 #[derive(Default, Clone)]
 pub struct Line {
+    pub(crate) meta: transcript::Metadata,
     #[cfg(target_os = "macos")]
     pub(crate) speech_node: Option<String>,
     pub(crate) omitted: bool,
@@ -65,24 +68,27 @@ impl Line {
         }
         let mut steps = Vec::new();
         if row["role"] == "assistant" {
-            let cloud = row["receipt"]["route"]
-                .as_str()
-                .or_else(|| route["mode"].as_str())
-                == Some("cloud");
+            let supported = matches!(
+                row["receipt"]["route"]
+                    .as_str()
+                    .or_else(|| route["mode"].as_str()),
+                Some("cloud" | "local")
+            );
             for step in list(&row["steps"]) {
                 if step["kind"] == "tool" {
                     record_step(&mut steps, step);
-                } else if cloud {
+                } else if supported {
                     PublicSummary::restore(&mut steps, step);
                 }
             }
-            if cloud {
+            if supported {
                 for summary in list(&row["provider_summaries"]) {
                     PublicSummary::restore(&mut steps, summary);
                 }
             }
         }
         Line {
+            meta: transcript::Metadata::saved(row),
             #[cfg(target_os = "macos")]
             speech_node: crate::voice::reply::saved_node(row),
             omitted: false,
@@ -98,6 +104,7 @@ impl Line {
 pub enum Outcome {
     Running,
     Completed,
+    Skipped,
     Cancelled,
     Failed,
     Unknown,
@@ -138,6 +145,7 @@ fn record_step(steps: &mut Vec<Step>, item: &Value) {
     let outcome = match item["status"].as_str().unwrap_or("") {
         _ if item["event"] == "tool:start" => Outcome::Running,
         "ok" | "done" | "completed" | "success" => Outcome::Completed,
+        "skipped" => Outcome::Skipped,
         "cancelled" | "canceled" | "interrupted" => Outcome::Cancelled,
         "running" => Outcome::Running,
         "failed" | "error" | "timeout" | "timed_out" => Outcome::Failed,
@@ -263,6 +271,8 @@ pub fn settlement_unknown(msg: &Value) -> bool {
 
 #[derive(Default)]
 pub struct Chat {
+    timeline: transcript::Timeline,
+    pub(crate) rejected: attachments::HeldDrafts,
     pub(crate) binding: Binding,
     pub inline_attachments: bool,
     pub(crate) draft_mentions: bool,
@@ -356,6 +366,7 @@ impl Chat {
         self.budget.invalidate();
         self.ended.push_front(run);
         self.ended.truncate(128);
+        self.timeline.uncertain(msg, &mut self.lines);
         self.completed = FinishedTurn::default();
         self.notice = "This turn ended. Its saved status could not be confirmed. Check chat history before sending it again.".into();
         true
@@ -364,6 +375,16 @@ impl Chat {
     fn recover(&mut self, reason: &str) {
         if let Some(turn) = self.pending.take() {
             self.notice = reason.to_owned();
+            if self.has_draft()
+                && (!turn.files.is_empty()
+                    || !turn.mentions.is_empty()
+                    || (!turn.text.is_empty()
+                        && (!self.files.is_empty() || !self.mentions.is_empty())))
+            {
+                self.rejected.hold(turn);
+                self.notice.push_str(" Kept the two drafts separate.");
+                return;
+            }
             if !turn.mentions.is_empty() && self.mentions.is_empty() {
                 self.mentions = turn.mentions;
                 self.mentions.invalidate();
@@ -409,7 +430,11 @@ impl Chat {
         }
         let lines = list(&s["messages"])
             .filter(|row| matches!(row["role"].as_str(), Some("user" | "assistant")))
-            .map(|row| Line::history(row, &s["model_route"]))
+            .map(|row| {
+                let mut line = Line::history(row, &s["model_route"]);
+                self.timeline.annotate(&mut line);
+                line
+            })
             .collect();
         if let Some(turn) = self.pending.as_mut() {
             let admitted = !turn.ticket.is_empty()
@@ -587,6 +612,7 @@ impl Deck {
                 chat.budget = Default::default();
                 chat.draft_mentions = false;
                 chat.mentions.invalidate();
+                chat.rejected.reviewing = false;
             }
             self.invalidate_project_choices();
         }
@@ -623,6 +649,7 @@ impl Deck {
             self.questions.forget(id);
             if self.chats.get(id).is_some_and(|chat| {
                 chat.draft.is_empty()
+                    && !chat.has_rejected()
                     && chat.files.is_empty()
                     && chat.mentions.is_empty()
                     && chat.controls_idle()
@@ -689,6 +716,7 @@ impl Deck {
             c.inline_attachments = false;
             c.draft_mentions = false;
             c.mentions.invalidate();
+            c.rejected.reviewing = false;
             if let Some(pending) = &mut c.pending {
                 pending.finalize_summaries(false);
             }
@@ -757,6 +785,10 @@ impl Deck {
         if chat.pending.is_some() || !chat.controls_idle() || !chat.has_input() {
             return None;
         }
+        if chat.rejected.full() {
+            chat.notice = "Review your held drafts before sending another message.".into();
+            return None;
+        }
         if chat.draft.len() > 8 * 1024 * 1024 {
             chat.notice = "Shorten this message before sending.".into();
             return None;
@@ -823,6 +855,11 @@ impl Deck {
         }
         let choice = self.catalog.get(index)?;
         let route = &self.current()?.route;
+        // Choosing the row intentionally switches accounts. Adjusting the
+        // effort on a current row may only edit the existing account.
+        let edit_effort = choice.account_binding.is_some()
+            && choice.key.matches(route)
+            && matches!(pick, Pick::Effort(_));
         let pick = if pick == Pick::Session && choice.key.matches(route) {
             if let Some(level) = route["reasoning_effort"]
                 .as_str()
@@ -840,7 +877,13 @@ impl Deck {
         } else {
             pick
         };
-        let (change, cmd) = choice.request(&self.active, pick, &self.local_model)?;
+        let (mut change, mut cmd) = choice.request(&self.active, pick, &self.local_model)?;
+        if edit_effort {
+            change.operation = "reasoning:effort:set";
+            cmd = json!({"type":change.operation,"id":self.active,"scope":"session",
+                "request_id":change.request,"expected_account_binding":choice.account_binding,
+                "effort":cmd["reasoning_effort"]});
+        }
         self.setting = Some(change);
         self.notice.clear();
         Some(cmd)
@@ -886,7 +929,7 @@ impl Deck {
                 }
                 return;
             }
-            Some("mode:set") => {
+            Some("mode:set" | "reasoning:effort:set") => {
                 if !self
                     .setting
                     .as_ref()
@@ -1022,6 +1065,19 @@ impl Deck {
         }
         if self.history_event(&msg, kind, &id) {
             return vec![];
+        }
+        if matches!(kind, "chat:appended" | "chat:queue_progress")
+            && self.epoch != 0
+            && self.switching.is_none()
+            && id == self.active
+            && msg.get("chat_id").is_none_or(|chat| chat == &id)
+            && let Some(chat) = self.chats.get_mut(&id).filter(|c| c.loaded)
+        {
+            if kind == "chat:appended" {
+                chat.bind_saved_turn(&msg);
+                return vec![];
+            }
+            chat.observe_delivery(&msg);
         }
         if let Some(commands) = self.ingest_controls(&id, kind, &msg) {
             return commands;
@@ -1276,7 +1332,7 @@ impl Deck {
                         } else {
                             kind == "session:settings:ack"
                                 && change.owner == id
-                                && msg["operation"] == "mode:set"
+                                && msg["operation"] == change.operation
                         }
                 }) =>
             {
@@ -1302,6 +1358,9 @@ impl Deck {
                         }
                         Some("model_unavailable") => {
                             "This model is unavailable. Select another model."
+                        }
+                        Some("unsupported_reasoning_effort") => {
+                            "Check the selected account and model before changing reasoning."
                         }
                         Some(message) if !message.is_empty() => message,
                         _ => "Could not confirm the selected model.",
@@ -1421,7 +1480,7 @@ impl Deck {
                     "thinking"
                         if self.epoch > 0
                             && chat.loaded
-                            && chat.route["mode"] == "cloud"
+                            && matches!(chat.route["mode"].as_str(), Some("cloud" | "local"))
                             && !chat.ended.contains(&turn.run) =>
                     {
                         turn.summary(&msg);
@@ -1452,6 +1511,7 @@ impl Deck {
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
                         if !turn.display_text().is_empty() || !turn.chips.is_empty() {
                             chat.lines.push(Line {
+                                meta: transcript::Metadata::prompt(&turn.ticket),
                                 #[cfg(target_os = "macos")]
                                 speech_node: None,
                                 omitted: false,
@@ -1470,6 +1530,7 @@ impl Deck {
                                 }
                             }
                             chat.lines.push(Line {
+                                meta: chat.timeline.finished(&msg, &turn.run),
                                 #[cfg(target_os = "macos")]
                                 speech_node: None,
                                 omitted: false,

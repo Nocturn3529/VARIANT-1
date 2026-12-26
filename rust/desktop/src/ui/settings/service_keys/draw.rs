@@ -8,15 +8,44 @@ fn group(service: &str) -> &'static str {
     }
 }
 
+// These destinations are part of the desktop, never a URL supplied by a profile.
+fn signup(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "huggingface" => "https://huggingface.co/settings/tokens",
+        "brave-free" => "https://brave.com/search/api/",
+        "exa" => "https://exa.ai",
+        "firecrawl" => "https://firecrawl.dev",
+        "keenable" => "https://keenable.ai",
+        "parallel" => "https://parallel.ai",
+        "tavily" => "https://app.tavily.com/home",
+        "xai" => "https://console.x.ai",
+        "browserbase" => "https://www.browserbase.com",
+        "browser-use" => "https://cloud.browser-use.com",
+        _ => return None,
+    })
+}
+
 fn control(ui: &mut Ui, m: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
     let response = ui.add_enabled(enabled, Button::new(label));
     m.watch(label, &response);
     response.clicked()
 }
 
-fn choices(ui: &mut Ui, m: &mut sidebar::Manager, review: &Review) -> Option<Action> {
+fn matches_filter(row: &Row, query: &str) -> bool {
+    [group(row.service), row.name, row.provider, row.destination]
+        .iter()
+        .any(|s| s.to_ascii_lowercase().contains(query))
+}
+
+fn choices(
+    ui: &mut Ui,
+    m: &mut sidebar::Manager,
+    review: &Review,
+    filter: &mut String,
+) -> Option<Action> {
     if !review.access {
-        ui.label("Open Models → Accounts → Credential access, enable Connected services, then quit and reopen the app.");
+        forms::subheading(ui, "Connected services are off");
+        ui.label("Open Credential access and enable Connected services. Quit and reopen the app to manage keys.");
         return None;
     }
     if review.rows.is_empty() {
@@ -24,27 +53,43 @@ fn choices(ui: &mut Ui, m: &mut sidebar::Manager, review: &Review) -> Option<Act
         return None;
     }
     ui.weak("Keys apply to this profile. Saving a key does not switch providers or test the connection.");
+    ui.add(
+        TextEdit::singleline(filter)
+            .hint_text("Filter service, provider or address")
+            .id_salt("service filter")
+            .char_limit(96)
+            .desired_width(f32::INFINITY),
+    );
+    let query = filter.trim().to_ascii_lowercase();
     let mut service = "";
     let mut action = None;
     for (index, row) in review.rows.iter().enumerate() {
+        if !matches_filter(row, &query) {
+            continue;
+        }
         if service != row.service {
             service = row.service;
-            ui.add_space(6.);
-            ui.strong(group(service));
+            forms::section(ui, group(service));
+        } else {
+            ui.separator();
         }
-        ui.separator();
         ui.push_id((row.service, row.provider), |ui| {
             let aligned = ui.available_width() >= 420.;
             ui.horizontal_wrapped(|ui| {
                 let start = ui.cursor().left();
-                ui.label(row.name);
+                ui.label(RichText::new(row.name).font(forms::strong(ui, 13.5)));
                 if aligned {
-                    ui.add_space((start + 138. - ui.cursor().left()).max(0.));
+                    ui.add_space((start + 124. - ui.cursor().left()).max(0.));
                 }
-                ui.weak(if row.stored { "Saved" } else { "No key" });
-                if row.active {
-                    ui.weak("· Selected");
-                }
+                ui.label(
+                    RichText::new(if row.stored {
+                        "Saved in profile"
+                    } else {
+                        "No saved key"
+                    })
+                    .size(12.)
+                    .weak(),
+                );
                 let mut button = |ui: &mut Ui, label: &str, clear: bool| {
                     let hit = ui.add(Button::new(label).min_size(vec2(76., 22.)));
                     m.watch(&format!("{} {} {label}", row.service, row.provider), &hit);
@@ -67,9 +112,31 @@ fn choices(ui: &mut Ui, m: &mut sidebar::Manager, review: &Review) -> Option<Act
                     }
                 }
             });
-            ui.label(RichText::new(row.destination).monospace().size(12.).weak());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(row.destination).monospace().size(12.).weak());
+                if row.active {
+                    ui.label(RichText::new("· Selected").size(12.).color(GREEN));
+                }
+                if let Some(address) = signup(row.provider) {
+                    #[cfg(target_os = "macos")]
+                    if ui.link("Get a key ↗").on_hover_text(address).clicked()
+                        && !super::super::about::open_link(address)
+                    {
+                        ui.ctx().copy_text(address.to_owned());
+                        ui.weak("Couldn’t open the page. Address copied.");
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    if ui.link("Copy signup link").on_hover_text(address).clicked() {
+                        ui.ctx().copy_text(address.to_owned());
+                    }
+                }
+            });
         });
     }
+    if service.is_empty() {
+        ui.weak("No matching service keys.");
+    }
+    ui.weak("This list shows saved profile keys only. Access may also depend on launch settings or anonymous access.");
     action
 }
 
@@ -81,9 +148,10 @@ fn form(ui: &mut Ui, m: &mut sidebar::Manager, edit: &mut Edit, row: Row) -> Opt
     } else {
         "Save key"
     };
-    ui.strong(format!("{} · {}", group(row.service), row.name));
-    ui.monospace(row.destination);
-    ui.separator();
+    forms::inset(ui, |ui| {
+        forms::subheading(ui, format!("{} · {}", group(row.service), row.name));
+        ui.monospace(row.destination);
+    });
     ui.label(match (edit.clear,row.stored){
         (true,_)=>"This removes the saved key from this profile. It does not revoke the key at the provider.",
         (false,true)=>"This replaces the key saved in this profile.",
@@ -154,7 +222,7 @@ impl Panel {
         self.tick(now);
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Service keys");
+            forms::section(ui, "Credentials");
             if let Some(review) = self.review.as_ref().filter(|r| r.access) {
                 let seconds = (review.expires - now).as_millis().div_ceil(1000);
                 ui.weak(format!("Review expires in {seconds} s"));
@@ -190,7 +258,7 @@ impl Panel {
         let action = if let Some(edit) = self.edit.as_mut() {
             form(ui, m, edit, *review.rows.get(edit.index)?)
         } else {
-            choices(ui, m, review)
+            choices(ui, m, review, &mut self.filter)
         };
         self.act(action?, now)
     }

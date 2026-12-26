@@ -7,6 +7,7 @@ import io
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -67,6 +68,27 @@ class Fixture:
 
 
 class DriverChecks(unittest.TestCase):
+    def test_direct_driver_selects_the_embedded_registry_and_requires_the_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            directory = root / "bin/cua-driver"
+            directory.mkdir(parents=True)
+            client_path = root / "scripts/driver/cua_client.py"
+            stamp = directory / "VERSION"
+            for platform, name in (("linux", "cua-driver"), ("win32", "cua-driver.exe")):
+                with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
+                        patch.object(cua_client, "__file__", str(client_path)):
+                    binary = directory / name
+                    binary.touch(mode=0o700)
+                    stamp.write_text("0.57.0\n", encoding="ascii")
+                    with self.assertRaises(CuaDriverError):
+                        cua_client.driver_command()
+                    stamp.write_text(cua_client.DRIVER_VERSION + "\n", encoding="ascii")
+                    self.assertEqual(cua_client.driver_command(), [str(binary), "mcp", "--embedded", "--direct"])
+                    binary.unlink()
+                    with self.assertRaises(CuaDriverError):
+                        cua_client.driver_command()
+
     def test_windows_actions_use_fresh_tokens_and_window_local_png_pixels(self):
         fixture = Fixture()
         with contextlib.redirect_stdout(io.StringIO()):

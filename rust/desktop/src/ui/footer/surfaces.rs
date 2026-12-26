@@ -30,13 +30,112 @@ enum Action {
     Stay,
 }
 
+fn level(pin: bool) -> WindowLevel {
+    if pin {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    }
+}
+
+// The left side of the Mac title bar belongs to the native window controls.
+// Keep both buttons inside the right-hand area reserved by utility_title.
+pub(in crate::ui) fn chrome_button(
+    ui: &mut Ui,
+    rect: Rect,
+    name: &str,
+    selected: bool,
+    enabled: bool,
+) -> Response {
+    let hit = ui.interact(
+        rect,
+        ui.scope_id().with(name),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    hit.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, name));
+    let hot = enabled && (hit.hovered() || hit.has_focus());
+    if selected || hot {
+        ui.painter()
+            .rect_filled(rect, 0., if hot { RAISED } else { Color32::from_gray(35) });
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        name,
+        FontId::proportional(12.),
+        if !enabled {
+            MUTED
+        } else if selected || hot {
+            PAPER
+        } else {
+            SECONDARY
+        },
+    );
+    if enabled {
+        hit.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        hit
+    }
+}
+
+fn title_controls(
+    ui: &mut Ui,
+    manager: &mut sidebar::Manager,
+    kind: Dialog,
+    pin: &mut bool,
+    dockable: bool,
+) -> bool {
+    let area = ui.available_rect_before_wrap();
+    let top = Rect::from_min_size(area.min, vec2(area.width(), 34.));
+    if cfg!(target_os = "macos") {
+        crate::ui::windows::utility_title(ui, kind.title());
+    } else {
+        ui.allocate_exact_size(top.size(), Sense::hover());
+        ui.painter()
+            .hline(top.x_range(), top.bottom(), (1., SOFT_LINE));
+        fit_font(
+            ui.painter(),
+            Rect::from_min_max(top.min + vec2(12., 0.), top.max - vec2(95., 0.)),
+            kind.title(),
+            semibold(13.),
+            PAPER,
+        );
+    }
+    let pin_rect = Rect::from_min_size(top.right_top() - vec2(36., 0.), vec2(36., 33.));
+    let dock_rect = Rect::from_min_size(pin_rect.left_top() - vec2(52., 0.), vec2(52., 33.));
+    let dock = chrome_button(ui, dock_rect, "Dock", false, dockable).on_hover_text(if dockable {
+        "Return to the main window"
+    } else {
+        "Close the current dialog in the main window first"
+    });
+    manager.watch(&format!("Return {}", kind.title()), &dock);
+    let toggle = chrome_button(ui, pin_rect, "Pin", *pin, true).on_hover_text(if *pin {
+        "Stop keeping this window on top"
+    } else {
+        "Keep this window on top"
+    });
+    manager.watch(&format!("Pin {}", kind.title()), &toggle);
+    if toggle.clicked() {
+        *pin = !*pin;
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::WindowLevel(level(*pin)));
+        ui.ctx().request_repaint_of(ViewportId::ROOT);
+    }
+    dockable && dock.clicked()
+}
+
 impl Window {
     fn render(
         &mut self,
         ctx: &Context,
         kind: Dialog,
-        pin: bool,
-        mut body: impl FnMut(&mut Ui) -> Action,
+        manager: &mut sidebar::Manager,
+        dockable: bool,
+        mut body: impl FnMut(&mut Ui, &mut sidebar::Manager),
     ) -> bool {
         if !self.open {
             return false;
@@ -44,11 +143,11 @@ impl Window {
         let id = ViewportId::from_hash_of(("footer window", kind.title()));
         let present = ctx.input(|i| i.raw.viewports.contains_key(&id));
         if ctx.embed_viewports() || (self.listed && !present) {
-            *self = Self::default();
             return true;
         }
         self.listed |= present;
         let focus = std::mem::take(&mut self.focus);
+        let pin = self.pin.get_or_insert(kind == Dialog::Logs);
         let builder = ViewportBuilder::default()
             .with_title(format!("{} · VARIANT-1", kind.title()))
             .with_inner_size(kind.size())
@@ -57,11 +156,8 @@ impl Window {
             } else {
                 vec2(410., 330.)
             })
-            .with_window_level(if pin {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            });
+            .with_window_level(level(*pin));
+        let builder = crate::ui::windows::utility_viewport(builder);
         let outcome = ctx.show_viewport_immediate(id, builder, |ui, class| {
             if class != ViewportClass::Immediate {
                 return Action::Return;
@@ -78,10 +174,21 @@ impl Window {
                 view.send_viewport_cmd(ViewportCommand::Minimized(false));
                 view.send_viewport_cmd(ViewportCommand::Focus);
             }
-            body(ui)
+            ui.painter().rect_filled(ui.max_rect(), 0., INK);
+            if title_controls(ui, manager, kind, pin, dockable) {
+                view.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
+                view.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
+                view.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+                return Action::Return;
+            }
+            let rect = ui.available_rect_before_wrap();
+            body(&mut sub(ui, rect, kind.title()), manager);
+            Action::Stay
         });
+        if matches!(outcome, Action::Close) {
+            self.hide();
+        }
         if !matches!(outcome, Action::Stay) {
-            *self = Self::default();
             ctx.request_repaint_of(ViewportId::ROOT);
         }
         matches!(outcome, Action::Return)
@@ -108,15 +215,15 @@ fn header(ui: &mut Ui, manager: &mut sidebar::Manager, kind: Dialog, pop: bool) 
     if close.clicked() {
         action = Action::Close;
     }
-    if pop && kind == Dialog::Overview {
+    if pop && matches!(kind, Dialog::Overview | Dialog::Logs) {
         let popout = tool(
             ui,
-            "Open Overview in its own window",
+            &format!("Open {} in its own window", kind.title()),
             x.translate(vec2(-29., 0.)),
             Icon::Detach,
             false,
         );
-        manager.watch("Pop out Overview", &popout);
+        manager.watch(&format!("Pop out {}", kind.title()), &popout);
         if popout.clicked() {
             action = Action::PopOut;
         }
@@ -135,57 +242,41 @@ impl Desktop {
             self.footer_ui.dialog = None;
             self.footer_ui.runtime.popup = None;
         }
+        let state = &mut self.footer_ui;
         if !self.pinned && !self.trial_profile {
-            let state = &mut self.footer_ui;
+            let dockable = !hidden && !state.blocking();
             if state
                 .monitor
-                .render(ctx, Dialog::Logs, state.logs.pin, |ui| {
-                    state.logs.panel(ui, &mut self.activity, true);
-                    Action::Stay
+                .render(ctx, Dialog::Logs, &mut self.manager, dockable, |ui, _| {
+                    state.logs.panel(ui, &mut self.activity)
                 })
-                && !hidden
             {
-                state.open(Dialog::Logs);
+                if dockable {
+                    state.dock_logs();
+                } else {
+                    state.monitor.hide();
+                }
             }
         } else {
-            self.footer_ui.monitor = Default::default();
-        }
-        let state = &mut self.footer_ui;
-        if state.detached.render(ctx, Dialog::Overview, false, |ui| {
-            let rect = ui.max_rect();
-            let top = Rect::from_min_size(rect.min, vec2(rect.width(), 32.));
-            ui.painter().rect_filled(rect, 0., INK);
-            ui.painter()
-                .hline(top.x_range(), top.bottom(), (1., SOFT_LINE));
-            fit_font(
-                ui.painter(),
-                top.shrink2(vec2(12., 0.)),
-                "Overview",
-                semibold(13.),
-                PAPER,
-            );
-            let dock = tool(
-                ui,
-                "Return Overview to main window",
-                Rect::from_center_size(top.right_center() - vec2(22., 0.), Vec2::splat(25.)),
-                Icon::Dock,
-                false,
-            );
-            self.manager.watch("Return Overview", &dock);
-            let mut body = sub(
-                ui,
-                Rect::from_min_max(top.left_bottom(), rect.max),
-                "overview window",
-            );
-            state.overview.show(&mut body, &mut self.manager);
-            if dock.clicked() {
-                Action::Return
-            } else {
-                Action::Stay
+            state.monitor = Default::default();
+            state.logs = Default::default();
+            if state.dialog == Some(Dialog::Logs) {
+                state.dialog = None;
             }
-        }) && !hidden
-        {
-            state.open(Dialog::Overview);
+        }
+        let dockable = !hidden && !state.blocking();
+        if state.detached.render(
+            ctx,
+            Dialog::Overview,
+            &mut self.manager,
+            dockable,
+            |ui, manager| state.overview.show(ui, manager),
+        ) {
+            if dockable {
+                state.dock_overview();
+            } else {
+                state.detached.hide();
+            }
         }
         let Some(dialog) = self.footer_ui.dialog else {
             return;
@@ -201,7 +292,9 @@ impl Desktop {
             .min(ctx.content_rect().size() - vec2(40., 40.))
             .max(vec2(250., 200.));
         let mut action = Action::Stay;
-        let modal = Modal::new(Id::unique(("footer dialog", dialog.title())))
+        let id = Id::unique(("footer dialog", dialog.title()));
+        let modal = Modal::new(id)
+            .area(Modal::default_area(id).fade_in(false))
             .frame(
                 Frame::new()
                     .fill(INK)
@@ -224,11 +317,7 @@ impl Desktop {
                         .footer_ui
                         .overview
                         .show(&mut content, &mut self.manager),
-                    Dialog::Logs => {
-                        self.footer_ui
-                            .logs
-                            .panel(&mut content, &mut self.activity, false)
-                    }
+                    Dialog::Logs => self.footer_ui.logs.panel(&mut content, &mut self.activity),
                     Dialog::Chat(control) => {
                         let mut body = area.shrink(14.);
                         if control == turns::Control::Usage {
@@ -278,7 +367,11 @@ impl Desktop {
                 }
             });
         if matches!(action, Action::PopOut) {
-            self.footer_ui.detached.show();
+            if dialog == Dialog::Logs {
+                self.footer_ui.monitor.show();
+            } else {
+                self.footer_ui.detached.show();
+            }
             self.footer_ui.dialog = None;
             ctx.request_repaint();
         } else if matches!(action, Action::Close)
@@ -292,5 +385,88 @@ impl Desktop {
             self.footer_ui.dialog = None;
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_titles_have_separate_clickable_dock_and_pin_targets() {
+        for kind in [Dialog::Overview, Dialog::Logs] {
+            let ctx = Context::default();
+            desktop_style(&ctx);
+            let mut manager = sidebar::Manager::default();
+            let mut draw = |pin: &mut bool, dockable: bool, click: Option<f32>| {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(410., 280.))),
+                    ..Default::default()
+                };
+                if let Some(offset) = click {
+                    let pos = pos2(410. - offset, 17.);
+                    input.events.push(Event::PointerMoved(pos));
+                    for pressed in [true, false] {
+                        input.events.push(Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+                let mut dock = false;
+                let mut output = ctx.run_ui(input, |ui| {
+                    dock = title_controls(ui, &mut manager, kind, pin, dockable);
+                });
+                output.textures_delta.clear();
+                (dock, output)
+            };
+            let mut pinned = false;
+            let (_, output) = draw(&mut pinned, true, None);
+            for title in ["Dock", "Pin"] {
+                assert!(
+                    output.shapes.iter().any(
+                        |s| matches!(&s.shape,Shape::Text(text) if text.galley.text() == title)
+                    )
+                );
+            }
+            for expected in [true, false] {
+                let (dock, output) = draw(&mut pinned, true, Some(18.));
+                assert!(!dock);
+                assert_eq!(pinned, expected);
+                assert!(
+                    output.viewport_output[&ViewportId::ROOT]
+                        .commands
+                        .contains(&ViewportCommand::WindowLevel(level(expected)))
+                );
+            }
+            assert!(!draw(&mut pinned, false, Some(58.)).0);
+            draw(&mut pinned, true, None);
+            assert!(draw(&mut pinned, true, Some(58.)).0);
+            assert!(!pinned);
+        }
+    }
+
+    #[test]
+    fn docking_preserves_the_other_window_and_never_displaces_a_review() {
+        let mut footer = Footer::default();
+        footer.detached.show();
+        footer.monitor.show();
+        footer.monitor.pin = Some(false);
+        footer.detached.pin = Some(true);
+        footer.dialog = Some(Dialog::Kernels);
+        footer.dock_overview();
+        footer.dock_logs();
+        assert!(footer.managing() && footer.overview_detached() && footer.logs_detached());
+        footer.dialog = None;
+        footer.dock_overview();
+        assert!(footer.dialog == Some(Dialog::Overview) && !footer.overview_detached());
+        assert!(footer.logs_detached());
+        footer.dialog = None;
+        footer.dock_logs();
+        assert!(footer.dialog == Some(Dialog::Logs) && !footer.logs_detached());
+        assert_eq!(footer.monitor.pin, Some(false));
+        assert_eq!(footer.detached.pin, Some(true));
     }
 }

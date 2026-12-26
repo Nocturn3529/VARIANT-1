@@ -243,3 +243,101 @@ fn disconnect_retires_a_draft_revision_and_scope() {
     assert!(!t.can_confirm(&d));
     assert!(t.submit(&d).is_none());
 }
+
+fn webhook() -> Value {
+    let mut task = row();
+    task["trigger"] =
+        json!({"type":"webhook","token":"private-event-token","metadata":{"mode":"preserve"}});
+    task["webhook_text_editable"] = true.into();
+    task
+}
+
+#[test]
+fn webhook_editor_sends_only_reviewed_text_and_a_bound_revision() {
+    let (mut tasks, deck) = setup(json!([webhook()]));
+    let original = tasks.tasks[0].clone();
+    assert!(original.can_edit_webhook(&deck));
+    tasks.edit(Some(original), &deck);
+    assert!(tasks.tick(true).is_none());
+    assert!(tasks.submit(&deck).is_none());
+    let fields = &mut tasks.editor.as_mut().unwrap().fields;
+    fields.name = "  Incoming requests  ".into();
+    fields.prompt = "Read the attached report".into();
+    let cmd = tasks.submit(&deck).unwrap();
+    assert_eq!(
+        cmd,
+        json!({"type":"automation:checked:update","id":"x","request_id":cmd["request_id"],
+            "expected_definition":"a".repeat(64),"name":"Incoming requests",
+            "prompt":"Read the attached report"})
+    );
+    assert!(tasks.submit(&deck).is_none());
+    tasks.receive(&accepted(&cmd));
+    assert!(tasks.editor.is_none());
+    assert_eq!(tasks.tick(true).unwrap()["type"], "automation:list");
+}
+
+#[test]
+fn webhook_edits_refuse_unknown_or_unverified_triggers_and_schedule_changes() {
+    for (key, value) in [
+        ("definition_revision", Value::Null),
+        ("webhook_text_editable", false.into()),
+        ("trigger", json!({"type":"other"})),
+        ("runtime", json!({"busy":true})),
+        ("schedule_error", json!("invalid")),
+    ] {
+        let mut task = webhook();
+        task[key] = value;
+        let (mut t, deck) = setup(json!([task]));
+        assert!(!t.tasks[0].can_edit_webhook(&deck));
+        t.edit(Some(t.tasks[0].clone()), &deck);
+        t.editor.as_mut().unwrap().fields.prompt = "Updated".into();
+        assert!(t.submit(&deck).is_none());
+    }
+    let (mut t, mut deck) = setup(json!([webhook()]));
+    for action in [Action::Run, Action::Pause, Action::Resume, Action::Remove] {
+        t.confirm = Some((action, t.tasks[0].clone()));
+        assert!(t.submit(&deck).is_none());
+    }
+    t.edit(Some(t.tasks[0].clone()), &deck);
+    t.editor.as_mut().unwrap().fields.prompt = "Updated".into();
+    t.editor.as_mut().unwrap().fields.frequency = "daily".into();
+    assert!(t.submit(&deck).is_none());
+    t.editor.as_mut().unwrap().fields.frequency = "webhook".into();
+    t.editor.as_mut().unwrap().fields.skip = true;
+    assert!(t.submit(&deck).is_none());
+    t.editor.as_mut().unwrap().fields.skip = false;
+    deck.recovery.native = false;
+    assert!(t.submit(&deck).is_none());
+    deck.recovery.native = true;
+    let mut changed = webhook();
+    changed["definition_revision"] = json!("b".repeat(64));
+    t.receive(&json!({"type":"automations","items":[changed]}));
+    assert!(t.submit(&deck).is_none());
+    assert_eq!(t.editor.unwrap().fields.prompt, "Updated");
+}
+
+#[test]
+fn moving_the_utility_window_preserves_draft_and_pending_decision_once() {
+    let (mut t, d) = setup(json!([webhook()]));
+    t.edit(Some(t.tasks[0].clone()), &d);
+    t.editor.as_mut().unwrap().fields.prompt = "Draft".into();
+    t.detach();
+    assert!(t.visible() && !t.open);
+    t.open();
+    assert!(t.window.as_ref().unwrap().focus);
+    assert!(t.tick(true).is_none() && !t.busy());
+    assert_eq!(t.editor.as_ref().unwrap().fields.prompt, "Draft");
+    let cmd = t.submit(&d).unwrap();
+    t.dock();
+    assert!(t.open && t.window.is_none() && t.busy());
+    assert!(t.submit(&d).is_none());
+    t.detach();
+    t.receive(&accepted(&cmd));
+    let list = t.tick(true).unwrap();
+    assert_eq!(list["type"], "automation:list");
+    assert_eq!(list["include_latest"], true);
+    t.receive(&json!({"type":"automations","request_id":list["request_id"],"items":[]}));
+    assert!(t.tasks.is_empty() && t.tick(true).is_none());
+    t.close();
+    assert!(!t.visible());
+}

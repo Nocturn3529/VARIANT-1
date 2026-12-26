@@ -9,7 +9,7 @@ fn deck() -> Deck {
     d
 }
 
-fn response(request: &Value) -> Value {
+pub(super) fn response(request: &Value) -> Value {
     let rows:Vec<_>=PROVIDERS.iter().map(|&(id,_)|{
         let (access,origins)=match id{
             "disabled"=>("disabled",json!([])),
@@ -37,7 +37,7 @@ fn loaded(now: Instant) -> Panel {
     panel
 }
 
-fn ack(request: &Value) -> Value {
+pub(super) fn ack(request: &Value) -> Value {
     json!({"type":"web_search:choices","operation":"select","schema":SCHEMA,"ok":true,"request_id":request["request_id"],
         "review_id":request["review_id"],"provider":request["provider"]})
 }

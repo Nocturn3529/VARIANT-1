@@ -160,6 +160,15 @@ struct Piece {
     last_sequence: Option<u64>,
 }
 
+// A reasoning item may contain both a visible passage and its summary at
+// the same index. Reconcile snapshots within each stream independently.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    Answer,
+    Reasoning,
+    Summary,
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Kind {
     Function,
@@ -193,7 +202,7 @@ pub(super) struct Responses {
     output: BTreeMap<u64, Output>,
     calls: HashMap<String, u64>,
     pending: BTreeMap<u64, Pending>,
-    pieces: HashMap<(bool, u64, u64), Piece>,
+    pieces: HashMap<(Part, u64, u64), Piece>,
     retained: usize,
     received: usize,
 }
@@ -288,7 +297,7 @@ impl Responses {
 
     fn piece(
         &mut self,
-        key: (bool, u64, u64),
+        key: (Part, u64, u64),
         value: &Value,
         delta: bool,
         sequence: Option<u64>,
@@ -321,7 +330,7 @@ impl Responses {
         }
         charge(&mut self.retained, new.len(), MAX_OUTPUT)?;
         piece.text.push_str(new);
-        if key.0 {
+        if key.0 == Part::Summary {
             emit(ChatEvent {
                 metadata: Value::Null,
                 delta: Some(Delta {
@@ -330,7 +339,7 @@ impl Responses {
                 }),
             });
         } else {
-            text(&json!(new), false, emit)?;
+            text(&json!(new), key.0 == Part::Reasoning, emit)?;
         }
         Ok(())
     }
@@ -372,7 +381,11 @@ impl Responses {
                 || (!summary && part["type"] == "output_text")
             {
                 self.piece(
-                    (summary, slot, idx as u64),
+                    (
+                        if summary { Part::Summary } else { Part::Answer },
+                        slot,
+                        idx as u64,
+                    ),
                     &part["text"],
                     false,
                     None,
@@ -440,18 +453,30 @@ impl Responses {
         match kind {
             "response.output_text.delta"
             | "response.output_text.done"
+            | "response.reasoning.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_text.done"
             | "response.reasoning_summary_text.delta"
             | "response.reasoning_summary_text.done"
             | "response.reasoning_summary_part.added"
             | "response.reasoning_summary_part.done" => {
-                let summary = kind.contains("summary");
-                let class = if summary {
-                    Kind::Reasoning
+                let (part, class) = if kind.contains("summary") {
+                    (Part::Summary, Kind::Reasoning)
+                } else if kind.starts_with("response.reasoning") {
+                    (Part::Reasoning, Kind::Reasoning)
                 } else {
-                    Kind::Message
+                    (Part::Answer, Kind::Message)
                 };
+                if class == Kind::Reasoning
+                    && (frame["redacted"] == true
+                        || frame["private"] == true
+                        || frame["encrypted"] == true
+                        || (kind == "response.reasoning_text.done" && !frame["text"].is_string()))
+                {
+                    return Ok(());
+                }
                 let slot = self.position(&frame, &frame, None, class, None)?;
-                let idx = frame[if summary {
+                let idx = frame[if part == Part::Summary {
                     "summary_index"
                 } else {
                     "content_index"
@@ -470,20 +495,12 @@ impl Responses {
                     &frame["text"]
                 };
                 self.piece(
-                    (summary, slot, idx),
+                    (part, slot, idx),
                     raw,
                     delta,
                     frame["sequence_number"].as_u64(),
                     emit,
                 )
-            }
-            "response.reasoning.delta" | "response.reasoning_text.delta" => {
-                charge(
-                    &mut self.retained,
-                    frame["delta"].as_str().map_or(0, str::len),
-                    MAX_OUTPUT,
-                )?;
-                text(&frame["delta"], true, emit)
             }
             "response.output_item.added" | "response.output_item.done" => {
                 if frame["item"]["type"] == "function_call" {
@@ -543,7 +560,6 @@ impl Responses {
             | "response.queued"
             | "response.content_part.added"
             | "response.content_part.done"
-            | "response.reasoning_text.done"
             | "response.output_text.annotation.added"
             | "response.refusal.delta"
             | "response.refusal.done" => Ok(()),

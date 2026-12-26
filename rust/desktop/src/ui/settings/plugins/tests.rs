@@ -276,3 +276,22 @@ fn a_hidden_plugin_change_matches_the_exact_ack_once_or_expires() {
         assert!(d.notice.is_empty());
     }
 }
+
+#[test]
+fn local_filter_uses_only_public_plugin_metadata_and_cannot_activate_a_row() {
+    let now = Instant::now();
+    let (mut panel, _) = opened(now);
+    for (term, found) in [
+        ("skill", true),
+        ("1.2.3", true),
+        ("EXAMPLE", true),
+        ("aaaaaaaa", false),
+    ] {
+        panel.filter = term.into();
+        let (labels, command) = render(&Context::default(), None, 520., |ui| {
+            panel.draw(ui, &mut sidebar::Manager::default(), now)
+        });
+        assert!(command.is_none() && panel.selection.is_none() && panel.pending.is_none());
+        assert_eq!(labels.contains_key("Review switch…"), found);
+    }
+}

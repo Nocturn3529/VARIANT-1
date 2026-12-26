@@ -50,7 +50,9 @@ fn choose_tab(ui: &mut Ui, choices: &[Reference], draft: &Draft) -> Option<Actio
 impl Desktop {
     pub(super) fn tab_mention_button(&mut self, ui: &mut Ui) {
         let owner = &self.deck.active;
-        if self.browser.can_mention_tabs(owner) && ui.button("Mention a tab…").clicked() {
+        if self.browser.can_mention_tabs(owner)
+            && attachments::tool_row(ui, Icon::Globe, "Mention a tab", true).clicked()
+        {
             ui.close();
             self.attachments.tab_mentions = Some(Picker {
                 owner: owner.clone(),
@@ -74,7 +76,7 @@ impl Desktop {
         let Some(chat) = self.deck.current() else {
             return;
         };
-        let modal = Modal::new(Id::unique("mention-tabs"))
+        let modal = Modal::new(Id::unique(("mention-tabs", &self.deck.active)))
             .frame(Frame::new().fill(PANEL).inner_margin(16).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.).clamp(248., 500.));

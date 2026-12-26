@@ -122,13 +122,17 @@ impl Desktop {
 
     #[cfg(target_os = "macos")]
     pub(in crate::ui) fn managed_tab_button(&mut self, ui: &mut Ui) {
-        if self.can_capture_managed() && self.managed_review_button(ui) {
+        if self.can_capture_managed() && self.managed_button(ui, true) {
             ui.close();
             self.review_managed_tabs(None);
         }
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     pub(in crate::ui) fn managed_review_button(&mut self, ui: &mut Ui) -> bool {
+        self.managed_button(ui, false)
+    }
+    fn managed_button(&mut self, ui: &mut Ui, menu: bool) -> bool {
         let available = self.deck.can_attach()
             && !self.attachments.busy()
             && self.dock.visible(Pane::Chat)
@@ -136,14 +140,19 @@ impl Desktop {
                 .deck
                 .current()
                 .is_some_and(|c| filename(&c.files).is_some());
-        let button = ui
-            .add_enabled(available, Button::new("Review managed tabs…"))
-            .on_hover_text("List web pages already open in this chat’s managed browser.")
-            .on_disabled_hover_text(if self.dock.visible(Pane::Chat) && self.deck.can_attach() {
+        let button = if menu {
+            attachments::tool_row(ui, Icon::Windows, "Review managed tabs", available)
+        } else {
+            ui.add_enabled(available, Button::new("Review managed tabs…"))
+        }
+        .on_hover_text("List web pages already open in this chat’s managed browser.")
+        .on_disabled_hover_text(
+            if self.dock.visible(Pane::Chat) && self.deck.can_attach() {
                 "Remove an attachment to make room."
             } else {
                 "Open an idle chat that accepts images."
-            });
+            },
+        );
         self.manager.watch("Review managed tabs", &button);
         button.clicked()
     }

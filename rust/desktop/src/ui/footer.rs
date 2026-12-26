@@ -4,6 +4,7 @@ mod bar;
 mod overview;
 mod runtime;
 mod surfaces;
+pub(in crate::ui) use surfaces::chrome_button;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dialog {
@@ -19,12 +20,19 @@ struct Window {
     open: bool,
     focus: bool,
     listed: bool,
+    pin: Option<bool>,
 }
 
 impl Window {
     fn show(&mut self) {
         self.open = true;
         self.focus = true;
+    }
+
+    fn hide(&mut self) {
+        self.open = false;
+        self.focus = false;
+        self.listed = false;
     }
 }
 
@@ -40,6 +48,42 @@ pub(super) struct Footer {
 }
 
 impl Footer {
+    pub(super) fn overview_detached(&self) -> bool {
+        self.detached.open
+    }
+
+    pub(super) fn logs_detached(&self) -> bool {
+        self.monitor.open
+    }
+
+    pub(super) fn dock_overview(&mut self) {
+        if self.overview_detached() && !self.blocking() {
+            self.detached.hide();
+            self.open(Dialog::Overview);
+        }
+    }
+
+    pub(super) fn dock_logs(&mut self) {
+        if self.logs_detached() && !self.blocking() {
+            self.monitor.hide();
+            self.open(Dialog::Logs);
+        }
+    }
+
+    pub(super) fn overview(&mut self) {
+        self.open(Dialog::Overview);
+    }
+
+    pub(super) fn logs(&mut self, ctx: &Context) {
+        if ctx.embed_viewports() {
+            self.monitor.hide();
+            self.open(Dialog::Logs);
+        } else if self.dialog != Some(Dialog::Logs) {
+            self.runtime.popup = None;
+            self.monitor.show();
+        }
+    }
+
     pub(super) fn open_kernels(&mut self) {
         self.open(Dialog::Kernels);
     }
@@ -65,6 +109,13 @@ impl Footer {
                 .is_some_and(|rect| rect.intersects(bounds))
     }
 
+    pub(super) fn model_usage(&self, epoch: u64) -> Option<&Value> {
+        if !self.overview_open() {
+            return None;
+        }
+        self.overview.model_usage(epoch)
+    }
+
     fn overview_open(&self) -> bool {
         self.dialog == Some(Dialog::Overview) || self.detached.open
     }
@@ -81,7 +132,7 @@ impl Footer {
 
     fn open(&mut self, dialog: Dialog) {
         self.runtime.popup = None;
-        if dialog == Dialog::Overview && self.detached.open {
+        if dialog == Dialog::Overview && self.overview_detached() {
             self.detached.show();
             return;
         }
@@ -126,6 +177,9 @@ impl Desktop {
     }
 
     pub(super) fn tick_footer(&mut self, ctx: &Context) {
+        if self.activity_visible() {
+            self.activity.catalog(&self.deck);
+        }
         let active = self.footer_ui.overview_open() && !self.pinned && !self.quit_active();
         let requests = self.footer_ui.overview.tick(ctx, active, self.deck.epoch);
         for request in requests {

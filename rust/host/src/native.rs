@@ -38,6 +38,7 @@ mod policy;
 mod prompt;
 mod receipts;
 mod recovery;
+mod releases;
 mod review;
 mod searxng;
 mod service_settings;
@@ -171,6 +172,7 @@ struct Peer {
     live_review: Option<variant1_host::gateway::ConnectionReview>,
     searxng_review: Option<searxng::Review>,
     kernel_release_review: Option<kernel_release::Review>,
+    parked_catalog_review: Option<tool_catalog::Review>,
     kernel_cell_review: Option<kernel_cell::Review>,
     deletion_review: Option<deletion::Review>,
     key_review: Option<service_settings::KeyReview>,
@@ -680,6 +682,7 @@ impl Native {
             live_review: None,
             searxng_review: None,
             kernel_release_review: None,
+            parked_catalog_review: None,
             kernel_cell_review: None,
             deletion_review: None,
             key_review: None,
@@ -839,6 +842,7 @@ impl Native {
             peer.live_review = None;
             peer.searxng_review = None;
             peer.kernel_release_review = None;
+            peer.parked_catalog_review = None;
             peer.kernel_cell_review = None;
             peer.deletion_review = None;
             peer.key_review = None;
@@ -901,6 +905,18 @@ impl Native {
         }
         if kind == "desktop:exit:activity" {
             return self.exit_activity(peer, msg).await;
+        }
+        if kind == "desktop:release:check" {
+            return releases::check(peer, msg, self.trial).await;
+        }
+        if kind == "desktop:health:get" && pinned.is_none() && !request.is_empty() {
+            let work = self.work.state();
+            return send(out, json!({
+                "type":"desktop:health","request_id":request,
+                "default_model_ready":model_ready(&self.catalog.default_route(), &self.catalog.local.status()),
+                "scheduler_running":work["scheduler"]["running"],
+                "active_jobs":work["scheduler"]["active_jobs"]
+            })).await;
         }
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
@@ -1357,6 +1373,15 @@ impl Native {
                     )
                     .await?;
                 reply["searxng_review"] = (peer.pinned.is_none() && !self.trial).into();
+                if msg.get("parked_queue").is_some() {
+                    peer.parked_catalog_review = self
+                        .review_parked_catalog(peer, msg, &reply["catalog"])
+                        .await
+                        .ok();
+                    if let Some(review) = &peer.parked_catalog_review {
+                        reply["parked_review"] = review.preview();
+                    }
+                }
                 reply["chat_id"] = peer.viewed.clone().into();
                 reply["request_id"] = request.into();
                 send(out, reply).await

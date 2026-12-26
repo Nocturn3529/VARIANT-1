@@ -1,3 +1,6 @@
+mod parked;
+pub(super) use parked::Review;
+
 use super::{field, send, Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -17,7 +20,8 @@ fn token(value: &Value) -> Option<&str> {
 }
 
 impl Native {
-    async fn change_catalog(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<Value> {
+    async fn change_catalog(self: &Arc<Self>, peer: &mut Peer, msg: &Value) -> Result<Value> {
+        let review = peer.parked_catalog_review.take();
         let chat = &peer.viewed;
         let kind = field(msg, "type");
         ensure!(
@@ -39,6 +43,7 @@ impl Native {
                             | "expected_release_id"
                             | "expected_mount_revision"
                             | "expected_rebase_reason"
+                            | "parked_review"
                             | "target_release_id"
                     ))),
             INVALID
@@ -83,6 +88,17 @@ impl Native {
             _ => anyhow::bail!(INVALID),
         }
         .to_owned();
+        let review = if let Some(proof) = msg.get("parked_review") {
+            ensure!(
+                rebase && msg.get("expected_rebase_reason").is_some(),
+                INVALID
+            );
+            let review = review.context(STALE)?;
+            review.check(self, peer, msg, proof)?;
+            Some(review)
+        } else {
+            None
+        };
         let admission = Admission::reserve(self, chat, peer, "")
             .map_err(|_| anyhow::anyhow!("session_busy"))?;
         let host = self.clone();
@@ -90,7 +106,7 @@ impl Native {
         let client = peer.out.clone();
         spawn_blocking(move || {
             let _owner = admission;
-            host.store.head(&sid).context(UNAVAILABLE)?;
+            let head = host.store.head(&sid).context(UNAVAILABLE)?;
             let view = host.tools.catalog_status(&sid).context(UNAVAILABLE)?;
             ensure!(
                 view["catalog_release_id"] == prior
@@ -129,26 +145,41 @@ impl Native {
                 host.kernels.generation(&sid).context(UNAVAILABLE)? == generation,
                 STALE
             );
-            ensure!(
-                !client.is_closed() && !*host.stopping.borrow() && !host.deletions.blocked(&sid),
-                "catalog_owner_required"
-            );
-            let result = if rebase {
-                host.tools
-                    .catalog_rebase_checked(&sid, generation, &prior, revision, &target, &reason)
-            } else {
-                host.tools.catalog_reset(&sid, generation, &prior, revision)
-            };
-            result.map_err(|_| anyhow::anyhow!("catalog_change_unconfirmed"))
+            let queue = review.as_ref().map(Review::queue);
+            host.work.with_inactive_goal(&sid, |goal| {
+                host.ledger.with_catalog_queue(&sid, queue, || {
+                    if let Some(review) = &review {
+                        review.revalidate(&host, &head, &view, goal)?;
+                    }
+                    ensure!(
+                        !client.is_closed()
+                            && !*host.stopping.borrow()
+                            && !host.deletions.blocked(&sid),
+                        "catalog_owner_required"
+                    );
+                    let mut result = if rebase {
+                        host.tools.catalog_rebase_checked(
+                            &sid, generation, &prior, revision, &target, &reason,
+                        )
+                    } else {
+                        host.tools.catalog_reset(&sid, generation, &prior, revision)
+                    }
+                    .map_err(|_| anyhow::anyhow!("catalog_change_unconfirmed"))?;
+                    if let Some(review) = &review {
+                        result["parked_review"] = review.preview();
+                    }
+                    Ok(result)
+                })
+            })
         })
         .await
         .context("catalog_change_unconfirmed")?
     }
 
-    pub(super) async fn tool_catalog(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn tool_catalog(self: &Arc<Self>, peer: &mut Peer, msg: &Value) -> Result<()> {
         let request = token(&msg["request_id"]).unwrap_or_default();
         let kind = field(msg, "type");
-        let id = &peer.viewed;
+        let id = peer.viewed.clone();
         let reply = match self.change_catalog(peer, msg).await {
             Ok(result) => {
                 json!({"type":format!("{kind}:done"),"id":id,"request_id":request,"result":result})

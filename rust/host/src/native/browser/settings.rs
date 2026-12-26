@@ -1,7 +1,10 @@
-use super::{field, managed_only, pages, preferences, secret, send, Browser, Pending};
+use super::{
+    external, field, managed_only, manual, pages, preferences, secret, send, Browser, Pending,
+};
 use crate::native::{Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -11,6 +14,45 @@ const OWNER: &str = "browser_owner_required";
 const INVALID: &str = "invalid_request";
 const BUSY: &str = "session_busy";
 const NO_WAIT: &str = "no_pending_operation";
+
+pub(super) fn digest(value: &Value) -> Result<String> {
+    let fields = value
+        .as_object()
+        .context(INVALID)?
+        .iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&fields)?)
+    ))
+}
+
+fn editable(selection: &Value) -> Value {
+    let mut safe = preferences::public(selection);
+    for key in [
+        "command_timeout_s",
+        "click_timeout_s",
+        "navigation_timeout_s",
+    ] {
+        if let Some(seconds) = selection[key].as_u64().filter(|v| (1..=300).contains(v)) {
+            safe[key] = seconds.into();
+        }
+    }
+    if matches!(
+        field(selection, "dialog_policy"),
+        "auto_accept" | "auto_dismiss"
+    ) {
+        safe["dialog_policy"] = selection["dialog_policy"].clone();
+    }
+    if matches!(
+        field(selection, "cloud_provider"),
+        "browserbase" | "browser-use" | "firecrawl"
+    ) {
+        safe["cloud_provider"] = selection["cloud_provider"].clone();
+    }
+    safe["custom_executable"] = selection.get("executable_path").is_some().into();
+    safe
+}
 
 fn failure(error: &anyhow::Error) -> Value {
     let (code, message) = match error.to_string().as_str() {
@@ -162,12 +204,35 @@ impl Native {
         let managed = self.browser.managed_epoch().is_some();
         match kind {
             "browser:settings:get" => {
+                let scoped = field(msg, "profile_chat_id").to_owned();
+                if msg.get("profile_chat_id").is_some() {
+                    ensure!(
+                        !managed
+                            && !scoped.is_empty()
+                            && scoped == peer.viewed
+                            && self.interactive_chat(&scoped).await
+                            && manual::owned(&self.browser.inside.lock().unwrap(), peer),
+                        OWNER
+                    );
+                }
+                let sessions = self.browser.sessions.clone();
                 spawn_blocking(move || -> Result<_> {
                     if managed {
                         return Ok(json!({"default":prefs.effective("")?,"browsers":[],
                             "catalog":managed_only::catalog(&runtime)}));
                     }
-                    let mut catalog = runtime.available_catalog();
+                    let mut result = json!({"default":prefs.effective("")?,"browsers":[]});
+                    if !scoped.is_empty() {
+                        let scope = external::owner_scope(&sessions, &scoped)?;
+                        let stored = prefs.stored(&scoped)?;
+                        let copies = runtime.personal_copies(&scoped, &scope);
+                        result["options"] = json!({"version":1,"chat_id":scoped,
+                            "scope":digest(&scope)?,"revision":stored["revision"],
+                            "saved":editable(&stored["selection"]),
+                            "copies_verified":copies.is_ok(),"copies":copies.unwrap_or_default()});
+                    }
+                    let mut catalog =
+                        runtime.available_catalog_for(&scoped, &result["options"]["copies"][0]);
                     catalog["external_confirmation_required"] = true.into();
                     if catalog["modes"]
                         .as_array()
@@ -176,7 +241,8 @@ impl Native {
                         catalog["managed_trace_review"] = 1.into();
                         catalog["trace_requires_share"] = true.into();
                     }
-                    Ok(json!({"default":prefs.effective("")?,"browsers":[],"catalog":catalog}))
+                    result["catalog"] = catalog;
+                    Ok(result)
                 })
                 .await?
             }
@@ -212,6 +278,36 @@ impl Native {
                     .get("allow_next_trace")
                     .map_or(Some(false), Value::as_bool)
                     .context(INVALID)?;
+                let review = msg
+                    .get("review_scope")
+                    .map(|value| -> Result<_> {
+                        ensure!(
+                            !global
+                                && !trace
+                                && epoch.is_none()
+                                && msg["confirmed"] == true
+                                && selection["mode"] != "embedded"
+                                && manual::owned(&self.browser.inside.lock().unwrap(), peer),
+                            OWNER
+                        );
+                        if let Some(operation) = msg.get("operation_id") {
+                            ensure!(
+                                self.browser.current(
+                                    peer,
+                                    chat,
+                                    operation.as_str().context(INVALID)?
+                                ),
+                                NO_WAIT
+                            );
+                        } else {
+                            ensure!(!self.browser.choosing(peer, chat), BUSY);
+                        }
+                        Ok((
+                            value.as_str().context(INVALID)?.to_owned(),
+                            digest(&selection)?,
+                        ))
+                    })
+                    .transpose()?;
                 ensure!(
                     !trace || (!global && self.browser.trace_owner(peer, msg)),
                     OWNER
@@ -233,8 +329,18 @@ impl Native {
                 };
                 let mut result = self
                     .browser
-                    .change(&id, selection, revision, msg["confirmed"] == true, epoch)
+                    .change(
+                        &id,
+                        selection,
+                        revision,
+                        msg["confirmed"] == true,
+                        epoch,
+                        review.as_ref().map(|r| r.0.clone()),
+                    )
                     .await?;
+                if let Some((_, hash)) = review {
+                    result["reviewed_sha256"] = hash.into();
+                }
                 if let Some(workspace) = workspace {
                     if let Ok(grant) = self.browser.arm_trace(peer, workspace).await {
                         result["trace"] = grant;
@@ -323,5 +429,28 @@ fn populate(reply: &mut Value, result: Result<Value>) {
         Ok(Value::Object(fields)) => reply.as_object_mut().unwrap().extend(fields),
         Err(error) => reply["error"] = failure(&error),
         _ => reply["error"] = failure(&anyhow::anyhow!(INVALID)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_summary_never_echoes_private_targets_and_review_matches_exact_options() {
+        let input = json!({"mode":"cdp","cdp_url":"http://localhost:9222/private","command_timeout_s":19,
+            "dialog_policy":"auto_accept","executable_path":"not-public","project_id":"redacted",
+            "browser_id":"redacted","cloud_provider":"invalid","click_timeout_s":301});
+        assert_eq!(
+            editable(&input),
+            json!({"mode":"cdp","command_timeout_s":19,
+            "dialog_policy":"auto_accept","custom_executable":true})
+        );
+        let left = json!({"mode":"cdp","cdp_url":"http://localhost:9222"});
+        let right = json!({"cdp_url":"http://localhost:9222","mode":"cdp"});
+        let different = json!({"mode":"cdp","cdp_url":"http://localhost:9333"});
+        assert_eq!(digest(&left).unwrap(), digest(&right).unwrap());
+        assert_ne!(digest(&left).unwrap(), digest(&different).unwrap());
+        assert_eq!(preferences::public(&left), preferences::public(&different));
     }
 }

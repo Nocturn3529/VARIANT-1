@@ -221,10 +221,6 @@ pub(in crate::credentials::subscription) struct Pending {
 }
 
 impl Pending {
-    pub(in crate::credentials::subscription) async fn start() -> Result<Self> {
-        Provider::new()?.begin().await
-    }
-
     pub(in crate::credentials::subscription) fn url(&self) -> &str {
         &self.url
     }
@@ -514,7 +510,9 @@ mod tests {
         for field in ["state", "nonce", "code_challenge"] {
             assert!(!second.url().contains(fields[field].as_str()));
         }
-        drop(second);
+        drop(crate::credentials::subscription::Grant::Personal(Box::new(
+            second,
+        )));
         let reply = consent(pending, SUCCESS, || true).await.unwrap();
         assert_eq!(reply.access_token.0.as_str(), MARKER);
         assert_eq!(fixture.gets.load(Ordering::SeqCst), 2);

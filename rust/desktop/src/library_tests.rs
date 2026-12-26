@@ -80,7 +80,7 @@ pub(crate) fn search(state: &mut Library, query: &str) -> Value {
 }
 
 #[test]
-fn only_the_first_displayed_message_can_open_with_a_verified_search_echo() {
+fn each_displayed_message_can_open_only_with_a_verified_search_echo() {
     let mut library = Library::default();
     let request = search(&mut library, "  night  ");
     let first = json!({"kind":"message","session_id":"a","branch_id":"branch","node_id":"n1",
@@ -95,7 +95,15 @@ fn only_the_first_displayed_message_can_open_with_a_verified_search_echo() {
     assert!(library.message_match("b").is_none());
     let (hit, query) = library.message_match("a").unwrap();
     assert!(hit.user && hit.node == "n1" && hit.branch == "branch" && query == "night");
+    assert_eq!(library.match_position("a"), Some((0, 2)));
+    assert!(library.step_match("a", false));
+    assert_eq!(library.message_match("a").unwrap().0.node, "n2");
+    assert_eq!(library.snippets["a"], "later night");
+    assert!(library.step_match("a", true));
+    assert_eq!(library.message_match("a").unwrap().0.node, "n1");
+    assert!(!library.step_match("b", true));
     library.query = "new term".into();
+    assert!(!library.step_match("a", true));
     assert!(library.message_match("a").is_none());
     let new = search(&mut library, "new term");
     response["query"] = new["query"].clone();

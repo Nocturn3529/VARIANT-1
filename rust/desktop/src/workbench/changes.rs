@@ -1,4 +1,8 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod actions;
 mod git;
+mod live;
+pub(crate) use live::Jump;
 pub(crate) mod history;
 #[cfg(any(test, windows))]
 mod names;
@@ -128,6 +132,8 @@ impl List {
 }
 
 pub(crate) struct Patch {
+    #[cfg(target_os = "macos")]
+    pub(crate) intent: Option<Box<actions::Intent>>,
     pub file: Change,
     pub lines: Vec<String>,
     pub numbers: Vec<[Option<u32>; 2]>,
@@ -167,21 +173,26 @@ fn line_numbers(lines: &[String], untracked: bool) -> Check<Vec<[Option<u32>; 2]
 }
 
 impl Patch {
-    fn read(root: &Path, git: &Git<'_>, file: Change) -> Check<Self> {
+    fn read(root: &Path, git: &Git<'_>, file: Change, context: usize) -> Check<Self> {
         if file.status == "Nested" {
             return Err("Open the nested repository as its own project.");
         }
         if file.status == "Conflict" {
             return Err("Resolve this merge conflict in Git, then refresh.");
         }
+        #[cfg(target_os = "macos")]
+        let intent = actions::Intent::read(root, git, &file, context);
         let untracked = file.status == "New";
         let raw = if untracked {
             disk::read_regular(root, Path::new(&file.path), MAX_PATCH as u64)
                 .map_err(|_| PREVIEW)?
         } else {
-            git.patch(&file)?
+            git.patch(&file, context)?
         };
-        Self::parse(file, &raw, untracked)
+        let patch = Self::parse(file, &raw, untracked)?;
+        #[cfg(target_os = "macos")]
+        let patch = actions::attach(patch, root, git, intent);
+        Ok(patch)
     }
 
     fn parse(file: Change, raw: &[u8], untracked: bool) -> Check<Self> {
@@ -230,6 +241,8 @@ impl Patch {
         }
         Ok(Self {
             file,
+            #[cfg(target_os = "macos")]
+            intent: None,
             numbers: line_numbers(&lines, untracked)?,
             lines,
             added,
@@ -241,14 +254,15 @@ impl Patch {
 enum View {
     List(List),
     Patch(Patch),
+    Refreshed(Box<live::Update>, usize),
     History(Box<history::History>),
 }
 
-fn run(root: &Path, requested: Option<(Stamp, Change)>, cancel: &AtomicBool) -> Check<View> {
+fn run(root: &Path, requested: Option<(Stamp, Change, usize)>, cancel: &AtomicBool) -> Check<View> {
     let source = Source::read(root)?;
     if requested
         .as_ref()
-        .is_some_and(|(stamp, _)| *stamp != source.stamp)
+        .is_some_and(|(stamp, _, _)| *stamp != source.stamp)
     {
         return Err(CHANGED);
     }
@@ -258,11 +272,11 @@ fn run(root: &Path, requested: Option<(Stamp, Change)>, cancel: &AtomicBool) -> 
         return Err(CHANGED);
     }
     let rows = parse(&git.status()?)?;
-    let result = if let Some((_, file)) = requested {
+    let result = if let Some((_, file, context)) = requested {
         if !rows.contains(&file) {
             return Err(CHANGED);
         }
-        View::Patch(Patch::read(root, &git, file)?)
+        View::Patch(Patch::read(root, &git, file, context)?)
     } else {
         View::List(List {
             stamp: source.stamp.clone(),
@@ -278,6 +292,7 @@ fn run(root: &Path, requested: Option<(Stamp, Change)>, cancel: &AtomicBool) -> 
 struct Job {
     cancel: Arc<AtomicBool>,
     rx: Receiver<Check<View>>,
+    write_chat: Option<String>,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -288,9 +303,11 @@ impl Drop for Job {
 #[derive(Default)]
 pub(crate) struct Changes {
     pub open: bool,
+    pub live: live::Live,
     owner: Option<Owner>,
     epoch: u64,
     job: Option<Job>,
+    pub notice: Option<&'static str>,
     pub list: Option<List>,
     pub patch: Option<Patch>,
     pub history: Option<Box<history::History>>,
@@ -300,6 +317,10 @@ pub(crate) struct Changes {
 impl Changes {
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub(super) fn write_chat(&self) -> Option<&str> {
+        self.job.as_ref()?.write_chat.as_deref()
     }
 
     pub fn active(&self, owner: &Owner, epoch: u64) -> bool {
@@ -320,11 +341,12 @@ impl Changes {
             let Some(change) = list.rows.get(index) else {
                 return;
             };
-            Some((list.stamp.clone(), change.clone()))
+            Some((list.stamp.clone(), change.clone(), self.live.context()))
         } else {
             self.list = None;
             None
         };
+        self.live.cancel(selection.is_none());
         self.history = None;
         self.epoch = epoch;
         self.owner = Some(owner.clone());
@@ -339,6 +361,7 @@ impl Changes {
             return;
         }
         let root = owner.root.clone();
+        self.live.cancel(true);
         let mut history = self.history.take().unwrap_or_default();
         self.patch = None;
         self.error = None;
@@ -353,6 +376,7 @@ impl Changes {
         let job = Job {
             cancel: Arc::default(),
             rx,
+            write_chat: None,
         };
         let abort = job.cancel.clone();
         if std::thread::Builder::new()
@@ -369,23 +393,54 @@ impl Changes {
     }
 
     pub fn poll(&mut self, owner: Option<&Owner>, epoch: u64) {
-        if !owner.is_some_and(|o| self.active(o, epoch)) {
-            if self.owner.is_some() {
-                *self = Self {
-                    open: self.open,
-                    ..Self::default()
-                };
+        let active = owner.is_some_and(|o| self.active(o, epoch));
+        if !active && self.owner.is_some() {
+            // Cancel stale work, but retain an approved write until the worker
+            // releases its index lock and reports a terminal outcome. Removing
+            // the owner here also prevents a later reopen inheriting the view.
+            let job = self.job.take().filter(|j| j.write_chat.is_some());
+            if let Some(pending) = &job {
+                pending.cancel.store(true, Ordering::Release);
             }
-            return;
+            *self = Self {
+                open: self.open,
+                job,
+                notice: self.notice,
+                ..Self::default()
+            };
         }
         let Some(job) = &self.job else {
             return;
         };
-        match job.rx.try_recv() {
+        let result = job.rx.try_recv();
+        if !active {
+            self.notice = Some(match result {
+                Err(TryRecvError::Empty) => return,
+                Ok(Ok(_)) => "The approved Git change finished in the previous project.",
+                _ => "Git change unconfirmed. Check the previous project before retrying.",
+            });
+            self.job = None;
+            return;
+        }
+        match result {
             Ok(Ok(View::History(history))) => self.history = Some(history),
             Ok(Ok(View::List(list))) => self.list = Some(list),
-            Ok(Ok(View::Patch(patch))) => self.patch = Some(patch),
+            Ok(Ok(View::Refreshed(update, context))) => self.accept_update(*update, context),
+            Ok(Ok(View::Patch(patch))) => {
+                if self
+                    .live
+                    .held
+                    .as_ref()
+                    .is_some_and(|p| p.file == patch.file)
+                {
+                    self.live.held = None;
+                }
+                self.patch = Some(patch);
+            }
             Ok(Err(issue)) => self.error = Some(issue),
+            Err(TryRecvError::Disconnected) if job.write_chat.is_some() => {
+                self.error = Some("Git change unconfirmed. Check the project before retrying.");
+            }
             Err(TryRecvError::Disconnected) => self.error = Some(UNAVAILABLE),
             Err(TryRecvError::Empty) => return,
         }

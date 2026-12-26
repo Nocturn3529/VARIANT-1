@@ -17,8 +17,9 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ctrlc = { version = "3", features = ["termination"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu", "wayland", "x11"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "ico", "jpeg", "png"] }
 resvg = { version = "0.47", default-features = false }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
@@ -41,8 +42,8 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPanel", "NSResponder", "NSSavePanel", "NSSound", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSUserDefaults", "NSData", "NSDictionary", "NSError", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSButton", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPanel", "NSResponder", "NSSavePanel", "NSSound", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSTextField", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSFileManager", "NSUserDefaults", "NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKNavigation", "WKFrameInfo", "WKFindConfiguration", "WKFindResult", "WKDownload", "WKDownloadDelegate", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWindowFeatures", "block2", "objc2-app-kit"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 

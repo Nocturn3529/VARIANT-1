@@ -1,5 +1,5 @@
 use super::*;
-use crate::accounts::{Provider, Stage};
+use crate::accounts::{Action, Provider, Stage, fixture};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -26,7 +26,7 @@ impl Fixture {
 
     pub(crate) fn reply(&mut self, cmd: &Value) -> Option<Value> {
         #[cfg(all(unix, not(feature = "bundled")))]
-        if cmd["provider"] == crate::accounts::google::ID
+        if cmd["provider"] == Provider::Google.id()
             || super::google::enabled() && crate::accounts::intercept(cmd)
         {
             assert!(super::google::enabled());
@@ -35,9 +35,9 @@ impl Fixture {
                 .fixture_root();
             let step = self.step;
             self.step += 1;
-            return super::google::reply(cmd, step, &mut self.pending);
+            return legacy_reply(cmd, step, Provider::Google);
         }
-        if cmd["type"] == "cloud:provider:check"
+        if (cmd["type"] == "cloud:provider:check" && cmd["provider"] != Provider::ChatGpt.id())
             || cmd.get("check_desktop").is_some()
             || cmd.get("use_saved_key").is_some()
         {
@@ -63,14 +63,14 @@ impl Fixture {
             return None;
         }
         let kind = cmd["type"].as_str().unwrap();
-        if super::workspace::enabled() || cmd["provider"] == crate::accounts::workspace::ID {
+        if super::workspace::enabled() || cmd["provider"] == Provider::Workspace.id() {
             assert!(super::workspace::enabled());
             Smoke::load()
                 .expect("Isolated Console fixture")
                 .fixture_root();
             let step = self.step;
             self.step += 1;
-            return super::workspace::reply(cmd, step, &mut self.pending);
+            return legacy_reply(cmd, step, Provider::Workspace);
         }
         if super::endpoints::enabled() || kind.starts_with("cloud:custom-endpoint:") {
             assert!(super::endpoints::enabled());
@@ -123,116 +123,84 @@ impl Fixture {
         let step = self.step;
         self.step += 1;
         let id = cmd["request_id"].as_str().unwrap();
-        #[cfg(not(feature = "bundled"))]
-        if step >= 12 {
-            return Some(self.personal(step, cmd, id));
+        if step > 0 {
+            assert_ne!(env::var("VARIANT1_NATIVE_RESTORE").as_deref(), Ok("1"));
         }
-        let global = "minimax-oauth";
-        let china = "minimax-oauth-cn";
-        let codex = "openai-codex";
-        let (provider, address, revision) = match step {
-            0..=4 => (
-                global,
-                "https://api.minimax.io/verify?user_code=ABCD-1234",
-                41,
-            ),
-            5..=9 => (
-                china,
-                "https://api.minimaxi.com/verify?user_code=ABCD-1234",
-                92,
-            ),
-            _ => (codex, "https://auth.openai.com/codex/device", 6),
-        };
         match step {
-            0 => {
-                assert_eq!(kind, "config:get");
-                None
-            }
-            1 | 4 | 7 | 9 | 12 => {
-                assert_eq!(kind, "config:get");
+            0 | 1 | 4 | 7 | 9 | 11 | 13 => {
+                assert_eq!(cmd, &json!({"type":"config:get","request_id":id}));
                 assert!(self.pending.is_none());
-                let connected = step < 9;
-                Some(json!({"type":"config","request_id":id,
-                    "providers":[{"name":global,"auth_methods":["oauth"]},{"name":china,"auth_methods":["oauth"]},{"name":codex,"auth_methods":["oauth"],"api_style":"openai_codex.responses"}],
-                    "credential_revision_by_provider":{(global):41,(codex):6,(china):if connected {92} else {93}},
-                    "oauth_by_provider":{
-                        (codex):{"stored":false,"connected":false,"usable":false,"needs_refresh":false,
-                            "adapter":"openai_codex.responses","transport":"responses","managed_external":false,"auth_flow":""},
-                        (global):{"stored":false,"connected":false,"usable":false,"needs_refresh":false},
-                        (china):{"stored":connected,"connected":connected,"usable":connected,"needs_refresh":false}
-                    }
-                }))
+                if step == 0 {
+                    return None;
+                }
+                let mut frame = fixture::config(id, step >= 4, matches!(step, 7 | 9));
+                if step == 11 {
+                    fixture::legacy(&mut frame, Provider::Xai);
+                }
+                Some(frame)
             }
-            2 | 5 | 10 => {
+            2 | 5 => {
                 assert_eq!(
                     cmd,
-                    &json!({"type":"cloud:oauth:start","provider":provider,"request_id":id,"open_browser":false,"expected_revision":revision})
+                    &json!({"type":"cloud:oauth:start","provider":"chatgpt","request_id":id,"open_browser":false,
+                    "registration_id":if step==2 {""} else {fixture::REGISTRATION},"expected_revision":18})
                 );
                 assert!(self.pending.replace(id.to_owned()).is_none());
-                Some(
-                    json!({"type":"cloud:oauth:pending","provider":provider,"request_id":id,
-                    "verification_url":address,
-                    "user_code":"ABCD-1234","expires_in":300}),
-                )
+                Some(fixture::pending(id, step == 5))
             }
-            3 | 6 | 11 => {
+            3 | 6 => {
                 assert_eq!(
                     cmd,
-                    &json!({"type":"cloud:oauth:cancel","provider":provider,"request_id":self.pending.take().unwrap()})
+                    &json!({"type":"cloud:oauth:cancel","provider":"chatgpt","request_id":self.pending.take().unwrap()})
                 );
                 Some(
-                    json!({"type":"cloud:oauth:cancelled","provider":provider,"request_id":id,"cancelled":true}),
+                    json!({"type":"cloud:oauth:cancelled","provider":"chatgpt","request_id":id,"cancelled":true}),
                 )
             }
             8 => {
                 assert_eq!(
                     cmd,
-                    &json!({"type":"cloud:oauth:disconnect","provider":provider,"request_id":id,"expected_revision":revision})
+                    &json!({"type":"cloud:provider:check","provider":"chatgpt","request_id":id,"expected_revision":19})
                 );
-                Some(json!({"type":"cloud:oauth:disconnected","provider":provider,"request_id":id}))
+                Some(
+                    json!({"type":"cloud:provider:checked","provider":"chatgpt","request_id":id,"connection":{"state":"ready","checked_at":1.0}}),
+                )
             }
-            _ => panic!("Account action replayed"),
+            10 => Some(disconnect(cmd, id, Provider::ChatGpt, 19)),
+            12 => Some(disconnect(cmd, id, Provider::Xai, 37)),
+            _ => panic!("Unexpected account change"),
         }
     }
+}
 
-    #[cfg(not(feature = "bundled"))]
-    fn personal(&mut self, step: u8, cmd: &Value, id: &str) -> Value {
-        use crate::accounts::personal_fixture;
-        match step {
-            12 | 15 | 17 => {
-                assert_eq!(cmd["type"], "config:get");
-                assert!(self.pending.is_none());
-                personal_fixture::config(id, step != 17)
+fn disconnect(cmd: &Value, id: &str, provider: Provider, revision: u64) -> Value {
+    assert_eq!(
+        cmd,
+        &json!({"type":"cloud:oauth:disconnect","provider":provider.id(),"request_id":id,"expected_revision":revision})
+    );
+    json!({"type":"cloud:oauth:disconnected","provider":provider.id(),"request_id":id,"revoked":false})
+}
+
+fn legacy_reply(cmd: &Value, step: u8, provider: Provider) -> Option<Value> {
+    let id = cmd["request_id"].as_str().unwrap();
+    assert!(id.starts_with("native-accounts-"));
+    if step > 0 {
+        assert_ne!(env::var("VARIANT1_NATIVE_RESTORE").as_deref(), Ok("1"));
+    }
+    match step {
+        0 | 1 | 3 => {
+            assert_eq!(cmd, &json!({"type":"config:get","request_id":id}));
+            if step == 0 {
+                return None;
             }
-            13 => {
-                assert_eq!(
-                    cmd,
-                    &json!({"type":"cloud:oauth:start","provider":"xai",
-                    "request_id":id,"open_browser":false,"expected_revision":37,
-                    "expected_policy":"subscription_first","personal_use_confirmed":true})
-                );
-                assert!(self.pending.replace(id.to_owned()).is_none());
-                personal_fixture::pending(id)
+            let mut frame = fixture::config(id, false, false);
+            if step == 1 {
+                fixture::legacy(&mut frame, provider);
             }
-            14 => {
-                assert_eq!(
-                    cmd,
-                    &json!({"type":"cloud:oauth:cancel","provider":"xai",
-                    "request_id":self.pending.take().unwrap()})
-                );
-                json!({"type":"cloud:oauth:cancelled","provider":"xai","request_id":id,"cancelled":true})
-            }
-            16 => {
-                assert_eq!(
-                    cmd,
-                    &json!({"type":"cloud:oauth:disconnect","provider":"xai",
-                    "request_id":id,"expected_revision":37,"expected_policy":"subscription_first",
-                    "personal_use_confirmed":true,"accept_key_fallback":true})
-                );
-                json!({"type":"cloud:oauth:disconnected","provider":"xai","request_id":id})
-            }
-            _ => panic!("Personal account change replayed"),
+            Some(frame)
         }
+        2 => Some(disconnect(cmd, id, provider, 37)),
+        _ => panic!("Unexpected legacy account request"),
     }
 }
 
@@ -245,87 +213,104 @@ impl Smoke {
             return true;
         }
         let panel = app.accounts.as_ref();
-        let ready = panel.is_some_and(|a| matches!(a.stage, Stage::Ready));
-        let waiting=panel.is_some_and(|a|matches!(&a.stage,Stage::Waiting{verification:Some(device),..} if device.code.as_ref().is_some_and(|code| code.as_str()=="ABCD-1234")));
-        let hit = match (self.step, self.answer_step) {
-            (_, 0) | (13, 11) => "Settings",
-            (_, 1) | (13, 12) => "Account settings",
-            (_, 2) if ready => {
-                for provider in Provider::ALL {
-                    if provider==Provider::Workspace {continue;}
-                    #[cfg(all(unix, not(feature = "bundled")))]
-                    if provider==Provider::Google {
-                        assert!(panel.unwrap().status(provider).is_none());
-                        continue;
-                    }
-                    let status = panel
-                        .unwrap()
-                        .status(provider)
-                        .expect("Native provider status");
-                    assert!(!status.stored && !status.connected);
-                    #[cfg(not(feature = "bundled"))]
-                    if provider == Provider::Xai {
-                        assert!(status.available && status.personal.is_some());
-                    }
+        let ready = panel.filter(|a| matches!(a.stage, Stage::Ready));
+        let chatgpt = ready.and_then(|a| a.status(Provider::ChatGpt));
+        let waiting = panel.is_some_and(|a| {
+            matches!(
+                &a.stage,
+                Stage::Waiting {
+                    verification: Some(_),
+                    ..
                 }
+            )
+        });
+        let review = |provider, action| {
+            panel.is_some_and(
+                |a| matches!(&a.stage,Stage::Review(r) if r.provider==provider && r.action==action),
+            )
+        };
+        let hit = match (self.step, self.answer_step) {
+            (_, 0) | (13, 12) => "Settings",
+            (_, 1) | (13, 13) => "Account settings",
+            (_, 2) if ready.is_some() => {
+                assert!(
+                    chatgpt
+                        .is_some_and(|s| !s.stored && !s.connected && s.registrations.is_empty()),
+                    "Expected passive ChatGPT status"
+                );
+                assert!(
+                    Provider::ALL
+                        .iter()
+                        .filter(|p| **p != Provider::ChatGpt)
+                        .all(|p| ready.unwrap().status(*p).is_none())
+                );
                 if self.step == 32 {
                     "Close settings"
                 } else {
                     "Refresh accounts"
                 }
             }
-            (13, 3) if ready && app.manager.targets.contains_key("MiniMax Global") => {
+            (13, 3)
+                if chatgpt.is_some_and(|s| s.available)
+                    && app.manager.targets.contains_key("Continue with ChatGPT") =>
+            {
                 self.snapshot(ctx, "accounts");
                 ""
             }
-            (13, 4) if self.output.join("accounts.png").is_file() => "MiniMax Global",
-            (13, 5 | 9 | 14 | 16) => "Confirm account change",
-            (13, 6) if waiting => {
-                self.snapshot(ctx, "device");
+            (13, 4) if self.output.join("accounts.png").is_file() => "Continue with ChatGPT",
+            (13, 5) if review(Provider::ChatGpt, Action::Connect) => {
+                self.snapshot(ctx, "chatgpt-review");
                 ""
             }
-            (13, 7) if self.output.join("device.png").is_file() => "Cancel sign-in",
-            (13, 8) if ready => "MiniMax China",
-            (13, 10) if waiting => "Close settings",
-            (13, 13) if ready => "Disconnect MiniMax China",
-            (13, 15) if ready => {
+            (13, 6) if self.output.join("chatgpt-review.png").is_file() => "Confirm account change",
+            (13, 7) if waiting => {
+                self.snapshot(ctx, "chatgpt-browser");
+                ""
+            }
+            (13, 8) if self.output.join("chatgpt-browser.png").is_file() => "Cancel sign-in",
+            (13, 9) if chatgpt.is_some_and(|s| !s.stored && s.registrations.len() == 1) => {
+                "Continue with ChatGPT"
+            }
+            (13, 10) if review(Provider::ChatGpt, Action::Connect) => "Confirm account change",
+            (13, 11) if waiting => "Close settings",
+            (13, 14) if chatgpt.is_some_and(|s| s.stored && s.usable) => "Check ChatGPT…",
+            (13, 15) if review(Provider::ChatGpt, Action::Check) => "Confirm account change",
+            (13, 16)
+                if ready
+                    .and_then(|a| a.notice)
+                    .is_some_and(|s| s.contains("model list")) =>
+            {
+                "Disconnect ChatGPT"
+            }
+            (13, 17) if review(Provider::ChatGpt, Action::Disconnect) => {
+                self.snapshot(ctx, "chatgpt-disconnect");
+                ""
+            }
+            (13, 18) if self.output.join("chatgpt-disconnect.png").is_file() => {
+                "Confirm account change"
+            }
+            (13, 19)
+                if chatgpt.is_some_and(|s| !s.stored)
+                    && ready.is_some_and(|a| a.status(Provider::Xai).is_some()) =>
+            {
                 assert!(
-                    !panel
-                        .unwrap()
-                        .status(Provider::MiniMaxChina)
-                        .unwrap()
-                        .stored
+                    ready
+                        .and_then(|a| a.notice)
+                        .is_some_and(|s| s.contains("unconfirmed"))
                 );
-                "OpenAI Codex"
+                "Disconnect xAI"
             }
-            (13, 17) if waiting => {
-                self.snapshot(ctx, "codex-device");
+            (13, 20) if review(Provider::Xai, Action::Disconnect) => {
+                self.snapshot(ctx, "personal-disconnect");
                 ""
             }
-            (13, 18) if self.output.join("codex-device.png").is_file() => "Cancel sign-in",
-            #[cfg(not(feature = "bundled"))]
-            (13, 19) if ready => "xAI",
-            #[cfg(not(feature = "bundled"))]
-            (13, 20 | 24) if panel.is_some_and(|a| matches!(a.stage, Stage::Review(_))) => {
-                self.snapshot(ctx, if self.answer_step == 20 {"personal-review"} else {"personal-disconnect"});
-                ""
+            (13, 21) if self.output.join("personal-disconnect.png").is_file() => {
+                "Confirm account change"
             }
-            #[cfg(not(feature = "bundled"))]
-            (13, 21) if self.output.join("personal-review.png").is_file() => "Confirm account change",
-            #[cfg(not(feature = "bundled"))]
-            (13, 22) if panel.is_some_and(|a| matches!(&a.stage, Stage::Waiting{verification:Some(v),..} if v.code.is_none())) => "Cancel sign-in",
-            #[cfg(not(feature = "bundled"))]
-            (13, 23) if ready => "Disconnect xAI",
-            #[cfg(not(feature = "bundled"))]
-            (13, 25) if self.output.join("personal-disconnect.png").is_file() => "Confirm account change",
-            #[cfg(not(feature = "bundled"))]
-            (13, 26) if ready => {
-                assert!(!panel.unwrap().status(Provider::Xai).unwrap().stored);
+            (13, 22) if ready.is_some_and(|a| a.status(Provider::Xai).is_none()) => {
                 "Close settings"
             }
-            #[cfg(feature = "bundled")]
-            (13, 19) if ready => "Close settings",
-            (13, 20 | 27) | (32, 3) if !app.settings.open && panel.is_none() => return false,
+            (13, 23) | (32, 3) if !app.settings.open && panel.is_none() => return false,
             _ => return true,
         };
         if !hit.is_empty() {

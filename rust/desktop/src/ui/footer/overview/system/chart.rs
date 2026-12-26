@@ -128,7 +128,12 @@ impl Card<'_> {
             } else {
                 value
             };
-            let description = format!("{} · {name} · {detail}", self.name);
+            let state = if !live && value != DASH {
+                " · Last known"
+            } else {
+                ""
+            };
+            let description = format!("{} · {name} · {detail}{state}", self.name);
             response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &description));
             response.on_hover_text(description);
         }

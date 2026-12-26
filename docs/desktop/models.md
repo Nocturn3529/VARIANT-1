@@ -13,6 +13,8 @@ To load a local model at startup, open **Settings → Models → Local models �
 
 Open **Settings → Local models** to see installed GGUF files, available memory and the current engine state. **Refresh** checks the profile again. Select **Load…** to review the model file, its vision projector if present and any running model that will stop. **Eject…** stops the shared engine and keeps the files and selection. Each chat keeps its model choice. To change that choice, use the model picker in the chat.
 
+Choose **Check capabilities** to see the configured tool, reasoning and vision support and context size for the current chat’s selected model. The check sends no prompt. Changing chats or models clears the result. Check again for the new selection.
+
 The app checks the model file and running engine against the reviewed details. If either changes, refresh and review the new selection. Older hosts and externally managed engines allow browsing only.
 
 In the main window, open **Settings → Models → Local models → Find models** to search Hugging Face. Review each search, file listing and download separately. Each request starts anonymous. Select the saved key only for the action that needs it. Choose a complete model and an optional vision projector, then check the repository, commit, file sizes and SHA-256 values where available. **Downloads → Refresh** shows progress. To stop a transfer, review **Cancel download…** and confirm the transfer ID. Downloading leaves the model unloaded.
@@ -21,13 +23,13 @@ Under **Installed**, **Remove…** is available only for eligible downloads that
 
 Choose **Engine…** to inspect llama.cpp. On supported platforms, select a compute backend and review the proposed install, update or repair. Confirming lets VARIANT-1 download the selected build from GitHub if needed, verify it and activate it for this profile. Any running local model will restart, which can interrupt other chats. **Back** dismisses the review without starting a job.
 
-**Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
+Expand **Installation output** to see the reported stages of the job and use **Copy log** for a local copy of its version, stages, status and progress. **Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
 
 ## Check provider recovery
 
 Open **Settings → Models → Provider recovery** in the main window to read this profile’s saved backup models and limits. Select **Refresh** to read them again. Additional routes for internal tasks and vision stay inactive in the native desktop.
 
-In a regular native profile, choose **Edit** to change the order, limits or reasoning settings. To change a model’s reasoning, remove it and add it again from the current list. You can keep, move or remove saved entries that are no longer listed. Choose **Review changes** and check all four lists before **Save changes**. Saving affects every chat in the profile and turns off automatic recovery in Python until you approve it there again.
+In a regular native profile, choose **Edit** to change the order, limits or reasoning settings. To change a model’s reasoning, remove it and add it again from the current list. Use **Enter a model ID** to specify a local model or a model under a supported provider. An unlisted ID inherits default reasoning. Saving it does not make the model available or start a request. You can keep, move or remove saved entries that are no longer listed. Choose **Review changes** and check all four lists before **Save changes**. Saving affects every chat in the profile. Recovery offers still require your approval. The desktop never retries a failed request or changes providers automatically.
 
 With suggestions on, quota and rate limits can put a provider on cooldown. One attempt leaves no backup suggestion. The saved wait limit never delays a native chat. **Refresh** discards a draft, as does leaving the editor or reaching the five-minute limit. If a save is unconfirmed, refresh before making another change.
 

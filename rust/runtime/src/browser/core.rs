@@ -173,12 +173,34 @@ impl BrowserRuntime {
             .is_some_and(|(_, headless, _)| headless)
     }
 
+    pub fn personal_copies(&self, chat: &str, scope: &Value) -> Result<Vec<Value>> {
+        let cfg = &self.config;
+        ensure!(identifier(chat), "Missing browser owner.");
+        let Some((headed, headless, recorder)) = Driver::availability(&cfg.app, cfg.installed)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut copies = super::legacy::copies(&cfg.db, &cfg.profiles, chat, scope)?;
+        copies.retain(|copy| {
+            (if copy["headed"] == false {
+                headless
+            } else {
+                headed
+            }) && (copy["record_sessions"] != true || recorder)
+        });
+        Ok(copies)
+    }
+
     pub fn available_catalog_for(&self, chat: &str, selection: &Value) -> Value {
         let mut catalog = Self::catalog();
         let cfg = &self.config;
         let binaries = Driver::availability(&cfg.app, cfg.installed);
         let driver = binaries.is_some();
         let (headed, headless, ffmpeg) = binaries.unwrap_or_default();
+        catalog["headed_available"] = headed.into();
+        catalog["headless_available"] = headless.into();
+        catalog["local_only"] = cfg.local_only.into();
+        catalog["agent_evaluation"] = false.into();
         let local = headed || headless;
         let personal = local
             && identifier(chat)

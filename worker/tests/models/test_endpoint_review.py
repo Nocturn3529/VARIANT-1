@@ -7,7 +7,7 @@ import pytest
 
 from tests.host.test_host import BINARY, frame, native_session, provider, running
 from tests.host.test_credentials import FIRST, SECOND, PROVISION, command, options, safe, selected
-from tests.models.test_endpoints import configure, new_chat, send
+from tests.models.test_endpoints import configure, discovery, new_chat, send
 
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires native Rust host")
@@ -45,6 +45,38 @@ def change(ws, view, action, rid="change", *, refuse=False, **data):
 
 def item(view, name):
     return next(row for row in view["items"] if row["id"] == name)
+
+
+def test_discovery_rejects_stale_credential_and_wrong_owner_before_contact(tmp_path, selected, provider, discovery):
+    path, _ = configure(tmp_path, provider)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws, host.ws() as other:
+            native_session(ws)
+            native_session(other)
+            form = {**FORM, "base_url": discovery.base}
+            ident = change(ws, review(ws), "create", endpoint=form)["id"]
+            target = dict(id=ident, base_url=discovery.base)
+            change(ws, review(ws), "set_key", **target, key=FIRST)
+            view = review(ws)
+            assert item(view, ident)["guarded_discovery"]
+            endpoint = dict(**target, name=form["name"], model=form["model"], discover_models=True)
+            approved = dict(endpoint=endpoint, approved=True, expected_revision=view["revision"])
+            before = path.read_bytes()
+            for sock, rid, payload in (
+                (other, "owner", approved),
+                (ws, "decline", {**approved, "approved": False}),
+                (ws, "model", {**approved, "endpoint": {**endpoint, "model": "rack-small"}}),
+                (ws, "secret", {**approved, "endpoint": {**endpoint, "api_key": SECOND}}),
+            ):
+                reply = send(sock, "validate", rid, **payload)
+                assert not reply["ok"] and "latency_ms" not in reply and not discovery.calls
+            assert path.read_bytes() == before
+            change(ws, view, "set_key", **target, key=SECOND)
+            after = path.read_bytes()
+            reply = send(ws, "validate", "stale", **approved)
+            assert not reply["ok"] and "latency_ms" not in reply and not discovery.calls
+            assert path.read_bytes() == after and not provider.calls
+        host.shutdown()
 
 
 def test_custom_destination_and_key_are_reviewed_separately(tmp_path, selected, provider):
@@ -186,3 +218,62 @@ def test_reject_noncanonical_targets_and_unreviewed_protocols(tmp_path, provider
             change(ws, view, "remove", id=info["id"], base_url=info["base_url"], refuse=True)
             assert not provider.calls
         host.shutdown()
+
+
+def test_reviewed_model_list_uses_only_the_saved_key_and_one_local_get(tmp_path, selected, provider, discovery):
+    path, _ = configure(tmp_path, provider)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            form = {**FORM, "base_url": discovery.base}
+            ident = change(ws, review(ws), "create", endpoint=form)["id"]
+            target = dict(id=ident, base_url=discovery.base)
+            change(ws, review(ws), "set_key", **target, key=FIRST)
+            view = review(ws)
+            before = path.read_bytes()
+            assert item(view, ident)["guarded_discovery"] and not discovery.calls
+            endpoint = dict(**target, name=form["name"], model=form["model"], discover_models=True)
+            result = send(ws, "validate", "reviewed", endpoint=endpoint, approved=True,
+                          expected_revision=view["revision"])
+            assert result["ok"] and result["models"] == ["rack-model", "rack-small", "β"]
+            assert discovery.calls == [("/v1/models", "Bearer " + FIRST, None, None)]
+            assert not discovery.posts and not provider.calls and path.read_bytes() == before
+        host.shutdown()
+
+
+def test_manual_id_default_choice_and_anonymous_preview(tmp_path, provider, discovery):
+    path, _ = configure(tmp_path, provider)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        current = review(ws)
+        assert current["endpoint_options"] is True
+        preview = dict(approved=True, draft=True, expected_revision=current["revision"],
+                       endpoint=dict(name="Studio", base_url=discovery.base, discover_models=True))
+        before = path.read_bytes()
+        discovery.mode = "lots"
+        for key in ["id", "api_key", "model", "make_default"]:
+            bad = {**preview, "endpoint": {**preview["endpoint"], key: "custom-invalid"}}
+            assert not request(ws, "validate", "validated", "bad", bad)["ok"]
+        assert discovery.calls == []
+        response = request(ws, "validate", "validated", "draft", preview)
+        assert response["ok"] and response["models"] and path.read_bytes() == before
+        assert discovery.calls == [("/v1/models", None, None, None)] and not discovery.posts
+        form = {**FORM, "base_url": provider.origin + "/v1"}
+        settings = dict(discover_models=True, provider_id="custom-studio-rack-alt")
+        change(ws, current, "create", endpoint=form, options={**settings, "provider_id": "openai"}, refuse=True)
+        result = change(ws, current, "create", endpoint=form, options=settings)
+        target = dict(id=result["id"], base_url=form["base_url"])
+        assert result["id"] == settings["provider_id"]
+        saved = review(ws)
+        assert item(saved, result["id"])["discover_models"] is True
+        change(ws, saved, "create", endpoint=form, options=settings, refuse=True)
+        change(ws, saved, "edit", endpoint={**form, **target}, options={"discover_models": False})
+        latest = review(ws)
+        assert not item(latest, result["id"])["discover_models"]
+        change(ws, saved, "activate", **target, refuse=True)
+        change(ws, latest, "activate", **target)
+        assert item(review(ws), result["id"])["is_current"] is True
+        second = dict(discover_models=False, provider_id="custom-studio-rack-next")
+        change(ws, review(ws), "create_default", options=second, endpoint=form)
+        assert item(review(ws), second["provider_id"])["is_current"] is True
+        assert not provider.calls

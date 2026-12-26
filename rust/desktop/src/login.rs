@@ -126,15 +126,21 @@ impl Preferences {
     }
 
     fn panel(&mut self, ui: &mut Ui, system: &dyn Control, now: Instant) {
-        ui.separator();
-        ui.strong("Startup");
-        if ui
-            .button(if self.snapshot.is_none() {
-                "Read startup settings"
-            } else {
-                "Refresh startup settings"
-            })
-            .clicked()
+        crate::widgets::forms::section(ui, "Startup");
+        if crate::widgets::forms::row(
+            ui,
+            "Open at login",
+            "Review how VARIANT-1 starts when you sign in.",
+            196.,
+            |ui| {
+                ui.button(if self.snapshot.is_none() {
+                    "Read startup settings"
+                } else {
+                    "Refresh startup settings"
+                })
+            },
+        )
+        .clicked()
         {
             self.refresh(system, now);
         }

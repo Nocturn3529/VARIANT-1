@@ -102,6 +102,23 @@ fn choose(value: &Value, fallback: Value) -> Value {
     }
 }
 
+fn valid_token(secret: &str) -> bool {
+    (16..=512).contains(&secret.len())
+        && secret
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~'))
+}
+
+pub(super) fn webhook_text_editable(task: &Value) -> bool {
+    task["trigger"]["type"] == "webhook"
+        && task["trigger"]["token"].as_str().is_some_and(valid_token)
+        && task["enabled"].is_boolean()
+        && task["name"].is_string()
+        && task["prompt"].is_string()
+        && empty(&task["scheduled_claim"])
+        && empty(&task["trigger_claims"])
+}
+
 // Validate under the same document lock as the write. Omission preserves
 // an existing URL. An explicit empty token requests a newly generated URL.
 fn webhook_token(tasks: &Document, trigger: &mut Value, previous: Option<&Value>) -> Result<()> {
@@ -119,13 +136,7 @@ fn webhook_token(tasks: &Document, trigger: &mut Value, previous: Option<&Value>
         Some(Value::String(s)) => s.clone(),
         _ => return Err(Rejected::new("invalid_webhook_token").into()),
     };
-    ensure!(
-        (16..=512).contains(&secret.len())
-            && secret
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~')),
-        Rejected::new("invalid_webhook_token")
-    );
+    ensure!(valid_token(&secret), Rejected::new("invalid_webhook_token"));
     ensure!(
         !tasks.rows().iter().any(|other| {
             previous.is_none_or(|task| task["id"] != other["id"])
@@ -278,6 +289,9 @@ pub(super) fn listing(tasks: &Document, revisions: bool) -> Result<Value> {
         }
         if revisions {
             row["definition_revision"] = super::guard::revision(task)?.into();
+            if webhook_text_editable(task) {
+                row["webhook_text_editable"] = true.into();
+            }
         }
         Ok(row)
     }).collect::<Result<Vec<_>>>()?;

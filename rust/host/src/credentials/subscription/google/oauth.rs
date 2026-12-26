@@ -1,21 +1,32 @@
+#[cfg(test)]
 mod callback;
 
+#[cfg(test)]
 use anyhow::{anyhow, ensure, Result};
+#[cfg(test)]
 use axum::body::Bytes;
+#[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+#[cfg(test)]
 use callback::Callback;
+#[cfg(test)]
 use reqwest::{header, StatusCode, Url};
+#[cfg(test)]
 use serde::{de::IgnoredAny, Deserialize, Deserializer};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
+#[cfg(test)]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
 use tokio::time::{sleep, timeout_at, Instant};
 use zeroize::Zeroizing;
 
+#[cfg(test)]
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+#[cfg(test)]
 const ISSUER: &str = "https://accounts.google.com";
+#[cfg(test)]
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 pub(in crate::credentials::subscription) const SCOPES: &str = concat!(
     "https://www.googleapis.com/auth/cloud-platform ",
@@ -24,10 +35,15 @@ pub(in crate::credentials::subscription) const SCOPES: &str = concat!(
     "https://www.googleapis.com/auth/cclog ",
     "https://www.googleapis.com/auth/experimentsandconfigs"
 );
+#[cfg(test)]
 const LIMIT: usize = 64 * 1024;
+#[cfg(test)]
 const LIFETIME: Duration = Duration::from_secs(600);
+#[cfg(test)]
 const FAILED: &str = "Google AI authorization failed";
+#[cfg(test)]
 const EXPIRED: &str = "Google AI authorization expired";
+#[cfg(test)]
 const INVALID: &str = "Invalid Google AI authorization response";
 
 #[derive(Clone)]
@@ -38,6 +54,7 @@ pub(crate) struct Client {
     pub(super) local: Option<std::net::SocketAddr>,
 }
 
+#[cfg(test)]
 pub(in crate::credentials::subscription) struct Grant {
     client: Client,
     callback: Callback,
@@ -48,6 +65,7 @@ pub(in crate::credentials::subscription) struct Grant {
     deadline: Instant,
 }
 
+#[cfg(test)]
 pub(in crate::credentials::subscription) struct Tokens {
     pub(in crate::credentials::subscription) access_token: Zeroizing<String>,
     pub(in crate::credentials::subscription) refresh_token: Zeroizing<String>,
@@ -65,6 +83,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 fn visible(value: &str, limit: usize) -> bool {
     (4..=limit).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -77,12 +96,14 @@ pub(in crate::credentials::subscription) fn valid_scope(scope: &str) -> bool {
     SCOPES.split(' ').filter(|s| claimed.contains(s)).count() == claimed.len()
 }
 
+#[cfg(test)]
 fn random<const N: usize>() -> Result<Zeroizing<String>> {
     let mut raw = Zeroizing::new([0u8; N]);
     getrandom::fill(raw.as_mut_slice()).map_err(|_| anyhow!(FAILED))?;
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(raw.as_slice())))
 }
 
+#[cfg(test)]
 fn form(fields: &[(&str, &str)]) -> Bytes {
     const HEX: &[u8] = b"0123456789ABCDEF";
     let size = fields.iter().map(|(k, v)| k.len() + 2 + 3 * v.len()).sum();
@@ -105,6 +126,7 @@ fn form(fields: &[(&str, &str)]) -> Bytes {
 }
 
 impl Client {
+    #[cfg(test)]
     pub(crate) fn new(id: &str, secret: &str) -> Result<Self> {
         ensure!(
             valid_id(id) && visible(secret, 4096) && !id.contains(secret),
@@ -141,6 +163,7 @@ impl Client {
         Ok(client)
     }
 
+    #[cfg(test)]
     pub(in crate::credentials::subscription) async fn start(self) -> Result<Grant> {
         let callback = Callback::bind(if cfg!(test) { 0 } else { 51121 }).await?;
         let redirect = callback.redirect();
@@ -171,6 +194,7 @@ impl Client {
         })
     }
 
+    #[cfg(test)]
     async fn token(&self, body: Bytes, previous: Option<(&str, &str)>) -> Result<Tokens> {
         #[cfg(test)]
         let endpoint = format!(
@@ -212,6 +236,7 @@ impl Client {
         reply.tokens(self, previous)
     }
 
+    #[cfg(test)]
     pub(in crate::credentials::subscription) async fn refresh(
         &self,
         previous: &str,
@@ -233,6 +258,7 @@ impl Client {
     }
 }
 
+#[cfg(test)]
 impl Grant {
     pub(in crate::credentials::subscription) fn url(&self) -> &str {
         &self.url
@@ -282,18 +308,22 @@ impl Grant {
     }
 }
 
+#[cfg(test)]
 struct Secret(Zeroizing<String>);
 
+#[cfg(test)]
 impl<'de> Deserialize<'de> for Secret {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d).map(|s| Self(Zeroizing::new(s)))
     }
 }
 
+#[cfg(test)]
 fn supplied<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Lifetime {
@@ -301,6 +331,7 @@ enum Lifetime {
     Text(String),
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Reply {
     access_token: Secret,
@@ -319,6 +350,7 @@ struct Reply {
     error_description: Option<IgnoredAny>,
 }
 
+#[cfg(test)]
 impl Reply {
     fn tokens(self, client: &Client, grant: Option<(&str, &str)>) -> Result<Tokens> {
         let previous = grant.map(|(token, _)| token);

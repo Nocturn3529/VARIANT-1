@@ -523,6 +523,11 @@ impl Admission {
                         })
                         .or_else(|| {
                             error
+                                .downcast_ref::<super::driver::PlanNotice>()
+                                .map(ToString::to_string)
+                        })
+                        .or_else(|| {
+                            error
                                 .downcast_ref::<super::recovery::CoolingDown>()
                                 .map(ToString::to_string)
                         })

@@ -53,7 +53,17 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Picture, &'static str> {
             decoder.set_limits(limits).map_err(failure)?;
             render_pixels(decoder)
         }
-        _ => Err("Image previews support PNG and JPEG files."),
+        Ok(ImageFormat::Bmp) => {
+            let mut decoder = image::codecs::bmp::BmpDecoder::new(cursor).map_err(failure)?;
+            decoder.set_limits(limits).map_err(failure)?;
+            render_pixels(decoder)
+        }
+        Ok(ImageFormat::Ico) => {
+            let mut decoder = image::codecs::ico::IcoDecoder::new(cursor).map_err(failure)?;
+            decoder.set_limits(limits).map_err(failure)?;
+            render_pixels(decoder)
+        }
+        _ => Err("Image previews support PNG, JPEG, BMP and ICO files."),
     }
 }
 
@@ -223,6 +233,16 @@ mod tests {
             .encode(&[50; 6], 2, 1, ExtendedColorType::Rgb8)
             .unwrap();
         assert_eq!(decode(&bytes).unwrap().size, [2, 1]);
+
+        for format in [ImageFormat::Ico, ImageFormat::Bmp] {
+            let mut encoded = Cursor::new(Vec::new());
+            DynamicImage::new_rgba8(16, 16)
+                .write_to(&mut encoded, format)
+                .unwrap();
+            let picture = decode(encoded.get_ref()).unwrap();
+            assert_eq!(picture.size, [16, 16]);
+            assert!(picture.textures.is_empty());
+        }
     }
 
     #[test]

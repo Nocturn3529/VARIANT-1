@@ -1,17 +1,23 @@
+#[cfg(test)]
 use super::WORKSPACE_LIST;
 use anyhow::{anyhow, ensure, Result};
+#[cfg(test)]
 use reqwest::{header, Client, StatusCode};
 use serde::{
     de::{value::MapAccessDeserializer, Error, IgnoredAny, MapAccess, Visitor},
     Deserialize, Deserializer,
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, fmt, time::Duration};
+#[cfg(test)]
+use std::time::Duration;
+use std::{collections::HashSet, fmt};
+#[cfg(test)]
 use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 const FAILED: &str = "Could not verify OpenCode Go workspace models.";
 const INVALID: &str = "Invalid OpenCode Go workspace model list.";
 const EMPTY: &str = "This workspace has no usable OpenCode Go coding models.";
@@ -249,12 +255,14 @@ pub(super) fn parse(data: &[u8]) -> Result<Vec<Value>> {
     Ok(listing.go.models)
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct Console {
     #[cfg(test)]
     local: Option<std::net::SocketAddr>,
 }
 
+#[cfg(test)]
 impl Console {
     async fn fetch(self, access: &str) -> Result<Vec<Value>> {
         ensure!(
@@ -309,8 +317,4 @@ impl Console {
         );
         Ok(rows)
     }
-}
-
-pub(super) async fn models(access: &str) -> Result<Vec<Value>> {
-    Console::default().fetch(access).await
 }

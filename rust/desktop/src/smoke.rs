@@ -704,22 +704,18 @@ impl Smoke {
                 None
             }
             153 if self.output.join("waiting-paused").exists() => Some("Pause"),
-            154 if state.pause == Pause::Pausing && state.ready() => {
-                self.click(typing);
-                None
-            }
-            156 if c.draft == remove => Some("Follow up"),
+            154 if state.pause == Pause::Pausing && state.ready() => Some("Queue"),
+            156 if c.draft == remove => Some("Queue follow-up"),
             157 if state.ready() && rows.len() == 1 && rows[0].text == remove => Some("Queue · 1"),
             158 => Some("Remove"),
             159 if state.ready() && rows.is_empty() => Some("Close Message queue"),
-            160 if state.ready() && rows.is_empty() => Some("Chat draft"),
-            162 if c.draft == later => Some("Follow up"),
+            160 if state.ready() && rows.is_empty() => Some("Queue"),
+            162 if c.draft == later => Some("Queue follow-up"),
             163 if state.ready() && rows.len() == 1 => {
                 assert!(rows[0].follow_up);
-                self.click(typing);
-                None
+                Some("Steer")
             }
-            165 if c.draft == steer => Some("Steer"),
+            165 if c.draft == steer => Some("Send steering message"),
             166 if state.ready() && rows.len() == 2 => {
                 assert!(!rows[1].follow_up);
                 fs::write(self.output.join("release-paused"), []).unwrap();
@@ -727,6 +723,9 @@ impl Smoke {
             }
             167 if state.pause == Pause::Paused => Some("Queue · 2"),
             168 if app.manager.targets.contains_key("Remove") => {
+                if !self.capture_ready() {
+                    return;
+                }
                 self.snapshot(ctx, "queue");
                 None
             }
@@ -743,10 +742,9 @@ impl Smoke {
                 None
             }
             174 if self.output.join("waiting-cancelled").exists() && c.pending.is_some() => {
-                self.click(typing);
-                None
+                Some("Queue")
             }
-            176 if c.draft == parked => Some("Follow up"),
+            176 if c.draft == parked => Some("Queue follow-up"),
             177 if state.ready() && rows.len() == 1 => {
                 self.click(app.send.center());
                 None
@@ -758,7 +756,20 @@ impl Smoke {
             179 if rows.len() == 1 => Some("Queue · 1"),
             180 => Some("Continue"),
             181 if end("Continued once.") && rows.is_empty() => Some("Close Message queue"),
-            182 if end("Continued once.") && rows.is_empty() && c.goals.synced => Some("Goal"),
+            182 if end("Continued once.") && rows.is_empty() && c.goals.synced => {
+                if c.draft.is_empty() {
+                    if ctx.memory(|m| {
+                        m.has_focus(eframe::egui::Id::unique(("draft", &app.deck.active)))
+                    }) {
+                        self.input.push(Event::Text("/goal".into()));
+                    } else {
+                        self.click(typing);
+                    }
+                    return;
+                }
+                assert_eq!(c.draft, "/goal");
+                Some("Review goal draft")
+            }
             183 => Some("Objective"),
             184 => {
                 self.input.push(Event::Text(objective.into()));
@@ -791,7 +802,7 @@ impl Smoke {
             191 if c.goals.synced && goal.is_some_and(|g| g.status == Status::Budget) => {
                 assert!(end("All checked."));
                 assert!(rows.is_empty());
-                Some("Goal")
+                Some("Current goal")
             }
             192 => Some("Clear"),
             193 => Some("Clear goal"),

@@ -12,9 +12,27 @@ enum Level {
 impl EventKind {
     fn level(self) -> Level {
         match self {
-            Self::Failed | Self::Interrupted => Level::Error,
-            Self::Unconfirmed | Self::Disconnected | Self::Cancelled => Level::Warning,
-            Self::Connected | Self::Started | Self::Finished => Level::Activity,
+            Self::Failed | Self::Interrupted | Self::ToolFailed | Self::ChatUnavailable => {
+                Level::Error
+            }
+            Self::Unconfirmed
+            | Self::Disconnected
+            | Self::Cancelled
+            | Self::Declined
+            | Self::ToolUnconfirmed
+            | Self::SettingsRefused
+            | Self::ModelRejected
+            | Self::SaveWarning => Level::Warning,
+            _ => Level::Activity,
+        }
+    }
+
+    pub(super) fn tint(self) -> Color32 {
+        match self.level() {
+            Level::Error => Color32::from_rgb(245, 145, 138),
+            Level::Warning => Color32::from_rgb(242, 179, 111),
+            _ if matches!(self, Self::Connected | Self::Finished | Self::ToolFinished) => GREEN,
+            _ => SECONDARY,
         }
     }
 }
@@ -22,7 +40,8 @@ impl EventKind {
 pub(in crate::ui) struct Monitor {
     filter: String,
     level: Level,
-    pub(in crate::ui) pin: bool,
+    seen: u64,
+    resume: bool,
     wrap: bool,
     follow: bool,
     copied: Option<Instant>,
@@ -33,7 +52,8 @@ impl Default for Monitor {
         Self {
             filter: String::new(),
             level: Level::All,
-            pin: true,
+            seen: 0,
+            resume: false,
             wrap: true,
             follow: true,
             copied: None,
@@ -47,7 +67,7 @@ impl Monitor {
             && (query.is_empty() || entry.text().to_ascii_lowercase().contains(query))
     }
 
-    pub(in crate::ui) fn panel(&mut self, ui: &mut Ui, log: &mut Activity, window: bool) {
+    pub(in crate::ui) fn panel(&mut self, ui: &mut Ui, log: &mut Activity) {
         let r = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(r, 0., INK);
@@ -56,47 +76,9 @@ impl Monitor {
         } else {
             (34., 25.)
         };
-        let top = Rect::from_min_size(r.min, vec2(r.width(), 31.));
-        p.rect_filled(top, 0., PANEL);
-        p.circle_filled(
-            top.left_center() + vec2(15., 0.),
-            3.,
-            if log.connected { GREEN } else { MUTED },
-        );
-        fit_font(
-            &p,
-            Rect::from_min_max(top.min + vec2(26., 0.), top.max - vec2(72., 0.)),
-            "Log monitor",
-            semibold(13.),
-            PAPER,
-        );
-        if r.width() > 410. {
-            fit(
-                &p,
-                Rect::from_min_max(top.min + vec2(126., 0.), top.max - vec2(69., 0.)),
-                "Connection and reply events · this session",
-                11.,
-                MUTED,
-            );
-        }
-        if window {
-            let pin = Rect::from_min_size(top.right_top() + vec2(-60., 4.), vec2(50., 24.));
-            if ui
-                .put(pin, Button::selectable(self.pin, "Pin"))
-                .on_hover_text("Keep Log monitor on top")
-                .clicked()
-            {
-                self.pin = !self.pin;
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::WindowLevel(if self.pin {
-                        WindowLevel::AlwaysOnTop
-                    } else {
-                        WindowLevel::Normal
-                    }));
-                ui.ctx().request_repaint_of(ViewportId::ROOT);
-            }
-        }
-        let row = Rect::from_min_size(top.left_bottom(), vec2(r.width(), toolbar));
+        let row = Rect::from_min_size(r.min, vec2(r.width(), toolbar));
+        let old_level = self.level;
+        let mut changed = false;
         let mut bar = sub(ui, row.shrink2(vec2(10., 5.)), "filters");
         bar.spacing_mut().item_spacing = vec2(5., 6.);
         bar.spacing_mut().button_padding = vec2(6., 3.);
@@ -107,6 +89,7 @@ impl Monitor {
                 .hint_text("Filter lines")
                 .desired_width((r.width() - 656.).clamp(120., 290.));
             let search = ui.add(field);
+            changed = search.changed();
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
                 search.request_focus();
             }
@@ -150,6 +133,8 @@ impl Monitor {
                 log.entries.clear();
                 log.copied = false;
                 self.copied = None;
+                self.follow = true;
+                self.seen = log.sequence;
             }
         });
         p.hline(row.x_range(), row.bottom(), (1., EDGE));
@@ -158,6 +143,7 @@ impl Monitor {
             row.left_bottom() + vec2(12., 8.),
             foot.right_top() - vec2(12., 6.),
         );
+        self.resume |= changed || old_level != self.level;
         let query = self.filter.trim().to_ascii_lowercase();
         let matches = log
             .entries
@@ -165,11 +151,12 @@ impl Monitor {
             .filter(|entry| self.accepts(entry, &query))
             .collect::<Vec<_>>();
         if matches.is_empty() {
+            self.follow = true;
             p.text(
                 body.center(),
                 Align2::CENTER_CENTER,
                 if log.entries.is_empty() {
-                    "Waiting for events…"
+                    "Waiting for this window’s next event…"
                 } else {
                     "No lines match this filter."
                 },
@@ -184,11 +171,7 @@ impl Monitor {
                 .auto_shrink([false, false])
                 .show(&mut list, |ui| {
                     for entry in &matches {
-                        let tint = match entry.kind.level() {
-                            Level::Error => Color32::from_rgb(245, 145, 138),
-                            Level::Warning => Color32::from_rgb(242, 179, 111),
-                            _ => SECONDARY,
-                        };
+                        let tint = entry.kind.tint();
                         let text = Label::new(
                             RichText::new(entry.text())
                                 .font(FontId::monospace(12.))
@@ -201,7 +184,11 @@ impl Monitor {
                             text.extend()
                         });
                     }
+                    if self.resume {
+                        ui.scroll_to_cursor(Some(Align::BOTTOM));
+                    }
                 });
+            self.resume = false;
             self.follow = area.state.clamped_offset().y + area.inner_rect.height() + 2.
                 >= area.content_size.y;
         }
@@ -209,6 +196,13 @@ impl Monitor {
         let copied = self
             .copied
             .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if self.follow {
+            self.seen = log.sequence;
+        }
+        let unseen = log
+            .sequence
+            .saturating_sub(self.seen)
+            .min(log.entries.len() as u64);
         let text = format!(
             "{} of {} lines    ·    Auto-scroll {}{}",
             matches.len(),
@@ -216,10 +210,38 @@ impl Monitor {
             if self.follow { "on" } else { "off" },
             if copied { "    ·    Copied" } else { "" }
         );
-        label(&p, foot.left_center() + vec2(12., 0.), &text, 11., MUTED);
+        p.circle_filled(
+            foot.left_center() + vec2(12., 0.),
+            3.,
+            if log.connected { GREEN } else { MUTED },
+        );
+        let right = if self.follow { 70. } else { 166. };
+        fit(
+            &p,
+            Rect::from_min_max(foot.min + vec2(22., 0.), foot.max - vec2(right, 0.)),
+            &text,
+            11.,
+            MUTED,
+        );
+        if !self.follow {
+            let jump = Rect::from_center_size(foot.right_center() - vec2(116., 0.), vec2(82., 21.));
+            let title = if unseen == 0 {
+                "Latest".to_owned()
+            } else {
+                format!("{unseen} new")
+            };
+            if ui
+                .put(jump, Button::new(title))
+                .on_hover_text("Jump to the latest line and resume auto-scroll")
+                .clicked()
+            {
+                self.resume = true;
+                ui.ctx().request_repaint();
+            }
+        }
         let clock = chrono::Local::now().format("%H:%M:%S");
-        let suffix = if foot.width() > 650. {
-            format!("Session only · Read-only    {clock}")
+        let suffix = if foot.width() > 650. && self.follow {
+            format!("Last {CAPACITY} events · This session only    {clock}")
         } else {
             clock.to_string()
         };
@@ -254,13 +276,76 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    monitor.panel(ui, &mut log, true);
+                    monitor.panel(ui, &mut log);
                     assert!(ui.min_rect().right() <= width + 1.);
                 },
             );
             out.textures_delta.clear();
             assert!(out.platform_output.commands.is_empty());
             assert_eq!(log.entries.len(), CAPACITY);
+        }
+    }
+
+    #[test]
+    fn clear_keeps_monitor_live_and_copy_uses_only_the_new_events() {
+        for width in [480., 920.] {
+            let ctx = Context::default();
+            desktop_style(&ctx);
+            let mut monitor = Monitor::default();
+            let mut log = Activity::default();
+            log.online(false, false);
+            let mut draw = |log: &mut Activity, click: Option<Pos2>| {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 280.))),
+                    ..Default::default()
+                };
+                if let Some(pos) = click {
+                    input.events.push(Event::PointerMoved(pos));
+                    for pressed in [true, false] {
+                        input.events.push(Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    let area = ui.max_rect();
+                    let body = Rect::from_min_max(area.min + vec2(0., 34.), area.max);
+                    monitor.panel(&mut sub(ui, body, "monitor"), log);
+                });
+                output.textures_delta.clear();
+                output
+            };
+            let point = |out: &FullOutput, label: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        let center = t.visual_bounding_rect().center();
+                        (t.galley.text().contains(label) && s.clip_rect.contains(center))
+                            .then_some(center)
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label} at width {width}"))
+            };
+            let first = draw(&mut log, None);
+            point(&first, "Connected to the host");
+            let cleared = draw(&mut log, Some(point(&first, "Clear")));
+            assert!(log.entries.is_empty() && cleared.platform_output.commands.is_empty());
+            log.record(EventKind::ToolStarted);
+            log.record(EventKind::ToolFinished);
+            let updated = draw(&mut log, None);
+            point(&updated, "Tool started");
+            point(&updated, "Tool finished");
+            let copied = draw(&mut log, Some(point(&updated, "Copy")));
+            assert_eq!(
+                copied.platform_output.commands,
+                [OutputCommand::CopyText(log.summary())]
+            );
+            assert_eq!(log.summary().lines().count(), 2);
         }
     }
 

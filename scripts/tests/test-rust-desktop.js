@@ -1478,7 +1478,7 @@ async function main() {
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
   const windowsChanges = process.platform === 'win32' && values.changes;
-  const fileImages = values.files ? ['files.png', 'conflict.png'] : [];
+  const fileImages = values.files ? ['file-preview.png', 'files.png', 'conflict.png'] : [];
   if (windowsChanges) fileImages.push('staged.png');
   if (process.platform === 'win32' && values.attachments) fileImages.push('paste-draft.png');
   const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
@@ -1600,7 +1600,9 @@ async function main() {
       ? 'html:not([data-edited]) {background:#3355ee} html[data-clicked] {background:#f4c425}'
       : '';
     const style = values.screenshots || tabImage || managedImage ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
-    const form = managedImage || managedTrace ? '<button>Fixture</button>' : browserNavigation && request.url === '/clicked'
+    const form = tabImage && request.url === '/two'
+      ? '<h2 id="topic">Panel outline</h2><h2 hidden>Hidden</h2><a href="#topic">Jump link</a><div aria-hidden="true"><a href="#other">Excluded</a></div>'
+      : managedImage || managedTrace ? '<button>Fixture</button>' : browserNavigation && request.url === '/clicked'
       ? '<button aria-label="Advance" onkeydown="if(event.key===\'Enter\')location.assign(\'/keyed\')">Advance</button>'
       : browserStates && request.url === '/other' ? stateFixture()
       : browserNavigation && request.url === '/keyed' ? keyboardFixture()
@@ -1772,14 +1774,20 @@ async function main() {
       streamPrelude: values.summaries ? async (body, emit) => {
         const color = body.model === scenarios[0].model ? 'amber' : 'indigo';
         const marker = path.join(out, 'summary-' + color);
-        emit({reasoning: 'omitted-field', reasoning_details: [
+        const sample = 'Notebook comparison · ' + color;
+        const tagged = color === 'indigo';
+        if (tagged) emit({content: '<thi'});
+        emit({...(tagged ? {content: 'nk>' + sample} : {reasoning_content: sample}), reasoning_details: [
           {type: 'reasoning.encrypted', data: 'omitted-marker'},
-          {type: 'reasoning.text', text: 'omitted-value'},
-          {type: 'reasoning.summary', summary: 'Public outline for ' + color},
+          {type: 'reasoning.text', text: 'omitted-value', redacted: true},
+          {type: 'reasoning.summary', summary: 'Outline for the ' + color + ' notebook'},
         ]});
         const until = Date.now() + 8000;
-        while (!(await exists(marker)) && Date.now() < until) await delay(25);
-        emit({reasoning_details: [{type: 'reasoning.summary', summary: ' · 範囲'}]});
+        // Keep the first update on screen until the native frame has been captured.
+        const live = color === 'amber' ? path.join(out, 'summary-live.png') : marker;
+        while (!(await exists(live)) && Date.now() < until) await delay(25);
+        emit({...(tagged ? {content: ' · matched</think>'} : {reasoning_content: ' · matched'}),
+          reasoning_details: [{type: 'reasoning.summary', summary: ' · 範囲'}]});
       } : undefined,
       usageFor: values.runtime ? () => {
         const prompt = [62368, 4354, 14709][calls.length - 1];
@@ -2107,25 +2115,24 @@ async function main() {
           ...(panel ? ['browser-tabs.png', 'download-progress.png', 'download-finished.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
-          ...(values.summaries ? ['summary.png'] : []),
+          ...(values.summaries ? ['summary-live.png', 'summary-collapsed.png', 'summary.png'] : []),
           ...(values.recipes ? ['recipes.png', 'recipe-review.png'] : []),
           ...(values.engine ? ['engine.png', 'engine-review.png'] : []),
           ...(values['local-models'] ? ['local-models.png', 'load-model.png', 'startup-review.png'] : []),
-          ...(values.accounts ? ['accounts.png', 'device.png', 'codex-device.png'] : []),
-          ...(values.accounts && !bundleBin ? ['personal-review.png', 'personal-disconnect.png'] : []),
+          ...(values.accounts ? ['accounts.png', 'chatgpt-review.png', 'chatgpt-browser.png', 'chatgpt-disconnect.png', 'personal-disconnect.png'] : []),
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
           ...(values.attachments ? ['attachments.png', 'attachment-only.png'] : []),
-          ...(tabImage ? ['tab-image.png', 'tab-draft.png'] : []),
+          ...(tabImage ? ['tab-outline.png', 'tab-image.png', 'tab-draft.png'] : []),
           ...(values['google-account'] ? ['google-review.png', 'google-disconnect.png'] : []),
-          ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-device.png'] : []),
+          ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-disconnect.png'] : []),
           ...(values['custom-endpoints'] ? ['endpoint-review.png', 'endpoint-key.png'] : []),
           ...(values['provider-keys'] ? ['key-review.png', 'provider-keys.png'] : []),
           ...(values.foundry ? ['foundry-destination.png', 'foundry-key.png'] : []),
           ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
-          ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png'] : []),
+          ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png', 'panel-windows.png', 'log-monitor.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
-          ...(values.terminal ? ['terminal.png', 'process.png'] : []),
+          ...(values.terminal ? ['terminal.png', 'process.png', 'terminal-split.png'] : []),
           ...fileImages,
           ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
           ...(values.messaging ? ['messaging.png', 'pairing-review.png', 'policy-review.png', 'sender-rules.png'] : []),
@@ -2305,7 +2312,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
           Number(!!values['local-models']) + Number(checkpointRestore) + (panel ? 3 : 0) +
-          3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['chat-actions'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + fileImages.length + Number(tabImage) + Number(!!values.terminal) + Number(!!values['worker-review']) + (values['chat-windows'] || values['chat-actions'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 5 : 0) + Number(!!values.lmstudio) + 3 * Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 5 : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

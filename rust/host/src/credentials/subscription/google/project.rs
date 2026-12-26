@@ -1,39 +1,53 @@
 mod catalog;
+#[cfg(test)]
 mod identity;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 use super::AGENT;
+#[cfg(test)]
 use super::BASE;
 use anyhow::{anyhow, ensure, Result};
 pub(crate) use catalog::{parse, supported};
+#[cfg(test)]
 use reqwest::{header, Client, StatusCode};
 use serde::de::DeserializeOwned;
+#[cfg(test)]
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::{fmt, time::Duration};
+#[cfg(test)]
 use zeroize::Zeroizing;
 
+#[cfg(test)]
 const USER: &str = "https://www.googleapis.com";
 const INVALID: &str = "Invalid Google AI subscription response.";
+#[cfg(test)]
 const FAILED: &str = "Could not verify Google AI subscription access.";
+#[cfg(test)]
 const STALE: &str = "Google AI subscription verification is no longer current.";
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 
+#[cfg(test)]
 pub(crate) struct Identity {
     pub(crate) project_id: String,
     pub(crate) tier: String,
     pub(crate) account_id: String,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub struct EnrollmentUnconfirmed;
 
+#[cfg(test)]
 impl fmt::Display for EnrollmentUnconfirmed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Google AI free-tier enrollment could not be confirmed. Check your account before trying again.")
     }
 }
 
+#[cfg(test)]
 impl std::error::Error for EnrollmentUnconfirmed {}
 
 pub(crate) fn valid_project(id: &str) -> bool {
@@ -45,6 +59,7 @@ pub(crate) fn valid_project(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+#[cfg(test)]
 fn operation_name(name: &str) -> bool {
     name.strip_prefix("operations/").is_some_and(|id| {
         (1..=256).contains(&id.len())
@@ -60,6 +75,7 @@ fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
     serde_json::from_slice(data).map_err(|_| anyhow!(INVALID))
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 enum Route<'a> {
     Load(Option<&'a str>),
@@ -69,6 +85,7 @@ enum Route<'a> {
     Models,
 }
 
+#[cfg(test)]
 struct Check<'a, F> {
     client: Client,
     access: &'a str,
@@ -80,6 +97,7 @@ struct Check<'a, F> {
     local: Option<std::net::SocketAddr>,
 }
 
+#[cfg(test)]
 impl<'a, F: Fn() -> bool + Send> Check<'a, F> {
     fn new(access: &'a str, still_current: F) -> Result<Self> {
         ensure!(
@@ -204,6 +222,7 @@ impl<'a, F: Fn() -> bool + Send> Check<'a, F> {
     }
 }
 
+#[cfg(test)]
 impl super::Source {
     fn checked_client<'a, F: Fn() -> bool + Send>(
         &self,

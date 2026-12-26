@@ -76,10 +76,17 @@ fn ids(group: &Value, telegram: bool, rooms: bool) -> Result<()> {
 }
 
 fn access(value: &Value, telegram: bool) -> Result<()> {
+    // getUpdates uses a bounded long poll. Only accept an exact reviewed
+    // duration and keep an omitted setting unchanged for older clients.
+    let poll = value.get("poll_timeout");
+    ensure!(
+        poll.is_none_or(|v| telegram && v.as_u64().is_some_and(|s| (5..=50).contains(&s))),
+        REFRESH
+    );
     ensure!(
         value
             .as_object()
-            .is_some_and(|m| m.len() == if telegram { 3 } else { 4 })
+            .is_some_and(|m| m.len() == if telegram && poll.is_none() { 3 } else { 4 })
             && (telegram || value["mention_only"].is_boolean()),
         REFRESH
     );
@@ -231,6 +238,56 @@ mod tests {
             assert!(review.is_none());
             assert!(!dir.path().join("config/messaging.json").exists());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn telegram_poll_is_bounded_dormant_and_guarded_like_sender_rules() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gateway = Gateway::open(dir.path())?;
+        let mut review = None;
+        let read = json!({"type":"messaging:get","client_request_id":"085d62b1-7216-46a8-a569-517bbe91bf4a"});
+        for seconds in [json!(4), json!(51), json!(false), json!("15"), json!(15)] {
+            let snapshot = gateway
+                .handle_operator(&read, false, &mut review)
+                .await
+                .unwrap();
+            let change = snapshot[0]["setup_review"]["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["adapter"] == "telegram" && r["operation"] == "access")
+                .unwrap();
+            let cmd = json!({"type":COMMAND,"client_request_id":"f2657792-6e00-462e-9ca6-16684899f715","adapter":"telegram","operation":"access","configured":false,
+            "expected_setup_guard":change["guard"],"confirmed":true,"access":{"allowed_users":["7"],"allowed_conversations":[],"prefix":"ask","poll_timeout":seconds}});
+            let outcome = gateway
+                .handle_operator(&cmd, false, &mut review)
+                .await
+                .unwrap();
+            assert!(review.is_none());
+            if seconds == 15 {
+                assert_eq!(outcome[0]["setup_saved"]["operation"], "access");
+                let row = outcome[0]["adapters"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["id"] == "telegram")
+                    .unwrap();
+                assert_eq!(row["running"], false);
+                assert_ne!(row["config"]["enabled"], true);
+                assert_eq!(row["config"]["poll_timeout"], 15);
+                assert_eq!(row["values"]["TELEGRAM_POLL_TIMEOUT"], 15);
+            } else {
+                assert_eq!(outcome[0]["type"], "messaging:error");
+                assert!(!dir.path().join("config/messaging.json").exists());
+            }
+            let replay = gateway
+                .handle_operator(&cmd, false, &mut review)
+                .await
+                .unwrap();
+            assert_eq!(replay[0]["type"], "messaging:error");
+        }
+        assert!(access(&json!({"allowed_users":[],"allowed_conversations":[],"prefix":"","mention_only":true,"poll_timeout":15}),false).is_err());
         Ok(())
     }
 }

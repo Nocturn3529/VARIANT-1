@@ -63,7 +63,7 @@ fn isolated_git_metadata_never_executes_project_helpers() {
         .find(|r| r.path.starts_with(':'))
         .unwrap()
         .clone();
-    let View::Patch(patch) = run(&root, Some((list.stamp, file)), &cancel).unwrap() else {
+    let View::Patch(patch) = run(&root, Some((list.stamp, file, 3)), &cancel).unwrap() else {
         panic!()
     };
     assert_eq!(patch.added, 2);
@@ -85,12 +85,12 @@ fn changes_recheck_the_repository_and_never_follow_untracked_links() {
     };
     let file = list.rows.first().unwrap().clone();
     assert!(matches!(
-        run(&root, Some((list.stamp.clone(), file.clone())), &cancel),
+        run(&root, Some((list.stamp.clone(), file.clone(), 3)), &cancel),
         Err(PREVIEW)
     ));
     fs::write(root.join(".git/HEAD"), "ref: refs/heads/b\n").unwrap();
     assert!(matches!(
-        run(&root, Some((list.stamp, file)), &cancel),
+        run(&root, Some((list.stamp, file, 3)), &cancel),
         Err(CHANGED)
     ));
     symlink(&other, root.join(".git/index")).unwrap();
@@ -220,7 +220,7 @@ fn untracked_binary_and_control_text_have_no_rendered_preview() {
             panic!()
         };
         assert!(matches!(
-            run(&root, Some((list.stamp, list.rows[0].clone())), &cancel),
+            run(&root, Some((list.stamp, list.rows[0].clone(), 3)), &cancel),
             Err(PREVIEW)
         ));
     }

@@ -16,7 +16,7 @@ const ORIGIN: &str = "https://chatgpt.com/backend-api/codex";
 
 pub(in crate::models) struct Fixture {
     _dir: tempfile::TempDir,
-    selector: PathBuf,
+    pub(super) selector: PathBuf,
     pub(in crate::models) settings: Value,
 }
 
@@ -60,7 +60,9 @@ impl Fixture {
     }
 
     pub(in crate::models) fn access(&self) -> ModelAccess {
-        ModelAccess::open(&self.settings, &self.selector).unwrap()
+        ModelAccess::open(&self.settings, &self.selector)
+            .unwrap()
+            .inspect_fixture()
     }
 
     fn profile(&self, access: &ModelAccess, route: &Value) -> ChatProfile {

@@ -440,6 +440,7 @@ fn cache_metering_only_counts_observed_tokens_and_preserves_provider_charges() {
     let no_prices = || panic!("subscription or exact charge must not read settings");
     for (provider, adapter) in [
         ("openai-codex", "openai_codex.responses"),
+        ("chatgpt", "chatgpt.responses"),
         ("xai", "xai.responses"),
         ("opencode-go-workspace", "openai.responses"),
     ] {

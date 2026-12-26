@@ -132,6 +132,21 @@ pub(super) fn draw(
         }
     });
     selected(ui, data);
+    if let Some(job) = &data.job {
+        ui.collapsing("Installation output", |ui| {
+            let log = format!("llama.cpp {}\n{}\n{}%", data.tag, job.output, job.progress);
+            ui.add(
+                Label::new(RichText::new(&log).monospace().size(12.))
+                    .wrap()
+                    .selectable(true),
+            );
+            let copy = ui.button("Copy log");
+            manager.watch("Copy engine log", &copy);
+            if copy.clicked() {
+                ui.ctx().copy_text(log);
+            }
+        });
+    }
     if let Some(job) = data.active() {
         ui.separator();
         ui.label(&job.step);

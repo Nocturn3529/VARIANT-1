@@ -1,6 +1,8 @@
 use super::*;
 pub(super) use crate::workbench::changes::history::Action;
-use crate::workbench::changes::history::{Branch, Commit, History, MAX_COMMITS, Range, Totals};
+use crate::workbench::changes::history::{
+    Branch, Commit, Comparison, History, MAX_COMMITS, Range, Totals,
+};
 
 pub(super) enum Nav {
     Live,
@@ -45,7 +47,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut History, folds: &mut diff::View) -> 
         .clicked();
     });
     if back_hit || reset {
-        *folds = diff::View::default();
+        folds.reset();
         if reset {
             return Some(Nav::Load(Action::Open));
         }
@@ -72,22 +74,33 @@ pub(super) fn show(ui: &mut Ui, state: &mut History, folds: &mut diff::View) -> 
         if let Some(patch) = state.patch.as_ref() {
             let index = comparison.preview?;
             let mut context = state.context;
-            ComboBox::from_id_salt("commit context")
-                .width(ui.available_width())
-                .selected_text(format!("{context} context lines"))
-                .show_ui(ui, |ui| {
-                    for count in [3, 15, 60, 250, 1000] {
-                        ui.selectable_value(&mut context, count, format!("{count} context lines"));
-                    }
-                });
-            if context != state.context {
-                *folds = diff::View::default();
-                return Some(Nav::Load(Action::Preview(index, context)));
+            let key = ui.make_persistent_id("committed file filter");
+            let query = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+            let paths = matching(comparison, &query);
+            let mut file = None;
+            ui.horizontal_wrapped(|ui| {
+                file = navigation::files(ui, &paths, index);
+                ComboBox::from_id_salt("commit context")
+                    .width(138.)
+                    .selected_text(format!("{context} context lines"))
+                    .show_ui(ui, |ui| {
+                        for count in [3, 15, 60, 250, 1000] {
+                            ui.selectable_value(
+                                &mut context,
+                                count,
+                                format!("{count} context lines"),
+                            );
+                        }
+                    });
+            });
+            if file.is_some() || context != state.context {
+                folds.reset();
+                return Some(Nav::Load(Action::Preview(file.unwrap_or(index), context)));
             }
             ui.spacing_mut().item_spacing.y = 0.;
             if file_header(ui, &patch.file, Some(patch)).clicked() {
                 state.patch = None;
-                *folds = diff::View::default();
+                folds.reset();
                 ui.ctx().request_repaint();
             } else {
                 ui.push_id(("historical patch", &patch.file.path, context), |ui| {
@@ -102,7 +115,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut History, folds: &mut diff::View) -> 
         timeline(ui, state)
     };
     if action.is_some() {
-        *folds = diff::View::default();
+        folds.reset();
     }
     action.map(Nav::Load)
 }
@@ -264,12 +277,37 @@ fn timeline(ui: &mut Ui, state: &mut History) -> Option<Action> {
             } else if scope.base.is_none() {
                 ui.weak("Choose a base to compare the branch.");
             }
+            let key = ui.make_persistent_id(("commit search", scroll_id));
+            let mut filter = ui
+                .data_mut(|d| d.remove_temp::<String>(key))
+                .unwrap_or_default();
+            ui.add(
+                TextEdit::singleline(&mut filter)
+                    .hint_text("Filter loaded commits")
+                    .desired_width(f32::INFINITY)
+                    .char_limit(128),
+            )
+            .on_hover_text("Search loaded commit messages, IDs, authors and dates");
+            let query = filter.trim().to_lowercase();
+            ui.data_mut(|d| d.insert_temp(key, filter));
+            let visible = filtered_commits(&state.commits, &query);
             if state.commits.is_empty() && state.error.is_none() {
                 ui.weak(if state.scope.range == Range::Unique {
                     "No commits since the common ancestor."
                 } else {
                     "No commits yet."
                 });
+            } else if !query.is_empty() {
+                let hidden = state
+                    .selected
+                    .iter()
+                    .filter(|i| visible.binary_search(i).is_err())
+                    .count();
+                let mut text = format!("{} of {} loaded", visible.len(), state.commits.len());
+                if hidden > 0 {
+                    text.push_str(&format!(" · {hidden} selected outside filter"));
+                }
+                ui.label(RichText::new(text).size(11.).color(MUTED));
             } else {
                 ui.label(
                     RichText::new("Select commits · Shift-click for a range")
@@ -280,16 +318,13 @@ fn timeline(ui: &mut Ui, state: &mut History) -> Option<Action> {
             ui.spacing_mut().item_spacing.y = 0.;
             let height = 54.;
             let area = ui
-                .allocate_space(vec2(
-                    ui.available_width(),
-                    height * state.commits.len() as f32,
-                ))
+                .allocate_space(vec2(ui.available_width(), height * visible.len() as f32))
                 .1;
             let first = ((ui.clip_rect().top() - area.top()) / height).floor() as usize;
             let last = ((ui.clip_rect().bottom() - area.top()) / height).ceil() as usize;
-            for index in first..last.min(state.commits.len()) {
+            for (offset, &index) in visible.iter().enumerate().take(last).skip(first) {
                 let rect = Rect::from_min_size(
-                    area.min + vec2(0., index as f32 * height),
+                    area.min + vec2(0., offset as f32 * height),
                     vec2(area.width(), height),
                 );
                 if commit_row(
@@ -298,7 +333,12 @@ fn timeline(ui: &mut Ui, state: &mut History) -> Option<Action> {
                     &state.commits[index],
                     state.selected.binary_search(&index).is_ok(),
                 ) {
-                    state.toggle(index, ui.input(|i| i.modifiers.shift));
+                    let extend = ui.input(|i| i.modifiers.shift);
+                    if !query.is_empty() && extend {
+                        state.extend_visible(index, &visible);
+                    } else {
+                        state.toggle(index, extend);
+                    }
                 }
             }
             if state.more {
@@ -316,6 +356,21 @@ fn timeline(ui: &mut Ui, state: &mut History) -> Option<Action> {
             }
         });
     action
+}
+
+fn filtered_commits(commits: &[Commit], query: &str) -> Vec<usize> {
+    commits
+        .iter()
+        .enumerate()
+        .filter_map(|(i, commit)| {
+            (query.is_empty()
+                || commit.oid.contains(query)
+                || commit.subject.to_lowercase().contains(query)
+                || commit.author.to_lowercase().contains(query)
+                || commit.date.to_lowercase().contains(query))
+            .then_some(i)
+        })
+        .collect()
 }
 
 fn commit_row(ui: &mut Ui, r: Rect, commit: &Commit, selected: bool) -> bool {
@@ -376,6 +431,12 @@ fn commit_row(ui: &mut Ui, r: Rect, commit: &Commit, selected: bool) -> bool {
     response.widget_info(|| {
         WidgetInfo::selected(Role::CheckBox, response.enabled(), selected, &description)
     });
+    response.context_menu(|ui| {
+        if ui.button("Copy commit ID").clicked() {
+            ui.ctx().copy_text(commit.oid.clone());
+            ui.close();
+        }
+    });
     response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(description)
@@ -395,11 +456,24 @@ fn summary(totals: Totals) -> String {
     )
 }
 
-fn files_view(
-    ui: &mut Ui,
-    state: &History,
-    comparison: &crate::workbench::changes::history::Comparison,
-) -> Option<Action> {
+fn matching(comparison: &Comparison, filter: &str) -> Vec<usize> {
+    let query = filter.trim().to_lowercase();
+    comparison
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, file)| {
+            (query.is_empty()
+                || file.change.path.to_lowercase().contains(&query)
+                || file
+                    .original()
+                    .is_some_and(|s| s.to_lowercase().contains(&query)))
+            .then_some(i)
+        })
+        .collect()
+}
+
+fn files_view(ui: &mut Ui, state: &History, comparison: &Comparison) -> Option<Action> {
     let title = if comparison.selected {
         format!("{} selected · first-parent edits", state.selected.len())
     } else {
@@ -428,20 +502,9 @@ fn files_view(
             .char_limit(256)
             .desired_width(f32::INFINITY),
     );
+    let paths = matching(comparison, &filter);
     let query = filter.trim().to_lowercase();
     ui.data_mut(|d| d.insert_temp(key, filter));
-    let paths = comparison
-        .files
-        .iter()
-        .enumerate()
-        .filter(|(_, file)| {
-            query.is_empty()
-                || file.change.path.to_lowercase().contains(&query)
-                || file
-                    .original()
-                    .is_some_and(|s| s.to_lowercase().contains(&query))
-        })
-        .collect::<Vec<_>>();
     if paths.is_empty() {
         ui.weak("No matching files");
     }
@@ -452,7 +515,8 @@ fn files_view(
         .auto_shrink([false, false])
         .show_rows(ui, ROW, paths.len(), |ui, range| {
             for offset in range {
-                let (index, file) = paths[offset];
+                let index = paths[offset];
+                let file = &comparison.files[index];
                 let hit = ui
                     .push_id(index, |ui| {
                         file_row(
@@ -469,9 +533,42 @@ fn files_view(
                     hit
                 };
                 if hit.clicked() {
-                    action = Some(Action::Preview(index, 3));
+                    action = Some(Action::Preview(index, state.context.max(3)));
                 }
             }
         });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtered_range_selects_only_the_displayed_commits_and_never_renumbers_them() {
+        let mut history = History::default();
+        for text in ["Fix Alpha", "unrelated", "fix Beta", "other", "fix 中文"] {
+            let number = history.commits.len() + 1;
+            history.commits.push(Commit {
+                oid: format!("{number:040x}"),
+                parent: None,
+                author: "Élodie".into(),
+                subject: text.into(),
+                date: "2026-12-25 UTC".into(),
+                merge: false,
+                totals: None,
+            });
+        }
+        let shown = filtered_commits(&history.commits, "fix");
+        assert_eq!(shown, [0, 2, 4]);
+        history.toggle(0, false);
+        history.extend_visible(4, &shown);
+        assert_eq!(history.selected, shown);
+        history.extend_visible(3, &shown);
+        assert_eq!(history.selected, shown);
+        assert_eq!(filtered_commits(&history.commits, "élodie").len(), 5);
+        assert_eq!(filtered_commits(&history.commits, "中文"), [4]);
+        assert_eq!(filtered_commits(&history.commits, "00003"), [2]);
+        assert_eq!(filtered_commits(&history.commits, "25 utc").len(), 5);
+    }
 }

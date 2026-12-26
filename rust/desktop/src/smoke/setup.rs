@@ -26,7 +26,7 @@ impl Smoke {
         let target = match self.step {
             0 | 30 => {
                 assert!(!app.settings.open && !app.menu && app.accounts.is_none());
-                assert!(ready("Set up a model"));
+                assert!(ready("Continue setup"));
                 if self.step == 30 {
                     assert_eq!(
                         fs::read_to_string(self.output.join("setup-chat")).unwrap(),
@@ -39,8 +39,9 @@ impl Smoke {
                     ""
                 }
             }
-            1 if self.output.join("setup-welcome.png").exists() => "Set up a model",
-            2 if ready("Open Accounts") => {
+            1 if self.output.join("setup-welcome.png").exists() => "Continue setup",
+            2 if app.menu && ready("With a cloud provider") => "With a cloud provider",
+            40 if app.menu && ready("Open Accounts") => {
                 assert!(
                     app.accounts.is_none() && app.settings.local.is_none() && app.server.is_none()
                 );
@@ -110,7 +111,7 @@ impl Smoke {
                 if !app.menu
                     && !app.settings.open
                     && !app.tasks.open
-                    && ready("Set up a model") =>
+                    && ready("Continue setup") =>
             {
                 fs::write(self.output.join("ready"), b"no provider configured").unwrap();
                 self.step = 22;
@@ -122,13 +123,17 @@ impl Smoke {
             let Some(&pos) = app.manager.targets.get(target) else {
                 return;
             };
-            if trial && self.target.replace(pos) != Some(pos) {
+            if self.target.replace(pos) != Some(pos) {
                 return;
             }
             self.target = None;
             self.click(pos);
         }
-        self.step += 1;
+        self.step = match self.step {
+            2 => 40,
+            40 => 3,
+            n => n + 1,
+        };
         eprintln!("Native smoke step {}", self.step);
     }
 }

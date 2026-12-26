@@ -1,3 +1,4 @@
+pub(crate) mod capabilities;
 pub(crate) mod hub;
 pub(crate) mod prewarm;
 
@@ -184,6 +185,7 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Library {
+    pub capabilities: Option<capabilities::Snapshot>,
     pub startup_supported: bool,
     pub startup: Option<Box<prewarm::State>>,
     pub hub: Option<Box<hub::Panel>>,
@@ -244,6 +246,7 @@ impl Library {
         {
             return None;
         }
+        self.capabilities = None;
         self.hub = None;
         self.notice = None;
         self.data = None;
@@ -279,6 +282,7 @@ impl Library {
             target: cmd["model_id"].as_str().map(str::to_owned),
             deadline: now + Duration::from_secs(120),
         });
+        self.capabilities = None;
         self.hub = None;
         self.data = None;
         Some(cmd)
@@ -293,6 +297,7 @@ impl Library {
     }
 
     fn uncertain(&mut self) {
+        self.capabilities = None;
         self.hub = None;
         self.pending = None;
         self.confirmation = None;
@@ -302,6 +307,9 @@ impl Library {
     }
 
     pub fn failed(&mut self, frame: &Value) -> bool {
+        if self.capabilities.as_mut().is_some_and(|s| s.failed(frame)) {
+            return true;
+        }
         if let Some(startup) = self.startup.as_mut() {
             return startup.failed(frame);
         }

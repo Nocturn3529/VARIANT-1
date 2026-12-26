@@ -3,7 +3,7 @@ use crate::native::speech::{bound_url, field, Speech, SpeechTarget};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 
-fn destination(cap: &str, id: &str, cfg: &Value) -> Option<String> {
+pub(super) fn destination(cap: &str, id: &str, cfg: &Value) -> Option<String> {
     let target = match id {
         "local" | "piper" | "kittentts" | "neutts" => return Some("local".into()),
         "edge" => return Some("Microsoft Edge".into()),
@@ -32,7 +32,7 @@ fn destination(cap: &str, id: &str, cfg: &Value) -> Option<String> {
     (host.is_loopback() && matches!(url.path(), "/" | "/v1" | "/api/v1")).then_some(target)
 }
 
-fn label(raw: &str) -> &str {
+pub(super) fn label(raw: &str) -> &str {
     if raw.len() <= 160
         && raw
             .bytes()

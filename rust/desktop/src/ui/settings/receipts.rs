@@ -6,6 +6,7 @@ use crate::accounts::{Accounts, Reply, Stage, endpoints};
 
 #[derive(Default)]
 pub(in crate::ui) struct Receipts {
+    pub(super) peer_lookups: crate::peers::Lookups,
     // At most one entry per page. Opening a second editor for that page is
     // blocked until verification, timeout or a change of owner.
     held: std::collections::HashMap<Page, Held>,

@@ -158,14 +158,53 @@ impl Runtime {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
+struct Queue {
+    revision: Option<u64>,
+    tickets: Vec<String>,
+}
+
+impl Queue {
+    fn capture(deck: &Deck) -> Self {
+        let state = &deck.current().expect("ready tool owner").controls;
+        Self {
+            revision: state.queue_revision(),
+            tickets: state.items.iter().map(|item| item.ticket.clone()).collect(),
+        }
+    }
+
+    fn matches(&self, deck: &Deck) -> bool {
+        deck.current().is_some_and(|c| {
+            c.controls.queue_revision() == self.revision
+                && c.controls
+                    .items
+                    .iter()
+                    .map(|item| &item.ticket)
+                    .eq(&self.tickets)
+        })
+    }
+
+    fn wire(&self) -> Value {
+        json!({"revision":self.revision, "tickets":self.tickets})
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Snapshot {
     pub catalog: Catalog,
     runtime: Runtime,
+    queue: Queue,
 }
 
 impl Snapshot {
+    pub fn parked_count(&self) -> usize {
+        self.queue.tickets.len()
+    }
+
     pub fn action(&self) -> Option<Change> {
         let c = &self.catalog;
+        if self.parked_count() > 0 {
+            return (c.rebase && self.runtime.python == Python::Absent).then_some(Change::Rebase);
+        }
         let reset = c.source == "native" && !c.rebase && c.current == c.release;
         match self.runtime.python {
             Python::Ready(g) if g == c.generation && reset && c.idle_reset => Some(Change::Reset),
@@ -193,12 +232,15 @@ struct Read {
     catalog: Option<Catalog>,
     runtime: Option<Runtime>,
     review: bool,
+    queue: Queue,
+    proof: Option<Value>,
     deadline: Instant,
 }
 
 struct Write {
     id: String,
     change: Change,
+    proof: Option<Value>,
     deadline: Instant,
 }
 
@@ -209,6 +251,7 @@ pub struct Tools {
     pub snapshot: Option<Snapshot>,
     read: Option<Read>,
     review_until: Option<Instant>,
+    parked_review: Option<Value>,
     write: Option<Write>,
     reload: bool,
     refresh_deck: bool,
@@ -216,6 +259,11 @@ pub struct Tools {
 }
 
 pub fn idle(deck: &Deck) -> bool {
+    // Continuity, restore and cell controls still require an empty queue.
+    available(deck) && deck.current().is_some_and(|c| c.controls.items.is_empty())
+}
+
+pub fn available(deck: &Deck) -> bool {
     !deck.active.is_empty()
         && deck.ready()
         && !deck.questions.pending(&deck.active)
@@ -224,7 +272,10 @@ pub fn idle(deck: &Deck) -> bool {
                 && c.controls_idle()
                 && c.controls.ready()
                 && c.goals.synced
-                && c.controls.items.is_empty()
+                && (c.controls.items.is_empty()
+                    || (!c.controls_waiting()
+                        && c.controls.queue_revision().is_some()
+                        && c.controls.items.iter().all(|i| i.state == "parked")))
                 && c.goals
                     .current
                     .as_ref()
@@ -247,12 +298,13 @@ impl Tools {
     }
     pub fn cancel(&mut self) {
         self.review_until = None;
+        self.parked_review = None;
     }
     fn invalidate(&mut self, note: &'static str) {
         self.read = None;
         self.write = None;
         self.snapshot = None;
-        self.review_until = None;
+        self.cancel();
         self.note = note;
         self.reload = false;
     }
@@ -284,11 +336,24 @@ impl Tools {
             self.cancel();
             self.note = "Confirmation expired. Review the current details again.";
         }
-        if !idle(deck) && !self.writing() {
+        if !available(deck) && !self.writing() {
             self.invalidate("");
             self.reload = true;
-        } else if self.reload && idle(deck) {
-            let mut commands = self.read_pair(false, now);
+        } else if !self.writing()
+            && (self
+                .read
+                .as_ref()
+                .is_some_and(|read| !read.queue.matches(deck))
+                || self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| !s.queue.matches(deck)))
+        {
+            self.invalidate(STALE);
+            self.reload = true;
+        }
+        if self.reload && available(deck) {
+            let mut commands = self.read_pair(deck, false, now);
             if std::mem::take(&mut self.refresh_deck) {
                 if let Some(inventory) = deck.inventory() {
                     commands.push(inventory);
@@ -302,15 +367,19 @@ impl Tools {
     pub fn load(&mut self, deck: &Deck, review: bool, now: Instant) -> Vec<Value> {
         if self.waiting()
             || !self.active(deck)
-            || !idle(deck)
-            || (review && self.snapshot.as_ref().and_then(Snapshot::action).is_none())
+            || !available(deck)
+            || (review
+                && !self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.queue.matches(deck) && s.action().is_some()))
         {
             return Vec::new();
         }
         self.note = "";
-        self.read_pair(review, now)
+        self.read_pair(deck, review, now)
     }
-    fn read_pair(&mut self, review: bool, now: Instant) -> Vec<Value> {
+    fn read_pair(&mut self, deck: &Deck, review: bool, now: Instant) -> Vec<Value> {
         self.reload = false;
         self.cancel();
         if !review {
@@ -318,8 +387,14 @@ impl Tools {
         }
         let catalog_id = Uuid::new_v4().to_string();
         let runtime_id = Uuid::new_v4().to_string();
+        let queue = Queue::capture(deck);
+        let mut request = json!({"type":"tools:get","request_id":catalog_id});
+        if review && !queue.tickets.is_empty() {
+            request["chat_id"] = self.owner.clone().into();
+            request["parked_queue"] = queue.wire();
+        }
         let commands = vec![
-            json!({"type":"tools:get","request_id":catalog_id}),
+            request,
             json!({"type":"chat:runtime:get","request_id":runtime_id,"id":self.owner}),
         ];
         self.read = Some(Read {
@@ -328,16 +403,22 @@ impl Tools {
             catalog: None,
             runtime: None,
             review,
+            queue,
+            proof: None,
             deadline: now + TIMEOUT,
         });
         commands
     }
     pub fn confirm(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
         let until = self.review_until.take()?;
-        if !self.active(deck) || !idle(deck) || self.waiting() || until <= now {
+        let proof = self.parked_review.take();
+        if !self.active(deck) || !available(deck) || self.waiting() || until <= now {
             return None;
         }
         let snapshot = self.snapshot.as_ref()?;
+        if !snapshot.queue.matches(deck) || (snapshot.parked_count() > 0) != proof.is_some() {
+            return None;
+        }
         let change = snapshot.action()?;
         let c = &snapshot.catalog;
         let id = Uuid::new_v4().to_string();
@@ -351,14 +432,19 @@ impl Tools {
                 "expected_release_id":c.release, "target_release_id":c.current})
             }
         };
-        if change == Change::Rebase
-            && let Some(repair) = c.repair
-        {
-            cmd["expected_rebase_reason"] = repair.reason().into();
+        if change == Change::Rebase && (c.repair.is_some() || proof.is_some()) {
+            cmd["expected_rebase_reason"] = c
+                .repair
+                .map_or("stale_catalog_release", Repair::reason)
+                .into();
+        }
+        if let Some(proof) = &proof {
+            cmd["parked_review"] = proof.clone();
         }
         self.write = Some(Write {
             id,
             change,
+            proof,
             deadline: now + TIMEOUT,
         });
         Some(cmd)
@@ -396,6 +482,11 @@ impl Tools {
                         Catalog::parse(&msg["catalog"]).as_ref() != Some(&s.catalog)
                     }
                     "start" | "run:settled" if msg["session_id"] == self.owner => true,
+                    "goal:updated" | "chat:window:state"
+                        if msg["session_id"] == self.owner && s.parked_count() > 0 =>
+                    {
+                        true
+                    }
                     _ => false,
                 })
             {
@@ -419,7 +510,7 @@ impl Tools {
         let Some(read) = &mut self.read else {
             return false;
         };
-        if now >= read.deadline || !idle(deck) {
+        if now >= read.deadline || !available(deck) || !read.queue.matches(deck) {
             self.invalidate(STALE);
             return true;
         }
@@ -430,6 +521,7 @@ impl Tools {
                 && read.catalog.is_none()
             {
                 read.catalog = Catalog::parse(&msg["catalog"]);
+                read.proof = msg.get("parked_review").cloned();
                 read.catalog.is_some()
             } else {
                 false
@@ -449,19 +541,31 @@ impl Tools {
             return true;
         }
         if read.runtime.is_some() && read.catalog.is_some() {
+            let read = self.read.take().unwrap();
             let next = Snapshot {
-                catalog: read.catalog.take().unwrap(),
-                runtime: read.runtime.take().unwrap(),
+                catalog: read.catalog.unwrap(),
+                runtime: read.runtime.unwrap(),
+                queue: read.queue,
             };
             if read.review {
-                if self.snapshot.as_ref() == Some(&next) && next.action().is_some() {
+                let verified = match &read.proof {
+                    None => next.parked_count() == 0,
+                    Some(proof) => {
+                        next.parked_count() > 0
+                            && proof.as_object().is_some_and(|row| row.len() == 3)
+                            && label(&proof["review_id"]).is_some_and(|id| !id.is_empty())
+                            && proof["queue"] == next.queue.wire()
+                            && proof["mutation_revision"] == next.runtime.mutation_revision
+                    }
+                };
+                if verified && self.snapshot.as_ref() == Some(&next) && next.action().is_some() {
+                    self.parked_review = read.proof;
                     self.review_until = Some(now + Duration::from_secs(30));
                 } else {
                     self.note = STALE;
                 }
             }
             self.snapshot = Some(next);
-            self.read = None;
         }
         true
     }
@@ -489,13 +593,14 @@ fn receipt(owner: &str, write: &Write, c: &Catalog, msg: &Value, now: Instant) -
     if kind == format!("{}:rejected", write.change.event()) && msg["may_have_applied"] == false {
         return match msg["error"].as_str() {
             Some("release_kernel_first") => "Close this chat’s Python session first.",
-            Some("session_busy") => "Wait for the active turn to finish.",
-            Some("stale_catalog") => STALE,
+            Some("session_busy") => "Check the active turn, goal and queue before trying again.",
+            Some("stale_catalog" | "stale_queue_revision" | "catalog_owner_required") => STALE,
             _ => "The host declined this change. Check the latest details.",
         };
     }
     if kind != format!("{}:done", write.change.event())
         || r["chat_id"] != owner
+        || r.get("parked_review") != write.proof.as_ref()
         || r["catalog_release_id"] != c.current
         || r["mount_revision"]
             .as_u64()

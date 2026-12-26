@@ -1,8 +1,10 @@
 mod correction;
 mod observation;
 mod outcome;
+mod plan;
 mod summary;
 pub(super) use outcome::Outcome;
+pub(super) use plan::PlanNotice;
 
 use super::catalog::RoutePin;
 use super::receipts::Totals;
@@ -56,7 +58,7 @@ impl ModelCall<'_> {
         route: &Value,
         request: PreparedChatRequest,
         record: &mut usage::Recording,
-        summary: &mut summary::PublicSummary<'_>,
+        streams: &mut summary::Streams<'_>,
     ) -> Result<AssistantTurn, ResponseError> {
         let mut generation = self.native.catalog.model_generation();
         let current = || {
@@ -116,9 +118,7 @@ impl ModelCall<'_> {
                     }
                     generation = latest;
                 }
-                if let ModelEvent::Summary(part) = &event {
-                    summary.append(part);
-                }
+                streams.append(&event);
                 if let ModelEvent::Text(token) = event {
                     record.first_token();
                     let Some(chat) = self.chat else { continue };
@@ -222,6 +222,12 @@ impl ModelCall<'_> {
                 .admit(self.policy, route, profile, &self.native.catalog)?;
         let request = match prepared {
             Some(request) => request,
+            None if self.chat.is_some()
+                && matches!(kind, RequestKind::Chat | RequestKind::PlainChat)
+                && summary::available(route, &Value::Null) =>
+            {
+                profile.prepare_interactive(history, &admitted.options, self.replay)?
+            }
             None => profile.prepare_with_replay(history, &admitted.options, self.replay)?,
         };
         let receipt = request.response_receipt();
@@ -257,14 +263,19 @@ impl ModelCall<'_> {
         );
         self.native.notify(self.sid, record.manifest(), None);
         let tick = Instant::now();
-        let mut summary =
-            summary::PublicSummary::new(self.chat, route, &request.payload, totals.attempts + 1);
+        let mut streams = summary::Streams::new(
+            self.chat.filter(|_| kind != RequestKind::Compaction),
+            route,
+            &request,
+            totals.attempts + 1,
+            &totals.provider_summaries,
+        );
         let attempted = !*self.cancel.borrow();
         let result = if !attempted {
             Err(ResponseError::Cancelled)
         } else {
             totals.attempts += 1;
-            self.request(&client, route, request, &mut record, &mut summary)
+            self.request(&client, route, request, &mut record, &mut streams)
                 .await
         };
         let account = correction::Account::from_profile(profile);
@@ -274,11 +285,9 @@ impl ModelCall<'_> {
             Some(run) => run.classify(result.as_ref().map_err(|err| *err), history),
             None => Outcome::classify(result.as_ref().map_err(|err| *err), None),
         };
-        let summary = summary.finish(outcome).await;
-        let no_content = !record.generated_content && summary.is_none();
-        if let Some(row) = summary {
-            totals.provider_summaries.push(row);
-        }
+        let rows = streams.finish(outcome).await;
+        let no_content = !record.generated_content && rows.is_empty();
+        totals.provider_summaries.extend(rows);
         let before_output = !record.output_started;
         let measured = result
             .as_ref()
@@ -321,7 +330,11 @@ impl ModelCall<'_> {
         if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
             chat.charge(&goal, totals.attempts, goal_tokens).await?;
         }
-        let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
+        let response = result.map_err(|err| {
+            PlanNotice::from_response(field(route, "provider"), err, &receipt.borrow())
+                .map(anyhow::Error::msg)
+                .unwrap_or_else(|| anyhow::anyhow!("model request failed"))
+        })?;
         if !outcome.succeeded() {
             if let Some(run) = calls.filter(|_| recorded && no_content && !*self.cancel.borrow()) {
                 run.consider(outcome, &response, account);

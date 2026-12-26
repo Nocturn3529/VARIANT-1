@@ -335,7 +335,7 @@ fn expiry_and_success_payloads_require_valid_typed_fields() {
 #[cfg(unix)]
 #[tokio::test]
 async fn checked_exchange_seals_tokens_and_refresh_preserves_the_login_only_in_the_same_store() {
-    use super::super::{principal, status, with_access, Account, Pending};
+    use super::super::{inspect_token, principal, status, Account, Pending};
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let root = tempfile::tempdir().unwrap();
@@ -369,7 +369,8 @@ async fn checked_exchange_seals_tokens_and_refresh_preserves_the_login_only_in_t
     assert!(principal(CN, &row).is_none());
     assert!(!row.to_string().contains("fixture-access"));
     let at = now().unwrap();
-    assert!(status(WORLD, &row, at)["usable"] == true);
+    assert!(status(WORLD, &row, at)["usable"] == false);
+    assert!(status(WORLD, &row, at)["disconnect_only"] == true);
     assert!(!status(WORLD, &row, at).to_string().contains("fernet:"));
     assert!(!Account::due(WORLD, &row, at));
     assert!(Account::due(
@@ -378,8 +379,14 @@ async fn checked_exchange_seals_tokens_and_refresh_preserves_the_login_only_in_t
         row["expires_at"].as_u64().unwrap() - 120
     ));
     let account = Account::open(WORLD, &key).unwrap();
-    assert!(with_access(&account.store, WORLD, &row, at, |s| s == "fixture-access").unwrap());
-    assert!(with_access(&account.store, CN, &row, at, |_| ()).is_err());
+    assert!(
+        super::super::with_access(&account.store, WORLD, &row, at, |_| panic!(
+            "legacy model access"
+        ))
+        .is_err()
+    );
+    assert!(inspect_token(&account.store, WORLD, &row, at, |s| s == "fixture-access").unwrap());
+    assert!(inspect_token(&account.store, CN, &row, at, |_| ()).is_err());
     let renewed = refresh_at(WORLD, "fixture-refresh", server.address)
         .await
         .unwrap();

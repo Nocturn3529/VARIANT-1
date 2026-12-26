@@ -1,10 +1,28 @@
 use super::{PendingTurn, Step};
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReasoningSource {
+    Text,
+    Summary,
+}
+
+impl ReasoningSource {
+    pub(crate) fn parse(source: &Value) -> Option<Self> {
+        match source.as_str()? {
+            "provider_summary" => Some(Self::Summary),
+            "provider_reasoning" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PublicSummary {
+    pub source: ReasoningSource,
     pub id: String,
     pub segment: u64,
+    pub page: u64,
     pub revision: u64,
     pub text: String,
     pub running: bool,
@@ -12,22 +30,20 @@ pub struct PublicSummary {
 
 impl PublicSummary {
     fn parse(row: &Value, live: bool) -> Option<Self> {
-        let (id, text) = if live {
-            if row["summary_source"] != "provider_summary" {
-                return None;
-            }
-            ("summary_id", "text")
+        let (id, text, source) = if live {
+            ("summary_id", "text", "summary_source")
         } else {
-            if row["kind"] != "thinking"
-                || row["source"] != "provider_summary"
-                || row["status"] != "done"
-            {
+            if row["kind"] != "thinking" || row["status"] != "done" {
                 return None;
             }
-            ("id", "detail")
+            ("id", "detail", "source")
         };
+        let source = ReasoningSource::parse(&row[source])?;
         let id = row[id].as_str()?;
-        let suffix = id.strip_prefix("summary_")?;
+        let suffix = id.strip_prefix(match source {
+            ReasoningSource::Summary => "summary_",
+            ReasoningSource::Text => "thought_",
+        })?;
         if suffix.len() != 32
             || !suffix
                 .bytes()
@@ -36,6 +52,10 @@ impl PublicSummary {
             return None;
         }
         let segment = row["segment"].as_u64().filter(|n| *n > 0)?;
+        let page = match row.get("summary_page") {
+            Some(value) => value.as_u64().filter(|n| (1..=200).contains(n))?,
+            None => 1,
+        };
         let revision = row["summary_revision"].as_u64().filter(|n| *n > 0)?;
         let text = match row["status"].as_str()? {
             "running" | "done" => {
@@ -49,8 +69,10 @@ impl PublicSummary {
             _ => return None,
         };
         Some(Self {
+            source,
             id: id.to_owned(),
             segment,
+            page,
             revision,
             text: text.to_owned(),
             running: row["status"] == "running",
@@ -59,11 +81,14 @@ impl PublicSummary {
 
     fn merge(self, steps: &mut Vec<Step>, live: bool) {
         let mut count = 0;
-        for step in steps.iter_mut() {
+        let mut insert = steps.len();
+        for (index, step) in steps.iter_mut().enumerate() {
             if let Step::Summary(prior) = step {
                 count += 1;
                 if self.id == prior.id {
-                    if self.segment == prior.segment
+                    if self.source == prior.source
+                        && self.segment == prior.segment
+                        && self.page == prior.page
                         && self.revision > prior.revision
                         && (!live || prior.running || self.text.is_empty())
                     {
@@ -71,10 +96,18 @@ impl PublicSummary {
                     }
                     return;
                 }
+                // An intermediate snapshot can be skipped under load. The final
+                // reliable snapshot may deliver an earlier page out of order.
+                if self.segment == prior.segment
+                    && self.source == prior.source
+                    && self.page < prior.page
+                {
+                    insert = insert.min(index);
+                }
             }
         }
         if count < 200 {
-            steps.push(Step::Summary(self));
+            steps.insert(insert, Step::Summary(self));
         }
     }
 

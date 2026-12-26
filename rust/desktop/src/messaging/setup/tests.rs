@@ -230,3 +230,35 @@ fn setup_ack_must_match_the_actual_saved_settings() {
         assert!(p.data.is_none() && p.notice == super::super::UNKNOWN);
     }
 }
+
+#[test]
+fn telegram_poll_must_be_explicitly_reviewed_in_range_and_confirmed_by_the_snapshot() {
+    let now = Instant::now();
+    for match_value in [true, false] {
+        let (mut p, cmd) = Panel::open(1, now).unwrap();
+        let mut start = read(&cmd, false, false);
+        let row = &mut start["adapters"][0];
+        row["config"]["poll_timeout"] = json!(28);
+        row["setup_schema"] = json!({"fields":[{"kind":"Poll","label":"Long-poll timeout","placeholder":"25","advanced":true,"required":false}],"guide":false});
+        p.receive(1, &start, now);
+        p.act(1, Action::Tab(Tab::Setup), now);
+        p.act(1, Action::Setup(0), now);
+        assert_eq!(editing(&mut p).poll, Some(28));
+        for n in [4, 51, 255] {
+            editing(&mut p).poll = Some(n);
+            p.act(1, Action::ReviewSetup, now);
+            assert!(!editing(&mut p).reviewed);
+        }
+        editing(&mut p).poll = Some(42);
+        p.act(1, Action::ReviewSetup, now);
+        let save = p.act(1, Action::Confirm, now).unwrap();
+        assert_eq!(save["access"]["poll_timeout"], 42);
+        let mut ack = reply(&save);
+        if !match_value {
+            ack["adapters"][0]["config"]["poll_timeout"] = json!(25);
+        }
+        p.receive(1, &ack, now);
+        assert_eq!(p.notice.starts_with("Setup saved"), match_value);
+        assert!(p.act(1, Action::Confirm, now).is_none());
+    }
+}

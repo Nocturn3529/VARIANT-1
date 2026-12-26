@@ -1,4 +1,5 @@
 use super::*;
+use crate::messaging::schema::{Field, Kind, Schema};
 use crate::messaging::setup::{Controls, Form, Offer, Operation};
 
 pub(super) fn list(
@@ -11,7 +12,7 @@ pub(super) fn list(
         ui.weak("Refresh to review account setup.");
         return None;
     };
-    ui.label("Account setup is available only while an adapter is disabled and disconnected. Enable it separately in Policy.");
+    ui.label("Edit an account while it’s disabled and disconnected. Enable it in Policy, then connect separately.");
     let mut action = None;
     for (name, title) in [("telegram", "Telegram"), ("discord", "Discord")] {
         let Some(row) = data.policies.get(name) else {
@@ -21,6 +22,16 @@ pub(super) fn list(
         ui.push_id(name, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(title);
+                if let Some(address) = row.schema.as_ref().and_then(|s| s.guide(name)) {
+                    ui.hyperlink_to(
+                        if name == "telegram" {
+                            "BotFather ↗"
+                        } else {
+                            "Developer Portal ↗"
+                        },
+                        address,
+                    );
+                }
                 ui.weak(if !row.idle || row.enabled {
                     "Disable first"
                 } else if row.direct_token == Some(true) {
@@ -29,6 +40,22 @@ pub(super) fn list(
                     "No verified token"
                 });
             });
+            let Some(schema) = row.schema.as_ref() else {
+                ui.weak("The host didn’t supply a supported setup form.");
+                return;
+            };
+            if let Some(token) = schema.get(Kind::Token) {
+                ui.weak(format!(
+                    "{}{}  ·  {}",
+                    token.label,
+                    if token.required { " required" } else { "" },
+                    if token.placeholder.is_empty() {
+                        "Use a dedicated bot account."
+                    } else {
+                        &token.placeholder
+                    }
+                ));
+            }
             ui.horizontal_wrapped(|ui| {
                 for (index, offer) in setup
                     .offers
@@ -47,6 +74,7 @@ pub(super) fn list(
     }
     ui.separator();
     ui.weak("Token changes require Connected services in Accounts → Credential access and a restart. Existing conversations or pairings can prevent token replacement.");
+    ui.weak("Sender rules include advanced fields. Revoke a token at the service to invalidate it everywhere.");
     action
 }
 
@@ -60,7 +88,7 @@ fn endpoint(ui: &mut Ui, adapter: &str) {
     }
 }
 
-fn token(ui: &mut Ui, offer: &Offer, form: &mut Form) {
+fn token(ui: &mut Ui, offer: &Offer, form: &mut Form, spec: &Field) {
     endpoint(ui, &offer.adapter);
     if offer.operation == Operation::ClearToken {
         ui.label("This clears the encrypted token from this profile. It does not revoke the token at the service. Existing history may prevent saving a replacement here.");
@@ -72,10 +100,19 @@ fn token(ui: &mut Ui, offer: &Offer, form: &mut Form) {
         if form.reviewed {
             ui.weak("A new token was entered. It stays hidden.");
         } else {
+            ui.label(format!(
+                "{}{}",
+                spec.label,
+                if spec.required { " *" } else { "" }
+            ));
             let mut field = TextEdit::singleline(&mut *form.token)
                 .id_salt(("bot-token", &offer.adapter))
                 .password(true)
-                .hint_text("Bot token")
+                .hint_text(if spec.placeholder.is_empty() {
+                    spec.label.as_str()
+                } else {
+                    &spec.placeholder
+                })
                 .char_limit(4097)
                 .desired_width(f32::INFINITY)
                 .show(ui);
@@ -87,35 +124,79 @@ fn token(ui: &mut Ui, offer: &Offer, form: &mut Form) {
     }
 }
 
-fn edit_rules(ui: &mut Ui, offer: &Offer, form: &mut Form) {
+fn ids(ui: &mut Ui, label: &str, buf: &mut String, hint: &str) {
+    ui.label(label);
+    ui.add(
+        TextEdit::multiline(buf)
+            .id_salt(label)
+            .hint_text(hint)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY)
+            .font(TextStyle::Monospace),
+    );
+}
+
+fn setting(ui: &mut Ui, field: &Field, form: &mut Form) {
+    let label = &field.label;
+    match field.kind {
+        Kind::Users => ids(ui, label, &mut form.users, &field.placeholder),
+        Kind::Prefix => {
+            ui.label(label);
+            ui.add(
+                TextEdit::singleline(&mut form.prefix)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(if field.placeholder.is_empty() {
+                        "Optional"
+                    } else {
+                        &field.placeholder
+                    }),
+            );
+        }
+        Kind::Mentions => {
+            ui.checkbox(&mut form.mentions, label);
+            ui.weak("Replies to the bot also qualify.");
+        }
+        Kind::Poll => {
+            if let Some(seconds) = &mut form.poll {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(label);
+                    ui.add(DragValue::new(seconds).range(5..=50).suffix(" s"));
+                    if ui.small_button("Reset to 25 s").clicked() {
+                        *seconds = 25;
+                    }
+                });
+                ui.weak("Telegram waits 5–50 seconds for new messages per request.");
+            }
+        }
+        Kind::Token => {}
+    }
+}
+
+fn edit_rules(ui: &mut Ui, offer: &Offer, form: &mut Form, schema: &Schema) {
     ui.label("Enter decimal IDs separated by commas or new lines, up to 128 per list.");
     if offer.adapter == "telegram" {
         ui.weak("Telegram conversation IDs may be negative.");
     }
-    for (label, buf) in [
-        ("Allowed user IDs", &mut form.users),
-        ("Allowed conversation IDs", &mut form.rooms),
-    ] {
-        ui.label(label);
-        ui.add(
-            TextEdit::multiline(buf)
-                .id_salt(label)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .font(TextStyle::Monospace),
-        );
-    }
-    ui.label("Required prefix");
-    ui.add(
-        TextEdit::singleline(&mut form.prefix)
-            .desired_width(f32::INFINITY)
-            .hint_text("Optional"),
+    ids(
+        ui,
+        "Allowed conversation IDs",
+        &mut form.rooms,
+        "All conversations if blank",
     );
-    if offer.adapter == "discord" {
-        ui.checkbox(
-            &mut form.mentions,
-            "Require a mention or reply to this bot in servers",
-        );
+    let public = || schema.fields.iter().filter(|f| f.kind != Kind::Token);
+    for f in public().filter(|f| !f.advanced) {
+        setting(ui, f, form);
+    }
+    let count = public().filter(|f| f.advanced).count();
+    if count > 0 {
+        CollapsingHeader::new(format!("Advanced fields ({count})"))
+            .id_salt(("messaging advanced", &offer.adapter))
+            .default_open(true)
+            .show(ui, |ui| {
+                for f in public().filter(|f| f.advanced) {
+                    setting(ui, f, form);
+                }
+            });
     }
     if !form.ready(offer) {
         ui.label("Check for duplicate or invalid IDs, leading zeros and the prefix. Use at most 128 bytes for the prefix, with no outer spaces or controls.");
@@ -148,6 +229,9 @@ fn review_rules(ui: &mut Ui, offer: &Offer, form: &Form, data: &Snapshot, row: &
         })
         .monospace(),
     );
+    if let Some(seconds) = form.poll {
+        field(ui, "Long poll", RichText::new(format!("{seconds} s")));
+    }
     if offer.adapter == "discord" {
         field(
             ui,
@@ -208,10 +292,10 @@ pub(super) fn edit(
         if form.reviewed {
             review_rules(ui, offer, form, data, row);
         } else {
-            edit_rules(ui, offer, form);
+            edit_rules(ui, offer, form, row.schema.as_ref()?);
         }
     } else {
-        token(ui, offer, form);
+        token(ui, offer, form, row.schema.as_ref()?.get(Kind::Token)?);
     }
     ui.weak("Saving keeps the adapter disabled and leaves pairings unchanged. It makes no connection and sends no messages.");
     ui.weak(format!("Review expires in {seconds} s"));

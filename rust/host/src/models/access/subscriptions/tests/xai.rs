@@ -135,7 +135,9 @@ fn revoked_expired_or_foreign_records_cannot_rebind_a_pending_request_to_a_key()
         .consume(Some(&Arc::downgrade(&access.identity))));
     f.config["cloud"]["oauth"][XAI]["refresh_token"] = "".into();
     let authorized = f.access();
-    assert!(!pending(&f, &authorized).is_xai_subscription());
+    assert!(authorized.catalog(&f.config).unwrap().is_empty());
+    assert!(authorized.subscription_discovery(&f.config, XAI).is_err());
+    assert!(ModelAccess::builtin_discovery(&f.config, Some(&f.selector), XAI).is_err());
     f.config["cloud"]["xai_credential_policy"] = "subscription_first".into();
     assert!(f.access().catalog(&f.config).unwrap().is_empty());
     f.config["cloud"]["oauth"][XAI]["expires_at"] = (now().unwrap() + 7200).into();

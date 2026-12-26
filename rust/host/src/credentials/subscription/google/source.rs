@@ -1,5 +1,8 @@
 use super::{oauth, INVALID};
-use anyhow::{ensure, Context, Result};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{ensure, Result};
+#[cfg(all(unix, test))]
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +15,7 @@ pub struct Source {
     file: PathBuf,
 }
 
+#[cfg(all(unix, test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fields<'a> {
@@ -35,14 +39,11 @@ fn private(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 impl Source {
-    pub fn selected(profile_only: bool) -> Option<Self> {
-        if profile_only || !cfg!(unix) {
-            return None;
-        }
-        let path = std::env::var_os("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT")?;
-        Self::read(Path::new(&path)).ok()
+    pub fn selected(_profile_only: bool) -> Option<Self> {
+        None
     }
 
+    #[cfg(all(unix, test))]
     pub(super) fn read(path: &Path) -> Result<Self> {
         let raw = private(path)?;
         ensure!(raw.trim_ascii_start().starts_with(b"{"), INVALID);

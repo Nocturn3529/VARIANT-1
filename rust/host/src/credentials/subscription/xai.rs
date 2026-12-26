@@ -1,21 +1,32 @@
+#[cfg(test)]
 mod callback;
+#[cfg(test)]
 pub(super) mod pkce;
 
-use super::{now, sealed, Account, Change, INVALID};
+use super::sealed;
+#[cfg(test)]
+use super::{now, Account, Change, INVALID};
+#[cfg(test)]
 use anyhow::{anyhow, ensure, Context, Result};
+#[cfg(test)]
 use axum::body::Bytes;
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE},
     Engine,
 };
+#[cfg(test)]
 use reqwest::{header, Client, StatusCode};
+#[cfg(test)]
 use serde::{de::IgnoredAny, Deserialize, Deserializer};
 use serde_json::Value;
+#[cfg(test)]
 use std::time::Duration;
 use zeroize::Zeroizing;
 
 const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+#[cfg(test)]
 const ENDPOINT: &str = "https://auth.x.ai/oauth2/token";
+#[cfg(test)]
 const LIMIT: usize = 64 * 1024;
 const MAX_EXPIRY: u64 = 253_402_300_799;
 
@@ -27,10 +38,15 @@ pub(super) enum Choice {
 
 pub(super) fn choice(cloud: &Value) -> Option<Choice> {
     let policy = match &cloud["xai_credential_policy"] {
-        Value::Null => "subscription_first",
+        Value::Null => "",
         Value::String(value) => value.as_str(),
         _ => return None,
     };
+    if policy == super::XAI_PER_CHAT {
+        return (cloud["oauth"].is_null()
+            || cloud["oauth"].is_object() && cloud["oauth"].get("xai").is_none())
+        .then_some(Choice::Key);
+    }
     if policy == "api_key_only" {
         return Some(Choice::Key);
     }
@@ -41,19 +57,11 @@ pub(super) fn choice(cloud: &Value) -> Option<Choice> {
     {
         return None;
     }
-    let row = &cloud["oauth"]["xai"];
-    if row.is_null() || row.as_object().is_some_and(|r| r.is_empty()) {
-        return (policy != "subscription_only").then_some(Choice::Key);
-    }
+    let Some(row) = cloud["oauth"].get("xai") else {
+        return policy.is_empty().then_some(Choice::Key);
+    };
     if !super::owned("xai", row) {
         return None;
-    }
-    if policy == "try_both"
-        && sealed(&row["access_token"])
-        && !sealed(&row["refresh_token"])
-        && !super::usable(row, now().ok()?)
-    {
-        return Some(Choice::Key);
     }
     Some(Choice::Subscription)
 }
@@ -126,18 +134,22 @@ pub(super) fn owned(row: &Value) -> bool {
             || (envelope(&row["access_token"]) && (1..=MAX_EXPIRY).contains(&expiry)))
 }
 
+#[cfg(test)]
 fn token(value: &str) -> bool {
     (1..=16 * 1024).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
+#[cfg(test)]
 struct Secret(Zeroizing<String>);
 
+#[cfg(test)]
 impl<'de> Deserialize<'de> for Secret {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d).map(|s| Self(Zeroizing::new(s)))
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Lifetime {
@@ -145,6 +157,7 @@ enum Lifetime {
     Text(String),
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Reply {
     access_token: Secret,
@@ -157,6 +170,7 @@ struct Reply {
     error_description: Option<IgnoredAny>,
 }
 
+#[cfg(test)]
 impl Reply {
     fn finish(self, account: Account, mut row: Value, previous: &str) -> Result<Change> {
         ensure!(
@@ -206,6 +220,7 @@ impl Reply {
     }
 }
 
+#[cfg(test)]
 fn complete(reply: Reply, account: Account) -> Result<Change> {
     let row = serde_json::json!({
         "provider":"xai","client_id": CLIENT_ID,"auth_flow":"pkce",
@@ -215,6 +230,7 @@ fn complete(reply: Reply, account: Account) -> Result<Change> {
     reply.finish(account, row, "")
 }
 
+#[cfg(test)]
 pub(super) async fn authorize(
     pending: pkce::Pending,
     account: Account,
@@ -227,6 +243,7 @@ pub(super) async fn authorize(
     complete(reply, account)
 }
 
+#[cfg(test)]
 fn form(previous: &str) -> Bytes {
     let prefix = "grant_type=refresh_token&client_id=";
     let mut body = Zeroizing::new(Vec::with_capacity(128 + 3 * previous.len()));
@@ -244,11 +261,13 @@ fn form(previous: &str) -> Bytes {
     Bytes::from_owner(body)
 }
 
+#[cfg(test)]
 struct Issuer {
     #[cfg(test)]
     local: Option<std::net::SocketAddr>,
 }
 
+#[cfg(test)]
 impl Issuer {
     async fn request(&self, previous: &str) -> Result<Reply> {
         ensure!(token(previous), INVALID);
@@ -292,17 +311,6 @@ impl Issuer {
         }
         serde_json::from_slice(&data).map_err(|_| anyhow!(INVALID))
     }
-}
-
-pub(super) async fn refresh(account: Account, row: Value, previous: &str) -> Result<Change> {
-    let issuer = Issuer {
-        #[cfg(test)]
-        local: None,
-    };
-    issuer
-        .request(previous)
-        .await?
-        .finish(account, row, previous)
 }
 
 #[cfg(test)]
@@ -382,22 +390,19 @@ mod tests {
             expired["oauth"]["xai"]["expires_at"] = 1.into();
             assert_eq!(selection(&expired), (true, false));
             expired["oauth"]["xai"]["refresh_token"] = "".into();
-            assert_eq!(
-                selection(&expired),
-                if cloud["xai_credential_policy"] == "try_both" {
-                    (false, true)
-                } else {
-                    (true, false)
-                }
-            );
+            assert_eq!(selection(&expired), (true, false));
             for absent in [json!({}), Value::Null] {
                 let mut fresh = cloud.clone();
                 fresh["oauth"]["xai"] = absent;
-                assert_eq!(
-                    selection(&fresh),
-                    (false, fresh["xai_credential_policy"] != "subscription_only")
-                );
+                assert_eq!(selection(&fresh), (false, false));
+                assert!(super::super::xai_key_setup(&fresh, PROVIDER));
             }
+            let mut missing = cloud.clone();
+            missing["oauth"] = json!({});
+            let blank = missing["xai_credential_policy"].is_null()
+                || missing["xai_credential_policy"] == "";
+            assert_eq!(selection(&missing), (false, blank));
+            assert_eq!(super::super::xai_key_setup(&missing, PROVIDER), !blank);
             let mut malformed = cloud.clone();
             malformed["oauth"]["xai"] = json!({"account":"unknown"});
             assert_eq!(selection(&malformed), (false, false));
@@ -489,7 +494,12 @@ mod tests {
         assert!(active(PROVIDER, &invalidated, at));
         assert!(Account::due(PROVIDER, &invalidated, at));
         let state = status(PROVIDER, &invalidated, at);
-        assert!(state["needs_refresh"] == true && state["usable"] == false);
+        assert!(state["disconnect_only"] == true && state["stored"] == true);
+        assert!(
+            state["needs_refresh"] == false
+                && state["usable"] == false
+                && state["connected"] == false
+        );
         assert_eq!(state["adapter"], "xai.responses");
         assert_eq!(state["auth_flow"], "pkce");
     }
@@ -611,14 +621,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn python_record_only_refresh_uses_one_form_and_preserves_the_account() {
-        use super::super::{account_id, with_access};
+        use super::super::{account_id, inspect_token};
         let (_dir, key) = vault();
         let account = || Account::open(PROVIDER, &key).unwrap();
         rejected(account().start().await);
         let mut row = expired(&account());
         let login = principal(PROVIDER, &row).unwrap();
         let now = now().unwrap();
-        assert!(with_access(&account().store, PROVIDER, &row, now, |_| ()).is_err());
+        assert!(inspect_token(&account().store, PROVIDER, &row, now, |_| ()).is_err());
         row["access_token"] = "".into();
         row["expires_at"] = 0.into();
         let original = row.clone();
@@ -650,7 +660,7 @@ mod tests {
                 }
             );
             assert!(
-                with_access(&account().store, PROVIDER, &row, now, |secret| secret
+                inspect_token(&account().store, PROVIDER, &row, now, |secret| secret
                     == expected)
                 .unwrap()
             );
@@ -658,7 +668,8 @@ mod tests {
             assert!(!row.to_string().contains(expected));
             assert!(!row.to_string().contains("fixture-rotated"));
             let state = status(PROVIDER, &row, now);
-            assert_eq!(state["connected"], true);
+            assert_eq!(state["connected"], false);
+            assert_eq!(state["disconnect_only"], true);
             assert_eq!(state["account_id_present"], true);
             for key in [
                 expected,
@@ -682,7 +693,7 @@ mod tests {
         other["account_id"] = "other".into();
         assert_ne!(principal(PROVIDER, &other), Some(login));
         std::fs::write(&key, fernet::Fernet::generate_key()).unwrap();
-        assert!(with_access(&account().store, PROVIDER, &row, now, |_| ()).is_err());
+        assert!(inspect_token(&account().store, PROVIDER, &row, now, |_| ()).is_err());
     }
 
     #[cfg(unix)]

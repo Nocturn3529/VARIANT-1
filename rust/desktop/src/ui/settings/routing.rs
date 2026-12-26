@@ -2,6 +2,7 @@ use super::*;
 use crate::deck::provider_recovery::Policy;
 mod edit;
 mod editor;
+use crate::ui::local_models::rows as model_rows;
 use edit::{Draft, Receipt};
 
 const WAIT: Duration = Duration::from_secs(12);
@@ -163,7 +164,7 @@ impl Panel {
             Operation::Confirm(receipt) if self.editable => {
                 if let Some(policy) = receipt.verify(result) {
                     self.policy = Some(policy);
-                    self.note = "Saved for this profile. Automatic recovery in Python needs separate approval.";
+                    self.note = "Saved for this profile. You choose whether to retry a message or switch providers.";
                 }
                 return;
             }
@@ -193,21 +194,25 @@ impl Panel {
             self.note = EXPIRED;
         }
         let mut command = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Provider recovery");
-            let button = ui.add_enabled(self.pending.is_none(), Button::new("Refresh"));
-            manager.watch("Refresh recovery settings", &button);
-            if button.clicked() {
-                command = Some(self.request(now));
-            }
-            if self.editable
-                && self.policy.is_some()
-                && self.draft.is_none()
-                && ui.button("Edit").clicked()
-            {
-                command = self.begin_edit(now);
-            }
-        });
+        model_rows::split(
+            ui,
+            160.,
+            |ui| forms::section(ui, "Recovery policy"),
+            |ui| {
+                let button = ui.add_enabled(self.pending.is_none(), Button::new("Refresh"));
+                manager.watch("Refresh recovery settings", &button);
+                if button.clicked() {
+                    command = Some(self.request(now));
+                }
+                if self.editable
+                    && self.policy.is_some()
+                    && self.draft.is_none()
+                    && ui.button("Edit").clicked()
+                {
+                    command = self.begin_edit(now);
+                }
+            },
+        );
         ui.separator();
         if !self.note.is_empty() {
             ui.label(self.note);
@@ -225,34 +230,38 @@ impl Panel {
         }
         ui.weak("Saved settings for this profile. The desktop never retries a failed request or switches providers automatically.");
         if let Some(policy) = &self.policy {
-            ui.add_space(6.);
-            ui.label(if policy.enabled {
-                "Manual suggestions enabled"
-            } else {
-                "Manual suggestions off"
+            model_rows::inset(ui, |ui| {
+                model_rows::status(
+                    ui,
+                    if policy.enabled {
+                        "Manual suggestions enabled"
+                    } else {
+                        "Manual suggestions off"
+                    },
+                    policy.enabled,
+                );
+                model_rows::value(ui, "Attempts", &policy.attempts.to_string());
+                model_rows::value(ui, "Maximum wait", &format!("{} s", policy.wait));
             });
-            ui.weak(format!(
-                "Saved limits   ·   {} attempts   ·   {} s maximum wait",
-                policy.attempts, policy.wait
-            ));
             ui.add_space(8.);
-            ui.strong("Backup models");
+            forms::section(ui, "Backup models");
             if policy.backups.is_empty() {
                 ui.weak("No backup models saved.");
             }
             for (n, row) in policy.backups.iter().enumerate() {
-                ui.label(format!("{}.   {row}", n + 1));
+                ui.separator();
+                model_rows::meta(ui, format!("{:02}    {row}", n + 1));
             }
             if !policy.auxiliary.is_empty() {
                 ui.add_space(10.);
                 ui.separator();
-                ui.strong("Additional routes");
+                forms::section(ui, "Additional routes");
                 ui.weak("These saved routes are inactive in the native desktop.");
                 for (name, rows) in &policy.auxiliary {
                     ui.add_space(5.);
                     ui.label(*name);
                     for row in rows {
-                        ui.weak(row);
+                        model_rows::meta(ui, row.as_str());
                     }
                 }
             }

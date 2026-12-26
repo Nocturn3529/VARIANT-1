@@ -249,6 +249,7 @@ impl Deck {
             && self.chats.get(id).is_none_or(|chat| {
                 chat.pending.is_none()
                     && chat.draft.is_empty()
+                    && !chat.has_rejected()
                     && chat.files.is_empty()
                     && chat.mentions.is_empty()
                     && chat.controls_idle()

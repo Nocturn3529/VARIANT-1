@@ -11,13 +11,14 @@ use objc2::{
     runtime::{NSObject, ProtocolObject},
     sel,
 };
-use objc2_app_kit::{NSModalResponseOK, NSSavePanel};
+use objc2_app_kit::{NSEventModifierFlags, NSModalResponseOK, NSSavePanel};
 use objc2_foundation::{
     NSData, NSError, NSObjectProtocol, NSProgressReporting, NSString, NSURL, NSURLResponse,
 };
 use objc2_web_kit::{
     WKDownload, WKDownloadDelegate, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKWebView,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
+    WKWebView,
 };
 use std::{cell::Cell, ptr, rc::Rc};
 
@@ -55,6 +56,11 @@ define_class!(
             action: &WKNavigationAction,
             handler: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            if self.offer_link(view, action) {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                self.ivars().context.request_repaint();
+                return;
+            }
             unsafe {
                 self.ivars()
                     .prior
@@ -84,6 +90,8 @@ define_class!(
             if state.view == ptr::from_ref(view) as usize
                 && let Some(token) = navigation
             {
+                super::super::diagnostics::disable(view);
+                state.signals.gate.dismiss_link();
                 state
                     .navigation
                     .tracker
@@ -97,9 +105,9 @@ define_class!(
             &self,
             view: &WKWebView,
             navigation: Option<&WKNavigation>,
-            _error: &NSError,
+            error: &NSError,
         ) {
-            self.navigation_failed(view, navigation);
+            self.navigation_failed(view, navigation, error);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -107,9 +115,9 @@ define_class!(
             &self,
             view: &WKWebView,
             navigation: Option<&WKNavigation>,
-            _error: &NSError,
+            error: &NSError,
         ) {
-            self.navigation_failed(view, navigation);
+            self.navigation_failed(view, navigation, error);
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -148,6 +156,7 @@ define_class!(
             if state.view != ptr::from_ref(view) as usize {
                 return;
             }
+            super::super::diagnostics::disable(view);
             state.navigation.invalidate();
             state.context.request_repaint();
             self.ivars().signals.invalidate();
@@ -221,9 +230,80 @@ define_class!(
 );
 
 impl Delegate {
-    fn navigation_failed(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+    fn offer_link(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
         let state = self.ivars();
-        if state.view == ptr::from_ref(view) as usize && state.navigation.fail(navigation) {
+        if state.view != ptr::from_ref(view) as usize
+            || state.signals.converted.get()
+            || state.navigation.tracker.borrow().failed()
+        {
+            return false;
+        }
+        unsafe {
+            if action.navigationType() != WKNavigationType::LinkActivated
+                || action.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask
+                    != NSEventModifierFlags::Command
+                || action.buttonNumber() != 0
+                || !action.respondsToSelector(sel!(shouldPerformDownload))
+                || action.shouldPerformDownload()
+                || view.isLoading()
+                || view.isHiddenOrHasHiddenAncestor()
+            {
+                return false;
+            }
+            let (Some(source), Some(target)) = (action.sourceFrame(), action.targetFrame()) else {
+                return false;
+            };
+            let main = |frame: &objc2_web_kit::WKFrameInfo| {
+                frame.isMainFrame() && frame.webView().is_some_and(|v| ptr::eq(&*v, view))
+            };
+            let request = action.request();
+            if !main(&source)
+                || !main(&target)
+                || !request.HTTPMethod().is_some_and(|s| s.to_string() == "GET")
+                || request.HTTPBody().is_some()
+                || request.HTTPBodyStream().is_some()
+            {
+                return false;
+            }
+            let page = address(view.URL());
+            if page != address(source.request().URL()) {
+                return false;
+            }
+            state.signals.gate.offer_link(
+                Request {
+                    view: state.view,
+                    document: state.navigation.document.get(),
+                    main_frame: true,
+                    front: view.window().is_some_and(|w| {
+                        w.isVisible() && w.isKeyWindow() && w.attachedSheet().is_none()
+                    }),
+                    user: true,
+                    page: &page,
+                    url: &address(request.URL()),
+                },
+                std::time::Instant::now(),
+            )
+        }
+    }
+
+    fn navigation_failed(
+        &self,
+        view: &WKWebView,
+        navigation: Option<&WKNavigation>,
+        error: &NSError,
+    ) {
+        let state = self.ivars();
+        let reason = match (error.domain().to_string().as_str(), error.code()) {
+            ("NSURLErrorDomain", -1001) => "The request timed out.",
+            ("NSURLErrorDomain", -1003 | -1006) => "Server not found.",
+            ("NSURLErrorDomain", -1004) => "Couldn’t reach the server.",
+            ("NSURLErrorDomain", -1005) => "Connection lost.",
+            ("NSURLErrorDomain", -1009) => "Network offline.",
+            ("NSURLErrorDomain", -1206..=-1200) => "Secure connection failed.",
+            _ => "Page failed to load.",
+        };
+        if state.view == ptr::from_ref(view) as usize && state.navigation.fail(navigation, reason) {
+            state.signals.gate.dismiss_link();
             state.context.request_repaint();
         }
     }
@@ -263,6 +343,7 @@ impl Delegate {
 
     fn convert(&self, view: &WKWebView, download: &WKDownload, main: bool) {
         let data = self.ivars();
+        data.signals.gate.dismiss_link();
         data.context.request_repaint();
         if main {
             data.signals.converted.set(true);

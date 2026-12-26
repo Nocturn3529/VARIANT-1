@@ -116,7 +116,16 @@ async fn canonical_https_profiles_are_inspected_without_network_or_secret_disclo
         ("opencode-go", "gpt-6-luna", "authorization"),
         ("xai", "grok-4.6", "authorization"),
     ] {
-        let settings = fixture.settings(provider, model);
+        let mut settings = fixture.settings(provider, model);
+        let secret = settings["cloud"]["keys"][provider].clone();
+        if provider == "opencode-go" {
+            // Pre-migration keys cannot be used for a new destination.
+            assert!(fixture.open(&settings).default_route().is_null());
+            settings["cloud"]["keys"] = json!({});
+            settings["cloud"]["credential_pools"][provider] = json!([{
+                "id":"reviewed","secret":secret,"base_url":"https://opencode.ai/inference/go"
+            }]);
+        }
         let catalog = fixture.open(&settings);
         let route = catalog.default_route();
         assert_eq!(route["provider"], provider);
@@ -155,7 +164,7 @@ async fn canonical_https_profiles_are_inspected_without_network_or_secret_disclo
         );
         for private in [
             FIRST,
-            settings["cloud"]["keys"][provider].as_str().unwrap(),
+            secret.as_str().unwrap(),
             "chat-a",
             fixture.key.to_str().unwrap(),
         ] {
@@ -458,7 +467,7 @@ async fn rechecking_a_custom_route_never_downgrades_to_anonymous_loopback() {
 }
 
 #[tokio::test]
-async fn xai_renewal_preserves_only_the_same_subscription_and_selected_transport() -> Result<()> {
+async fn xai_legacy_sign_in_never_enables_a_paid_key_or_rebinds_saved_chats() -> Result<()> {
     let fixture = Protected::new();
     let model = "grok-4.6";
     let mut settings = fixture.settings("xai", model);
@@ -469,50 +478,70 @@ async fn xai_renewal_preserves_only_the_same_subscription_and_selected_transport
         "token_type":"Bearer","access_token":token(SECOND),"refresh_token":token("refresher"),
         "expires_at":4102444800_u64,"scope":"","account_id":"fixture","native_login":"1a".repeat(32)
     }});
-    let catalog = fixture.open(&settings);
-    let route = catalog.default_route();
+    let store = fixture.profile.sessions();
+    let a = store.create("", "reviewed")?.session_id;
+    let b = store.create("", "other")?.session_id;
+    let mut choice = choose("xai", model);
+    let mut api = settings.clone();
+    api["cloud"]["xai_credential_policy"] = "api_key_only".into();
+    let normal = fixture.open(&api);
+    let route = normal.default_route();
     assert_eq!(route["model"], model);
-    let pin = catalog.pin(None, &route)?;
-    let profile = catalog.request_profile(&route, "one").await?;
-    assert!(profile.is_xai_subscription());
-    let request = prepare(&profile)?;
-    assert_eq!(
-        request.headers["authorization"],
-        format!("Bearer {SECOND}").as_str()
-    );
-    catalog.update_cloud(|saved| {
-        let row = &mut saved["cloud"]["oauth"]["xai"];
-        row["access_token"] = token("renewed").into();
-        row["refresh_token"] = token("rotated").into();
-        Ok(())
-    })?;
-    let after = catalog.pinned(&pin, &route, "one")?;
-    let profile = after.request_profile(&route, "one").await?;
+    let profile = normal.request_profile(&route, "one").await?;
+    assert!(!profile.is_xai_subscription());
     assert_eq!(
         prepare(&profile)?.headers["authorization"],
-        "Bearer renewed"
+        format!("Bearer {FIRST}").as_str()
     );
-    assert_eq!(after.projection_route(&route), Some(pin.projection_route()));
-    catalog.update_cloud(|saved| {
-        saved["cloud"]["oauth"]["xai"]["native_login"] = "b2".repeat(32).into();
-        Ok(())
-    })?;
-    assert!(catalog.pinned(&pin, &route, "one").is_err());
-    let changed = catalog.pin(None, &route)?;
-    catalog.update_cloud(|saved| {
-        saved["cloud"]["xai_credential_policy"] = "api_key_only".into();
-        Ok(())
-    })?;
-    assert!(catalog.pinned(&changed, &route, "one").is_err());
-    let key = catalog.request_profile(&route, "one").await?;
+    drop(normal);
+    for policy in ["subscription_first", "try_both", "subscription_only"] {
+        settings["cloud"]["xai_credential_policy"] = policy.into();
+        let catalog = fixture.open(&settings);
+        assert!(catalog.default_route().is_null());
+        assert!(catalog.request_profile(&route, &a).await.is_err());
+    }
+
+    store.set_model_route(&a, &route)?;
+    store.set_model_route(&b, &route)?;
+    settings["cloud"]["oauth"] = json!({});
+    let dormant = fixture.open(&settings);
+    assert!(dormant.default_route().is_null());
+    assert!(dormant.pin(Some((&store, &a)), &route).is_err());
+    drop(dormant);
+    settings["cloud"]["xai_credential_policy"] =
+        variant1_host::credentials::subscription::XAI_PER_CHAT.into();
+    let catalog = fixture.open(&settings);
+    assert!(catalog.default_route().is_null());
+    assert!(catalog.new_chat_route().is_null());
+    assert!(catalog.save_default(&choice).is_err());
+    assert!(catalog.normalized_route(&route).is_none());
+    assert!(catalog.pin(None, &route).is_err());
+    assert!(catalog.request_profile(&route, &a).await.is_err());
+    assert!(catalog.pin_for_turn(&store, &a, &route, None).is_err());
+    assert!(catalog.save_session(&store, &a, &choice).is_err());
+    choice["expected_account_binding"] = catalog.snapshot().binding(&b, "xai").unwrap().into();
+    assert!(catalog.save_session(&store, &a, &choice).is_err());
+    choice["expected_account_binding"] = catalog.snapshot().binding(&a, "xai").unwrap().into();
+    assert_eq!(catalog.save_session(&store, &a, &choice)?, route);
+    let pin = catalog.pin_for_turn(&store, &a, &route, None)?;
+    assert!(catalog.pinned(&pin, &route, &b).is_err());
+    let view = catalog.pinned(&pin, &route, &a)?;
+    assert!(view.request_profile(&route, &b).await.is_err());
+    let key = view.request_profile(&route, &a).await?;
     assert_eq!(
         prepare(&key)?.headers["authorization"],
         format!("Bearer {FIRST}").as_str()
     );
     assert_eq!(key.adapter(), "openai.chat_completions");
-    assert_ne!(
-        catalog.snapshot().projection_route(&route),
-        Some(changed.projection_route())
-    );
+    drop(catalog);
+    let reopened = fixture.open(&settings);
+    assert!(reopened.pin(Some((&store, &a)), &route).is_ok());
+    assert!(reopened.pin(Some((&store, &b)), &route).is_err());
+    reopened.update_cloud(|next| {
+        next["cloud"]["keys"]["xai"] = token("another-key").into();
+        Ok(())
+    })?;
+    assert!(reopened.pin(Some((&store, &a)), &route).is_err());
+    assert!(reopened.save_session(&store, &a, &choice).is_err());
     Ok(())
 }

@@ -165,11 +165,25 @@ impl Overview {
     }
 
     fn live(&self) -> bool {
+        self.live_tab(self.tab)
+    }
+
+    fn live_tab(&self, tab: Tab) -> bool {
         self.epoch > 0
-            && self.streams[self.tab as usize].at.is_some_and(|at| {
-                at.elapsed()
-                    < Duration::from_millis(if self.tab == Tab::System { 3500 } else { 12000 })
+            && self.streams[tab as usize].at.is_some_and(|at| {
+                at.elapsed() < Duration::from_millis(if tab == Tab::System { 3500 } else { 12000 })
             })
+    }
+
+    // The picker can borrow an existing reading. Opening it never starts a poll.
+    pub(super) fn model_usage(&self, epoch: u64) -> Option<&Value> {
+        if self.epoch != epoch || !self.live_tab(Tab::Models) {
+            return None;
+        }
+        self.streams[Tab::Models as usize]
+            .latest
+            .as_ref()?
+            .get("model_usage")
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, manager: &mut sidebar::Manager) {
@@ -220,7 +234,11 @@ impl Overview {
         };
         let free = tabs.right() - x;
         if free < 156. && active.at.is_some() {
-            status = active.clock.clone();
+            status = if live {
+                active.clock.clone()
+            } else {
+                "Last known".into()
+            };
         }
         if free > 80. {
             let tint = if live {
@@ -300,6 +318,23 @@ mod tests {
             #[cfg(target_os = "macos")]
             assert!(overview.disk.is_none());
         }
+    }
+
+    #[test]
+    fn model_details_may_borrow_only_a_fresh_reading_for_the_same_connection() {
+        let mut state = Overview::default();
+        state.bind(3);
+        let frame =
+            serde_json::json!({"type":"model:usage","model_usage":{"models":[],"totals":{}}});
+        assert!(state.model_usage(3).is_none());
+        assert!(state.receive(&frame, 3));
+        assert_eq!(state.model_usage(3), Some(&frame["model_usage"]));
+        assert!(state.model_usage(4).is_none());
+        state.streams[Tab::Models as usize].at = Some(Instant::now() - Duration::from_secs(13));
+        assert!(state.model_usage(3).is_none());
+        assert!(state.receive(&frame, 3));
+        state.bind(0);
+        assert!(state.model_usage(3).is_none() && state.model_usage(0).is_none());
     }
 
     #[test]

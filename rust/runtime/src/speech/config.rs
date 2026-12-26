@@ -177,6 +177,9 @@ fn update(cfg: &mut Value, key: &str, value: &Value) -> Result<bool> {
                 .as_object()
                 .cloned()
                 .unwrap_or_default();
+            if capability == "tts" && fields.contains_key("voice") {
+                options.remove("voice_id");
+            }
             options.extend(fields.clone());
             if let Some(url) = fields.get("base_url") {
                 let base = url.as_str().unwrap_or("").trim().trim_end_matches('/');

@@ -239,6 +239,123 @@ async fn native_usage_and_reasoning_events_are_typed_and_separated() {
 }
 
 #[tokio::test]
+async fn local_and_cloud_streams_separate_visible_reasoning_from_answers() {
+    for endpoint in [Endpoint::Local, Endpoint::Cloud] {
+        for (deltas, expected) in [
+            (
+                vec![
+                    json!({"content":"  <thi"}),
+                    json!({"content":"nk>First "}),
+                    json!({"content":"範囲</thi"}),
+                    json!({"content":"nk>Answer"}),
+                ],
+                "First 範囲",
+            ),
+            (
+                vec![
+                    json!({"private":true, "reasoning_content":"skip"}),
+                    json!({"reasoning_details":[
+                        {"type":"reasoning.text","redacted":true,"text":"skip"},
+                        {"type":"reasoning.summary","encrypted":true,"summary":"skip"},
+                        {"type":"reasoning.text","text":"First "},
+                    ]}),
+                    json!({"reasoning_text":"範囲"}),
+                    json!({"content":"Answer"}),
+                ],
+                "First 範囲",
+            ),
+        ] {
+            let mut body = String::new();
+            for delta in deltas {
+                body.push_str(&format!("data: {}\n", json!({"choices":[{"delta":delta}]})));
+            }
+            body.push_str(&finish("stop"));
+            body.push_str("data: [DONE]\n");
+            let (tx, mut rx) = mpsc::channel(16);
+            let turn = read_chat_response(reply(body), endpoint, tx, pending())
+                .await
+                .unwrap();
+            assert_eq!(turn.text, "Answer");
+            let mut reasoning = String::new();
+            let mut answer = String::new();
+            while let Some(event) = rx.recv().await {
+                match event {
+                    ModelEvent::Reasoning(text) => reasoning.push_str(&text),
+                    ModelEvent::Text(text) => answer.push_str(&text),
+                    _ => panic!("unexpected model event"),
+                }
+            }
+            assert_eq!(answer, turn.text);
+            assert_eq!(
+                turn.assistant_message(),
+                json!({"role":"assistant","content":"Answer"})
+            );
+            assert_eq!(reasoning, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_done_fills_in_missing_text_without_repeating_deltas_or_summaries() {
+    let frames = [
+        json!({"type":"response.reasoning_text.delta","item_id":"rs","output_index":0,"sequence_number":1,"delta":"First"}),
+        json!({"type":"response.reasoning_text.delta","item_id":"rs","output_index":0,"sequence_number":1,"delta":"First"}),
+        json!({"type":"response.reasoning_text.done","item_id":"rs","output_index":0,"text":"First part"}),
+        json!({"type":"response.reasoning_text.done","item_id":"rs","content_index":1,"text":" and second"}),
+        json!({"type":"response.reasoning_text.done","item_id":"rs","private":true,"text":"omitted"}),
+        json!({"type":"response.reasoning_summary_text.done","item_id":"rs","text":"Short"}),
+        json!({"type":"response.output_text.done","output_index":1,"text":"Answer"}),
+        json!({"type":"response.completed","response":{"status":"completed"}}),
+    ];
+    let body: String = frames
+        .iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect();
+    let (tx, mut rx) = mpsc::channel(16);
+    let turn = read_chat_response(reply(body), Endpoint::Responses, tx, pending())
+        .await
+        .unwrap();
+    assert_eq!(turn.thinking, "First part and second");
+    assert_eq!(turn.text, "Answer");
+    for part in ["First", " part", " and second"] {
+        assert_eq!(rx.recv().await, Some(ModelEvent::Reasoning(part.into())));
+    }
+    assert_eq!(rx.recv().await, Some(ModelEvent::Summary("Short".into())));
+    assert_eq!(rx.recv().await, Some(ModelEvent::Text("Answer".into())));
+    assert_eq!(rx.recv().await, None);
+}
+
+#[test]
+fn only_interactive_gemini_requests_ask_for_supported_summaries() {
+    let profile = ChatProfile::builtin("gemini", "gemini-3-flash-preview")
+        .unwrap()
+        .with_api_key("test-key")
+        .unwrap();
+    let messages = [json!({"role":"user","content":"hello"})];
+    let replay = ResponsesReplay::default();
+    let mut options = ChatOptions::default();
+    let has_summary = |request: PreparedChatRequest| {
+        request.payload["generationConfig"]["thinkingConfig"]["includeThoughts"] == true
+    };
+    assert!(!has_summary(
+        profile
+            .prepare_with_replay(&messages, &options, &replay)
+            .unwrap()
+    ));
+    assert!(has_summary(
+        profile
+            .prepare_interactive(&messages, &options, &replay)
+            .unwrap()
+    ));
+    options.reasoning_budget = Some(0);
+    assert!(!has_summary(
+        profile
+            .prepare_interactive(&messages, &options, &replay)
+            .unwrap()
+    ));
+}
+
+#[tokio::test]
 async fn cancellation_wins_at_dispatch_and_while_waiting_for_trailers() {
     let input = fragment(0, "ipython", json!({"code":"x=1"})) + &finish("tool_calls");
     let (tx, mut rx) = mpsc::channel(4);

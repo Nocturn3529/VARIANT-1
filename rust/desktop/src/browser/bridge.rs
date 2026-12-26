@@ -127,6 +127,7 @@ impl Tab {
             self.build(frame, ctx, bounds, storage, url)
         };
         start.map_err(|_| failure("GUEST_NOT_READY", "The web page could not start loading."))?;
+        self.failure = None;
         self.address = if blank { String::new() } else { url.into() };
         if self.view.is_none() {
             self.loaded.clear();
@@ -376,6 +377,23 @@ pub(super) struct Bridge {
 }
 
 impl Browser {
+    pub(crate) fn slow_action(&self, chat: &str, now: Instant) -> bool {
+        self.bridge
+            .queue
+            .iter()
+            .chain(self.bridge.jobs.iter().map(|job| &job.envelope))
+            .any(|request| {
+                request.owner == chat
+                    && !chat.is_empty()
+                    && !matches!(
+                        field(&request.body, "action"),
+                        "tabs" | "state" | "downloads" | "drain_downloads" | "cleanup_run"
+                    )
+                    && now.saturating_duration_since(request.received)
+                        >= Duration::from_millis(2500)
+            })
+    }
+
     pub fn registered(&self) -> bool {
         self.bridge.registered
     }
@@ -420,7 +438,9 @@ impl Browser {
     }
 
     pub fn disconnect(&mut self) {
-        for tab in self.groups.values().flat_map(|g| &g.tabs) {
+        self.local_owner = None;
+        for tab in self.groups.values_mut().flat_map(|g| &mut g.tabs) {
+            tab.retire_tools();
             tab.popup.close();
             tab.downloads.invalidate();
         }
@@ -494,10 +514,21 @@ impl Browser {
     pub fn prepare(&mut self, ctx: &Context, frame: &eframe::Frame, deck: &Deck) -> bool {
         self.bridge.foreground =
             (deck.switching.is_none() && !deck.active.is_empty()).then(|| deck.active.clone());
+        let local =
+            (self.open && deck.ready() && !deck.active.is_empty() && !self.has_work(&deck.active))
+                .then(|| (deck.active.clone(), deck.epoch));
+        let changed = self.local_owner != local;
+        self.local_owner = local;
         for (owner, group) in &mut self.groups {
             // A page can navigate itself in a background tab. Reconcile it
             // before handling tabs, close or cleanup, even with the pane shut.
-            for tab in &mut group.tabs {
+            for (index, tab) in group.tabs.iter_mut().enumerate() {
+                if changed
+                    || index != group.current
+                    || self.local_owner.as_ref().is_none_or(|(id, _)| id != owner)
+                {
+                    tab.retire_tools();
+                }
                 group.dirty |= tab.reconcile_navigation();
             }
             if self.bridge.foreground.as_ref() != Some(owner) {

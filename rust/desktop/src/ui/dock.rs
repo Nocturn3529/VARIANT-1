@@ -1,10 +1,16 @@
 mod chrome;
+mod floating;
 mod layout;
+mod presets;
+mod shortcuts;
+pub(super) use shortcuts::ChatDrag;
 mod tiles;
 use super::*;
 use tiles::{HEADER, Plan, Tiles};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Pane {
     #[default]
     Chat,
@@ -25,7 +31,7 @@ impl Pane {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         if self == Self::Changes {
             "Review"
         } else {
@@ -74,6 +80,14 @@ struct Drag {
 
 #[derive(Default)]
 pub(super) struct Dock {
+    presets: presets::Presets,
+    floating: Vec<floating::PanelWindow>,
+    #[cfg(target_os = "macos")]
+    pub(super) folders: super::files::Folders,
+    closed: Vec<Pane>,
+    // A narrow window masks the grid without editing the owner's layout.
+    narrow: bool,
+    drawer: Option<Pane>,
     tiles: Tiles,
     pub focus: Pane,
     owner: String,
@@ -87,11 +101,11 @@ pub(super) struct Dock {
 
 impl Dock {
     pub fn visible(&self, pane: Pane) -> bool {
-        self.visible.iter().any(|(item, _)| *item == pane)
+        self.detached(pane) || self.visible.iter().any(|(item, _)| *item == pane)
     }
 
     pub fn dismissible(&self) -> Option<Pane> {
-        if self.focus != Pane::Chat && self.visible(self.focus) {
+        if self.focus != Pane::Chat && !self.detached(self.focus) && self.visible(self.focus) {
             return Some(self.focus);
         }
         self.visible
@@ -182,7 +196,7 @@ impl Desktop {
         if self.changes_open() {
             panes.push(Pane::Changes);
         }
-        if self.web_open() {
+        if self.web_open() || self.dock.view.parked {
             panes.push(Pane::Browser);
         }
         if self.console.open {
@@ -203,18 +217,36 @@ impl Desktop {
     }
 
     pub(super) fn compact(&self, width: f32) -> bool {
-        width < if self.right_visible() { 920. } else { 700. }
+        width <= 1180.
     }
 
     pub(super) fn toggle_pane(&mut self, pane: Pane) {
+        if self.dock.focus_window(pane) {
+            return;
+        }
         let show = !self.dock.visible(pane) || self.list_only;
+        if !show && self.dock.narrow {
+            // Dismissing a temporarily opened tool keeps the wide layout.
+            self.dock.drawer = None;
+            self.dock.restore_zoom();
+            self.menu = false;
+            return;
+        }
+        self.set_pane(pane, show);
+    }
+
+    fn set_pane(&mut self, pane: Pane, show: bool) {
         self.dock.view.customized = true;
         self.menu = false;
         self.list_only = false;
         self.dock.cancel_drag();
+        self.dock.closed.retain(|p| *p != pane);
         if show {
             self.dock.reveal(pane);
         } else {
+            self.dock.drawer = None;
+            self.return_panel(pane, false);
+            self.dock.closed.push(pane);
             self.dock.restore_zoom();
             self.dock.view.minimized.retain(|p| *p != pane);
         }
@@ -231,7 +263,10 @@ impl Desktop {
                 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 {
                     self.files.changes.open = show;
-                    if show && let Some(owner) = self.changes_owner() {
+                    if show
+                        && let Some(owner) = self.changes_owner()
+                        && !self.files.changes.active(&owner, self.deck.epoch)
+                    {
                         self.files.changes.request(&owner, self.deck.epoch, None);
                     }
                 }
@@ -239,6 +274,7 @@ impl Desktop {
             Pane::Browser => {
                 #[cfg(any(target_os = "macos", windows))]
                 {
+                    self.dock.view.parked = false;
                     self.browser.open = show;
                 }
             }
@@ -249,16 +285,29 @@ impl Desktop {
         let open = self.open_panes();
         let keep_chat = self.browser_waiting();
         let shown = self.dock.shown(&open, keep_chat);
-        if !area.is_positive() || self.list_only {
+        if self.list_only {
+            self.menu = false;
+            self.dock.cancel_drag();
+        }
+        if !area.is_positive() {
             self.menu = false;
             self.dock.visible.clear();
             self.dock.cancel_drag();
             return None;
         }
-        let mut area = area;
+        self.split_drop(ui, area, blocked);
+        let Some(mut area) = self.render_split(ui, area, blocked) else {
+            self.dock.visible.clear();
+            self.dock.cancel_drag();
+            return None;
+        };
         self.dock.shelf(ui, &mut area);
         let mut plan = self.dock.plan(&shown, area, keep_chat);
-        let mut splits = plan.dividers(&self.dock.view.sizes);
+        let mut splits = if self.dock.narrow {
+            Vec::new()
+        } else {
+            plan.dividers(&self.dock.view.sizes)
+        };
         let blocked = blocked
             || self.menu
             || self.settings.open
@@ -277,11 +326,18 @@ impl Desktop {
         }
         self.dock.visible.clone_from(&plan.slots);
         let can_drag = !blocked
+            && !self.dock.narrow
             && plan.tabs.is_empty()
             && self.dock.view.zoom.is_none()
             && shown == self.dock.tiles;
         let mut browser = None;
-        let owner = (shown.items().count() > 1).then(|| self.owner_caption());
+        let owner =
+            (plan.slots.len() > 1 || !plan.tabs.is_empty() || self.dock.view.zoom.is_some())
+                .then(|| self.deck.title().to_owned());
+        let empty_chat = self
+            .deck
+            .current()
+            .is_none_or(|c| c.lines.is_empty() && c.pending.is_none());
         if !self.dock.visible(Pane::Chat) {
             self.menu = false;
         }
@@ -297,11 +353,12 @@ impl Desktop {
             }
             let mut rect = outer;
             if pane != Pane::Chat {
-                ui.painter()
-                    .rect_filled(outer, 0., if pane == Pane::Files { PANEL } else { INK });
+                ui.painter().rect_filled(outer, 0., INK);
             }
             if let Some(owner) = owner.as_deref() {
-                let (start, close) = self.pane_bar(ui, pane, outer, can_drag, owner);
+                let quiet = pane == Pane::Chat && empty_chat;
+                let (start, close) =
+                    self.pane_bar(ui, pane, outer, can_drag, if quiet { "" } else { owner });
                 if start {
                     self.dock.focus = pane;
                     self.dock.drag = Some(Drag {
@@ -314,21 +371,30 @@ impl Desktop {
                     self.dock.update_drag(ui, &plan, area, &self.deck, blocked);
                 }
                 if close {
-                    self.toggle_pane(pane);
+                    self.set_pane(pane, false);
                     continue;
                 }
                 rect.min.y += match pane {
+                    Pane::Chat if quiet => 0.,
                     Pane::Chat => HEADER,
-                    Pane::Browser | Pane::Files => 24.,
-                    _ => 24. + HEADER,
+                    _ => 19.,
                 };
             }
             if !rect.is_positive() {
                 continue;
             }
+            if self.dock.detached(pane)
+                || (pane.tool()
+                    && pane != Pane::Browser
+                    && !self.panel_tabs(ui, pane, &mut rect, false))
+            {
+                continue;
+            }
             let mut child = sub(ui, rect, ("pane", pane));
             match pane {
-                Pane::Chat => self.conversation(&mut child, rect),
+                Pane::Chat => {
+                    self.conversation(&mut child, rect, !self.windows.comparison_selected())
+                }
                 Pane::Files => {
                     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                     self.files_panel(&mut child, rect, false);
@@ -338,6 +404,13 @@ impl Desktop {
                     self.files_panel(&mut child, rect, true);
                 }
                 Pane::Terminal => self.console_panel(&mut child, rect),
+                Pane::Browser if self.dock.view.parked => {
+                    #[cfg(any(target_os = "macos", windows))]
+                    if child.button("Open Browser").clicked() {
+                        self.dock.view.parked = false;
+                        self.browser.open = true;
+                    }
+                }
                 Pane::Browser => browser = Some(rect),
             }
         }
@@ -356,7 +429,7 @@ impl Desktop {
                 self.divider(ui, split);
             }
         }
-        browser
+        if self.list_only { None } else { browser }
     }
 }
 

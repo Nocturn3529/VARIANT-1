@@ -26,7 +26,7 @@ fn secret(ui: &mut Ui, field: &mut form::Secret) -> Response {
     output.response.response
 }
 fn review(ui: &mut Ui, check: &mut Check, m: &mut sidebar::Manager) -> (bool, bool) {
-    ui.strong("Review server");
+    forms::subheading(ui, "Review server");
     ui.add(Label::new(RichText::new(&check.server).monospace()).wrap());
     let (submit, ready) = match &mut check.review {
         Review::Connect(plan) => {
@@ -79,12 +79,13 @@ fn review(ui: &mut Ui, check: &mut Check, m: &mut sidebar::Manager) -> (bool, bo
 }
 fn setup(ui: &mut Ui, form: &mut Form, m: &mut sidebar::Manager) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
         for (t, text) in [
             (Transport::Local, "Local"),
             (Transport::Http, "HTTP"),
             (Transport::Sse, "SSE"),
         ] {
-            let choice = ui.selectable_label(form.transport == t, text);
+            let choice = forms::tab(ui, text, form.transport == t);
             m.watch(text, &choice);
             if choice.clicked() && form.transport != t {
                 form.transport = t;
@@ -172,10 +173,7 @@ impl Panel {
             ui.label("Reopen MCP settings for the current chat.");
             return None;
         }
-        ui.horizontal(|ui| {
-            ui.strong("MCP servers");
-            ui.add(Label::new(RichText::new(deck.title()).weak()).truncate());
-        });
+        forms::context(ui, "MCP servers", deck.title());
         if self.trial {
             self.check = None;
             ui.weak("Trial profile · Read only");
@@ -243,7 +241,7 @@ impl Panel {
         if self.trial {
             return None;
         }
-        ui.separator();
+        forms::section(ui, "Connection");
         let active = idle(deck) && !self.uncertain;
         if !idle(deck) {
             ui.weak("Finish the current turn to change connections.");
