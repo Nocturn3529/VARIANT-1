@@ -1,5 +1,7 @@
 use super::*;
-use crate::credentials::subscription::{active, editable, principal, status, with_access};
+use crate::credentials::subscription::{
+    active, editable, principal, private_selector, status, with_access,
+};
 use axum::{
     extract::{Form, OriginalUri},
     http::{HeaderMap, StatusCode},
@@ -31,24 +33,6 @@ fn identity() -> (String, Value) {
         token,
         json!({"keys":[{"kty":"RSA","kid":"local","alg":"RS256","use":"sig","n":values["n"],"e":"AQAB"}]}),
     )
-}
-
-fn private_selector(dir: &Path) -> std::path::PathBuf {
-    let path = dir.join("synthetic-only.key");
-    #[cfg(unix)]
-    {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
-        writeln!(file, "{}", fernet::Fernet::generate_key()).unwrap();
-    }
-    #[cfg(windows)]
-    std::fs::write(&path, b"test-selector").unwrap();
-    path.canonicalize().unwrap()
 }
 
 #[test]

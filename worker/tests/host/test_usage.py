@@ -373,11 +373,18 @@ def test_incomplete_replies_preserve_partial_usage_without_success(tmp_path, wir
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_only_public_summaries_are_visible_and_never_replayed(tmp_path, wire, failed):
+def test_visible_reasoning_and_summaries_exclude_private_data_and_are_never_replayed(tmp_path, wire, failed):
     private = "private-replay-only"
+    visible = {"provider_reasoning": "Visible explanation", "provider_summary": "Public outline 範囲"}
+    markers = [private, visible["provider_reasoning"], "Public outline"]
     wire.events = [
-        {"choices": [{"index": 0, "delta": {"reasoning": private, "reasoning_details": [
-            {"type": "reasoning.encrypted", "data": private}, {"type": "reasoning.text", "text": private},
+        {"choices": [{"index": 0, "delta": {"private": True, "reasoning": private}}]},
+        {"choices": [{"index": 0, "delta": {"reasoning": visible["provider_reasoning"]}}]},
+        {"choices": [{"index": 0, "delta": {"reasoning_details": [
+            {"type": "reasoning.encrypted", "data": private},
+            {"type": "reasoning.text", "text": private, "private": True},
+            {"type": "reasoning.text", "text": private, "redacted": True},
+            {"type": "reasoning.summary", "summary": private, "encrypted": True},
             {"type": "reasoning.summary", "summary": "Public outline "}]}}]},
         {"choices": [{"index": 0, "delta": {"reasoning_details": [
             {"type": "reasoning.summary", "summary": "範囲"}]}}]},
@@ -397,27 +404,35 @@ def test_only_public_summaries_are_visible_and_never_replayed(tmp_path, wire, fa
                     frames.append(event)
                 if event["type"] == "run:settled":
                     break
-            assert len(frames) >= 2
+            assert {row["summary_source"] for row in frames} == set(visible)
             assert all(row["run_id"] == start["run_id"] and row["session_id"] == sid and
-                       row["admission_id"] == start["admission_id"] and row["segment"] == 1 and
-                       row["summary_source"] == "provider_summary" and
-                       row["summary_id"] == frames[0]["summary_id"] for row in frames)
-            assert all(a["summary_revision"] < b["summary_revision"] for a, b in zip(frames, frames[1:]))
-            assert frames[-1]["status"] == ("discarded" if failed else "done")
-            assert frames[-1]["text"] == ("" if failed else "Public outline 範囲")
-            assert "Public outline" not in json.dumps(query(ws))
+                       row["admission_id"] == start["admission_id"] and row["segment"] == 1 for row in frames)
+            assert len({row["summary_id"] for row in frames}) == len(visible)
+            for source, detail in visible.items():
+                pages = [row for row in frames if row["summary_source"] == source]
+                assert len(pages) >= 2
+                assert all(row["summary_id"] == pages[0]["summary_id"] for row in pages)
+                assert all(a["summary_revision"] < b["summary_revision"] for a, b in zip(pages, pages[1:]))
+                assert pages[-1]["status"] == ("discarded" if failed else "done")
+                assert pages[-1]["text"] == ("" if failed else detail)
+            manifest = json.dumps(query(ws))
+            assert all(text not in manifest for text in markers)
         host.shutdown()
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             ws.send(json.dumps({"type": "chat:session:get", "id": sid}))
-            history = frame(ws, "chat:session")["session"]
-            assert private not in json.dumps(history)
-            assert ("Public outline" in json.dumps(history)) == (not failed)
+            history = json.dumps(frame(ws, "chat:session")["session"], ensure_ascii=False)
+            if failed:
+                assert all(text not in history for text in markers)
+            else:
+                assert private not in history
+                assert all(text in history for text in visible.values())
             wire.events = [{"choices": [{"index": 0, "delta": {"content": "next"}, "finish_reason": "stop"}]}]
             submit(ws, sid, "second", "continue")
             assert finish(ws, sid, "second") == "next"
             assert len(wire.requests) == 2
-            assert all(s not in json.dumps(wire.requests[1]) for s in [private, "Public outline"])
+            next_request = json.dumps(wire.requests[1])
+            assert all(text not in next_request for text in markers)
         host.shutdown()
 
 

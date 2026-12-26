@@ -62,9 +62,8 @@ async function driverFixture(t, platform) {
   const payload = path.join(root, 'payload', driverEntry(platform));
   await fs.mkdir(path.dirname(payload), {recursive: true});
   await fs.writeFile(payload, 'pinned bytes', {mode: 0o755});
-  const archive = path.join(root, 'fixture.tar');
-  child.execFileSync('tar', ['-cf', archive, '-C', path.join(root, 'payload'), '.']);
-  const bytes = await fs.readFile(archive);
+  // GNU tar treats a Windows drive letter in an archive name as a remote host.
+  const bytes = child.execFileSync('tar', ['-cf', '-', '.'], {cwd: path.join(root, 'payload')});
   const asset = assetFor(platform, arch);
   const original = asset.sha256;
   asset.sha256 = createHash('sha256').update(bytes).digest('hex');

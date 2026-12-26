@@ -440,6 +440,29 @@ pub struct Account {
 }
 
 #[cfg(test)]
+fn private_selector(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("synthetic-only.key");
+    #[cfg(unix)]
+    {
+        use std::{
+            io::Write,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", fernet::Fernet::generate_key()).unwrap();
+    }
+    #[cfg(windows)]
+    std::fs::write(&path, b"test-selector").unwrap();
+    path.canonicalize().unwrap()
+}
+
+#[cfg(test)]
 pub struct Pending {
     account: Account,
     grant: Grant,

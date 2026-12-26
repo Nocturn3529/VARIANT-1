@@ -66,20 +66,26 @@ def select(ws, review, name, *, denied=False, **changes):
 def test_operator_choices_are_passive_and_keep_existing_settings(tmp_path, provider, disabled):
     tools, llm = disabled
     saved = json.loads(tools.read_bytes())
+    address = provider.origin + "/private-sentinel"
     saved["web_search"] = {
         "provider": "ddgs", "enabled": False,
-        "searxng": {"base_url": provider.origin + "/private-sentinel", "managed": False},
+        "searxng": {"base_url": address, "managed": False, "autostart": False},
         "variant1": {"engines": ["bing", "ddg"]},
     }
     tools.write_text(json.dumps(saved))
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws, host.ws() as observer:
             assert frame(ws, "hello")["web_search_choices"] is True
-            frame(observer, "hello")
+            sid = native_session(observer)
             before = tools.read_bytes(), llm.read_bytes()
             state = read(ws)
             assert state["provider"] == "disabled"
-            assert "private-sentinel" not in json.dumps(state)
+            # Only the main window's endpoint editor receives the saved path.
+            assert state["searxng_config"] == {"base_url": address, "autostart": False}
+            assert "private-sentinel" not in json.dumps({k: v for k, v in state.items() if k != "searxng_config"})
+            with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
+                assert not frame(detached, "hello").get("web_search_choices")
+                assert "private-sentinel" not in json.dumps(action(detached, "get", denied=True))
             assert item(state, "disabled")["access"] == "disabled"
             assert item(state, "searxng")["origins"] == [provider.origin]
             assert item(state, "variant1")["origins"] == [
@@ -101,6 +107,12 @@ def test_operator_choices_are_passive_and_keep_existing_settings(tmp_path, provi
             assert read(ws)["provider"] == "disabled"
             assert "native_choice" not in json.loads(tools.read_bytes())["web_search"]
         host.shutdown()
+    with running(tmp_path, mode="native-trial") as host, host.ws() as ws:
+        frame(ws, "hello", trial_profile=True)
+        trial = read(ws)
+        assert "searxng_config" not in trial and "searxng_running" not in trial
+        assert "private-sentinel" not in json.dumps(trial)
+        assert item(trial, "searxng")["origins"] == [provider.origin]
     assert not provider.searches and not provider.calls
 
 
