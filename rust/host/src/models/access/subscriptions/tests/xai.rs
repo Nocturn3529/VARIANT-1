@@ -135,7 +135,9 @@ fn revoked_expired_or_foreign_records_cannot_rebind_a_pending_request_to_a_key()
         .consume(Some(&Arc::downgrade(&access.identity))));
     f.config["cloud"]["oauth"][XAI]["refresh_token"] = "".into();
     let authorized = f.access();
-    assert!(!pending(&f, &authorized).is_xai_subscription());
+    assert!(authorized.catalog(&f.config).unwrap().is_empty());
+    assert!(authorized.subscription_discovery(&f.config, XAI).is_err());
+    assert!(ModelAccess::builtin_discovery(&f.config, Some(&f.selector), XAI).is_err());
     f.config["cloud"]["xai_credential_policy"] = "subscription_first".into();
     assert!(f.access().catalog(&f.config).unwrap().is_empty());
     f.config["cloud"]["oauth"][XAI]["expires_at"] = (now().unwrap() + 7200).into();
@@ -183,4 +185,55 @@ fn an_unrelated_vault_can_neither_unlock_a_saved_account_nor_enable_a_paid_fallb
         .consume(Some(&Arc::downgrade(&access.identity))));
     assert!(access.subscription_discovery(&f.config, XAI).is_err());
     assert!(ModelAccess::builtin_discovery(&f.config, Some(&f.selector), XAI).is_err());
+}
+
+#[test]
+fn rate_limit_slots_bind_the_selected_credential_without_changing_transcript_identity() {
+    let mut f = mixed("api_key_only");
+    let store = CredentialStore::open(&f.selector).unwrap();
+    let cloud = &mut f.config["cloud"];
+    cloud["pool_strategies"] = json!({(XAI):"round_robin"});
+    cloud["credential_pools"] = json!({(XAI):[
+        {"id":"one","secret":store.seal("fixture-a").unwrap().encoded()},
+        {"id":"two","secret":store.seal("fixture-b").unwrap().encoded()}
+    ]});
+    cloud["keys"] = json!({});
+    let selected = |f: &Fixture, access: &ModelAccess| {
+        let profile = access
+            .authenticate(&f.config, &route(XAI, GROK), pending(f, access), "one")
+            .unwrap();
+        (
+            profile.cooldown_slot().unwrap(),
+            profile.wire_identity(XAI, ""),
+        )
+    };
+    let access = f.access();
+    let listing = pending(&f, &access);
+    let peek = listing.cooldown_slot().unwrap();
+    let (first, wire) = selected(&f, &access);
+    assert_eq!(first, peek);
+    let peek = listing.cooldown_slot().unwrap();
+    let (second, other) = selected(&f, &access);
+    assert_eq!(second, peek);
+    assert_ne!(first, second);
+    assert_eq!(wire, other);
+    assert_eq!(first, selected(&f, &access).0);
+    f.config["cloud"]["provider_options"]["other"] = json!({"enabled":false});
+    assert_eq!(first, selected(&f, &f.access()).0);
+    f.config["cloud"]["credential_pools"][XAI][0]["secret"] =
+        store.seal("replacement-key").unwrap().encoded().into();
+    assert_ne!(first, selected(&f, &f.access()).0);
+}
+
+#[test]
+fn same_login_survives_refresh_but_account_change_is_a_new_limit_scope() {
+    let mut f = mixed("subscription_only");
+    let store = CredentialStore::open(&f.selector).unwrap();
+    let identity = |f: &Fixture| pending(f, &f.access()).wire_identity(XAI, "");
+    let prior = identity(&f);
+    f.config["cloud"]["oauth"][XAI]["access_token"] =
+        store.seal("refreshed").unwrap().encoded().into();
+    assert_eq!(prior, identity(&f));
+    f.config["cloud"]["oauth"][XAI]["account_id"] = "other-account".into();
+    assert_ne!(prior, identity(&f));
 }

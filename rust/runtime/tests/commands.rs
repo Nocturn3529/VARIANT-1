@@ -192,6 +192,7 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
     const CHILD: &str = "VARIANT1_TEST_PATH_EXPANSION";
     if env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir()?;
+        fs::write(root.path().join("visible"), b"readable")?;
         let mut child = Command::new(env::current_exe()?);
         child
             .args([
@@ -204,7 +205,10 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
             .env("TMPDIR", root.path())
             .env("TEMP", root.path())
             .env("TMP", root.path())
-            .env(CHILD, "visible")
+            .env(CHILD, "private-marker")
+            .env("DATABASE_URL", "private-marker")
+            .env("PYTHONSTARTUP", "private-marker")
+            .env("XDG_CACHE_HOME", root.path().join("visible"))
             .env("VARIANT1_SECRETSTORE_KEY", "private-marker")
             .env("variant1_Rust_sample", "private-marker");
         #[cfg(windows)]
@@ -215,16 +219,25 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
     let host = Host::open()?;
     let artifacts = Arc::new(ArtifactStore::open(host.root.path().join("files"))?);
     let files = Files::new(host.project(), artifacts, "a")?;
+    let visible = env::var("XDG_CACHE_HOME")?;
     let cases = [
         ("$VARIANT1_SECRETSTORE_KEY", "$VARIANT1_SECRETSTORE_KEY"),
         ("${variant1_Rust_sample}", "${variant1_Rust_sample}"),
         #[cfg(windows)]
         ("%VARIANT1_SECRETSTORE_KEY%", "%VARIANT1_SECRETSTORE_KEY%"),
-        ("$VARIANT1_TEST_PATH_EXPANSION", "visible"),
+        (
+            "$VARIANT1_TEST_PATH_EXPANSION",
+            "$VARIANT1_TEST_PATH_EXPANSION",
+        ),
+        ("${DATABASE_URL}", "${DATABASE_URL}"),
+        ("$PYTHONSTARTUP", "$PYTHONSTARTUP"),
+        ("$XDG_CACHE_HOME", visible.as_str()),
     ];
     fs::write(host.project().join("private-marker"), b"private-marker")?;
     for (expression, expected) in cases {
-        fs::write(host.project().join(expected), b"readable")?;
+        if expression != "$XDG_CACHE_HOME" {
+            fs::write(host.project().join(expected), b"readable")?;
+        }
         let reply = files.read_file(&json!({"path":expression}))?;
         assert_eq!(reply["result"], "readable");
         assert!(!reply.to_string().contains("private-marker"));

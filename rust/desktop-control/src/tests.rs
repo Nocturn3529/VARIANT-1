@@ -24,7 +24,7 @@ impl Fixture {
             _ => "cua-driver",
         });
         fs::create_dir_all(driver.parent().unwrap()).unwrap();
-        fs::write(base.join("VERSION"), b"0.57.0\n").unwrap();
+        fs::write(base.join("VERSION"), format!("{DRIVER_VERSION}\n")).unwrap();
         fs::write(&driver, b"inert driver fixture").unwrap();
         #[cfg(unix)]
         {
@@ -53,7 +53,7 @@ fn status_is_passive_and_never_claims_grants_from_an_installed_file() {
     let f = Fixture::new("darwin");
     let desktop = DesktopControl::from_config(f.config("darwin", true, &[]));
     let initial = json!({"platform":"darwin","can_request_permissions":true,"permissions":{"accessibility":null,"screen_recording":null},
-        "driver":{"available":true,"version":"0.57.0","state":"stopped"}});
+        "driver":{"available":true,"version":DRIVER_VERSION,"state":"stopped"}});
     assert_eq!(desktop.status(), initial);
     assert_eq!(desktop.status(), initial);
     assert!(desktop.worker.lock().unwrap().is_none());
@@ -90,7 +90,7 @@ fn cached_permissions_belong_to_one_installation() {
     }
     fs::write(f.root.path().join("bin/cua-driver/VERSION"), b"0.58.1").unwrap();
     assert!(ctl.status()["permissions"]["screen_recording"].is_null());
-    assert_eq!(ctl.status()["driver"]["version"], "0.58.1");
+    assert_eq!(ctl.status()["driver"]["state"], "unavailable");
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn windows_and_linux_status_match_the_desktop_wire() {
     let desktop = DesktopControl::from_config(win.config("win32", true, &[]));
     assert_eq!(
         desktop.status(),
-        json!({"platform":"win32","can_request_permissions":false,"driver":{"available":true,"version":"0.57.0","state":"stopped"}})
+        json!({"platform":"win32","can_request_permissions":false,"driver":{"available":true,"version":DRIVER_VERSION,"state":"stopped"}})
     );
     assert!(desktop.start(|_, _, _| panic!("must not start")).is_err());
     let linux = Fixture::new("linux");
@@ -267,4 +267,31 @@ fn reports_failure_without_private_driver_output_and_clears_it_on_a_verified_res
         status["permissions"],
         json!({"accessibility":true,"screen_recording":true})
     );
+}
+
+#[test]
+fn only_the_pinned_driver_is_available_in_source_and_packaged_installs() {
+    for platform in ["darwin", "linux", "win32"] {
+        for packaged in [false, true] {
+            let f = Fixture::new(platform);
+            let ctl = DesktopControl::from_config(f.config(platform, packaged, &[]));
+            let stamp = f.root.path().join("bin/cua-driver/VERSION");
+            let unavailable = || {
+                let status = ctl.status();
+                assert_eq!(status["driver"]["available"], false, "{status}");
+                assert_eq!(status["driver"]["state"], "unavailable");
+                assert_eq!(status["can_request_permissions"], false);
+                assert!(ctl.start(|_, _, _| panic!("must not probe")).is_err());
+                assert!(ctl.worker.lock().unwrap().is_none());
+            };
+            fs::write(&stamp, "0.57.0\n").unwrap();
+            unavailable();
+            fs::remove_file(&stamp).unwrap();
+            unavailable();
+            fs::write(&stamp, format!("{DRIVER_VERSION}\r\n")).unwrap();
+            assert_eq!(ctl.status()["driver"]["available"], true);
+            fs::remove_file(&f.driver).unwrap();
+            unavailable();
+        }
+    }
 }

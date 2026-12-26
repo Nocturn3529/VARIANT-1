@@ -1,4 +1,5 @@
 mod credentials;
+mod options;
 #[cfg(target_os = "macos")]
 mod sample;
 use super::*;
@@ -8,8 +9,15 @@ use std::time::Instant;
 fn provider(ui: &mut Ui, channel: &Channel, label: &str) -> Option<String> {
     let mut selected = None;
     let active = channel.active();
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(label);
+    let endpoint = active.map_or("", |p| p.endpoint());
+    let detail = if channel.available {
+        endpoint.to_owned()
+    } else if endpoint.is_empty() {
+        "Unavailable".into()
+    } else {
+        format!("{endpoint}  ·  Unavailable")
+    };
+    forms::row(ui, label, &detail, 182., |ui| {
         ComboBox::from_id_salt(label)
             .selected_text(active.map_or("Choose a provider", |p| &p.name))
             .width(172.)
@@ -29,13 +37,7 @@ fn provider(ui: &mut Ui, channel: &Channel, label: &str) -> Option<String> {
                     }
                 }
             });
-        if !channel.available {
-            ui.weak("Unavailable");
-        }
     });
-    if let Some(p) = active {
-        ui.weak(p.endpoint());
-    }
     selected
 }
 
@@ -48,9 +50,17 @@ fn edit(
     let tts = &settings.tts;
     let mut change = provider(ui, &tts.channel, "Spoken replies").map(Change::Speaker);
     let mut enabled = tts.enabled;
-    let button = ui.add_enabled(
-        enabled || tts.channel.available,
-        Checkbox::new(&mut enabled, "Read replies aloud"),
+    let button = forms::row(
+        ui,
+        "Read replies aloud",
+        "Send future replies to the selected speech provider automatically.",
+        40.,
+        |ui| {
+            if !enabled && !tts.channel.available {
+                ui.disable();
+            }
+            forms::switch(ui, "Read replies aloud", &mut enabled)
+        },
     );
     manager.watch("Read replies aloud", &button);
     if button.changed() {
@@ -61,8 +71,7 @@ fn edit(
         .active()
         .filter(|p| p.available && !p.voices.is_empty())
     {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Voice");
+        forms::row(ui, "Voice", "", 182., |ui| {
             ComboBox::from_id_salt("voice-name")
                 .selected_text(if tts.voice.is_empty() {
                     "Default"
@@ -81,36 +90,48 @@ fn edit(
                 });
         });
     } else if !tts.voice.is_empty() {
-        ui.weak(format!("Voice · {}", tts.voice));
+        forms::row(ui, "Voice", "", 182., |ui| {
+            ui.label(&tts.voice);
+        });
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Speed");
-        if ui.add_enabled(*speed > 0.25, Button::new("−")).clicked() {
-            *speed = (*speed - 0.25).max(0.25);
-        }
-        ui.add(
-            DragValue::new(speed)
-                .range(0.25..=4.)
-                .speed(0.01)
-                .max_decimals(2)
-                .suffix("×"),
-        );
-        let up = ui.add_enabled(*speed < 4., Button::new("+"));
-        manager.watch("Increase voice speed", &up);
-        if up.clicked() {
-            *speed = (*speed + 0.25).min(4.);
-        }
-        let review = ui.add_enabled(
-            Change::Speed(*speed).allowed(settings),
-            Button::new("Review speed…"),
-        );
-        manager.watch("Review speed", &review);
-        if review.clicked() {
-            change = Some(Change::Speed(*speed));
-        }
-    });
+    forms::row(
+        ui,
+        "Playback speed",
+        "Choose a speed from 0.25× to 4×.",
+        275.,
+        |ui| {
+            ui.with_layout(
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    if ui.add_enabled(*speed > 0.25, Button::new("−")).clicked() {
+                        *speed = (*speed - 0.25).max(0.25);
+                    }
+                    ui.add(
+                        DragValue::new(speed)
+                            .range(0.25..=4.)
+                            .speed(0.01)
+                            .max_decimals(2)
+                            .suffix("×"),
+                    );
+                    let up = ui.add_enabled(*speed < 4., Button::new("+"));
+                    manager.watch("Increase voice speed", &up);
+                    if up.clicked() {
+                        *speed = (*speed + 0.25).min(4.);
+                    }
+                    let review = ui.add_enabled(
+                        Change::Speed(*speed).allowed(settings),
+                        Button::new("Review speed…"),
+                    );
+                    manager.watch("Review speed", &review);
+                    if review.clicked() {
+                        change = Some(Change::Speed(*speed));
+                    }
+                },
+            );
+        },
+    );
     ui.add_space(7.);
-    ui.separator();
+    forms::section(ui, "Input");
     ui.add_space(5.);
     if let Some(id) = provider(ui, &settings.stt, "Transcription") {
         change = Some(Change::Transcriber(id));
@@ -124,6 +145,7 @@ fn review(ui: &mut Ui, settings: &Settings, change: &Change) {
     let t = &settings.tts;
     let (title, target) = match change {
         Change::Credential(_) => return,
+        Change::Options(edit) => return options::review(ui, settings, edit),
         Change::Auto(true) => ("Read future replies aloud".into(), t.channel.active()),
         Change::Auto(false) => ("Turn off automatic speech".into(), t.channel.active()),
         Change::Speed(rate) => (
@@ -140,7 +162,7 @@ fn review(ui: &mut Ui, settings: &Settings, change: &Change) {
             settings.stt.lookup(id),
         ),
     };
-    ui.strong(title);
+    forms::subheading(ui, title);
     ui.add_space(5.);
     if let Some(p) = target {
         ui.label(format!("{}  ·  {}", p.name, p.id));
@@ -185,8 +207,7 @@ pub(super) fn draw(
     let busy = panel.busy();
     let mut refresh = false;
     ui.horizontal(|ui| {
-        ui.strong("Voice");
-        ui.weak("All chats");
+        forms::section(ui, "Speech and dictation");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             refresh = ui.add_enabled(!busy, Button::new("Refresh")).clicked();
         });
@@ -206,36 +227,50 @@ pub(super) fn draw(
     if matches!(panel.review(), Some(Change::Credential(_))) {
         return credentials::review(ui, deck, panel, manager);
     }
-    if panel.review().is_none()
-        && let Some(list) = &settings.credentials
-    {
-        let mut switch = false;
+    if panel.review().is_none() && settings.editor.is_some() {
+        return options::edit(ui, panel, manager, now);
+    }
+    if panel.review().is_none() && (settings.credentials.is_some() || settings.provider_options) {
+        let mut tab = None;
         ui.horizontal_wrapped(|ui| {
-            for (active, title) in [(false, "Voice settings"), (true, "Speech keys")] {
-                let response = ui.add(Button::selectable(active == panel.show_keys, title));
+            ui.spacing_mut().item_spacing.x = 2.;
+            for (keys, options, title) in [
+                (false, false, "Voice settings"),
+                (false, true, "Provider options"),
+                (true, false, "Speech keys"),
+            ] {
+                if keys && settings.credentials.is_none() || options && !settings.provider_options {
+                    continue;
+                }
+                let selected = (keys, options) == (panel.show_keys, panel.show_options);
+                let response = forms::tab(ui, title, selected);
                 manager.watch(
-                    if active {
-                        "Speech keys"
-                    } else {
+                    if !keys && !options {
                         "Voice options"
+                    } else {
+                        title
                     },
                     &response,
                 );
-                if response.clicked() && active != panel.show_keys {
-                    switch = true;
+                if response.clicked() && !selected {
+                    tab = Some((keys, options));
                 }
             }
         });
-        ui.separator();
-        if switch {
-            panel.show_keys = !panel.show_keys;
+        if let Some((keys, options)) = tab {
+            panel.show_keys = keys;
+            panel.show_options = options;
             return None;
         }
         if panel.show_keys {
-            if let Some(edit) = credentials::list(ui, list, manager) {
+            if let Some(edit) = credentials::list(ui, settings.credentials.as_ref()?, manager) {
                 panel.propose(Change::Credential(edit));
             }
             return None;
+        }
+        if panel.show_options {
+            let target = options::list(ui, settings, manager)?;
+            return panel.edit_provider(Some(target), now);
         }
     }
     if let Some(change) = panel.review() {
@@ -254,9 +289,16 @@ pub(super) fn draw(
         });
         command
     } else {
+        forms::section(ui, "Playback");
         #[cfg(target_os = "macos")]
         if panel.sample_available(deck) {
-            let review = ui.add(Button::new("Review voice sample…").small());
+            let review = forms::row(
+                ui,
+                "Voice sample",
+                "Preview the voice before using it for replies.",
+                168.,
+                |ui| ui.button("Review sample…"),
+            );
             manager.watch("Review voice sample", &review);
             if review.clicked() {
                 panel.review_sample(deck, now);

@@ -38,6 +38,7 @@ mod policy;
 mod prompt;
 mod receipts;
 mod recovery;
+mod releases;
 mod review;
 mod searxng;
 mod service_settings;
@@ -166,10 +167,12 @@ struct Peer {
     prewarm_review: Option<inference::PrewarmReview>,
     queued_recipe_review: Option<inference::QueuedRecipeReview>,
     plugin_review: Option<extensions::PluginReview>,
+    mcp_reviews: mcp::Reviews,
     recovery_edit: Option<recovery::Edit>,
     live_review: Option<variant1_host::gateway::ConnectionReview>,
     searxng_review: Option<searxng::Review>,
     kernel_release_review: Option<kernel_release::Review>,
+    parked_catalog_review: Option<tool_catalog::Review>,
     kernel_cell_review: Option<kernel_cell::Review>,
     deletion_review: Option<deletion::Review>,
     key_review: Option<service_settings::KeyReview>,
@@ -301,6 +304,9 @@ impl Native {
             let ledger = Ledger::open(&profile)?;
             ledger.tombstone(&store.pending_tombstones()?)?;
             ledger.startup()?;
+            if ledger.reconcile_inputs(&store).is_err() {
+                eprintln!("[op] level=warn source=run event=ticket_reconciliation_pending");
+            }
             let work = WorkService::open(&profile, &owner, 4)?;
             work.goal(&json!({"action":"startup"}))?;
             let integrations = Integrations::open(
@@ -320,6 +326,7 @@ impl Native {
             )?;
             let browser = Browser::new(
                 runs.clone(),
+                store.clone(),
                 kernels.artifacts()?,
                 &profile,
                 &app_root,
@@ -670,10 +677,12 @@ impl Native {
             prewarm_review: None,
             queued_recipe_review: None,
             plugin_review: None,
+            mcp_reviews: Default::default(),
             recovery_edit: None,
             live_review: None,
             searxng_review: None,
             kernel_release_review: None,
+            parked_catalog_review: None,
             kernel_cell_review: None,
             deletion_review: None,
             key_review: None,
@@ -731,6 +740,9 @@ impl Native {
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"});
             hello["speech_reply"] = hello["speech_sample"].clone();
+            if peer.pinned.is_none() && !self.trial {
+                hello["project_search_version"] = 1.into();
+            }
             send(&peer.out, hello).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -825,10 +837,12 @@ impl Native {
             peer.prewarm_review = None;
             peer.queued_recipe_review = None;
             peer.plugin_review = None;
+            peer.mcp_reviews = Default::default();
             peer.recovery_edit = None;
             peer.live_review = None;
             peer.searxng_review = None;
             peer.kernel_release_review = None;
+            peer.parked_catalog_review = None;
             peer.kernel_cell_review = None;
             peer.deletion_review = None;
             peer.key_review = None;
@@ -892,8 +906,39 @@ impl Native {
         if kind == "desktop:exit:activity" {
             return self.exit_activity(peer, msg).await;
         }
+        if kind == "desktop:release:check" {
+            return releases::check(peer, msg, self.trial).await;
+        }
+        if kind == "desktop:health:get" && pinned.is_none() && !request.is_empty() {
+            let work = self.work.state();
+            return send(out, json!({
+                "type":"desktop:health","request_id":request,
+                "default_model_ready":model_ready(&self.catalog.default_route(), &self.catalog.local.status()),
+                "scheduler_running":work["scheduler"]["running"],
+                "active_jobs":work["scheduler"]["active_jobs"]
+            })).await;
+        }
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
+        }
+        if kind == "chat:search:project" {
+            let denied = || {
+                json!({"type":"error", "error":"project_search_unavailable",
+                "request_id":request,"session_id":peer.viewed})
+            };
+            if self.trial || pinned.is_some() || sid != peer.viewed {
+                return send(out, denied()).await;
+            }
+            let Some(_owner) = self.claim_window(sid, &peer.id) else {
+                return send(out, denied()).await;
+            };
+            let reply = self
+                .store
+                .reader()
+                .project_search(msg, &peer.viewed)
+                .await
+                .unwrap_or_else(|_| denied());
+            return send(out, reply).await;
         }
         if kind == "chat:history:before" {
             return self.earlier_messages(peer, msg).await;
@@ -1328,6 +1373,15 @@ impl Native {
                     )
                     .await?;
                 reply["searxng_review"] = (peer.pinned.is_none() && !self.trial).into();
+                if msg.get("parked_queue").is_some() {
+                    peer.parked_catalog_review = self
+                        .review_parked_catalog(peer, msg, &reply["catalog"])
+                        .await
+                        .ok();
+                    if let Some(review) = &peer.parked_catalog_review {
+                        reply["parked_review"] = review.preview();
+                    }
+                }
                 reply["chat_id"] = peer.viewed.clone().into();
                 reply["request_id"] = request.into();
                 send(out, reply).await

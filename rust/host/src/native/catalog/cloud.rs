@@ -97,6 +97,13 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
     }
     let cloud = &settings["cloud"];
     let selected = field(cloud, "provider");
+    let account = selected.trim().to_ascii_lowercase();
+    if subscription::supported(&account)
+        || account == "google-antigravity"
+        || subscription::xai_restricted(cloud, selected)
+    {
+        return None;
+    }
     let mut registered = ChatProfile::builtin_providers()
         .chain(ChatProfile::subscription_providers())
         .collect::<Vec<_>>();
@@ -110,11 +117,13 @@ fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
                 .filter_map(Value::as_str),
         )
         .chain(registered)
-        .filter(|name| !subscription::chat_scoped(name))
         .find_map(|name| {
             let id = ChatProfile::builtin_providers()
                 .chain(ChatProfile::subscription_providers())
                 .find(|id| id.eq_ignore_ascii_case(name.trim()))?;
+            if subscription::chat_scoped(id) || subscription::xai_restricted(cloud, id) {
+                return None;
+            }
             let named = field(cloud, &format!("{id}_model"));
             let model = if named.is_empty() && selected == id {
                 field(cloud, "model")
@@ -136,6 +145,7 @@ pub(super) struct Generation {
     pub(super) client: ChatClient,
     pub(super) lmstudio: Option<DesktopSession>,
     pub(super) configured: Value,
+    xai_per_chat: bool,
     fallback: Option<Value>,
     pub(super) policy: RequestPolicy,
     binding: [u8; 32],
@@ -143,6 +153,11 @@ pub(super) struct Generation {
 }
 
 impl Generation {
+    pub(super) fn chat_scoped(&self, provider: &str) -> bool {
+        subscription::chat_scoped(provider)
+            || self.xai_per_chat && provider.trim().eq_ignore_ascii_case("xai")
+    }
+
     pub(super) fn new_chat_fallback(&self, catalog: &Catalog) -> Option<Value> {
         let route = self.fallback.as_ref()?;
         let settings = document::load(&catalog.dir).ok()?;
@@ -173,6 +188,7 @@ impl Generation {
             models.default.clone()
         };
         Ok(Self {
+            xai_per_chat: settings["cloud"]["xai_credential_policy"] == subscription::XAI_PER_CHAT,
             configured,
             fallback: fallback(settings, &models),
             policy: RequestPolicy::from_settings(settings),
@@ -189,11 +205,42 @@ impl Generation {
         })
     }
 
+    // A failed listing may display previously qualified IDs, but cannot add
+    // them to the live model set, renew a receipt or extend its authority.
+    fn last_listing(&self, provider: &str) -> Option<Value> {
+        let previous = self.connections.get(provider)?;
+        if previous["state"] == "unavailable" {
+            return previous.get("last_known_listing").cloned();
+        }
+        if previous["state"] != "ready" {
+            return None;
+        }
+        let checked_at = previous["checked_at"].as_f64()?;
+        let reported = self.reported.get(provider)?;
+        let group = self
+            .models
+            .providers
+            .as_array()?
+            .iter()
+            .find(|row| row["id"] == provider && row["discovery"] == "live")?;
+        let ids: Vec<_> = group["models"]
+            .as_array()?
+            .iter()
+            .filter(|row| {
+                row["selectable"] == true && reported.iter().any(|live| live["id"] == row["id"])
+            })
+            .filter_map(|row| row["id"].as_str())
+            .take(100)
+            .collect();
+        (!ids.is_empty()).then(|| json!({"checked_at":checked_at,"ids":ids,"selectable":false}))
+    }
+
     pub(super) fn effective(&self, settings: &Value) -> Result<ModelCatalog> {
         if !self.reported.is_empty() {
             ensure!(binding(settings)? == self.binding, "model settings changed");
         }
         ModelCatalog::with_discovered(settings, self.access.as_deref(), &self.reported)
+            .map(ModelCatalog::direct_routes)
     }
 
     pub(super) fn select(
@@ -397,7 +444,14 @@ impl Catalog {
                 );
                 let row = &mut cloud["oauth"][id];
                 ensure!(subscription::owned(id, row), "unverified workspace");
-                if id == subscription::google::PROVIDER {
+                if id == subscription::CHATGPT {
+                    subscription::update_chatgpt_listing(
+                        self.credential_path()
+                            .context("credential store unavailable")?,
+                        row,
+                        details,
+                    )?;
+                } else if id == subscription::google::PROVIDER {
                     self.google()
                         .context("client unavailable")?
                         .update_listing(
@@ -450,9 +504,19 @@ impl Catalog {
         let next = document::inspect(&self.dir, |settings| {
             self.verify_cloud(settings)?;
             let mut next = self.snapshot().state.as_ref().clone();
-            Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), status.clone());
-            let records = Arc::make_mut(&mut next.reported);
             let helper = DesktopProvider::named(&probe.provider);
+            let mut report = status.clone();
+            if helper.is_none()
+                && !subscription::chat_scoped(&probe.provider)
+                && sessions.is_none()
+                && status["state"] == "unavailable"
+            {
+                if let Some(listing) = next.last_listing(&probe.provider) {
+                    report["last_known_listing"] = listing;
+                }
+            }
+            Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), report);
+            let records = Arc::make_mut(&mut next.reported);
             let ready = if helper.is_some() {
                 status["state"] == "service_ready"
             } else {

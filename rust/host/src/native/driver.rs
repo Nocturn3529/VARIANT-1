@@ -1,7 +1,10 @@
+mod correction;
 mod observation;
 mod outcome;
+mod plan;
 mod summary;
 pub(super) use outcome::Outcome;
+pub(super) use plan::PlanNotice;
 
 use super::catalog::RoutePin;
 use super::receipts::Totals;
@@ -55,7 +58,7 @@ impl ModelCall<'_> {
         route: &Value,
         request: PreparedChatRequest,
         record: &mut usage::Recording,
-        summary: &mut summary::PublicSummary<'_>,
+        streams: &mut summary::Streams<'_>,
     ) -> Result<AssistantTurn, ResponseError> {
         let mut generation = self.native.catalog.model_generation();
         let current = || {
@@ -94,6 +97,7 @@ impl ModelCall<'_> {
                     record.observe(sample);
                 } else {
                     record.output_started = true;
+                    record.generated_content |= !matches!(event, ModelEvent::ToolActivity(_));
                 }
                 if field(route, "provider")
                     == variant1_host::credentials::subscription::google::PROVIDER
@@ -114,9 +118,7 @@ impl ModelCall<'_> {
                     }
                     generation = latest;
                 }
-                if let ModelEvent::Summary(part) = &event {
-                    summary.append(part);
-                }
+                streams.append(&event);
                 if let ModelEvent::Text(token) = event {
                     record.first_token();
                     let Some(chat) = self.chat else { continue };
@@ -143,7 +145,7 @@ impl ModelCall<'_> {
         history: &[Value],
         totals: &mut Totals,
         kind: RequestKind,
-        calls: Option<&mut HashSet<String>>,
+        mut calls: Option<&mut correction::Run>,
     ) -> Result<AssistantTurn> {
         ensure!(!*self.cancel.borrow(), "request cancelled");
         let connection = self.pin.connection();
@@ -211,12 +213,21 @@ impl ModelCall<'_> {
             (None, None) => &snapshot.request_profile(route, self.sid).await?,
         };
         ensure!(!*self.cancel.borrow(), "request cancelled");
+        if let Some(run) = calls.as_deref() {
+            run.check_account(profile)?;
+        }
         let permit =
             self.native
                 .recovery
                 .admit(self.policy, route, profile, &self.native.catalog)?;
         let request = match prepared {
             Some(request) => request,
+            None if self.chat.is_some()
+                && matches!(kind, RequestKind::Chat | RequestKind::PlainChat)
+                && summary::available(route, &Value::Null) =>
+            {
+                profile.prepare_interactive(history, &admitted.options, self.replay)?
+            }
             None => profile.prepare_with_replay(history, &admitted.options, self.replay)?,
         };
         let receipt = request.response_receipt();
@@ -225,6 +236,7 @@ impl ModelCall<'_> {
             None => String::new(),
         };
         ensure!(!*self.cancel.borrow(), "request cancelled");
+        let correction = calls.as_deref().is_some_and(correction::Run::sending);
         let mut record = self
             .native
             .telemetry
@@ -233,6 +245,7 @@ impl ModelCall<'_> {
                 run_id: self.run_id,
                 goal_id: &goal,
                 source: self.source,
+                correction,
                 route,
                 profile,
                 history,
@@ -244,30 +257,43 @@ impl ModelCall<'_> {
             kind != RequestKind::Compaction || record.has_receipt(),
             "summary request already used or usage unavailable"
         );
+        ensure!(
+            record.has_receipt() || !correction,
+            "correction receipt unavailable"
+        );
         self.native.notify(self.sid, record.manifest(), None);
         let tick = Instant::now();
-        let mut summary =
-            summary::PublicSummary::new(self.chat, route, &request.payload, totals.attempts + 1);
+        let mut streams = summary::Streams::new(
+            self.chat.filter(|_| kind != RequestKind::Compaction),
+            route,
+            &request,
+            totals.attempts + 1,
+            &totals.provider_summaries,
+        );
         let attempted = !*self.cancel.borrow();
         let result = if !attempted {
             Err(ResponseError::Cancelled)
         } else {
             totals.attempts += 1;
-            self.request(&client, route, request, &mut record, &mut summary)
+            self.request(&client, route, request, &mut record, &mut streams)
                 .await
         };
+        let account = correction::Account::from_profile(profile);
         drop(lease);
         totals.inference_time += tick.elapsed().as_secs_f64();
-        let outcome = Outcome::classify(result.as_ref().map_err(|err| *err), calls);
-        if let Some(row) = summary.finish(outcome).await {
-            totals.provider_summaries.push(row);
-        }
+        let outcome = match calls.as_deref_mut() {
+            Some(run) => run.classify(result.as_ref().map_err(|err| *err), history),
+            None => Outcome::classify(result.as_ref().map_err(|err| *err), None),
+        };
+        let rows = streams.finish(outcome).await;
+        let no_content = !record.generated_content && rows.is_empty();
+        totals.provider_summaries.extend(rows);
         let before_output = !record.output_started;
         let measured = result
             .as_ref()
             .map(|turn| turn.usage)
             .unwrap_or_else(|_| record.partial_usage());
-        let frame = self
+        let (frame, recorded) = self
             .native
             .telemetry
             .finish(record, &measured, outcome)
@@ -304,8 +330,15 @@ impl ModelCall<'_> {
         if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
             chat.charge(&goal, totals.attempts, goal_tokens).await?;
         }
-        let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
+        let response = result.map_err(|err| {
+            PlanNotice::from_response(field(route, "provider"), err, &receipt.borrow())
+                .map(anyhow::Error::msg)
+                .unwrap_or_else(|| anyhow::anyhow!("model request failed"))
+        })?;
         if !outcome.succeeded() {
+            if let Some(run) = calls.filter(|_| recorded && no_content && !*self.cancel.borrow()) {
+                run.consider(outcome, &response, account);
+            }
             return Err(outcome.into());
         }
         Ok(response)
@@ -626,6 +659,10 @@ impl<'a> Driver<'a> {
         if status.is_empty() {
             status = "error";
         }
+        let mut recording_error = result.as_ref().ok().and_then(|v| {
+            (v["ledger"]["error"] == "cell_settlement_unconfirmed")
+                .then_some("cell_settlement_unconfirmed")
+        });
         if let Some(permit) = permit {
             let state = match status {
                 "ok" | "completed" | "succeeded" => "succeeded",
@@ -635,13 +672,21 @@ impl<'a> Driver<'a> {
             };
             let label = status.to_owned();
             let duration = started.elapsed().as_millis() as u64;
-            self.native
+            if self
+                .native
                 .record(move |ledger| ledger.finish_call(permit, state, &label, duration))
-                .await?;
+                .await
+                .is_err()
+            {
+                recording_error.get_or_insert("tool_receipt_unconfirmed");
+                status = "unknown_effect";
+            }
         }
         let mut step = json!({"kind":"tool","tool":"ipython","call_id":execution,"status":status,
             "label":"Python","duration_ms":started.elapsed().as_millis() as u64});
-        if let Ok(value) = &result {
+        if let Some(code) = recording_error {
+            step["recording_error"] = code.into();
+        } else if let Ok(value) = &result {
             step["result_preview"] =
                 variant1_runtime::display::text(&value["text"], 800, true).into();
         }
@@ -649,20 +694,25 @@ impl<'a> Driver<'a> {
         eprintln!("[op] level=info source=tool event=tool:result");
         self.activity("tool:result", call, &execution, status)
             .await?;
+        ensure!(recording_error.is_none(), "tool recording incomplete");
         if let Err(error) = &result {
-            if error.to_string() == "select build, explore or operate" {
-                return Ok((call.result_message(&json!({"status":"error","error":{"code":"unknown_category","message":"Select build, explore or operate."}}).to_string()), None));
+            if let Some(message) = correction::category_error(call, self.chat().is_none(), error) {
+                return Ok((message, None));
             }
         }
+        let failed = !matches!(status, "ok" | "completed" | "succeeded");
         let value = result?;
         ensure!(
             value["status"] != "unknown_effect" && value["hard_restarted"] != true,
             "worker did not complete"
         );
         let observation = observation::for_model(value);
-        let message = call
+        let mut message = call
             .result_with_attachments(&serde_json::to_string(&observation)?, image.as_slice())
             .context("invalid tool observation")?;
+        if failed {
+            message["is_error"] = true.into();
+        }
         Ok((message, conclusion))
     }
 
@@ -695,7 +745,7 @@ impl<'a> Driver<'a> {
         steps: &mut Vec<Value>,
         totals: &mut Totals,
     ) -> Result<String> {
-        let mut calls = HashSet::new();
+        let mut calls = correction::Run::default();
         let replay = ResponsesReplay::default();
         let policy = self.native.recovery.policy();
         let kind = match self.surface {
@@ -709,6 +759,7 @@ impl<'a> Driver<'a> {
                 chat.boundary().await?;
                 chat.deliver(history, None).await?;
             }
+            let corrected = calls.request(history);
             let response = ModelCall {
                 native: self.native,
                 pin,
@@ -724,8 +775,18 @@ impl<'a> Driver<'a> {
                 chat: self.chat(),
                 switch: None,
             }
-            .complete(route, history, totals, kind, Some(&mut calls))
-            .await?;
+            .complete(
+                route,
+                corrected.as_deref().unwrap_or(history),
+                totals,
+                kind,
+                Some(&mut calls),
+            )
+            .await;
+            if response.is_err() && calls.pending() {
+                continue;
+            }
+            let response = response?;
             if let Surface::Worker(Worker { job: Some(job), .. }) = self.surface {
                 if !incoming.is_empty() {
                     self.native

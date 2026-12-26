@@ -3,8 +3,8 @@
 ## Desktop and host ownership
 
 The [desktop](../rust/desktop) renders the interface and starts the matching
-[Rust host](../rust/host). The [runtime](../rust/runtime) owns the model
-loop, tool dispatch, storage and worker supervision. The desktop connects to
+[Rust host](../rust/host). The [host driver](../rust/host/src/native/driver.rs) runs the model loop.
+The [runtime](../rust/runtime) dispatches tools and supervises workers. The desktop connects to
 the host over authenticated IPv4 loopback. It checks the launch record,
 instance, runtime and trial status. A detached window connects to that host
 with a chat-scoped view.
@@ -78,16 +78,19 @@ The picker offers the configured local model here only when it is usable.
 When Local is selected without a usable runtime and model, the first chat in
 an empty store and newly requested chats can use a connected cloud model.
 The resolver checks the preferred provider, configured fallback chain, linked
-accounts and remaining providers against the support matrix. OpenCode Go
-workspace choices must belong to that workspace. The picker marks this
+accounts and remaining providers against the support matrix. An unavailable
+selected subscription cannot promote an unrelated paid key. ChatGPT plan
+choices require a per-chat selection bound to the verified account and its
+current model list. For eligible automatic defaults the picker marks this
 selection **Auto**. Resolving it neither writes preferences nor sends a prompt.
 Reopening or sending in an existing chat does not run this fallback.
 
 **Effort** lists levels available for the exact provider and model.
 **Reasoning** offers a switch where the provider exposes only on and off.
-Models that manage their own reasoning have no manual control. The Go
-workspace refresh saves only recognized reasoning metadata alongside the
-model IDs. A local table covers older connections and key-based providers.
+Models that manage their own reasoning have no manual control. ChatGPT
+offers the reasoning levels returned for the selected account and model.
+An effort change checks both chat ownership and the current account binding.
+A local table covers older connections and key-based providers.
 The [OpenCode Go catalog](https://models.dev/experimental/v2.0/providers/opencode-go.json)
 and [Zen catalog](https://models.dev/experimental/v2.0/providers/opencode.json)
 can differ for the same ID. The
@@ -202,8 +205,8 @@ The owning chat's model reads and sets the goal with `session.get_goal`,
 blocked, or paused at the user's request. The composer offers pause, resume,
 edit, clear, and confirmed replacement. Stop cancels the turn and reports the
 goal pause separately. A failed durable pause suppresses local continuation
-until the pause succeeds or the user explicitly resumes. The goal can still be
-active after a process restart if persistence failed. Each turn binds to the goal it can act on. A provider request carries
+until the pause succeeds or the user explicitly resumes. When the host starts, it pauses any goals still recorded as active.
+Each turn binds to the goal it can act on. A provider request carries
 its goal identity from dispatch through settlement, including requests made
 by children with inherited scope. The goal's counter adds uncached input and
 output tokens, with cumulative usage applied once per request independently
@@ -212,8 +215,28 @@ gives the running turn a wrap-up note before its next call. Automatic
 continuations end at that boundary. Three empty automatic turns or three turns
 of failed execution block a goal. A turn-ending error blocks it, and a provider
 quota error marks it `usage_limited`. Resources keep their chat and tool
-lifetimes. After a restart, active goals continue when their chat is idle.
-Unfinished goals from the previous engine are carried over paused.
+lifetimes. [Startup recovery](../rust/runtime/src/goals/storage.rs) clears
+prior activations and keeps accumulated charges. Review the last turn before
+explicitly resuming. Closing a window grants no background permission.
+
+### Extension and worker boundaries
+
+Use the narrowest operation that fits the task. A
+[versioned project search](host/sessions.md#search-the-current-project)
+offers a bounded read with a declared input type, advertised capability,
+connection owner and explicit result. Old clients continue using their own
+methods. A missing capability never authorizes a broader fallback.
+
+The [Rust broker](../rust/runtime/src/broker.rs) validates individual tool
+calls and their scope. Short scripts can compose brokered calls, but limiting
+calls or execution time does not isolate a Python script's own file or network
+access. The [worker launch policy](../rust/runtime/src/kernel/worker.rs)
+limits inherited environment variables. CPython still runs as the local user.
+Use a separate OS account or an external sandbox for untrusted workloads.
+A repository file is data until reviewed. Opening a project does not grant
+its instructions permission to run tools.
+
+## Provider accounting and capacity
 
 Provider model listing retains exact-ID context-window metadata for the current
 router lifetime. Explicit `cloud.context_windows` or provider overrides take
@@ -548,8 +571,9 @@ profiles resolve model-specific Chat Completions, Messages, Responses or Gemini
 transports before admission and dispatch. Zen and Go may route the same model
 name differently. Requests carry VARIANT-1's own client identity and its opaque
 durable-chat key in `x-opencode-session`, including auxiliary calls. Public
-catalog access is not authenticated inference qualification; no OpenCode OAuth
-or anonymous Free profile is shipped.
+catalog access alone does not confirm the key’s quota or model access.
+See [direct subscription access](host/providers.md#direct-subscription-access)
+for the ChatGPT authorization and inference contract and legacy removal.
 
 The desktop requests a graceful stop and waits for its host. The host
 monitors its desktop owner independently of the socket, drains turns and

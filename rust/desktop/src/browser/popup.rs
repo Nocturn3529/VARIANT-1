@@ -133,11 +133,11 @@ impl Tab {
         } else {
             "Allow one pop-up from this page for 15 seconds"
         };
-        let hit = super::chrome::button(
+        let hit = super::chrome::icon_button(
             ui,
             rect,
             title,
-            crate::widgets::Icon::Windows,
+            super::chrome::Glyph::Popup,
             available,
             armed,
         );

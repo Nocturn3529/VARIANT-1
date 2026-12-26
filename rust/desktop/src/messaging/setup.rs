@@ -1,3 +1,4 @@
+use super::schema::Kind;
 use super::{
     Action, Duration, Instant, Panel, Policy, Request, Snapshot, Value, Zeroizing, hex, json,
 };
@@ -40,6 +41,8 @@ struct Rules {
     prefix: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     mention_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll_timeout: Option<u64>,
 }
 
 pub struct Form {
@@ -49,6 +52,8 @@ pub struct Form {
     pub rooms: String,
     pub prefix: String,
     pub mentions: bool,
+    pub poll: Option<u64>,
+    initial_poll: Option<u64>,
     pub reviewed: bool,
 }
 
@@ -99,7 +104,15 @@ impl Form {
             && prefix.trim() == prefix
             && prefix.chars().all(super::snapshot::visible))
         .then_some(())?;
+        if self
+            .poll
+            .is_some_and(|n| !telegram || self.initial_poll.is_none() || !(5..=50).contains(&n))
+            || self.poll.is_none() && self.initial_poll.is_some()
+        {
+            return None;
+        }
         Some(Rules {
+            poll_timeout: self.poll.filter(|_| self.poll != self.initial_poll),
             allowed_users: ids(&self.users, telegram, false)?,
             allowed_conversations: ids(&self.rooms, telegram, true)?,
             prefix: prefix.clone(),
@@ -194,7 +207,20 @@ impl Controls {
         if !inactive(row, offer.configured) {
             return None;
         }
+        let poll = row
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.get(Kind::Poll))
+            .filter(|_| offer.adapter == "telegram")
+            .map(|_| {
+                row.poll_timeout
+                    .filter(|n| *n != 0)
+                    .unwrap_or(25)
+                    .clamp(5, 50) as u64
+            });
         self.form = Some(Form {
+            poll,
+            initial_poll: poll,
             index,
             token: Zeroizing::default(),
             users: lines(&row.users),
@@ -290,7 +316,10 @@ impl Receipt {
             && msg["setup_saved"]
                 == json!({"adapter":self.adapter,"operation":self.operation,"configured":self.configured})
             && self.rules.as_ref().is_none_or(|rules| {
-                same(&rules.allowed_users, &row.users)
+                rules
+                    .poll_timeout
+                    .is_none_or(|seconds| row.poll_timeout == Some(seconds as i64))
+                    && same(&rules.allowed_users, &row.users)
                     && same(&rules.allowed_conversations, &row.rooms)
                     && row.prefix.as_ref() == Some(&rules.prefix)
                     && rules.mention_only.is_none_or(|v| v == row.mentions)

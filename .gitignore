@@ -59,3 +59,11 @@ worker/dist/
 .DS_Store
 Thumbs.db
 *.spec.bak
+
+# Local code review reports
+/docs/variant1-code-review.md
+/docs/host-review.md
+/docs/runtime-review.md
+/docs/desktop-review.md
+/docs/opus-review.md
+/docs/host-native.md

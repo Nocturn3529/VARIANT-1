@@ -4,14 +4,20 @@ use super::{field, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
 pub(super) use review::Review;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::time::{sleep, timeout, Duration};
 
 #[derive(Default)]
 pub(super) struct Deletions {
     blocked: Mutex<HashSet<String>>,
-    pub(super) serial: tokio::sync::Mutex<()>,
+    pub(super) serial: tokio::sync::Mutex<Cleanup>,
+}
+
+#[derive(Default)]
+pub(super) struct Cleanup {
+    retrying: bool,
+    runtime_retired: HashMap<String, Vec<String>>,
 }
 
 impl Deletions {
@@ -27,7 +33,7 @@ struct Deleted {
 }
 
 impl Native {
-    async fn cleanup_runtime(&self, chat: &str) -> Result<bool> {
+    async fn cleanup_runtime(&self, chat: &str, journals: &mut Vec<String>) -> Result<bool> {
         self.telemetry.forget(chat).await;
         self.speech.cancel(chat).await;
         self.integrations.grants.revoke(chat, None);
@@ -44,20 +50,20 @@ impl Native {
         let extensions = self.integrations.extensions.clone();
         let context = self.context.clone();
         let browser = self.browser.preferences.clone();
-        let journal = self.browser.journal.clone();
+        let journal = self.browser.journal.get().cloned();
         let work = self.work.clone();
-        let records = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let records = tokio::task::spawn_blocking(move || -> Result<(bool, bool)> {
             let mut retired = plugins.cancel_chat(&id).is_ok();
             retired &= extensions.clear_dev_mounts(&id).is_ok();
             retired &= context.delete_chat(&id).is_ok();
-            retired &= journal.is_some_and(|journal| journal.delete(&id).is_ok());
+            let journal_done = journal.is_some_and(|journal| journal.delete(&id).is_ok());
             retired &= browser.delete(&id).is_ok();
             retired &= work
                 .goal(&json!({"action":"delete_chat","chat_id":id}))
                 .is_ok();
             let pending = work.retire_chat_jobs(&id)?;
             ensure!(retired, "chat records still pending");
-            Ok(pending)
+            Ok((pending, journal_done))
         })
         .await;
         let kernel = self.kernels.tombstone_chat(chat).await;
@@ -66,12 +72,15 @@ impl Native {
         let snapshot = tokio::task::spawn_blocking(move || tools.tombstone_chat(&id)).await;
         kernel?;
         let snapshot = snapshot??;
-        let jobs = records??;
+        let (jobs, journal_done) = records??;
+        if !journal_done {
+            journals.push(chat.to_owned());
+        }
         ensure!(cleared, "chat services still pending");
         Ok(!jobs && snapshot["pending"] == false && !self.workers.busy(chat))
     }
 
-    async fn retire_children(&self, owner: &str) -> Result<bool> {
+    async fn retire_children(&self, owner: &str, journals: &mut Vec<String>) -> Result<bool> {
         let children = self
             .child_request(json!({"action":"delete_chat","parent_chat_id":owner}))
             .await?;
@@ -82,30 +91,51 @@ impl Native {
         {
             let child = field(item, "child_chat_id");
             ensure!(child.starts_with("childchat_"), "invalid child");
-            complete &= self.cleanup_runtime(child).await.unwrap_or(false);
+            complete &= self.cleanup_runtime(child, journals).await.unwrap_or(false);
         }
         Ok(complete)
     }
 
-    async fn finish_deletion(&self, owner: &str) -> Result<bool> {
-        let id = owner.to_owned();
-        self.record(move |ledger| ledger.tombstone(&[id])).await?;
-        let children = self.retire_children(owner).await;
-        let parent = self.cleanup_runtime(owner).await;
-        self.usage.lock().unwrap().remove(owner);
-        let (children, parent) = (children?, parent?);
-        let complete = children && parent;
-        if complete {
+    async fn finish_deletion(&self, owner: &str, cleanup: &mut Cleanup) -> Result<bool> {
+        if let Some(journals) = cleanup.runtime_retired.get_mut(owner) {
+            if !journals.is_empty() {
+                let Some(journal) = self.browser.journal.get().cloned() else {
+                    return Ok(false);
+                };
+                let chats = journals.clone();
+                tokio::task::spawn_blocking(move || {
+                    chats.iter().try_for_each(|id| journal.delete(id))
+                })
+                .await??;
+                journals.clear();
+            }
+        } else {
             let id = owner.to_owned();
-            self.db(move |s| s.ack_tombstones(&[id])).await?;
+            self.record(move |ledger| ledger.tombstone(&[id])).await?;
+            let mut journals = Vec::new();
+            let children = self.retire_children(owner, &mut journals).await;
+            let parent = self.cleanup_runtime(owner, &mut journals).await;
+            self.usage.lock().unwrap().remove(owner);
+            let (children, parent) = (children?, parent?);
+            if !children || !parent {
+                return Ok(false);
+            }
+            let pending = !journals.is_empty();
+            cleanup.runtime_retired.insert(owner.to_owned(), journals);
+            if pending {
+                return Ok(false);
+            }
         }
-        Ok(complete)
+        let id = owner.to_owned();
+        self.db(move |s| s.ack_tombstones(&[id])).await?;
+        cleanup.runtime_retired.remove(owner);
+        Ok(true)
     }
 
-    async fn sweep_deletions(&self, owners: &[String]) -> bool {
+    async fn sweep_deletions(&self, owners: &[String], cleanup: &mut Cleanup) -> bool {
         let mut pending = false;
         for owner in owners {
-            match self.finish_deletion(owner).await {
+            match self.finish_deletion(owner, cleanup).await {
                 Ok(true) => (),
                 Ok(false) => pending = true,
                 Err(_) => {
@@ -117,22 +147,31 @@ impl Native {
         pending
     }
 
-    fn resume_deletions(self: &Arc<Self>, mut owners: Vec<String>) {
+    fn resume_deletions(self: &Arc<Self>, cleanup: &mut Cleanup) {
+        if cleanup.retrying {
+            return;
+        }
+        cleanup.retrying = true;
         let native = Arc::downgrade(self);
+        let mut stopping = self.stopping.subscribe();
         tokio::spawn(async move {
             let mut backoff = Duration::from_millis(250);
-            while !owners.is_empty() {
-                sleep(backoff).await;
+            loop {
+                tokio::select! {
+                    _ = sleep(backoff) => (),
+                    _ = stopping.changed() => return,
+                }
                 let Some(native) = native.upgrade() else {
                     return;
                 };
-                let _guard = native.deletions.serial.lock().await;
+                let mut cleanup = native.deletions.serial.lock().await;
                 if *native.stopping.borrow() {
                     return;
                 }
                 if let Ok(pending) = native.db(|s| s.pending_tombstones()).await {
-                    owners.retain(|owner| pending.contains(owner));
-                    if !native.sweep_deletions(&owners).await {
+                    native.browser.recover_journal().await;
+                    if !native.sweep_deletions(&pending, &mut cleanup).await {
+                        cleanup.retrying = false;
                         return;
                     }
                 }
@@ -176,8 +215,9 @@ impl Native {
             })
             .await??;
         }
-        if self.sweep_deletions(&pending).await {
-            self.resume_deletions(pending);
+        let mut cleanup = self.deletions.serial.lock().await;
+        if self.sweep_deletions(&pending, &mut cleanup).await {
+            self.resume_deletions(&mut cleanup);
         }
         Ok(())
     }
@@ -228,7 +268,7 @@ impl Native {
     }
 
     async fn delete_owned(self: Arc<Self>, sid: String, origin: String) -> Result<Deleted> {
-        let _guard = self.deletions.serial.lock().await;
+        let mut cleanup = self.deletions.serial.lock().await;
         let target = sid.clone();
         let owners = self
             .db(move |store| Ok(store.deletion_plan(&target)?.owners))
@@ -245,7 +285,7 @@ impl Native {
             }
         };
         Ok(self
-            .finish_deleted(owners, fallback, &origin, Some(&sid))
+            .finish_deleted(owners, fallback, &origin, Some(&sid), &mut cleanup)
             .await)
     }
 
@@ -255,10 +295,11 @@ impl Native {
         fallback: String,
         origin: &str,
         legacy: Option<&str>,
+        cleanup: &mut Cleanup,
     ) -> Deleted {
-        let pending = self.sweep_deletions(&owners).await;
+        let pending = self.sweep_deletions(&owners, cleanup).await;
         if pending {
-            self.resume_deletions(owners.clone());
+            self.resume_deletions(cleanup);
         }
         for chat in &owners {
             self.notify(

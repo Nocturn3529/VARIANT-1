@@ -3,6 +3,7 @@ pub(crate) mod activation;
 mod bundle;
 pub(crate) mod compare;
 mod drain;
+mod force;
 mod greeting;
 mod handshake;
 mod trial;
@@ -63,6 +64,16 @@ pub struct Config {
 }
 
 impl Config {
+    #[cfg(test)]
+    pub(crate) fn fixture(root: &std::path::Path) -> Self {
+        Self {
+            root: root.into(),
+            data: root.into(),
+            executable: root.join("missing-host"),
+            trial: false,
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn standard_bundle(&self) -> bool {
         cfg!(feature = "bundled")
@@ -416,7 +427,7 @@ impl Drop for Host {
                 }
             }
             if self.running() {
-                let _ = self.child.kill();
+                force::stop(&mut self.child);
             }
         }
         if self.child.wait().is_ok() && self.matching_record().is_some() {

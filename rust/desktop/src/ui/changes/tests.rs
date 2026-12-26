@@ -28,6 +28,32 @@ fn scopes_and_search_keep_the_original_index_for_each_side() {
 }
 
 #[test]
+fn file_navigation_respects_filters_collapsed_folders_and_both_sides_of_a_path() {
+    let rows = [
+        file("src/first.txt", Side::Working),
+        file("docs/b.txt", Side::Working),
+        file("docs/a.txt", Side::Working),
+        file("docs/b.txt", Side::Staged),
+        file("readme.md", Side::Working),
+    ];
+    let mut state = Review {
+        order: navigation::Order::Name,
+        search: Some("TXT".into()),
+        ..Default::default()
+    };
+    assert_eq!(state.sequence(&rows, None), [2, 1, 0, 3]);
+    assert_eq!(state.sequence(&rows, Some(&rows[1])), [2, 0, 3]);
+    state.order = navigation::Order::Folder;
+    state.folders.insert(Id::unique((Side::Working, "docs")));
+    assert_eq!(state.sequence(&rows, None), [0, 3]);
+    state.search = None;
+    state.collapsed[1] = true;
+    assert_eq!(state.sequence(&rows, None), [4, 0]);
+    state.scope = Some(Side::Staged);
+    assert!(state.sequence(&rows, None).is_empty());
+}
+
+#[test]
 fn folding_hunks_keeps_metadata_and_does_not_treat_added_text_as_a_header() {
     let lines = [
         "old mode 100644",
@@ -55,6 +81,8 @@ fn patch_cards_fit_a_narrow_and_a_wide_pane_without_triggering_actions() {
     let ctx = Context::default();
     ctx.set_fonts(crate::art::desktop_fonts());
     let patch = Patch {
+        #[cfg(target_os = "macos")]
+        intent: None,
         file: file(
             "example/subdirectory/very-long-path/東京/main.rs",
             Side::Working,
@@ -174,4 +202,100 @@ fn branch_and_commit_controls_fit_small_and_large_panes_without_issuing_requests
         assert_eq!(state.selected, [1]);
         assert!(out.platform_output.commands.is_empty());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hunk_button_reviews_only_that_section_and_cannot_write_without_confirmation() {
+    use crate::workbench::changes::actions::Operation;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join(".git/objects")).unwrap();
+    fs::write(root.join(".git/HEAD"), "ref: refs/heads/draft\n").unwrap();
+    let initial = (0..60).map(|i| format!("line {i}\n")).collect::<String>();
+    fs::write(root.join("notes.txt"), &initial).unwrap();
+    let owner = Owner::preview("review", root.clone()).unwrap();
+    let mut changes = Changes::default();
+    changes.open = true;
+    let wait = |state: &mut Changes| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while state.busy() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(3));
+            state.poll(Some(&owner), 9);
+        }
+        assert_eq!(state.error, None);
+    };
+    changes.request(&owner, 9, None);
+    wait(&mut changes);
+    changes.request(&owner, 9, Some(0));
+    wait(&mut changes);
+    changes.review_change(Some(Operation::Stage));
+    changes.confirm_change(&owner, 9);
+    wait(&mut changes);
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let saved = initial
+        .replace("line 2\n", "first change\n")
+        .replace("line 51\n", "second change\n");
+    fs::write(root.join("notes.txt"), &saved).unwrap();
+    changes.refresh(&owner, 9, 3);
+    wait(&mut changes);
+    changes.request(&owner, 9, Some(0));
+    wait(&mut changes);
+
+    let ctx = Context::default();
+    ctx.set_fonts(crate::art::desktop_fonts());
+    let mut manager = Manager::default();
+    let mut draw = |state: &mut Changes, locked, click: Option<Pos2>| {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(620., 540.))),
+            ..Default::default()
+        };
+        if let Some(pos) = click {
+            input.events.push(Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+        let mut frame = ctx.run_ui(input, |ui| show(ui, &mut manager, state, &owner, 9, locked));
+        frame.textures_delta.clear();
+        assert!(frame.platform_output.commands.is_empty());
+        frame
+    };
+    let find = |frame: &FullOutput, label: &str| {
+        frame.shapes.iter().find_map(|s| {
+            let Shape::Text(t) = &s.shape else {
+                return None;
+            };
+            let center = t.visual_bounding_rect().center();
+            (t.galley.text() == label && s.clip_rect.contains(center)).then_some(center)
+        })
+    };
+    let offer = "Stage hunk…";
+    assert!(find(&draw(&mut changes, true, None), offer).is_none());
+    let first = draw(&mut changes, false, None);
+    draw(&mut changes, false, Some(find(&first, offer).unwrap()));
+    assert!(changes.reviewing_change() && !changes.busy());
+    let review = draw(&mut changes, false, None);
+    assert!(find(&review, "+first change").is_some());
+    assert!(find(&review, "+second change").is_none());
+    assert!(find(&review, "Stage hunk").is_some());
+    draw(&mut changes, false, Some(find(&review, "Cancel").unwrap()));
+    assert!(!changes.reviewing_change() && !changes.busy());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    let again = draw(&mut changes, false, None);
+    draw(&mut changes, false, Some(find(&again, offer).unwrap()));
+    draw(&mut changes, true, None);
+    assert!(!changes.reviewing_change() && !changes.busy());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read_to_string(root.join("notes.txt")).unwrap(), saved);
 }

@@ -11,6 +11,9 @@ mod input {
         pub(super) fn start() -> Result<Self, &'static str> {
             Ok(Self)
         }
+        pub(super) fn peaks(&self) -> Option<Peaks> {
+            None
+        }
         pub(super) fn complete(&self) -> bool {
             false
         }
@@ -27,6 +30,38 @@ const BYTE_LIMIT: usize = MAX_SECONDS as usize * RATE * 2;
 const WAIT: Duration = Duration::from_secs(120);
 const STALE: &str = "The review expired. Close this window and start a new recording.";
 const LOST: &str = "Couldn’t confirm the transcription. Your draft hasn’t changed.";
+
+pub(crate) type Peaks = [u16; 48];
+
+// The newest 2.4 seconds only. Each bar covers 50 ms of mono 16-bit PCM.
+#[cfg(any(test, not(feature = "smoke")))]
+fn recent_peaks(data: &[u8]) -> Peaks {
+    let mut peaks = [0; 48];
+    let (samples, _) = data.as_chunks::<2>();
+    for (out, chunk) in peaks.iter_mut().rev().zip(samples.rchunks(RATE / 20)) {
+        *out = chunk
+            .iter()
+            .map(|&p| i16::from_le_bytes(p).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+    }
+    peaks
+}
+
+#[test]
+fn meter_preserves_silence_and_limits_the_history_to_the_current_window() {
+    let mut data = vec![0; RATE / 10 * 50];
+    assert_eq!(recent_peaks(&data), [0; 48]);
+    data[0..2].copy_from_slice(&i16::MAX.to_le_bytes());
+    let end = data.len();
+    data[end - 2..].copy_from_slice(&i16::MIN.to_le_bytes());
+    data[end - 1602..end - 1600].copy_from_slice(&(-900i16).to_le_bytes());
+    let levels = recent_peaks(&data);
+    assert_eq!(levels[..46], [0; 46]);
+    assert_eq!(levels[46..], [900, 32768]);
+    data.push(255);
+    assert_eq!(recent_peaks(&data), levels);
+}
 
 pub struct Clip(Zeroizing<Vec<u8>>);
 
@@ -88,6 +123,13 @@ impl Dictation {
             },
             request,
         )
+    }
+
+    pub(crate) fn peaks(&self) -> Option<Peaks> {
+        if !matches!(self.phase, Phase::Recording(_)) {
+            return None;
+        }
+        self.capture.as_ref()?.peaks()
     }
 
     pub fn provider(&self) -> Option<&Provider> {

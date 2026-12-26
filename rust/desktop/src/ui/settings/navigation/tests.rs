@@ -72,6 +72,117 @@ fn click(pos: Pos2) -> Vec<Event> {
     events
 }
 
+fn sheet(
+    ctx: &Context,
+    app: &mut Desktop,
+    size: Vec2,
+    events: Vec<Event>,
+) -> HashMap<String, Pos2> {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |_| {
+        app.keyboard(ctx, size.x);
+        app.preferences(ctx);
+    });
+    out.textures_delta.clear();
+    out.shapes
+        .into_iter()
+        .filter_map(|item| {
+            let Shape::Text(text) = item.shape else {
+                return None;
+            };
+            let pos = text.visual_bounding_rect().center();
+            item.clip_rect
+                .contains(pos)
+                .then(|| (text.galley.text().to_owned(), pos))
+        })
+        .collect()
+}
+
+fn keys(key: Key) -> Vec<Event> {
+    [true, false]
+        .into_iter()
+        .map(|pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if key == Key::F {
+                Modifiers::COMMAND
+            } else {
+                Modifiers::NONE
+            },
+        })
+        .collect()
+}
+
+#[test]
+fn sheet_handles_find_escape_enter_and_scene_selection_at_both_widths() {
+    for size in [vec2(390., 620.), vec2(1200., 760.)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        desktop_style(&ctx);
+        let mut app = Desktop::surface(
+            Config::fixture(dir.path()),
+            Link::disconnected(),
+            logo(&ctx),
+            false,
+        );
+        app.deck = deck(true);
+        app.settings.open = true;
+        sheet(&ctx, &mut app, size, vec![]);
+        let labels = sheet(&ctx, &mut app, size, vec![]);
+        for scene in [
+            "Ridgeline",
+            "Meadow",
+            "Fireflies",
+            "Cells",
+            "Mascot",
+            "Logo",
+        ] {
+            assert!(labels.contains_key(scene), "missing {scene} at {size:?}");
+        }
+        sheet(&ctx, &mut app, size, click(labels["Cells"]));
+        let saved = std::fs::read(dir.path().join("desktop-appearance-v1.json")).unwrap();
+        let value: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(value["canvas"], json!(Canvas::Cells));
+        sheet(&ctx, &mut app, size, keys(Key::F));
+        assert!(app.settings.find.is_some());
+        sheet(&ctx, &mut app, size, keys(Key::Escape));
+        assert!(app.settings.find.is_none() && app.settings.open);
+        sheet(&ctx, &mut app, size, keys(Key::F));
+        sheet(&ctx, &mut app, size, vec![Event::Text("version".into())]);
+        assert_eq!(app.settings.find.as_deref(), Some("version"));
+        sheet(&ctx, &mut app, size, keys(Key::Enter));
+        assert_eq!(app.settings.page(), Page::About);
+        assert!(app.settings.find.is_none());
+    }
+}
+
+#[test]
+fn clicking_an_index_entry_paints_the_destination_in_the_same_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    desktop_style(&ctx);
+    let mut app = Desktop::surface(
+        Config::fixture(dir.path()),
+        Link::disconnected(),
+        logo(&ctx),
+        false,
+    );
+    app.deck = deck(true);
+    app.settings.open = true;
+    let size = vec2(1024., 740.);
+    sheet(&ctx, &mut app, size, vec![]);
+    let index = sheet(&ctx, &mut app, size, vec![]);
+    let dest = sheet(&ctx, &mut app, size, click(index["About"]));
+    assert!(dest.contains_key("Version unavailable"));
+    assert_eq!(app.settings.page(), Page::About);
+}
+
 #[test]
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn browser_requires_registration_and_opens_only_for_a_readable_chat() {

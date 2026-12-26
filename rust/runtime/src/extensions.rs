@@ -41,6 +41,7 @@ pub struct Extensions {
     packaged: bool,
     plugin_sources: Vec<PathBuf>,
     scan_errors: Arc<Mutex<BTreeMap<PathBuf, String>>>,
+    reviewed_revision: Option<Arc<Mutex<String>>>,
 }
 
 impl Extensions {
@@ -61,6 +62,7 @@ impl Extensions {
             packaged: false,
             plugin_sources,
             scan_errors: Arc::default(),
+            reviewed_revision: None,
         })
     }
 

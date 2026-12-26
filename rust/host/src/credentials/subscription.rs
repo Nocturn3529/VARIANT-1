@@ -1,10 +1,15 @@
+pub(crate) mod chatgpt;
+pub use chatgpt::{update_chatgpt_listing, Authorization, PlanRequired, Revocation};
+// Historic device flows are only retained for offline compatibility fixtures.
+#[cfg(test)]
 mod codex;
+#[cfg(test)]
 mod console;
 pub mod google;
+#[cfg(test)]
+mod minimax;
 mod opencode;
 mod workspace;
-pub use opencode::Revocation;
-mod minimax;
 mod xai;
 
 use super::{CredentialError, CredentialStore, SealedToken};
@@ -17,7 +22,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INVALID: &str = "Subscription credentials are unavailable.";
 const SOURCE: &str = "user_code_pkce";
 const DEVICE: &str = "device_code";
+const LEGACY_CODEX_CLIENT: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const LEGACY_MINIMAX_CLIENT: &str = "78257093-7e40-4613-99e0-527b14b39113";
+const LEGACY_MINIMAX_SCOPE: &str = "group_id profile model.completion";
 const CODEX: &str = "openai-codex";
+pub const CHATGPT: &str = "chatgpt";
 pub const WORKSPACE: &str = "opencode-go-workspace";
 pub const WORKSPACE_BASE: &str = "https://opencode.ai/inference/go";
 pub(crate) const WORKSPACE_LIST: &str = "https://opencode.ai/console/api/v1/models";
@@ -31,7 +40,7 @@ fn now() -> Result<u64> {
 }
 
 pub fn chat_scoped(provider: &str) -> bool {
-    [WORKSPACE, google::PROVIDER]
+    [WORKSPACE, google::PROVIDER, CHATGPT]
         .iter()
         .any(|id| id.eq_ignore_ascii_case(provider.trim()))
 }
@@ -39,7 +48,16 @@ pub fn chat_scoped(provider: &str) -> bool {
 pub fn supported(provider: &str) -> bool {
     matches!(
         provider,
-        "minimax-oauth" | "minimax-oauth-cn" | CODEX | WORKSPACE | google::PROVIDER
+        "minimax-oauth" | "minimax-oauth-cn" | CODEX | WORKSPACE | google::PROVIDER | CHATGPT
+    )
+}
+
+/// Retain these credential formats so owners can remove a previous connection.
+/// Their client identifiers do not register VARIANT-1 with the issuer.
+pub fn legacy_only(provider: &str) -> bool {
+    matches!(
+        provider,
+        CODEX | WORKSPACE | "minimax-oauth" | "minimax-oauth-cn" | "xai" | google::PROVIDER
     )
 }
 
@@ -66,46 +84,45 @@ pub fn permitted(cloud: &Value, provider: &str) -> bool {
     available(cloud, provider) && allowed_options(cloud, provider)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Personal {
-    pub policy: &'static str,
-    pub key_after_disconnect: bool,
+pub const XAI_PER_CHAT: &str = "api_key_per_chat";
+
+pub fn xai_has_record(cloud: &Value) -> bool {
+    let record = &cloud["oauth"]["xai"];
+    !record.is_null() && !record.as_object().is_some_and(|row| row.is_empty())
 }
 
-pub fn personal(cloud: &Value) -> Option<Personal> {
+pub fn xai_key_setup(cloud: &Value, provider: &str) -> bool {
+    let policy = &cloud["xai_credential_policy"];
+    provider == "xai"
+        && (matches!(
+            policy.as_str(),
+            Some("subscription_first" | "subscription_only" | "try_both")
+        ) || (policy.is_null() || policy == "") && cloud["oauth"].get(provider).is_some())
+        && !xai_has_record(cloud)
+        && allowed_options(cloud, provider)
+}
+
+pub fn xai_restricted(cloud: &Value, provider: &str) -> bool {
+    provider.trim().eq_ignore_ascii_case("xai")
+        && (cloud["xai_credential_policy"] == XAI_PER_CHAT || !permits_key(cloud, "xai"))
+}
+
+pub fn xai_disconnect_policy(cloud: &Value) -> Option<&'static str> {
     let policy = match &cloud["xai_credential_policy"] {
         Value::Null => "subscription_first",
         Value::String(name) => match name.as_str() {
             "" | "subscription_first" => "subscription_first",
             "subscription_only" => "subscription_only",
             "try_both" => "try_both",
+            "api_key_only" => "api_key_only",
             _ => return None,
         },
         _ => return None,
     };
-    let saved = &cloud["oauth"]["xai"];
-    if !allowed_options(cloud, "xai")
-        || revision(cloud, "xai").is_none()
-        || !(saved.is_null()
-            || saved.as_object().is_some_and(|map| map.is_empty())
-            || owned("xai", saved))
-    {
-        return None;
-    }
-    let stored_key = match &cloud["keys"]["xai"] {
-        Value::Null => false,
-        Value::String(s) => !s.is_empty(),
-        _ => return None,
-    };
-    let pooled_key = match &cloud["credential_pools"]["xai"] {
-        Value::Null => false,
-        Value::Array(entries) => !entries.is_empty(),
-        _ => return None,
-    };
-    Some(Personal {
-        policy,
-        key_after_disconnect: policy != "subscription_only" && (stored_key || pooled_key),
-    })
+    (allowed_options(cloud, "xai")
+        && revision(cloud, "xai").is_some()
+        && owned("xai", &cloud["oauth"]["xai"]))
+    .then_some(policy)
 }
 
 fn allowed_options(cloud: &Value, provider: &str) -> bool {
@@ -161,7 +178,8 @@ pub fn editable(cloud: &Value, id: &str) -> bool {
         && revision(cloud, id).is_some()
         && (saved.is_null()
             || saved.as_object().is_some_and(|row| row.is_empty())
-            || owned(id, saved))
+            || (id == CHATGPT && chatgpt::inactive(saved))
+            || removable(id, saved))
 }
 
 pub(crate) fn account_id<'a>(
@@ -185,13 +203,23 @@ pub(crate) fn account_id<'a>(
     Ok((!id.is_empty()).then_some(id))
 }
 
+/// Removal of a damaged local record does not imply authorization to use it.
+pub fn removable(provider: &str, record: &Value) -> bool {
+    if provider == CHATGPT {
+        chatgpt::recoverable(record)
+    } else {
+        owned(provider, record)
+    }
+}
+
 pub fn owned(provider: &str, record: &Value) -> bool {
     let accepted = match provider {
+        CHATGPT => chatgpt::owned(record),
         google::PROVIDER => google::owned(record),
         WORKSPACE => opencode::owned(record),
         "xai" => xai::owned(record),
         CODEX => {
-            record["client_id"] == codex::CLIENT_ID
+            record["client_id"] == LEGACY_CODEX_CLIENT
                 && record["auth_flow"] == DEVICE
                 && record.get("scope").is_none_or(|v| {
                     v.as_str().is_some_and(|text| {
@@ -202,8 +230,8 @@ pub fn owned(provider: &str, record: &Value) -> bool {
                 && account_id(provider, record).is_ok()
         }
         "minimax-oauth" | "minimax-oauth-cn" => {
-            record["client_id"] == minimax::CLIENT_ID
-                && record["scope"] == minimax::SCOPE
+            record["client_id"] == LEGACY_MINIMAX_CLIENT
+                && record["scope"] == LEGACY_MINIMAX_SCOPE
                 && record["auth_flow"] == SOURCE
         }
         _ => false,
@@ -255,6 +283,7 @@ pub fn principal(provider: &str, record: &Value) -> Option<String> {
     let login = login_id(provider, record)?;
     let (domain, id) = match provider {
         google::PROVIDER => return google::principal(&login, record),
+        CHATGPT => return chatgpt::principal(&login, record),
         WORKSPACE => return opencode::principal(&login, record),
         "xai" => ("variant1.xai.session.v1\0", record["account_id"].as_str()),
         CODEX => (
@@ -276,9 +305,16 @@ pub fn active(provider: &str, record: &Value, at: u64) -> bool {
         && (usable(record, at) || sealed(&record["refresh_token"]))
 }
 
+/// Account rows can be edited outside the host. Verify the saved client,
+/// token binding and returned model list before reporting a live plan.
+pub fn verified_chatgpt(store: &CredentialStore, row: &Value) -> bool {
+    chatgpt::verify(store, row).is_ok()
+}
+
 pub fn status(provider: &str, record: &Value, at: u64) -> Value {
-    let managed = owned(provider, record);
+    let managed = removable(provider, record);
     let (flow, scope, transport, adapter) = match provider {
+        CHATGPT => ("pkce", chatgpt::DIRECT, "responses", "chatgpt.responses"),
         CODEX => (DEVICE, "", "responses", "openai_codex.responses"),
         google::PROVIDER => (
             google::FLOW,
@@ -288,31 +324,44 @@ pub fn status(provider: &str, record: &Value, at: u64) -> Value {
         ),
         WORKSPACE => (DEVICE, "", "multi", "opencode.console"),
         "xai" => ("pkce", "", "responses", "xai.responses"),
-        _ => (SOURCE, minimax::SCOPE, "anthropic", "anthropic.messages"),
+        _ => (
+            SOURCE,
+            LEGACY_MINIMAX_SCOPE,
+            "anthropic",
+            "anthropic.messages",
+        ),
     };
-    let account = if matches!(provider, WORKSPACE | google::PROVIDER) {
+    let account = if matches!(provider, WORKSPACE | google::PROVIDER | CHATGPT) {
         managed
     } else if provider == "xai" {
         record["account_id"].as_str().is_some_and(|s| !s.is_empty())
     } else {
         account_id(provider, record).is_ok_and(|v| v.is_some())
     };
-    let available = managed && usable(record, at);
-    let connected = active(provider, record, at);
+    let available =
+        managed && owned(provider, record) && usable(record, at) && !legacy_only(provider);
+    let connected = active(provider, record, at) && !legacy_only(provider);
     let expiry = if managed {
         record["expires_at"].as_u64().unwrap_or_default()
     } else {
         0
     };
-    json!({
-        "provider": provider, "stored": managed && (sealed(&record["access_token"]) || sealed(&record["refresh_token"])),
+    let mut result = json!({
+        "provider": provider, "stored": managed && (provider == CHATGPT || sealed(&record["access_token"]) || sealed(&record["refresh_token"])),
         "connected":connected,"usable":available,"needs_refresh":connected && !available,
         "client_id_set":managed,"expires_at":expiry,"expires_in":expiry.saturating_sub(at),
         "scope": if managed {scope} else {""},
         "token_type":"Bearer","auth_flow":if managed {flow} else {""},
         "managed_external":false,"account_id_present":managed && account,"project_id_present":managed && provider==google::PROVIDER,
         "account_tier":"","transport":transport,"adapter":adapter
-    })
+    });
+    if provider == CHATGPT {
+        result["registrations"] = chatgpt::choices(record, managed);
+    }
+    if legacy_only(provider) && managed {
+        result["disconnect_only"] = true.into();
+    }
+    result
 }
 
 fn secret<T>(
@@ -335,18 +384,53 @@ pub(crate) fn with_access<T>(
     at: u64,
     apply: impl FnOnce(&str) -> T,
 ) -> Result<T, CredentialError> {
+    // A recognized historic credential allows local removal only.
+    if provider != CHATGPT {
+        return Err(CredentialError::Unavailable);
+    }
+    examine(store, provider, record, at, apply)
+}
+
+#[cfg(test)]
+pub(crate) fn inspect_token<T>(
+    store: &CredentialStore,
+    provider: &str,
+    record: &Value,
+    at: u64,
+    apply: impl FnOnce(&str) -> T,
+) -> Result<T, CredentialError> {
+    examine(store, provider, record, at, apply)
+}
+
+// Validate records independently of granting a model access. The legacy
+// encoders and decoders exist only for offline compatibility fixtures.
+fn examine<T>(
+    store: &CredentialStore,
+    provider: &str,
+    record: &Value,
+    at: u64,
+    apply: impl FnOnce(&str) -> T,
+) -> Result<T, CredentialError> {
     if principal(provider, record).is_none() || !usable(record, at) {
         return Err(CredentialError::Unavailable);
     }
-    let account = account_id(provider, record)?;
-    secret(store, &record["access_token"], |value| {
-        if provider == CODEX {
-            codex::validate(value, account, at).map_err(|_| CredentialError::InvalidToken)?;
-        } else if value.len() > 16 * 1024 {
-            return Err(CredentialError::InvalidToken);
-        }
-        Ok(apply(value))
-    })?
+    if provider == CHATGPT {
+        chatgpt::verify(store, record).map_err(|_| CredentialError::InvalidToken)?;
+        return secret(store, &record["access_token"], apply);
+    }
+    #[cfg(test)]
+    if legacy_only(provider) {
+        return secret(store, &record["access_token"], |value| {
+            if provider == CODEX {
+                codex::validate(value, account_id(provider, record)?, at)
+                    .map_err(|_| CredentialError::InvalidToken)?;
+            } else if value.len() > 16 * 1024 {
+                return Err(CredentialError::InvalidToken);
+            }
+            Ok(apply(value))
+        })?;
+    }
+    Err(CredentialError::Unavailable)
 }
 
 pub struct Account {
@@ -355,15 +439,39 @@ pub struct Account {
     proof: SealedToken,
 }
 
+#[cfg(test)]
+fn private_selector(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("synthetic-only.key");
+    #[cfg(unix)]
+    {
+        use std::{
+            io::Write,
+            os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", fernet::Fernet::generate_key()).unwrap();
+    }
+    #[cfg(windows)]
+    std::fs::write(&path, b"test-selector").unwrap();
+    path.canonicalize().unwrap()
+}
+
+#[cfg(test)]
 pub struct Pending {
     account: Account,
     grant: Grant,
 }
 
+#[cfg(test)]
 enum Grant {
     UserCode(minimax::Grant),
     Device(codex::Grant),
-    Workspace(Box<console::Grant>),
     Google(Box<google::Authorization>),
     Personal(Box<xai::pkce::Pending>),
 }
@@ -397,36 +505,12 @@ impl Account {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn start(self) -> Result<Pending> {
-        ensure!(
-            supported(&self.provider) && self.provider != google::PROVIDER,
-            INVALID
-        );
-        self.verify()?;
-        let grant = if self.provider == WORKSPACE {
-            Grant::Workspace(Box::new(console::request().await?))
-        } else if self.provider == CODEX {
-            Grant::Device(codex::request(&self.provider).await?)
-        } else {
-            Grant::UserCode(minimax::request(&self.provider).await?)
-        };
-        Ok(Pending {
-            account: self,
-            grant,
-        })
+        anyhow::bail!(INVALID)
     }
 
-    pub async fn start_personal(self) -> Result<Pending> {
-        ensure!(self.provider == "xai", INVALID);
-        self.verify()?;
-        let grant = xai::pkce::Pending::start().await?;
-        self.verify()?;
-        Ok(Pending {
-            account: self,
-            grant: Grant::Personal(Box::new(grant)),
-        })
-    }
-
+    #[cfg(test)]
     fn change(self, tokens: minimax::Tokens, row: Value) -> Result<Change> {
         ensure!(
             matches!(self.provider.as_str(), "minimax-oauth" | "minimax-oauth-cn"),
@@ -440,6 +524,7 @@ impl Account {
         )
     }
 
+    #[cfg(test)]
     fn device_change(self, tokens: codex::Tokens, mut row: Value, renew: bool) -> Result<Change> {
         ensure!(self.provider == CODEX, INVALID);
         if renew {
@@ -500,7 +585,8 @@ impl Account {
     }
 
     pub fn due(provider: &str, row: &Value, at: u64) -> bool {
-        let skew = if provider == "xai" { 3600 } else { 120 };
+        // A one-hour skew would expire xAI's default one-hour token immediately.
+        let skew = 120;
         principal(provider, row).is_some()
             && sealed(&row["refresh_token"])
             && !usable(row, at.saturating_add(skew))
@@ -509,37 +595,19 @@ impl Account {
     pub async fn refresh(self, row: Value) -> Result<Change> {
         self.verify()?;
         ensure!(
-            self.provider != google::PROVIDER && Self::due(&self.provider, &row, now()?),
+            !legacy_only(&self.provider) && Self::due(&self.provider, &row, now()?),
             INVALID
         );
-        let token = self
-            .store
-            .unseal(row["refresh_token"].as_str().context(INVALID)?)?;
-        let previous = std::str::from_utf8(&token).ok().context(INVALID)?;
-        if self.provider == WORKSPACE {
-            let tokens = console::refresh(previous, row["org_id"].as_str()).await?;
-            self.workspace_change(tokens, row, None)
-        } else if self.provider == "xai" {
-            xai::refresh(self, row, previous).await
-        } else if self.provider == CODEX {
-            let response = codex::refresh(&self.provider, previous).await?;
-            self.device_change(response, row, true)
-        } else {
-            let response = minimax::refresh(&self.provider, previous).await?;
-            self.change(response, row)
-        }
+        ensure!(self.provider == CHATGPT, INVALID);
+        chatgpt::refresh(self, row).await
     }
 }
 
+#[cfg(test)]
 impl Pending {
     pub fn verification(&self) -> (&str, &str, u64) {
         match &self.grant {
             Grant::Google(grant) => grant.verification(),
-            Grant::Workspace(grant) => (
-                &grant.verification_uri,
-                &grant.user_code,
-                grant.expires_in(),
-            ),
             Grant::Personal(grant) => (grant.url(), "", grant.expires()),
             Grant::Device(grant) => (grant.verification_uri, &grant.user_code, grant.expires_in()),
             Grant::UserCode(grant) => (
@@ -563,13 +631,6 @@ impl Pending {
         let mut row = json!({"token_type":"Bearer","managed_external":false,"provider":self.account.provider});
         match self.grant {
             Grant::Google(grant) => grant.complete(self.account, row, current).await,
-            Grant::Workspace(grant) => {
-                let tokens = console::poll(*grant).await?;
-                ensure!(current(), INVALID);
-                let models = workspace::models(&tokens.access_token).await?;
-                ensure!(current(), INVALID);
-                self.account.workspace_change(tokens, row, Some(models))
-            }
             Grant::Personal(grant) => xai::authorize(*grant, self.account, current).await,
             Grant::Device(grant) => {
                 row["client_id"] = codex::CLIENT_ID.into();
@@ -579,7 +640,7 @@ impl Pending {
             }
             Grant::UserCode(grant) => {
                 row["client_id"] = minimax::CLIENT_ID.into();
-                row["scope"] = minimax::SCOPE.into();
+                row["scope"] = LEGACY_MINIMAX_SCOPE.into();
                 row["auth_flow"] = SOURCE.into();
                 self.account.change(minimax::poll(grant).await?, row)
             }
@@ -594,7 +655,7 @@ impl Change {
             INVALID
         );
         self.account.verify()?;
-        with_access(&self.account.store, provider, &self.row, now()?, |_| ())?;
+        examine(&self.account.store, provider, &self.row, now()?, |_| ())?;
         Ok(self.row)
     }
 }

@@ -9,33 +9,6 @@ use tempfile::TempDir;
 #[cfg(test)]
 mod source_tests;
 
-pub(crate) fn isolate_checkout_python(
-    env: &mut BTreeMap<String, String>,
-    python: &Path,
-    worker_script: Option<&Path>,
-) {
-    let suffix = if cfg!(windows) {
-        "worker/.venv/Scripts/python.exe"
-    } else {
-        "worker/.venv/bin/python"
-    };
-    if !python.is_absolute() || !python.ends_with(suffix) {
-        return;
-    }
-    if let Some(script) = worker_script {
-        let Some(worker_root) = python.ancestors().nth(3) else {
-            return;
-        };
-        if script != worker_root.join("kernel_runtime/worker_main.py") {
-            return;
-        }
-    }
-    env.retain(|name, _| {
-        !name.eq_ignore_ascii_case("PYTHONEXECUTABLE")
-            && !name.eq_ignore_ascii_case("__PYVENV_LAUNCHER__")
-    });
-}
-
 pub(crate) struct Gate {
     path: PathBuf,
     token: String,

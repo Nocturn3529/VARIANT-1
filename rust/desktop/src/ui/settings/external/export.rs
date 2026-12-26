@@ -2,6 +2,8 @@ use super::*;
 use zeroize::Zeroizing;
 
 mod destination;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod folder;
 mod receipt;
 #[cfg(test)]
 mod tests;
@@ -46,6 +48,17 @@ pub(super) enum Outcome {
 struct Choice {
     path: Zeroizing<String>,
     format: Format,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    picker: Option<folder::Picker>,
+}
+
+impl Choice {
+    fn picking(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        return self.picker.is_some();
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        false
+    }
 }
 
 enum Stage {
@@ -98,7 +111,13 @@ impl Export {
         };
         if *sent
             || now >= *until
-            || cmd.as_object().is_none_or(|fields| fields.len() != 10)
+            || cmd
+                .as_object()
+                .is_none_or(|fields| fields.len() != 10 + usize::from(self.view.child.is_some()))
+            || match &self.view.child {
+                Some(agent) => cmd["child_id"] != agent.id,
+                None => cmd.get("child_id").is_some(),
+            }
             || cmd["type"] != "external-context:request"
             || cmd["operation"] != "export"
             || cmd["chat_id"] != owner
@@ -121,7 +140,7 @@ impl Panel {
     pub(in crate::ui::settings) fn editing_export(&self) -> bool {
         self.export.as_ref().is_some_and(|export| {
             matches!(export.stage, Stage::Review(_))
-                || matches!(&export.stage, Stage::Choose(c) if !c.path.is_empty())
+                || matches!(&export.stage, Stage::Choose(c) if c.picking() || !c.path.is_empty())
         })
     }
 
@@ -141,18 +160,24 @@ impl Panel {
         self.next_state();
         export.stage = match (export.stage, decision) {
             (Stage::Choose(_), Decision::Back) | (Stage::Done(..), Decision::Done) => return None,
-            (Stage::Choose(choice), Decision::Review) if destination::valid(&choice.path) => {
+            (Stage::Choose(choice), Decision::Review)
+                if !choice.picking() && destination::valid(&choice.path) =>
+            {
                 Stage::Review(choice)
             }
             (Stage::Review(choice), Decision::Back) => Stage::Choose(choice),
             (Stage::Review(choice), Decision::Confirm) if destination::valid(&choice.path) => {
                 let key = Uuid::new_v4().to_string();
-                command = Some(json!({
+                let mut request = json!({
                     "type":"external-context:request", "operation":"export", "request_id":key,
                     "chat_id":self.owner, "view_id":export.view.id, "format":choice.format.wire(),
                     "path":choice.path.as_str(), "approved_path":choice.path.as_str(),
                     "user_initiated":true, "overwrite":false
-                }));
+                });
+                if let Some(child) = &export.view.child {
+                    request["child_id"] = json!(child.id);
+                }
+                command = Some(request);
                 Stage::Pending {
                     choice,
                     key,

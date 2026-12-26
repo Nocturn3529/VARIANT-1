@@ -78,13 +78,44 @@ fn encode(key: Key, m: Modifiers, app: bool) -> Option<String> {
     })
 }
 
+fn workspace_shortcut(event: &Event) -> bool {
+    match event {
+        Event::Key {
+            key: Key::Backtick,
+            modifiers,
+            pressed,
+            repeat,
+            ..
+        } if modifiers.ctrl => {
+            *pressed && !*repeat && !modifiers.mac_cmd && modifiers.matches_exact(Modifiers::CTRL)
+        }
+        Event::Key { modifiers, .. } => modifiers.mac_cmd,
+        _ => false,
+    }
+}
+
 fn forward(console: &mut Console, deck: &Deck, ctx: &Context, now: Instant) -> Option<Value> {
     let app = console.output.screen.as_ref()?.application;
     let mut copied = None;
     ctx.input_mut(|input| {
         let modifiers = input.modifiers;
         input.events.retain_mut(|event| {
-            if matches!(event, Event::Key{modifiers,..} if modifiers.mac_cmd) {
+            if let Event::Key {
+                key: Key::L,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+                && (modifiers.ctrl || modifiers.mac_cmd)
+                && !modifiers.alt
+                && !modifiers.shift
+                && console.direct.focused
+                && console.has_selection()
+            {
+                console.review_output(deck, now);
+                return false;
+            }
+            if workspace_shortcut(event) {
                 return true;
             }
             if !console.direct.focused {
@@ -105,7 +136,9 @@ fn forward(console: &mut Console, deck: &Deck, ctx: &Context, now: Instant) -> O
                     modifiers,
                     pressed: true,
                     ..
-                } if modifiers.ctrl && modifiers.shift => {
+                } if modifiers.ctrl
+                    && (modifiers.shift || (!modifiers.alt && console.has_selection())) =>
+                {
                     if let Some([a, b]) = console.direct.selection
                         && let Some(screen) = &console.output.screen
                     {
@@ -169,6 +202,21 @@ fn forward(console: &mut Console, deck: &Deck, ctx: &Context, now: Instant) -> O
 
 impl Desktop {
     pub(in crate::ui) fn terminal_keyboard(&mut self, ctx: &Context) -> bool {
+        if self.console.active(&self.deck)
+            && (self.dock.focus == Pane::Terminal || self.dock.detached(Pane::Terminal))
+            && self.dock.visible(Pane::Terminal)
+            && !self.dock.dragging()
+            && !self.pinned
+            && !self.list_only
+            && !self.windows.contains(&self.deck.active)
+            && !self.menu
+            && !self.settings.open
+            && !Popup::is_any_open(ctx)
+            && ctx.input(|i| i.focused && !i.pointer.any_pressed())
+            && find::shortcut(ctx, &mut self.console)
+        {
+            return true;
+        }
         if !self.console.direct.focused {
             return false;
         }
@@ -179,7 +227,7 @@ impl Desktop {
             && !self.pinned
             && !self.list_only
             && !self.windows.contains(&self.deck.active)
-            && self.dock.focus == Pane::Terminal
+            && (self.dock.focus == Pane::Terminal || self.dock.detached(Pane::Terminal))
             && self.dock.visible(Pane::Terminal)
             && !self.dock.dragging()
             && !self.menu
@@ -188,7 +236,11 @@ impl Desktop {
             && ctx.input(|i| i.focused && !i.pointer.any_pressed())
             && id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
         if !allowed {
-            self.console.direct.reset();
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.console.direct.blur();
+            } else {
+                self.console.direct.reset();
+            }
             if let Some(id) = id {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
@@ -196,22 +248,17 @@ impl Desktop {
         }
         let action = forward(&mut self.console, &self.deck, ctx, Instant::now());
         self.post(action);
-        !ctx.input(|i| {
-            i.events
-                .iter()
-                .any(|event| matches!(event, Event::Key{modifiers,..} if modifiers.mac_cmd))
-        })
+        !ctx.input(|i| i.events.iter().any(workspace_shortcut))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    #[test]
-    fn clicking_the_grid_focuses_keys_and_paste_waits_for_review() {
+    fn live_grid() -> (Deck, Console, Instant, Value) {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        use serde_json::json;
         let mut deck = Deck::default();
         deck.online(12);
         deck.active = "chat".into();
@@ -236,6 +283,161 @@ mod tests {
             "chat_id":"chat","more":false,"frames":[{"stream":"terminal","bytes":size,"start_cursor":0,"end_cursor":size,"data_base64":STANDARD.encode(body)}]}});
         assert!(console.receive(&deck, &page, now));
         assert!(console.can_type());
+        (deck, console, now, row)
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn search_and_split_remain_clickable_on_both_rows_of_the_narrow_toolbar() {
+        for width in [260., 270., 316., 409., 410., 680.] {
+            let ctx = Context::default();
+            let (_, mut console, _, _) = live_grid();
+            let mut manager = Manager::default();
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 255.));
+            let mut draw = |events| {
+                let mut action = None;
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        focused: true,
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut ui = sub(ui, rect, "test");
+                        action = chrome::panel(&mut ui, &mut manager, &mut console, true).1;
+                    },
+                );
+                out.textures_delta.clear();
+                action
+            };
+            let _ = draw(vec![]);
+            let right = if width < 410. {
+                width
+            } else {
+                width - 3. - 2. * 27. - 27. - 55. - 45.
+            };
+            let y = if width < 410. { 13. } else { 15. };
+            for (offset, split) in [(43., false), (70., true)] {
+                let pos = pos2(right - offset, y);
+                let events = vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ];
+                let hit = draw(events);
+                assert!(
+                    matches!(
+                        (split, hit),
+                        (true, Some(chrome::Action::Split)) | (false, Some(chrome::Action::Find))
+                    ),
+                    "width {width}, split {split}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_and_the_split_picker_cannot_submit_a_pending_command() {
+        let (deck, mut console, t, _) = live_grid();
+        let ctx = Context::default();
+        *console.line = "still editing".into();
+        console.direct.focused = true;
+        let keys = if cfg!(target_os = "macos") {
+            Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::SHIFT
+        };
+        ctx.input_mut(|i| i.events = vec![press(Key::F, keys)]);
+        assert!(find::shortcut(&ctx, &mut console));
+        assert!(console.output.search.is_some() && !console.direct.focused && !console.can_type());
+        assert!(console.submit(&deck, t).is_none());
+        ctx.input_mut(|i| i.events = vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(find::shortcut(&ctx, &mut console));
+        assert!(console.output.search.is_none());
+        console.picking_split = true;
+        assert!(!console.can_type() && !console.can_send());
+        ctx.input_mut(|i| i.events = vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(find::shortcut(&ctx, &mut console));
+        assert!(!console.picking_split && console.can_type() && console.can_send());
+        assert_eq!(console.line.as_str(), "still editing");
+        assert!(!console.writing());
+    }
+
+    #[test]
+    fn control_c_copies_selected_text_and_only_interrupts_without_a_selection() {
+        let (deck, mut console, now, _) = live_grid();
+        console.direct.focused = true;
+        console.direct.selection = Some([(0, 0), (0, 4)]);
+        let ctx = Context::default();
+        let mut out = ctx.run_ui(
+            RawInput {
+                events: vec![press(Key::C, Modifiers::CTRL)],
+                ..Default::default()
+            },
+            |_| assert!(forward(&mut console, &deck, &ctx, now).is_none()),
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            out.platform_output.commands,
+            [OutputCommand::CopyText("hello".into())]
+        );
+        assert!(!console.writing() && !console.direct.pending());
+        console.direct.selection = None;
+        ctx.input_mut(|i| i.events.push(press(Key::C, Modifiers::CTRL)));
+        let interrupt = forward(&mut console, &deck, &ctx, now).unwrap();
+        assert_eq!(interrupt["data"], "\x03");
+    }
+
+    #[test]
+    fn direct_grid_leaves_only_the_plain_control_backtick_press_for_the_workspace() {
+        let (deck, mut console, now, _) = live_grid();
+        console.direct.focused = true;
+        let ctx = Context::default();
+        let toggle = press(Key::Backtick, Modifiers::CTRL);
+        let mut held = toggle.clone();
+        if let Event::Key { repeat, .. } = &mut held {
+            *repeat = true;
+        }
+        ctx.input_mut(|i| {
+            i.events = vec![
+                toggle,
+                held,
+                press(Key::Backtick, Modifiers::CTRL | Modifiers::SHIFT),
+                press(Key::Backtick, Modifiers::CTRL | Modifiers::ALT),
+            ];
+        });
+        assert!(forward(&mut console, &deck, &ctx, now).is_none());
+        ctx.input_mut(|i| {
+            assert!(i.events.iter().any(workspace_shortcut));
+            assert_eq!(i.count_and_consume_key(Modifiers::CTRL, Key::Backtick), 1);
+            assert!(!i.events.iter().any(workspace_shortcut));
+        });
+        assert!(!console.writing() && !console.direct.pending());
+    }
+
+    #[test]
+    fn clicking_the_grid_focuses_keys_and_paste_waits_for_review() {
+        let (deck, mut console, now, row) = live_grid();
         let ctx = Context::default();
         let id = screen_id(&console, &deck).unwrap();
         let mut manager = Manager::default();
@@ -282,22 +484,32 @@ mod tests {
         );
         frame(&mut console, vec![]);
         assert!(console.direct.focused);
-        let key = |key| Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
+        let key = |key| press(key, Modifiers::NONE);
+        let shortcut = |modifiers| press(Key::L, modifiers);
+        for modifiers in [
+            Modifiers::CTRL,
+            Modifiers {
+                mac_cmd: true,
+                ..Default::default()
+            },
+        ] {
+            console.direct.selection = Some([(0, 0), (0, 4)]);
+            assert!(frame(&mut console, vec![shortcut(modifiers)]).is_none());
+            assert_eq!(console.draft_review(), Some(("hello", true, false)));
+            assert!(!console.writing() && deck.chats["chat"].draft.is_empty());
+            console.cancel();
+            console.direct.focused = true;
+        }
         for (i, (code, data)) in [
-            (Key::ArrowUp, "\x1bOA"),
-            (Key::Tab, "\t"),
-            (Key::Escape, "\x1b"),
+            (key(Key::ArrowUp), "\x1bOA"),
+            (key(Key::Tab), "\t"),
+            (key(Key::Escape), "\x1b"),
+            (shortcut(Modifiers::CTRL), "\x0c"),
         ]
         .into_iter()
         .enumerate()
         {
-            let command = frame(&mut console, vec![key(code)]).unwrap();
+            let command = frame(&mut console, vec![code]).unwrap();
             assert_eq!(command["data"], data);
             let mut receipt = json!({"request_id":command["request_id"],"type":"terminal:accepted","chat_id":"chat",
                 "operation":"write","schema":"variant1.execution-command.v1","result":row});

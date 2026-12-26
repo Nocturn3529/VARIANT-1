@@ -63,26 +63,11 @@ impl MutationWorkerClient {
         cwd: String,
         gate: &Path,
         token: &str,
-        inherited: impl Iterator<Item = (String, String)>,
+        inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     ) -> Result<SpawnSpec> {
-        let mut env: BTreeMap<_, _> = inherited
-            .filter(|(key, _)| key != "PYTHONNOUSERSITE")
-            .collect();
+        let mut env: BTreeMap<_, _> =
+            variant1_execution_hosts::filter_environment(inherited).collect();
         if self.source_python {
-            env.retain(|key, _| {
-                !matches!(
-                    key.to_ascii_uppercase().as_str(),
-                    "PYTHONHOME"
-                        | "PYTHONPATH"
-                        | "PYTHONEXECUTABLE"
-                        | "__PYVENV_LAUNCHER__"
-                        | "PYTHONUSERBASE"
-                        | "PYTHONNOUSERSITE"
-                        | "VIRTUAL_ENV"
-                        | "CONDA_PREFIX"
-                        | "CONDA_DEFAULT_ENV"
-                )
-            });
             env.insert("PYTHONNOUSERSITE".into(), "1".into());
         }
         for (key, value) in [
@@ -92,6 +77,7 @@ impl MutationWorkerClient {
             ("PYTHONUNBUFFERED", "1".into()),
             ("PYTHONUTF8", "1".into()),
             ("PYTHONIOENCODING", "utf-8".into()),
+            ("TMPDIR", cwd.clone()),
             ("TEMP", cwd.clone()),
             ("TMP", cwd.clone()),
         ] {
@@ -118,12 +104,7 @@ impl Worker {
         getrandom::fill(&mut random)
             .map_err(|_| error("worker_unavailable", "mutation gate not available"))?;
         let token = URL_SAFE_NO_PAD.encode(random);
-        let spec = client.launch_spec(
-            cwd,
-            &gate,
-            &token,
-            variant1_execution_hosts::inherited_environment(),
-        )?;
+        let spec = client.launch_spec(cwd, &gate, &token, std::env::vars_os())?;
         directory.check()?;
         let process = Process::spawn_with_limits(spec, client.limits.job())?;
         #[cfg(windows)]

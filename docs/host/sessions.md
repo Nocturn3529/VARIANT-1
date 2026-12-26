@@ -21,6 +21,42 @@ To inspect a search hit, include a fresh string `request_id` of 1–512 characte
 
 The `chat:history:window` response includes the matched message and up to two messages on each side. Each excerpt has up to 4,096 characters. Use `text_offset` and `text_total_chars` to identify omitted text. A mismatch returns `history_node_unavailable` with no messages. Viewing this excerpt preserves the cursor for earlier messages and sends nothing to a model.
 
+### Search the current project
+
+A regular main connection advertising `hello.project_search_version = 1`
+can request a read-only search. This is a host API. The desktop's existing
+chat search keeps its ordinary scope. Get a fresh `chat:session` for the
+chat in this window. When it has a project, use its `id`, `branch_id` and
+`project_revision` in the request.
+
+```json
+{
+  "type": "chat:search:project",
+  "version": 1,
+  "request_id": "read-1",
+  "session_id": "<viewed chat>",
+  "expected_branch_id": "<current branch>",
+  "project_revision": 1,
+  "query": "release checklist",
+  "limit": 10,
+  "offset": 0
+}
+```
+
+Match `chat:search:project:results` to the request, chat, branch and revision.
+Only visible messages from live, unarchived chats currently bound to the
+same stored project root qualify. A chat reassigned to a project brings its
+history with it. Results identify the chat, branch, node, role and time.
+Pages contain 1–30 matches and cover at most the first 500. Use the returned
+`next_offset` until it is null. Each page takes a fresh snapshot, so restart
+the search after history or project changes.
+
+A detached window, trial, changed owner or stale binding cannot use this
+request. If the capability is missing or the read fails, stop. Ask the user
+before broadening to ordinary chat search. The host does not add search
+results or repository instructions to a prompt. Inspect project guidance in
+Files, then select what to include and review any actions separately.
+
 ## Current boundaries
 
 The Rust listener binds IPv4 loopback, publishes its own PID and desktop owner in the port record, and authenticates the WebSocket and shutdown request. It watches the desktop owner. Quit drains turns and stops owned processes.
@@ -77,6 +113,31 @@ When `chat:session` advertises `draft_mentions`, the regular main window can sen
 - A missing or changed reference prevents the turn from being sent. Refresh the directory or tabs and choose again. Python rejects these two native reference kinds so a mismatched request cannot silently send the rest of the draft. Older Electron browser mentions keep their existing behavior, including an unavailable notice when a tab has changed.
 
 ## Interactive turns and context
+
+An input ticket identifies one user message. A steer or follow-up delivered
+mid-turn keeps its own ticket even when tool results separate it from the
+first message. Keep the original ticket, run and admission when you reconnect.
+A `done` frame can include `persistence_warning` if the host could not confirm
+an input receipt, cell history or a checkpoint. Check the saved chat, the
+execution record and any external changes before deciding what to do next.
+An incomplete record alone cannot tell you whether a tool ran.
+
+### Switching models near the context limit
+
+An explicit model selection (`mode:set`) can request a recap from the
+current model before switching. The host keeps recent messages and tests
+whether the projected history fits the target. A failed recap leaves the
+original history available. A recap changes what the model sees. It does
+not delete the original messages from the saved chat.
+
+A successful selection can still leave too little room for the next turn,
+especially with a small context window. The next request also includes
+the current instructions, tools and user input. If that request exceeds
+the budget, the host stops before dispatch. It does not retry or pick
+another provider automatically. Select a larger context window or start
+a new chat if the retained history already fills the available space.
+
+### Inspect saved context
 
 To inspect evidence in the current chat, send `external-context:request` with
 the current `chat_id`, a fresh `request_id` and the chosen `operation`. Match

@@ -296,7 +296,7 @@ impl Speech {
 
     pub fn state(&self) -> Value {
         let cfg = self.config();
-        let files = self.shared.whisper.files();
+        let files = self.shared.whisper.files(&cfg);
         let local_stt = files.available();
         let (model, voices) = self.shared.assets.kokoro();
         let local_tts = model.is_file() && voices.is_file() && self.has_module("kokoro");
@@ -308,7 +308,7 @@ impl Speech {
             |rows: &[Value], id: &str| rows.iter().any(|r| r["id"] == id && r["available"] == true);
         json!({
             "stt":{"route":if stt=="local"{"local"}else{"cloud"},"provider":stt,
-                "available":selected(&stt_rows,&stt),"local_available":local_stt,"local_ready":self.shared.whisper.ready(),
+                "available":selected(&stt_rows,&stt),"local_available":local_stt,"local_ready":self.shared.whisper.ready(&files),
                 "drop_path":files.drop_dir,"binary_path":files.binary,"model_path":files.model,
                 "required_runtime":assets::RUNTIME,"accepted_models":["*.bin"],"providers":stt_rows},
             "tts":{"route":route(&tts),"provider":tts,"config_key":config_key(&cfg),

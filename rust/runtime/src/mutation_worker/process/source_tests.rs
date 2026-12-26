@@ -37,6 +37,15 @@ const OVERRIDES: &[&str] = &[
     "CONDA_PREFIX",
     "CONDA_DEFAULT_ENV",
     "PythonHome",
+    "PYTHONSTARTUP",
+    "PYTHONINSPECT",
+    "_PYI_APPLICATION_HOME_DIR",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "DATABASE_URL",
+    "UNRELATED",
+    "VARIANT1_KERNEL_BRIDGE_SECRET",
+    "VARIANT1_RUST_MODEL_CREDENTIALS",
 ];
 
 fn spec(client: &MutationWorkerClient, cwd: &Path) -> Result<SpawnSpec> {
@@ -62,7 +71,9 @@ fn spec(client: &MutationWorkerClient, cwd: &Path) -> Result<SpawnSpec> {
         path_text(cwd)?,
         &cwd.join("gate"),
         "test",
-        variables.into_iter(),
+        variables
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into())),
     )
 }
 
@@ -75,7 +86,7 @@ fn interpreter(root: &Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn only_the_source_constructor_isolates_python() -> Result<()> {
+fn all_mutation_launch_modes_isolate_host_variables() -> Result<()> {
     let home = tempfile::tempdir()?;
     let root = home.path();
     let scratch = root.join("work");
@@ -100,9 +111,12 @@ fn only_the_source_constructor_isolates_python() -> Result<()> {
         packaged.argv,
         [path_text(&python)?, "--mutation-worker".into()]
     );
-    for launch in [custom, packaged] {
-        assert!(OVERRIDES.iter().all(|key| launch.env.contains_key(*key)));
-        assert!(!launch.env.contains_key("PYTHONNOUSERSITE"));
+    for launch in [&source, &custom, &packaged] {
+        assert!(OVERRIDES.iter().all(|key| !launch.env.contains_key(*key)));
+        assert_eq!(launch.env["LANG"], "C");
+        assert_eq!(launch.env["HOME"], path_text(root)?);
+        assert_eq!(launch.env["TMPDIR"], path_text(root)?);
+        assert_eq!(launch.env["VARIANT1_KERNEL_GATE_TOKEN"], "test");
         assert_eq!(launch.env["PYTHONIOENCODING"], "utf-8");
     }
     Ok(())
@@ -138,6 +152,7 @@ fn source_interpreter_ignores_a_stale_ambient_python_installation() -> Result<()
     fs::write(
         &stand_in,
         r#"import os, sys
+assert all(k not in os.environ for k in ("DATABASE_URL", "PYTHONSTARTUP", "LD_PRELOAD", "UNRELATED"))
 assert sys.flags.isolated and sys.flags.no_user_site and sys.flags.dont_write_bytecode
 assert sys.stdin.encoding.lower() == sys.stdout.encoding.lower() == "utf-8"
 assert sys.stdout.write_through and os.path.samefile(sys.prefix, os.environ["EXPECTED_PREFIX"])

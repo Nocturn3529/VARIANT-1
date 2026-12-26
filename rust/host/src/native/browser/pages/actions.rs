@@ -74,7 +74,10 @@ impl Request<'_> {
 
     fn bound_target(&self) -> Result<&str> {
         let args = &self.call.args;
-        match (args.get("target_id"), args.get("tab_id")) {
+        // The optional polymorphic target accepts page handles and string IDs.
+        // Python positional callers use None to skip it before later options.
+        let target = args.get("target_id").filter(|value| !value.is_null());
+        match (target, args.get("tab_id")) {
             (Some(_), Some(_)) => bail!("Specify only one browser target."),
             (Some(value), None) if value.is_object() => identity(value, "page", self.generation),
             (Some(value), None) | (None, Some(value)) => identifier(value),

@@ -6,7 +6,9 @@ import time
 import pytest
 
 from tests.conversation_fixture import open_sessions
-from tests.host.test_host import BINARY, finish, frame, native_session, provider, running, runtime_status, submit
+from tests.host.test_host import (
+    BINARY, ROOT, finish, frame, native_session, provider, running, runtime_status, submit, worker_reply,
+)
 from tests.host.test_egress import SYNTHETIC
 from tests.host.test_usage import HIDDEN, query, wire
 
@@ -75,8 +77,8 @@ def seed(chats, count=14, large=True, marker=""):
     return sid, chats.canonical_context(sid)
 
 
-def switch(ws, sid, request, *, wait=True):
-    ws.send(json.dumps({"type": "mode:set", "scope": "session", "id": sid, "request_id": request, **TARGET}))
+def switch(ws, sid, request, *, wait=True, route=TARGET):
+    ws.send(json.dumps({"type": "mode:set", "scope": "session", "id": sid, "request_id": request, **route}))
     if wait:
         return frame(ws, "session:settings:ack", operation="mode:set", request_id=request, session_id=sid)
 
@@ -121,6 +123,142 @@ def test_switch_within_budget_never_requests_a_recap(tmp_path, provider, wire, c
     assert chats.canonical_context(sid) == canonical
     assert not chats.get_context_projection(sid)
     assert not wire.requests and not provider.calls
+
+
+@pytest.mark.parametrize("window", [65536, 8192], ids=["soft-threshold", "request-budget"])
+@pytest.mark.parametrize("over", [False, True], ids=["exact-fit", "one-token-over"])
+def test_explicit_switch_at_context_limits_retains_large_user_text(tmp_path, provider, wire, chats, window, over):
+    path = tmp_path / "config/llm_config.json"
+    config = json.loads(path.read_bytes())
+    target, = [r for r in config["cloud"]["custom_endpoints"] if r["id"] == TARGET["provider"]]
+    target["context_length"] = window
+    path.write_text(json.dumps(config))
+
+    # The larger window hits 70% before exhausting the actual prompt budget.
+    # The smaller window allows 3,840 prompt tokens including schema and framing.
+    pairs = 14
+    schema = json.loads((ROOT / "rust/host/src/models/ipython.json").read_bytes())
+    tool_tokens = (len(json.dumps(schema, ensure_ascii=False, separators=(",", ":"))) + 2) // 3
+    limit = 45875 if window == 65536 else 3840 - tool_tokens - 64 - 8 * 2 * pairs
+    length = 3 * (limit + int(over))
+    questions = ["Preserve exactly 東京.\n" * 250 + "End."] + [f"Question {n}" for n in range(1, pairs)]
+    replies = [f"Answer {n}" for n in range(pairs)]
+    # Vary only earlier assistant evidence, keeping the same users and recent tail.
+    padding, extra = divmod(length - sum(map(len, questions + replies)), pairs - 4)
+    sid, _ = seed(chats, count=0)
+    for i, (question, reply) in enumerate(zip(questions, replies)):
+        if i < pairs - 4:
+            reply += "x" * (padding + (i < extra))
+        chats.append_messages(sid, [{"role": "user", "text": question}, {"role": "assistant", "text": reply}])
+    before = chats.canonical_context(sid)
+    assert sum(len(row["content"]) for row in before["messages"]) == length
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        ack = switch(ws, sid, "choose-target")
+        assert ack["status"] == "applied" and bool(ack.get("context_compacted")) is over, ack
+        host.shutdown()
+    assert chats.canonical_context(sid) == before
+    assert not provider.calls and len(wire.requests) == int(over)
+    projection = chats.get_context_projection(sid)
+    if over:
+        body, = wire.requests
+        assert body["model"] == CURRENT["model"] and questions[0] not in body["messages"][1]["content"]
+        assert [row["content"] for row in projection["messages"] if row["role"] == "user"] == questions
+        assert projection["messages"][-8:] == before["messages"][-8:]
+    else:
+        assert not projection
+
+    # A switch admits stored history only. The system and turn instructions
+    # still have to fit on the next send. Never bill a recap implicitly here.
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        submit(ws, sid, "next", "Hi")
+        if window == 8192 and not over:
+            run = frame(ws, "start", session_id=sid, ticket_id="next")["run_id"]
+            done = frame(ws, "done", run_id=run, status="error", durable=True)
+            frame(ws, "run:settled", run_id=run, status="error", durable=True)
+            assert "8192-token context window allows 3840 input tokens" in done["text"]
+            assert done["receipt"]["provider_attempts"] == 0
+            assert not provider.calls and not query(ws, session_id=sid)["items"]
+            assert query(ws, "cloud:usage")["cloud_usage"]["total"]["cost_usd"] == 0
+        else:
+            assert finish(ws, sid, "next") == "Answer from test-C"
+            request, = provider.calls
+            assert request["model"] == TARGET["model"]
+            assert request["messages"][1]["content"] == questions[0]
+        host.shutdown()
+    assert len(wire.requests) == int(over)
+    assert chats.get_model_route(sid)["model"] == TARGET["model"]
+
+
+def test_overflow_requires_an_explicit_choice_and_can_recap_on_the_same_model(tmp_path, provider, wire, chats):
+    path = tmp_path / "config/llm_config.json"
+    cfg = json.loads(path.read_bytes())
+    cfg["cloud"]["custom_endpoints"][0]["context_length"] = 16384
+    path.write_text(json.dumps(cfg))
+    sid, before = seed(chats)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        submit(ws, sid, "over", "Continue this conversation.")
+        run = frame(ws, "start", session_id=sid, ticket_id="over")["run_id"]
+        done = frame(ws, "done", run_id=run, status="error", durable=True)
+        frame(ws, "run:settled", run_id=run)
+        assert "16384-token context window" in done["text"]
+        assert done["receipt"]["provider_attempts"] == 0
+        assert not provider.calls and not wire.requests
+        host.shutdown()
+    overflow = chats.canonical_context(sid)
+    assert overflow["messages"][:len(before["messages"])] == before["messages"]
+    assert chats.get_model_route(sid)["model"] == CURRENT["model"]
+    assert not chats.get_context_projection(sid)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        ack = switch(ws, sid, "reselect", route=CURRENT)
+        assert ack["status"] == "applied" and ack["context_compacted"] is True, ack
+        assert ack["route"]["model"] == CURRENT["model"]
+        host.shutdown()
+    assert chats.canonical_context(sid) == overflow
+    assert chats.get_context_projection(sid)["coverage"] == overflow["cursor"]
+    recap, = wire.requests
+    assert recap["model"] == CURRENT["model"] and recap["max_tokens"] == 1900
+    wire.events = events("Resumed on the same model.")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        submit(ws, sid, "resume", "Continue now.")
+        assert finish(ws, sid, "resume") == "Resumed on the same model."
+        host.shutdown()
+    assert len(wire.requests) == 2 and wire.requests[1]["model"] == CURRENT["model"]
+    assert "Verified Ω" in json.dumps(wire.requests[1]["messages"], ensure_ascii=False)
+    assert not provider.calls
+
+
+def test_worker_reads_pre_recap_message_after_switch_and_restart(tmp_path, provider, wire, chats):
+    marker = "earlier-canonical-answer"
+    sid, before = seed(chats, marker=marker)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        assert switch(ws, sid, "choose-target")["context_compacted"] is True
+        host.shutdown()
+    assert chats.canonical_context(sid) == before
+    assert marker not in json.dumps(chats.get_context_projection(sid)["messages"])
+    provider.tool = {"category": "operate", "code": """
+view = session.context()
+needle = "earlier-" + "canonical-answer"
+hit, = view.search(query=needle)["items"]
+text = view.expand(source_id=hit["source_id"])["text"]
+assert "Answer 00 ✓ " + needle in text
+print("found original assistant message")
+"""}
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        submit(ws, sid, "look-up", "Verify the original answer locally.")
+        assert finish(ws, sid, "look-up") == "Answer from test-C"
+        result = worker_reply(provider)
+        assert result["status"] == "ok" and "found original assistant message" in result["text"], result
+        host.shutdown()
+    assert len(wire.requests) == 1
+    assert [call["model"] for call in provider.calls] == [TARGET["model"]] * 2
+    assert marker not in json.dumps(provider.calls)
 
 
 def test_switch_compacts_once_and_the_new_provider_receives_only_the_projection(tmp_path, provider, wire, chats):

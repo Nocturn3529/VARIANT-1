@@ -8,12 +8,44 @@ use project::FolderAction;
 #[derive(Default)]
 pub(crate) struct Manager {
     pub(super) focus_path: bool,
+    focus_title: bool,
     #[cfg(target_os = "macos")]
     picker: Option<project::FolderPicker>,
     #[cfg(any(target_os = "linux", windows, test))]
     directory: Option<project::Directory>,
     #[cfg(feature = "smoke")]
     pub targets: std::collections::HashMap<String, Pos2>,
+}
+
+fn session_status(deck: &Deck, id: &str) -> Option<&'static str> {
+    if deck.epoch == 0 && deck.active == id {
+        return Some("Reconnecting");
+    }
+    if deck.questions.pending(id) {
+        return Some("Needs input");
+    }
+    let chat = deck.chats.get(id)?;
+    let pending = chat.pending.as_ref()?;
+    Some(if pending.stopping {
+        "Stopping"
+    } else {
+        match chat.controls.pause {
+            Pause::Paused => "Paused",
+            Pause::Pausing => "Pausing",
+            Pause::Running => "Working",
+        }
+    })
+}
+
+fn compact_status(status: &str) -> &str {
+    match status {
+        "Working" => "●",
+        "Needs input" => "?",
+        "Reconnecting" => "…",
+        "Stopping" => "■",
+        "Paused" | "Pausing" => "Ⅱ",
+        _ => status,
+    }
 }
 
 impl Manager {
@@ -27,22 +59,46 @@ impl Manager {
 }
 
 impl Desktop {
+    pub(super) fn history_drawer(&mut self, ui: &mut Ui, area: Rect) {
+        let mut side = area;
+        side.set_width(area.width().min(300.));
+        let shade = Rect::from_min_max(side.right_top(), area.max);
+        let p = ui.painter();
+        p.rect_filled(shade, 0., Color32::from_black_alpha(96));
+        p.rect_filled(side, 0., PANEL);
+        p.vline(side.right(), side.y_range(), (1., EDGE));
+        if ui
+            .interact(shade, Id::unique("close history drawer"), Sense::click())
+            .clicked()
+            && !Popup::is_any_open(ui.ctx())
+        {
+            self.list_only = false;
+        }
+        self.history(ui, side);
+    }
+
     pub(super) fn history(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         wordmark(&p, &self.logo, pos2(r.left() + 67., r.top() + 14.), 109.);
         let area = |y, h| Rect::from_min_size(r.min + vec2(10., y), vec2(r.width() - 20., h));
         let new = area(28., 28.);
         let response = ui.interact(new, Id::unique("new-chat"), Sense::click());
-        if response.hovered() {
-            p.rect_filled(new, 0., EDGE);
-        }
-        symbol(&p, new.left_center() + vec2(15., 0.), Icon::Plus, PAPER);
-        label(
-            &p,
+        p.rect_filled(
+            new,
+            0.,
+            if response.hovered() || response.has_focus() {
+                EDGE
+            } else {
+                RAISED
+            },
+        );
+        symbol(&p, new.left_center() + vec2(15., 0.), Icon::Plus, GREEN);
+        p.text(
             new.left_center() + vec2(31., 0.),
+            Align2::LEFT_CENTER,
             "New chat",
-            12.,
-            SECONDARY,
+            forms::strong(ui, 12.),
+            PAPER,
         );
         response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), "New chat"));
         let key = Rect::from_center_size(
@@ -97,6 +153,7 @@ impl Desktop {
             .clicked()
         {
             self.menu = false;
+            self.leave_settings();
             self.settings = Default::default();
             self.tasks.open();
             ui.ctx().request_repaint();
@@ -180,6 +237,11 @@ impl Desktop {
             field.request_focus();
             self.focus_search = false;
         }
+        p.hline(
+            search.x_range(),
+            search.bottom(),
+            (1., if field.has_focus() { GREEN } else { EDGE }),
+        );
         if field.changed() {
             let cmd = self.deck.library.tick(self.deck.epoch > 0);
             self.post(cmd);
@@ -198,6 +260,10 @@ impl Desktop {
         let mut select = None;
         let mut manage = None;
         let mut detach = None;
+        let mut return_chat = None;
+        let mut split = None;
+        let mut quick = None;
+        let mut rename = false;
         let mut expand = self.deck.library.archived_open;
         ScrollArea::vertical()
             .id_salt(("history", query))
@@ -235,7 +301,7 @@ impl Desktop {
                             section.max - vec2(24., 0.),
                         ),
                         &label,
-                        semibold(11.),
+                        FontId::monospace(11.),
                         MUTED,
                     );
                     if archived && query.is_empty() {
@@ -258,7 +324,7 @@ impl Desktop {
                     }
                     for session in group.items {
                         let snippet = self.deck.library.snippets.get(&session.id);
-                        let height = if snippet.is_some() { 44. } else { 27. };
+                        let height = if snippet.is_some() { 46. } else { 30. };
                         let (_, item) = ui.allocate_space(vec2(ui.available_width(), height));
                         let dots = Rect::from_center_size(
                             item.right_center() - vec2(15., 0.),
@@ -268,8 +334,22 @@ impl Desktop {
                         let hit = ui.interact(
                             button,
                             Id::unique(("conversation", &session.id)),
-                            Sense::click(),
+                            Sense::click_and_drag(),
                         );
+                        let movable = !session.archived
+                            && self.windows.supported
+                            && !self.windows.opening(&session.id)
+                            && !self.pinned
+                            && self.deck.ready()
+                            && !ui.ctx().embed_viewports()
+                            && !self.windows.has_inline()
+                            && self.deck.active != session.id;
+                        if movable {
+                            hit.dnd_set_drag_payload(dock::ChatDrag::new(
+                                &session.id,
+                                self.deck.epoch,
+                            ));
+                        }
                         let edit =
                             ui.interact(dots, Id::unique(("actions", &session.id)), Sense::click());
                         let selected = session.id == self.deck.active;
@@ -291,11 +371,11 @@ impl Desktop {
                         if selected {
                             p.rect_filled(
                                 Rect::from_center_size(
-                                    item.left_center() + vec2(1., 0.),
-                                    vec2(2., 18.),
+                                    item.left_center() + vec2(2., 0.),
+                                    vec2(3., 15.),
                                 ),
                                 0.,
-                                PAPER,
+                                GREEN,
                             );
                         }
                         let mut margin = 9.;
@@ -309,30 +389,33 @@ impl Desktop {
                             }
                         }
                         let status = item.right_center() - vec2(margin + 5., 0.);
+                        let state = session_status(&self.deck, &session.id);
                         if self.windows.contains(&session.id) {
                             symbol(p, status, Icon::Detach, MUTED);
                             margin += 20.;
-                        } else if self.deck.questions.pending(&session.id) {
-                            p.text(
-                                status,
-                                Align2::CENTER_CENTER,
-                                "?",
-                                FontId::proportional(15.),
-                                GREEN,
+                        } else if let Some(text) = state {
+                            let badge = if item.width() >= 195. {
+                                text
+                            } else {
+                                compact_status(text)
+                            };
+                            let color = if matches!(text, "Needs input" | "Paused" | "Pausing") {
+                                Color32::from_rgb(239, 194, 94)
+                            } else {
+                                GREEN
+                            };
+                            let galley =
+                                p.layout_no_wrap(badge.into(), FontId::monospace(10.5), color);
+                            margin += galley.size().x + 7.;
+                            p.galley(
+                                pos2(item.right() - margin + 4., status.y - galley.size().y / 2.),
+                                galley,
+                                color,
                             );
-                            margin += 18.;
-                        } else if self
-                            .deck
-                            .chats
-                            .get(&session.id)
-                            .is_some_and(|c| c.pending.is_some())
-                        {
-                            p.circle_filled(status, 3., GREEN);
-                            margin += 16.;
                         }
                         let title = Rect::from_min_max(
-                            item.min + vec2(10., 0.),
-                            item.right_top() + vec2(-margin, 27.),
+                            item.min + vec2(11., 0.),
+                            item.right_top() + vec2(-margin, 30.),
                         );
                         fit_font(
                             p,
@@ -346,9 +429,18 @@ impl Desktop {
                             if selected { PAPER } else { SECONDARY },
                         );
                         if let Some(text) = snippet {
-                            fit(p, title.translate(vec2(0., 16.)), text, 11., MUTED);
+                            let matches = self.deck.library.match_position(&session.id);
+                            let preview = match matches {
+                                Some((i, n)) if n > 1 => format!("{} / {}  {text}", i + 1, n),
+                                _ => text.clone(),
+                            };
+                            fit(p, title.translate(vec2(0., 16.)), &preview, 11., MUTED);
                         }
-                        hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &session.title));
+                        let summary = match state {
+                            Some(text) => format!("{} · {text}", session.title),
+                            None => session.title.clone(),
+                        };
+                        hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &summary));
                         edit.widget_info(|| {
                             WidgetInfo::labeled(
                                 Role::Button,
@@ -370,6 +462,54 @@ impl Desktop {
                                 manage = Some(Edit::new(session));
                                 ui.close();
                             }
+                            if ui.button("Rename…").clicked() {
+                                manage = Some(Edit::new(session));
+                                rename = true;
+                                ui.close();
+                            }
+                            let editable = !self.windows.opening(&session.id)
+                                && self.deck.epoch > 0
+                                && self.deck.switching.is_none()
+                                && self.deck.library.edit.is_none();
+                            let pin = if session.pinned { "Unpin" } else { "Pin" };
+                            if ui.add_enabled(editable, Button::new(pin)).clicked() {
+                                manage = Some(Edit::new(session));
+                                quick = Some(Action::Pin);
+                                ui.close();
+                            }
+                            let archive = if session.archived {
+                                "Restore"
+                            } else {
+                                "Archive"
+                            };
+                            if ui
+                                .add_enabled(
+                                    editable
+                                        && !self.files.locked(&session.id)
+                                        && !self.deck.questions.pending(&session.id)
+                                        && self
+                                            .deck
+                                            .chats
+                                            .get(&session.id)
+                                            .is_none_or(|c| c.pending.is_none()),
+                                    Button::new(archive),
+                                )
+                                .clicked()
+                            {
+                                manage = Some(Edit::new(session));
+                                quick = Some(Action::Archive);
+                                ui.close();
+                            }
+                            if movable {
+                                ui.separator();
+                                for (name, below) in [("Open beside", false), ("Open below", true)]
+                                {
+                                    if ui.button(name).clicked() {
+                                        split = Some((session.id.clone(), below));
+                                        ui.close();
+                                    }
+                                }
+                            }
                             if self.windows.supported
                                 && !self.pinned
                                 && !session.archived
@@ -388,6 +528,17 @@ impl Desktop {
                                     detach = Some(session.id.clone());
                                     ui.close();
                                 }
+                                if open
+                                    && ui
+                                        .add_enabled(
+                                            self.windows.dockable(&session.id),
+                                            Button::new("Dock chat"),
+                                        )
+                                        .clicked()
+                                {
+                                    return_chat = Some(session.id.clone());
+                                    ui.close();
+                                }
                             }
                         });
                         if hit.secondary_clicked() || edit.secondary_clicked() {
@@ -399,7 +550,7 @@ impl Desktop {
                         {
                             self.menu = false;
                         } else if hit
-                            .on_hover_text(snippet.unwrap_or(&session.title))
+                            .on_hover_text(snippet.unwrap_or(&summary))
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
                         {
@@ -409,10 +560,18 @@ impl Desktop {
                 }
             });
         self.deck.library.archived_open = expand;
-        if let Some(edit) = manage {
+        if let Some(mut edit) = manage {
+            let cmd = quick.and_then(|action| edit.submit(action));
             self.deck.library.edit = Some(edit);
             self.menu = false;
             self.manager.focus_path = false;
+            self.manager.focus_title = rename;
+            self.post(cmd);
+        } else if let Some(id) = return_chat {
+            self.windows.request_dock(&id);
+            ui.ctx().request_repaint();
+        } else if let Some((id, below)) = split {
+            self.open_split_chat(ui.ctx(), &id, below);
         } else if let Some(id) = detach {
             self.detach_from_sidebar(ui.ctx(), &id);
         } else if let Some(id) = select {
@@ -545,6 +704,7 @@ impl Desktop {
                                     [width - 88., 28.],
                                     TextEdit::singleline(&mut edit.title).char_limit(80),
                                 );
+                                if std::mem::take(&mut self.manager.focus_title) {entry.request_focus();}
                                 let valid = !edit.title.trim().is_empty()
                                     && edit.title != edit.original.title;
                                 let save = ui.add_enabled(valid, Button::new("Rename"));

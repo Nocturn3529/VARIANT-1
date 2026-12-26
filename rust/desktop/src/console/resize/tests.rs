@@ -26,7 +26,7 @@ fn setup(edit: impl FnOnce(&mut Value)) -> (Console, Deck, Instant) {
 
 fn propose(c: &mut Console, t: Instant, cols: u16, rows: u16) {
     c.review_resize(t);
-    let (before, draft) = c.resize_draft().unwrap();
+    let (before, draft, _) = c.resize_draft().unwrap();
     assert_eq!(
         before,
         Dimensions {
@@ -58,14 +58,14 @@ fn exact_resize_does_not_send_the_draft_or_replay() {
         );
         c.review_stop(t);
         assert!(c.reviewing_size());
-        let cmd = c.resize(&d, t).unwrap();
+        let cmd = c.resize(&d, t, None).unwrap();
         assert_eq!(
             cmd,
             json!({"type":"terminal:resize","request_id":cmd["request_id"],"chat_id":"alpha",
             "terminal_id":"A","expected_revision":3,"expected_pid":23,"approved":true,"cols":cols,"rows":rows})
         );
         assert!(Uuid::parse_str(cmd["request_id"].as_str().unwrap()).is_ok());
-        assert!(c.writing() && c.resize(&d, t).is_none());
+        assert!(c.writing() && c.resize(&d, t, None).is_none());
         let msg = receipt(&cmd);
         assert!(c.receive(&d, &msg, t));
         assert!(c.ready() && !c.confirming());
@@ -104,7 +104,7 @@ fn resizing_requires_both_guards_and_a_running_chat_pty() {
         let (mut c, d, t) = setup(|msg| *msg.pointer_mut(key).unwrap() = value);
         assert!(c.ready());
         c.review_resize(t);
-        assert!(c.dimensions().is_none() && !c.confirming() && c.resize(&d, t).is_none());
+        assert!(c.dimensions().is_none() && !c.confirming() && c.resize(&d, t, None).is_none());
     }
     let (mut c, _, t) = setup(|msg| {
         msg["terminals"][0]["transport"] = "pipe".into();
@@ -127,15 +127,15 @@ fn cancel_invalid_or_unchanged_size_never_dispatches() {
     let (mut c, d, t) = setup(|_| {});
     for (cols, rows) in [(1, 28), (1001, 28), (100, 0), (100, 501), (100, 28)] {
         propose(&mut c, t, cols, rows);
-        assert!(c.resize(&d, t).is_none() && !c.writing());
+        assert!(c.resize(&d, t, None).is_none() && !c.writing());
     }
     propose(&mut c, t, 120, 40);
     c.cancel();
-    assert!(!c.confirming() && c.resize(&d, t).is_none());
+    assert!(!c.confirming() && c.resize(&d, t, None).is_none());
     propose(&mut c, t, 120, 40);
     assert!(c.stop(&d, t).is_none());
     c.review_stop(t);
-    assert!(c.resize(&d, t).is_none());
+    assert!(c.resize(&d, t, None).is_none());
     assert!(!c.writing());
 }
 
@@ -154,7 +154,7 @@ fn changes_to_reviewed_session_invalidate_the_action() {
                 id: "P".into(),
             }),
             4 => {
-                assert!(c.resize(&d, t + Duration::from_secs(30)).is_none());
+                assert!(c.resize(&d, t + Duration::from_secs(30), None).is_none());
             }
             _ => {
                 let mut snapshot = flagged(&mut c, &mut d, now);
@@ -170,7 +170,7 @@ fn changes_to_reviewed_session_invalidate_the_action() {
                 assert!(!c.confirming());
             }
         }
-        assert!(c.resize(&d, now).is_none() && !c.writing());
+        assert!(c.resize(&d, now, None).is_none() && !c.writing());
     }
 }
 
@@ -192,7 +192,7 @@ fn unrelated_or_malformed_receipts_cannot_confirm_resize() {
     ] {
         let (mut c, mut d, t) = setup(|_| {});
         propose(&mut c, t, 80, 24);
-        let cmd = c.resize(&d, t).unwrap();
+        let cmd = c.resize(&d, t, None).unwrap();
         let mut msg = receipt(&cmd);
         msg["request_id"] = "different".into();
         assert!(!c.receive(&d, &msg, t) && c.writing());
@@ -210,7 +210,7 @@ fn an_unconfirmed_resize_code_takes_precedence_over_a_missing_or_false_flag() {
     for flag in [None, Some(false)] {
         let (mut c, mut d, t) = setup(|_| {});
         propose(&mut c, t, 80, 24);
-        let cmd = c.resize(&d, t).unwrap();
+        let cmd = c.resize(&d, t, None).unwrap();
         let mut msg = json!({
             "type":"terminal:rejected", "schema":"variant1.execution-command.v1",
             "request_id":cmd["request_id"], "chat_id":"alpha", "operation":"resize",
@@ -231,7 +231,7 @@ fn uncertainty_and_refusal_require_manual_refresh() {
     for i in 0..6 {
         let (mut c, mut d, t) = setup(|_| {});
         propose(&mut c, t, 80, 24);
-        let cmd = c.resize(&d, t).unwrap();
+        let cmd = c.resize(&d, t, None).unwrap();
         let mut msg = json!({"type":"terminal:rejected","schema":"variant1.execution-command.v1","request_id":cmd["request_id"],
             "chat_id":"alpha","operation":"resize","error":"sensitive message","reason_code":"ExecutionConflict"});
         match i {
@@ -256,5 +256,49 @@ fn uncertainty_and_refusal_require_manual_refresh() {
             c.update(&mut d, true, t + IDLE).unwrap()["type"],
             "execution:get"
         );
+    }
+}
+
+#[test]
+fn fit_is_a_proposal_bound_to_the_measured_pane_and_selected_terminal() {
+    let proposed = Dimensions { cols: 72, rows: 19 };
+    let narrower = Dimensions { cols: 54, rows: 19 };
+    for case in 0..6 {
+        let (mut c, mut d, t) = setup(|_| {});
+        c.review_resize(t);
+        let (_, draft, fitting) = c.resize_draft().unwrap();
+        *draft = proposed;
+        *fitting = true;
+        assert!(c.request.is_none());
+        let fit = match case {
+            0 => None,
+            1 => Some(narrower),
+            2 => {
+                d.active = "beta".into();
+                Some(proposed)
+            }
+            3 => {
+                c.rows[0].revision += 1;
+                Some(proposed)
+            }
+            4 => {
+                c.guarded_resize = false;
+                Some(proposed)
+            }
+            _ => Some(proposed),
+        };
+        let result = c.resize(&d, t, fit);
+        if case == 5 {
+            let command = result.unwrap();
+            assert_eq!(command["type"], "terminal:resize");
+            assert_eq!(command["cols"], proposed.cols);
+            assert_eq!(command["rows"], proposed.rows);
+            assert_eq!(command["terminal_id"], "A");
+            assert_eq!(command["expected_pid"], 23);
+            assert_eq!(command["expected_revision"], 3);
+            assert_eq!(command["approved"], true);
+        } else {
+            assert!(result.is_none() && !c.writing());
+        }
     }
 }

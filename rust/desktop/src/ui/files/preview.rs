@@ -1,11 +1,15 @@
 use super::*;
+#[cfg(target_os = "macos")]
 use crate::workbench::Selection;
+#[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-type PictureResult = Result<picture::Picture, &'static str>;
 enum State {
-    Loading(Receiver<PictureResult>),
-    Loaded(PictureResult),
+    Reader(Box<reader::Reader>),
+    #[cfg(target_os = "macos")]
+    Trash(Box<Selection>),
+    #[cfg(target_os = "macos")]
+    Error(&'static str),
     #[cfg(target_os = "macos")]
     Rename {
         selected: Box<Selection>,
@@ -22,26 +26,41 @@ enum State {
 pub(in crate::ui) struct Preview {
     pub(super) owner: Owner,
     pub(super) epoch: u64,
+    #[cfg(target_os = "macos")]
     name: String,
     state: State,
 }
 
 impl Preview {
-    pub(super) fn open(selected: Selection, epoch: u64, ctx: Context) -> Self {
-        let (send, recv) = mpsc::channel();
-        let name = selected.name().to_owned();
-        let owner = selected.owner.clone();
-        let _ = std::thread::Builder::new()
-            .name("project-picture".into())
-            .spawn(move || {
-                let _ = send.send(selected.read().and_then(|data| picture::decode(&data)));
-                ctx.request_repaint();
-            });
+    pub(super) fn browse(owner: Owner, epoch: u64) -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            name: String::new(),
             owner,
-            name,
             epoch,
-            state: State::Loading(recv),
+            state: State::Reader(Box::default()),
+        }
+    }
+
+    pub(super) fn browsing(&self) -> bool {
+        matches!(self.state, State::Reader(_))
+    }
+
+    pub(super) fn reader(&mut self) -> Option<&mut reader::Reader> {
+        match &mut self.state {
+            State::Reader(reader) => Some(reader),
+            #[cfg(target_os = "macos")]
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn trash(selected: Selection, epoch: u64) -> Self {
+        Self {
+            owner: selected.owner.clone(),
+            epoch,
+            name: selected.name().to_owned(),
+            state: State::Trash(Box::new(selected)),
         }
     }
 
@@ -85,10 +104,11 @@ impl Preview {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn waiting_for_finder(&self) -> bool {
-        matches!(self.state, State::Finder { .. })
+    pub(super) fn needs_visible_files(&self) -> bool {
+        matches!(self.state, State::Finder { .. } | State::Trash(_))
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn show(&mut self, ui: &mut Ui) -> Option<Action> {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
         let button = Rect::from_center_size(bar.right_center() - vec2(12., 0.), Vec2::splat(24.));
@@ -102,22 +122,25 @@ impl Preview {
             12.,
             PAPER,
         );
-        if let State::Loading(recv) = &self.state {
-            self.state = State::Loaded(match recv.try_recv() {
-                Ok(value) => value,
-                Err(TryRecvError::Empty) => {
-                    ui.spinner();
-                    return None;
-                }
-                Err(TryRecvError::Disconnected) => Err("Could not read the image."),
-            });
-        }
         match &mut self.state {
-            State::Loaded(Ok(picture)) => picture::show(ui, picture),
-            State::Loaded(Err(error)) => {
+            State::Reader(_) => return None,
+            State::Error(error) => {
                 ui.weak(*error);
             }
-            State::Loading(_) => {}
+            #[cfg(target_os = "macos")]
+            State::Trash(selected) => {
+                ui.strong("Move this item to Trash?");
+                ui.add(Label::new(selected.relative().display().to_string()).wrap());
+                ui.label(
+                    "Folders include all their contents. To restore the item, use Finder’s Trash.",
+                );
+                if ui.button("Cancel").clicked() {
+                    return Some(Action::Select(None));
+                }
+                if ui.button("Move to Trash").clicked() {
+                    return Some(Action::Trash(selected.clone()));
+                }
+            }
             #[cfg(target_os = "macos")]
             State::Rename {
                 selected,
@@ -179,9 +202,8 @@ impl Preview {
                         {
                             return Some(Action::Select(None));
                         }
-                        self.state = State::Loaded(Err(
-                            "Couldn’t reveal this item. Refresh Files and try again.",
-                        ));
+                        self.state =
+                            State::Error("Couldn’t reveal this item. Refresh Files and try again.");
                     }
                 }
             }

@@ -10,7 +10,7 @@ import pytest
 
 from tests.tools.test_extensions import install_fixture
 from tests.host.test_host import BINARY, frame, native_session, running
-from tests.tools.test_extensions import PACKAGE, command, jobs, skill
+from tests.tools.test_extensions import PACKAGE, command, jobs, reviewed, skill
 from tests.host.test_windows import moved, open_window, pinned, read
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
@@ -60,7 +60,7 @@ def test_review_neither_scans_nor_runs_plugins_and_decline_keeps_the_catalog(tmp
             before = saved(tmp_path)
             assert not review(ws, chat)["items"]
             assert saved(tmp_path) == before
-            row, = command(ws, "rescan", "deliberate")["plugins"]
+            row, = reviewed(ws, chat, "rescan", "deliberate")["plugins"]
             snapshot = review(ws, chat, "installed")
             assert snapshot["items"] == [{
                 "package_id": PACKAGE, "version": "1.0.0", "active_version": "1.0.0",
@@ -83,13 +83,13 @@ def test_review_does_not_enable_a_newer_plugin_after_a_rescan(tmp_path):
         with host.ws() as first, host.ws() as other:
             chat = native_session(first)
             assert native_session(other) == chat
-            command(first, "rescan", "scan")
-            command(first, "set-enabled", "off", package_id=PACKAGE, enabled=False)
+            reviewed(first, chat, "rescan", "scan")
+            reviewed(first, chat, "set-enabled", "off", package_id=PACKAGE, enabled=False)
             original = review(first, chat)
             assert original["items"][0]["version"] == "1.0.0"
             shutil.rmtree(folder)
             skill(folder, "2.0.0")
-            newer, = command(other, "rescan", "scan2")["plugins"]
+            newer, = reviewed(other, chat, "rescan", "scan2")["plugins"]
             assert not newer["active"] and newer["version"] == "2.0.0"
             before = saved(tmp_path)
             decide(first, chat, original, "stale", reject=True)
@@ -110,7 +110,7 @@ def test_activation_keeps_pins_and_disable_clears_only_reviewed_pins(tmp_path):
         with host.ws() as ws, host.ws() as other:
             chat = native_session(ws)
             native_session(other)
-            old = command(ws, "pin", "pin", package_id=PACKAGE)["package_digest"]
+            old = reviewed(ws, chat, "pin", "pin", package_id=PACKAGE)["package_digest"]
             change = review(ws, chat)
             row, = change["items"]
             assert (row["version"], row["active_version"], row["pins"]) == ("2.0.0", "1.0.0", 1)
@@ -118,7 +118,7 @@ def test_activation_keeps_pins_and_disable_clears_only_reviewed_pins(tmp_path):
             resource = {"package_id": PACKAGE, "contribution_id": "demo", "resource": "SKILL.md"}
             assert command(ws, "resource", **resource)["package_digest"] == old
             pending = review(ws, chat, "before-repin")
-            command(other, "pin", "repin", package_id=PACKAGE)
+            reviewed(other, chat, "pin", "repin", package_id=PACKAGE)
             before = saved(tmp_path)
             decide(ws, chat, pending, "old-proof", "disable", reject=True)
             assert before == saved(tmp_path)
@@ -204,8 +204,8 @@ def test_confirm_rechecks_installation_before_enabling(tmp_path, changed):
                 source = base / "packages" / digest / "source"
                 (source / "skills/demo/opaque.bin").write_bytes(b"xy")
             elif changed == "state-round-trip":
-                command(other, "set-enabled", "on", package_id=PACKAGE, enabled=True)
-                command(other, "set-enabled", "off", package_id=PACKAGE, enabled=False)
+                reviewed(other, chat, "set-enabled", "on", package_id=PACKAGE, enabled=True)
+                reviewed(other, chat, "set-enabled", "off", package_id=PACKAGE, enabled=False)
                 assert review(other, chat)["items"] == [item]
             else:
                 with closing(sqlite3.connect(base / "extensions.sqlite3")) as db, db:

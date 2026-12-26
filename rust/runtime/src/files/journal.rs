@@ -209,16 +209,20 @@ impl Wal {
     fn restore(&self) -> Result<()> {
         for item in self.operations.iter().rev() {
             if !item.deleted.as_os_str().is_empty() {
-                let (exists, digest) = inspect(&item.deleted)?;
-                if exists.0
-                    && fs::symlink_metadata(&item.path)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                {
+                let (staged, digest) = inspect(&item.deleted)?;
+                let (current, live_digest) = inspect(&item.path)?;
+                if staged.0 {
+                    ensure!(!current.0, "deleted path was recreated during rollback");
                     ensure!(
-                        item.original_sha256.is_empty() || digest == item.original_sha256,
+                        digest == item.original_sha256,
                         "deleted file evidence changed"
                     );
                     publish(&item.deleted, &item.path, false)?;
+                } else {
+                    ensure!(
+                        current.0 && live_digest == item.original_sha256,
+                        "missing evidence for deleted file"
+                    );
                 }
                 continue;
             }
@@ -229,11 +233,21 @@ impl Wal {
                 continue;
             }
             let (current, digest) = inspect(&item.path)?;
-            if digest != item.published_sha256
-                || !super::disk::publication_matches(&item.path, published, current)?
+            // Recovery may itself have stopped after restoring a member.
+            if !item.original_exists && !current.0 {
+                continue;
+            }
+            if item.original_exists
+                && digest == item.original_sha256
+                && !item.backup.try_exists()?
             {
                 continue;
             }
+            ensure!(
+                digest == item.published_sha256
+                    && super::disk::publication_matches(&item.path, published, current)?,
+                "published file changed during rollback"
+            );
             if !item.original_exists {
                 remove(&item.path, &digest)?;
             } else {
@@ -243,9 +257,11 @@ impl Wal {
                     "patch rollback evidence is incomplete for {}",
                     item.path.display()
                 );
-                if inspect(&item.path)? == (current, digest) {
-                    publish(&item.backup, &item.path, true)?;
-                }
+                ensure!(
+                    inspect(&item.path)? == (current, digest),
+                    "target changed during rollback"
+                );
+                publish(&item.backup, &item.path, true)?;
             }
         }
         Ok(())
@@ -263,6 +279,7 @@ impl Drop for Owner {
 pub(super) struct Journal {
     pub root: Directory,
     receipts: Directory,
+    blocked: BTreeSet<PathBuf>,
     _lock: Owner,
 }
 
@@ -286,6 +303,7 @@ impl Journal {
         Ok(Self {
             root,
             receipts,
+            blocked: BTreeSet::new(),
             _lock: lock,
         })
     }
@@ -298,7 +316,14 @@ impl Journal {
             Err(e) => return Err(e),
         };
         let prior: Value = serde_json::from_reader(file)?;
-        if prior["broker_operation"] != *operation
+        let mut expected = operation.clone();
+        if operation["idempotency_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+        {
+            expected["nested_call_id"] = prior["broker_operation"]["nested_call_id"].clone();
+        }
+        if prior["broker_operation"] != expected
             || prior["cwd"]
                 .as_str()
                 .is_some_and(|p| !p.is_empty() && Path::new(p) != cwd)
@@ -407,7 +432,7 @@ impl Journal {
         Ok(())
     }
 
-    fn recover_one(&self, path: &Path) -> Result<()> {
+    fn recover_one(&self, path: &Path, pending: Option<&mut BTreeSet<PathBuf>>) -> Result<()> {
         let mut wal: Wal = match serde_json::from_reader(self.root.read(name(path)?)?) {
             Ok(value) => value,
             Err(e) if e.is_io() => return Err(e.into()),
@@ -416,21 +441,51 @@ impl Journal {
         if wal.validate(path).is_err() {
             return self.retain(path).map(drop);
         }
-        self.settle(&mut wal, path)
+        match (self.settle(&mut wal, path), pending) {
+            (Err(_), Some(blocked)) if wal.state == "committing" => {
+                // Keep the WAL and remaining staging evidence intact. An unrelated
+                // patch can proceed, but an overlapping one requires reconciliation.
+                for op in wal.operations {
+                    for file in [op.path, op.candidate, op.backup, op.deleted] {
+                        if !file.as_os_str().is_empty() {
+                            blocked.insert(file);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            (result, _) => result,
+        }
     }
 
-    pub fn recover(&self) -> Result<usize> {
+    pub fn check_path(&self, path: &Path) -> Result<()> {
+        if self
+            .blocked
+            .iter()
+            .any(|p| super::path_within(p, path) || super::path_within(path, p))
+        {
+            return Err(error(
+                "needs_reconciliation",
+                "An interrupted file change still needs review at this path.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn recover(&mut self) -> Result<usize> {
         let mut paths = fs::read_dir(&self.root.path)?
             .map(|entry| entry.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
         paths.sort();
         let mut count = 0;
+        let mut pending = BTreeSet::new();
         for path in paths {
             if path.extension().is_some_and(|e| e == "json") {
-                self.recover_one(&path)?;
+                self.recover_one(&path, Some(&mut pending))?;
                 count += usize::from(!path.try_exists()?);
             }
         }
+        self.blocked = pending;
         Ok(count)
     }
 
@@ -505,12 +560,15 @@ impl Journal {
         reply: Value,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
+        for target in &targets {
+            self.check_path(&target.path)?;
+        }
         let mut wal = Wal::new(cwd, operation, &targets, reply)?;
         let path = self.root.path.join(format!("{}.json", wal.transaction_id));
         self.write(&wal)?;
         self.receipt(&wal)?;
         if let Err(cause) = self.publish_all(&mut wal, &mut targets, cancelled) {
-            self.recover_one(&path).map_err(|_| {
+            self.recover_one(&path, None).map_err(|_| {
                 error(
                     "unknown_effect",
                     "apply_patch failed and durable rollback is pending",
@@ -551,7 +609,7 @@ fn recovery_keeps_a_replacement_with_the_same_low_file_id_and_digest() -> Result
         ..Wal::default()
     };
     let saved = serde_json::to_vec(&wal)?;
-    serde_json::from_slice::<Wal>(&saved)?.restore()?;
+    assert!(serde_json::from_slice::<Wal>(&saved)?.restore().is_err());
     assert_eq!(fs::read(&path)?, b"same contents");
     wal.operations[0].published_signature = Some(current);
     wal.restore()?;

@@ -102,10 +102,7 @@ fn window(
     }))
 }
 
-pub(super) fn windows(
-    payload: &Value,
-    birth: &dyn Fn(u32) -> std::io::Result<f64>,
-) -> Result<Vec<Value>> {
+fn catalog(payload: &Value) -> Result<&[Value]> {
     ensure!(succeeded(payload), INVALID);
     let rows = if payload.is_array() {
         payload
@@ -117,6 +114,30 @@ pub(super) fn windows(
     };
     let rows = rows.as_array().context(INVALID)?;
     ensure!(rows.len() <= 4096, INVALID);
+    Ok(rows)
+}
+
+// Count even an unprojectable competing window. Filtering a protected or
+// malformed row must not turn ambiguous focus into a positive observation.
+pub(super) fn unique_foreground(payload: &Value, window: &Value) -> Result<bool> {
+    let mut marked = catalog(payload)?
+        .iter()
+        .filter(|row| row["focused"] == true || row["foreground"] == true);
+    let Some(row) = marked.next() else {
+        return Ok(false);
+    };
+    Ok(marked.next().is_none()
+        && row["pid"] == window["pid"]
+        && row["window_id"] == window["hwnd"]
+        && row.get("focused").is_none_or(|v| v == true)
+        && row.get("foreground").is_none_or(|v| v == true))
+}
+
+pub(super) fn windows(
+    payload: &Value,
+    birth: &dyn Fn(u32) -> std::io::Result<f64>,
+) -> Result<Vec<Value>> {
+    let rows = catalog(payload)?;
     let mut seen = HashSet::new();
     let mut ambiguous = HashSet::new();
     for hwnd in rows.iter().filter_map(|r| r["window_id"].as_u64()) {

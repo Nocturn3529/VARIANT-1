@@ -247,9 +247,12 @@ impl Ledger {
     pub(super) fn record(&mut self, manifest: &Value) -> Result<Option<i64>> {
         let run = &manifest["run"];
         let route = &manifest["route"];
-        let metadata = json!({"parent_run_id":"","thread_id":"","source":run["source"],"step_id":"",
+        let mut metadata = json!({"parent_run_id":"","thread_id":"","source":run["source"],"step_id":"",
             "call_category":manifest["call_category"],"reasoning_effort":field(&manifest["generation"],"reasoning_effort"),
             "physical_mode":route["physical_mode"],"adapter":route["adapter"]});
+        if route["retry_kind"] == "correction" {
+            metadata["retry_kind"] = "correction".into();
+        }
         let scope = Scope {
             session: field(run, "session_id").into(),
             goal: field(&run["work_scope"], "goal_id").into(),
@@ -287,7 +290,7 @@ impl Ledger {
         id: &str,
         counts: &Value,
         terminal: Option<(&str, f64, &Value)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -297,7 +300,7 @@ impl Ledger {
             ))?;
             let mut rows = query.query(params![ordinal, id])?;
             let Some(row) = rows.next()? else {
-                return Ok(());
+                return Ok(false);
             };
             (Scope::read(row)?, usage(row)?)
         };
@@ -310,7 +313,7 @@ impl Ledger {
                 params![outcome,super::now(),duration,identity.to_string(),ordinal])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -347,6 +350,9 @@ impl Ledger {
         route["model"] = model.into();
         route["physical_mode"] = mode.into();
         route["selected_mode"] = mode.into();
+        if metadata["retry_kind"] == "correction" {
+            route["retry_kind"] = "correction".into();
+        }
         if let Some(adapter) = metadata["adapter"]
             .as_str()
             .filter(|s| manifest::identifier(s))
@@ -393,4 +399,23 @@ impl Ledger {
             "privacy":manifest::privacy(),"provenance":{"basis":"durable_metadata","usage_available":usage.is_object()}}),
         ))
     }
+}
+
+#[test]
+fn correction_needs_a_confirmed_finish_of_this_attempt() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ledger = Ledger::open(&temp.path().canonicalize()?)?;
+    let manifest = json!({"manifest_id":"mreq_attempt","logical_call_id":"logical","captured_at":123.0,
+        "route":{"provider":"example","model":"example-1","retry_kind":"correction"},"run":{"session_id":"sid","run_id":"run"}});
+    let ordinal = ledger.record(&manifest)?.unwrap();
+    let disposition = json!({"disposition":"invalid_tools"});
+    let finish = Some(("failed", 1.0, &disposition));
+    assert!(!ledger.patch(ordinal, "different", &Value::Null, finish)?);
+    assert!(ledger.patch(ordinal, "mreq_attempt", &Value::Null, finish)?);
+    assert!(!ledger.patch(ordinal, "mreq_attempt", &Value::Null, finish)?);
+    assert_eq!(
+        ledger.lookup("mreq_attempt", "sid")?.unwrap()["route"]["retry_kind"],
+        "correction"
+    );
+    Ok(())
 }

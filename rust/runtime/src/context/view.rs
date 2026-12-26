@@ -37,6 +37,13 @@ fn cap(args: &Value, name: &str, default: usize, maximum: usize) -> Result<usize
     Ok(n.max(1))
 }
 
+// This connection belongs to one operation. A search with no matching rows
+// can otherwise run to completion without reaching the per-row check.
+fn interrupt_scan(db: &Connection, cancel: &Cancellation) {
+    let signal = cancel.clone();
+    db.progress_handler(256, Some(move || signal.is_cancelled()));
+}
+
 impl Access<'_> {
     pub(super) fn list(&self, child: &str, args: &Value) -> Result<Value> {
         let mut scope = View {
@@ -158,6 +165,7 @@ impl Access<'_> {
             "invalid context kind"
         );
         let db = self.service.connection()?;
+        interrupt_scan(&db, self.cancel);
         let around = text(args, "around", 1024)?;
         if !around.is_empty() {
             ensure!(!search, "search cannot use an anchor");
@@ -189,8 +197,10 @@ impl Access<'_> {
         let mut items = Vec::new();
         let mut next = None;
         let mut last = 0;
-        while let Some(row) = rows.next()? {
+        loop {
+            let row = rows.next();
             self.check()?;
+            let Some(row) = row? else { break };
             if items.len() == limit {
                 next = Some(last + 1);
                 break;
@@ -239,6 +249,7 @@ impl Access<'_> {
                     .into();
             result["search_backend"] = "literal-scan".into();
         }
+        self.check()?;
         Ok(result)
     }
 
@@ -345,4 +356,32 @@ impl Access<'_> {
         self.request("authorize", view, 0, "")?;
         Ok(value)
     }
+}
+
+#[test]
+fn cancellation_interrupts_a_zero_hit_scan_without_affecting_other_connections() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let other = Connection::open_in_memory()?;
+    let cancel = Cancellation::default();
+    interrupt_scan(&db, &cancel);
+    let sql = "WITH RECURSIVE nums(n) AS
+        (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<100000)
+        SELECT n FROM nums WHERE instr(printf('%d', n),'absent')>0";
+    let mut statement = db.prepare(sql)?;
+    let mut rows = statement.query([])?;
+    cancel.cancel();
+    let started = std::time::Instant::now();
+    let err = rows.next().unwrap_err();
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::OperationInterrupted)
+    );
+    let interrupted = started.elapsed();
+    let started = std::time::Instant::now();
+    assert!(other.prepare(sql)?.query([])?.next()?.is_none());
+    eprintln!(
+        "100000-row empty search, cancelled {interrupted:?}, completed {:?}",
+        started.elapsed()
+    );
+    Ok(())
 }

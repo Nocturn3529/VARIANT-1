@@ -154,15 +154,20 @@ pub fn descriptor() -> Value {
     })
 }
 
-impl WebSearch {
-    pub fn new(config: &Value) -> Result<Self> {
-        let settings = Settings::new(config)?;
-        let client = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(25))
             .pool_max_idle_per_host(4)
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-            .build().map_err(|_|anyhow::anyhow!("web search HTTP transport unavailable"))?;
+}
+
+impl WebSearch {
+    pub fn new(config: &Value) -> Result<Self> {
+        let settings = Settings::new(config)?;
+        let client = client_builder()
+            .build()
+            .map_err(|_| anyhow::anyhow!("web search HTTP transport unavailable"))?;
         Ok(Self {
             settings: Arc::new(settings),
             client,
@@ -280,7 +285,7 @@ impl WebSearch {
             let parsed = http::valid_url(raw)
                 .context("web_search 'url' must be one complete http(s) URL")?;
             self.settings.enabled()?;
-            let page = self.fetch_page(parsed).await?;
+            let page = http::fetch_page(parsed).await?;
             return Ok(untrusted("WEB_PAGE", &page));
         }
         let result = self.search(query, 5).await?;

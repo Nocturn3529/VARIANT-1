@@ -20,7 +20,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::mpsc;
-use variant1_host::credentials::{service_key, CredentialPools, CredentialStore};
+use variant1_host::credentials::{service_key, subscription, CredentialPools, CredentialStore};
 use variant1_host::models::ModelAccess;
 use variant1_runtime::speech::{Speech, SpeechHost, SpeechSession, SpeechTarget};
 
@@ -129,7 +129,8 @@ impl Bindings {
         }
         Ok(Self {
             signature: provider_stamp(cloud, name)?,
-            shared_allowed: ModelAccess::permits_shared_key(cloud, name),
+            shared_allowed: !subscription::xai_restricted(cloud, name)
+                && ModelAccess::permits_shared_key(cloud, name),
             bases,
             encrypted,
         })
@@ -201,7 +202,8 @@ impl Access {
         let dedicated = service_key(target.capability, target.provider)?;
         if shared {
             ensure!(
-                ModelAccess::permits_shared_key(cloud, &name)
+                !subscription::xai_restricted(cloud, &name)
+                    && ModelAccess::permits_shared_key(cloud, &name)
                     && cloud["credential_pools"][&dedicated]
                         .as_array()
                         .is_none_or(Vec::is_empty)

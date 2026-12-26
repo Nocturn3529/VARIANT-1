@@ -1,8 +1,10 @@
 """Isolated main-window approvals, launcher ownership and MCP receipt recovery."""
 
 import json
+import sqlite3
 import sys
 import time
+from contextlib import closing
 
 import psutil
 import pytest
@@ -42,6 +44,12 @@ for line in sys.stdin.buffer:
 """
 
 
+def approval(preview):
+    assert len(preview["review_id"]) == 48 and 0 < preview["remaining_ms"] <= 120_000
+    digest = "invoke_digest" if "invoke_digest" in preview else "spec_digest"
+    return {"approved_" + digest: preview[digest], "review_id": preview["review_id"], "approved": True}
+
+
 def test_native_scoped_operator_and_receipts(tmp_path):
     source = tmp_path / "stdio.py"
     source.write_text(SERVER, encoding="utf-8")
@@ -63,7 +71,8 @@ def test_native_scoped_operator_and_receipts(tmp_path):
                         {"spec": {**spec, "command": spec["command"] + ["change"]},
                          "approved_spec_digest": digest}):
             server("connect", reject=True, **invalid)
-        owner = {"spec": spec, "approved_spec_digest": digest}
+        owner = {"spec": spec, **approval(preview)}
+        server("connect", reject=True, **{**owner, "spec": {**spec, "command": spec["command"] + ["other"]}})
         server("connect", reject=True, cwd=str(tmp_path), **owner)
         with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
             frame(detached, "hello")
@@ -71,6 +80,7 @@ def test_native_scoped_operator_and_receipts(tmp_path):
                     action="connect", **owner)
         assert not pidpath.exists()
         assert server("connect", **owner)["status"] == "connected"
+        server("connect", reject=True, **owner)
         assert command(ws, "status", "live", chat_id=sid)["mcp"][0]["status"] == "connected"
         assert server("ping")["ok"]
         assert str(source) not in json.dumps(server("list"))
@@ -85,29 +95,65 @@ def test_native_scoped_operator_and_receipts(tmp_path):
             return command(ws, "mcp.invoke", rid, reject=reject, **{**request, **changes})
 
         invoke(reject=True)
-        approval = {"approved_invoke_digest": invoke(preview=True)["invoke_digest"]}
+        for args in ({"text": True}, {"text": None}, {}, {"text": "a", "extra": True}):
+            invoke(preview=True, arguments=args, reject=True)
+        declined = approval(invoke(preview=True))
+        invoke(reject=True, **{**declined, "approved": False})
+        invoke(reject=True, **declined)
+        preview = invoke(preview=True)
+        grant = approval(preview)
+        invoke(approved_invoke_digest=preview["invoke_digest"], approved=True, reject=True)
+        invoke(**{**grant, "review_id": "0" * 48}, reject=True)
+        with host.ws() as other:
+            assert native_session(other) == sid
+            command(other, "mcp.invoke", "i1", reject=True, **request, **grant)
         for change in ({"rid": "i2"}, {"arguments": {"text": "other"}}, {"mcp_request_id": "other"},
                        {"lease": {**lease, "name": "other"}}, {"operation": "read_resource"}):
-            invoke(reject=True, **approval, **change)
+            invoke(reject=True, **grant, **change)
         assert not effects.exists()
-        original = invoke(**approval)
+        original = invoke(**grant)
         assert "receipt" in json.dumps(original)
-        assert invoke(**approval) == original
+        assert invoke(**grant) == original
+        invoke(reject=True, rid="i2", **grant)
+        invoke(reject=True, mcp_request_id="different", **grant)
+        assert effects.read_text().splitlines() == ["receipt"]
         ws.send('{"type":"chat:session:new","request_id":"new"}')
         other = frame(ws, "chat:session")["navigation"]["effective_id"]
         assert command(ws, "mcp.catalog", "look", chat_id=other) == []
         assert command(ws, "status", "other", chat_id=other)["mcp"][0]["status"] == "disconnected"
-        invoke(reject=True, **approval)
-        invoke(reject=True, chat_id=other, **approval)
+        invoke(reject=True, **grant)
+        invoke(reject=True, chat_id=other, **grant)
         ws.send(json.dumps({"type": "chat:session:switch", "id": sid, "request_id": "back"}))
         assert frame(ws, "chat:session")["session"]["id"] == sid
-        assert server("disconnect")["status"] == "disconnected"
+        stale = approval(server("preview"))
+        with host.ws() as second:
+            assert native_session(second) == sid
+            assert command(second, "mcp.server", "disconnect", chat_id=sid, server_id="demo",
+                           action="disconnect")["status"] == "disconnected"
+        server("reconnect", reject=True, **stale)
         assert command(ws, "status", "gone", chat_id=sid)["mcp"] == server("list") == []
-        assert server("preview")["spec_digest"] == digest
-        assert server("reconnect", approved_spec_digest=digest)["status"] == "connected"
+        reviewed = server("preview")
+        assert reviewed["spec_digest"] == digest
+        assert server("reconnect", **approval(reviewed))["status"] == "connected"
+        invoke(reject=True, preview=True)
+        new_lease = command(ws, "mcp.catalog", "fresh", chat_id=sid, kind="tool")[0]["lease"]
+        assert new_lease["generation"] != lease["generation"]
+        invoke(reject=True, lease=new_lease, **grant)
+        checked = approval(invoke(lease=new_lease, preview=True))
+        assert invoke(lease=new_lease, **checked) == original
         assert command(ws, "status", "reconnected", chat_id=sid)["mcp"][0]["status"] == "connected"
-        invoke(reject=True, **approval)
-        assert server("remove")["removed"]
+        invoke(reject=True, **grant)
+        # A lost receipt must not turn the same spent authorization into a second call.
+        db = tmp_path / "data/extensions/extensions.sqlite3"
+        with closing(sqlite3.connect(db)) as conn, conn:
+            assert conn.execute("DELETE FROM mcp_request_v2 WHERE request_id='attempt'").rowcount == 1
+        invoke(reject=True, lease=new_lease, **checked)
+        stale = approval(server("preview", spec=spec))
+        with host.ws() as second:
+            assert native_session(second) == sid
+            assert command(second, "mcp.server", "remove", chat_id=sid, server_id="demo",
+                           action="remove")["removed"]
+        server("connect", spec=spec, reject=True, **stale)
         assert not server("list")
         assert effects.read_text().splitlines() == ["receipt"]
     limit = time.monotonic() + 3
@@ -141,12 +187,14 @@ for line in sys.stdin.buffer:'''), encoding="utf-8")
 
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         sid = native_session(ws)
-        digest = server("preview", spec=spec)["spec_digest"]
-        reviewed = {"spec": spec, "approved_spec_digest": digest}
+        preview = server("preview", spec=spec)
+        digest = preview["spec_digest"]
+        reviewed = {"spec": spec, **approval(preview)}
         values = {"private-ref": one}
         server("preview", spec=spec, credential_values=values, reject=True)
         for invalid in ({"unknown": one}, {"private-ref": one, "other": two}, {"private-ref": ""}):
             server("connect", credential_values=invalid, reject=True, **reviewed)
+            reviewed = {"spec": spec, **approval(server("preview", spec=spec))}
         changed = {**spec, "command": spec["command"] + ["other"]}
         server("connect", spec=changed, approved_spec_digest=digest, credential_values=values, reject=True)
         with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as other:
@@ -159,6 +207,8 @@ for line in sys.stdin.buffer:'''), encoding="utf-8")
         server("list")
         server("reconnect", approved_spec_digest=digest, reject=True)
         assert len(observed.read_text().splitlines()) == 1
+        server("connect", credential_values={"private-ref": two}, reject=True, **reviewed)
+        reviewed = {"spec": spec, **approval(server("preview", spec=spec))}
         second = server("connect", credential_values={"private-ref": two}, **reviewed)
         assert second["generation"] > first["generation"] and server("ping")["ok"]
         server("disconnect")

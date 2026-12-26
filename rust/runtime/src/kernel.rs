@@ -803,7 +803,7 @@ impl KernelManager {
                 "message":error["message"].as_str().unwrap_or(output.error_value()),
             })
         };
-        let mut result = CellResult {
+        let result = CellResult {
             pid,
             status,
             details,
@@ -815,14 +815,8 @@ impl KernelManager {
             generation: request.generation,
             text: output.text(),
         };
-        Ok(tokio::task::spawn_blocking(move || {
-            if let Err(error) = ledger.settle(admission, &mut result, output.evidence()) {
-                result.details["ledger"]["error"] = json!(error.to_string());
-                result.details["terminate"] = false.into();
-            }
-            result
-        })
-        .await?)
+        let settle = move || ledger.settle(admission, result, output.evidence());
+        Ok(tokio::task::spawn_blocking(settle).await?)
     }
 
     pub async fn retire(&self, chat_id: &str, generation: u64) -> Result<()> {
@@ -972,6 +966,39 @@ impl Cell<'_> {
         }
     }
 
+    async fn interrupt(
+        &mut self,
+        worker: &Worker,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Instant>> {
+        let id = &self.request.execution_id;
+        let steering = self.intent == Some(Intent::Cancel) && !self.stop.hard();
+        let now = Instant::now();
+        let until = deadline
+            .unwrap_or(now)
+            .min(now)
+            .checked_add(self.config.interrupt_grace)
+            .context("worker interrupt deadline out of range")?;
+        worker.bridge.forget_execution(id).await;
+        let interrupt = format!("interrupt-{}", unique()?);
+        tokio::time::timeout_at(
+            until,
+            worker.send(&interrupt, "interrupt", json!({"target_id":id})),
+        )
+        .await
+        .context("worker interrupt deadline expired")??;
+        let remaining = until.saturating_duration_since(Instant::now());
+        tokio::select! {
+            biased;
+            _ = self.stop.wait_for(2), if steering => return Ok(None),
+            _ = due(deadline), if steering => return Ok(None),
+            settled = worker.finish(id, remaining) => {
+                ensure!(settled, "nested operation cancellation unsettled");
+            }
+        }
+        Ok((!steering).then_some(until))
+    }
+
     async fn dispatch(
         &mut self,
         worker: &mut Worker,
@@ -1017,44 +1044,24 @@ impl Cell<'_> {
                 result.context("cell delivery deadline expired")??;
             }
         }
-        let mut steering = false;
-        let mut cutoff = deadline;
+        let mut grace_end = None;
         loop {
+            let level = if self.intent.is_some() { 2 } else { 1 };
             let event = tokio::select! {
                 biased;
-                _=self.stop.wait_for(if steering {2} else {1}),if self.intent.is_none() || steering => {
+                _ = self.stop.wait_for(level), if grace_end.is_none() => {
                     self.intent = Some(Intent::Cancel);
                     None
                 },
-                _=due(cutoff) => {
-                    ensure!(self.intent.is_none(), "worker did not confirm interruption");
+                _ = due(grace_end.or(deadline)) => {
+                    ensure!(grace_end.is_none(), "worker did not confirm interruption");
                     self.intent = Some(Intent::Timeout);
                     None
                 }
-                event=worker.receive() => Some(event?),
+                event = worker.receive() => Some(event?),
             };
             let Some(mut event) = event else {
-                let expired = self.intent == Some(Intent::Timeout);
-                let grace = self.config.interrupt_grace;
-                while !worker.finish(id, grace).await {
-                    ensure!(
-                        !expired && !self.stop.hard(),
-                        "nested operation cancellation unsettled"
-                    );
-                }
-                steering = !expired && !self.stop.hard();
-                let interrupt = format!("interrupt-{}", unique()?);
-                cutoff = if steering {
-                    None
-                } else {
-                    Some(Instant::now() + grace)
-                };
-                timeout(
-                    grace,
-                    worker.send(&interrupt, "interrupt", json!({"target_id":id})),
-                )
-                .await
-                .context("worker interrupt deadline expired")??;
+                grace_end = self.interrupt(worker, deadline).await?;
                 continue;
             };
             if event["id"] != *id {

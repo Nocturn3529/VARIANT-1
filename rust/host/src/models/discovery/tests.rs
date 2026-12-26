@@ -6,6 +6,27 @@ fn builtin(provider: &str, base: &str) -> Discovery {
 }
 
 #[test]
+fn go_lists_only_chat_models_at_the_fixed_workspace_endpoint() {
+    let profile = ChatProfile::builtin("opencode-go", "models").unwrap();
+    let check = Discovery::new(profile, Some("synthetic-token-01")).unwrap();
+    assert_eq!(check.target, "https://opencode.ai/inference/go/v1/models");
+    assert_eq!(check.headers[AUTHORIZATION], "Bearer synthetic-token-01");
+    let rows = details(
+        &check,
+        json!({"data":[
+            {"id":"embed","type":"embedding"},
+            {"id":"decision","type":"decision"},
+            {"id":"../other","type":"chat"},
+            {"id":"kimi-k3","type":"chat","limit":{"context":262144},
+              "api":{"base_url":"https://example.invalid"}},
+            {"id":"kimi-k3","type":"chat"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(rows, vec![json!({"id":"kimi-k3","context_length":262144})]);
+}
+
+#[test]
 fn subscription_discovery_uses_the_fixed_regional_messages_api_headers() {
     for (provider, expected) in [
         (

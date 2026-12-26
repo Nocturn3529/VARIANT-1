@@ -1,5 +1,6 @@
 mod hub;
 mod prewarm;
+pub(super) mod rows;
 
 use super::*;
 use crate::local_models::{Action, Inventory, Library};
@@ -22,6 +23,17 @@ fn entry(ui: &mut Ui, path: &str) {
     );
 }
 
+/// Keep the filename visible even in a long profile path. Reviews always
+/// show the full path with wrapping and the list keeps it selectable.
+pub(super) fn path_label(ui: &mut Ui, path: &str) {
+    ui.add(
+        Label::new(RichText::new(path).monospace().size(11.5).color(SECONDARY))
+            .wrap()
+            .selectable(true),
+    )
+    .on_hover_text(path);
+}
+
 fn review(
     ui: &mut Ui,
     data: &Inventory,
@@ -33,21 +45,22 @@ fn review(
             let model = &data.models[index];
             ui.strong(format!("Load {}?", model.label));
             ui.label("Start the configured local engine with this file. This changes the shared local model for this profile. Existing chats keep their model choices.");
-            entry(ui, &model.path);
+            rows::inset(ui, |ui| rows::value(ui, "Model file", &model.path));
             if !model.projector.is_empty() {
-                ui.weak("Vision projector");
-                entry(ui, &model.projector);
+                rows::inset(ui, |ui| {
+                    rows::value(ui, "Vision projector", &model.projector)
+                });
             }
             if data.ready {
                 ui.label("The running model will stop first.");
-                entry(ui, &data.current);
+                rows::inset(ui, |ui| rows::value(ui, "Current model", &data.current));
             }
             "Load model"
         }
         Action::Eject => {
             ui.strong("Eject the running model?");
             ui.label("Stop this profile’s local engine and release its memory. The files and chat settings stay on disk.");
-            entry(ui, &data.current);
+            rows::inset(ui, |ui| rows::value(ui, "Current model", &data.current));
             "Eject model"
         }
     };
@@ -68,9 +81,146 @@ fn review(
     result
 }
 
+fn capabilities(
+    ui: &mut Ui,
+    library: &mut Library,
+    deck: &Deck,
+    manager: &mut sidebar::Manager,
+    now: Instant,
+) -> bool {
+    use crate::local_models::capabilities::State;
+    let selected = library.sync_capabilities(deck, now);
+    let state = library
+        .capabilities
+        .as_ref()
+        .map(|snapshot| &snapshot.state);
+    let loading = matches!(state, Some(State::Loading { .. }));
+    let current = if selected {
+        deck.current().map(|chat| {
+            let source = chat.route["provider"].as_str().unwrap_or_default();
+            format!("Current chat  ·  {source}  ·  {}", chat.model_label())
+        })
+    } else {
+        None
+    };
+    let check = rows::split(
+        ui,
+        176.,
+        |ui| {
+            ui.strong("Model capabilities");
+            if let Some(current) = current {
+                rows::meta(ui, current);
+            } else {
+                ui.weak("Select a model for the current chat to check its capabilities.");
+            }
+        },
+        |ui| {
+            let button = ui.add_enabled(selected && !loading, Button::new("Check capabilities"));
+            manager.watch("Check model capabilities", &button);
+            button.clicked()
+        },
+    );
+    match state {
+        Some(State::Loading { .. }) => {
+            ui.weak("Reading the model configuration…");
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        Some(State::Unavailable) => {
+            ui.weak("No verified snapshot for this model. Check the selection and try again.");
+        }
+        Some(State::Ready {
+            tools,
+            reasoning,
+            vision,
+            context,
+        }) => {
+            rows::inset(ui, |ui| {
+                for (name, supported) in [
+                    ("Tools", *tools),
+                    ("Reasoning", *reasoning),
+                    ("Vision", *vision),
+                ] {
+                    rows::value(ui, name, if supported { "Yes" } else { "No" });
+                }
+                if *context == 0 {
+                    ui.weak("Context unknown");
+                } else {
+                    rows::value(ui, "Context", &format!("{context} tokens"));
+                }
+            });
+        }
+        None => {}
+    }
+    if selected {
+        ui.weak("Snapshot of configured support. No prompt is sent to the model.");
+    }
+    check
+}
+
+fn engine_status(ui: &mut Ui, data: &Inventory, manager: &mut sidebar::Manager) -> Option<Action> {
+    let mut proposed = None;
+    let state = if data.switching {
+        "Switching models"
+    } else if data.ready {
+        "Running"
+    } else {
+        "Stopped"
+    };
+    rows::inset(ui, |ui| {
+        rows::split(
+            ui,
+            94.,
+            |ui| {
+                rows::status(ui, state, data.ready && !data.switching);
+                if let Some((free, total)) = data.memory {
+                    rows::meta(
+                        ui,
+                        format!(
+                            "{:.1} of {:.1} GiB RAM free",
+                            free as f64 / 1024.,
+                            total as f64 / 1024.
+                        ),
+                    );
+                }
+            },
+            |ui| {
+                if data.allowed(Action::Eject) {
+                    let b = ui.button("Eject…");
+                    manager.watch("Eject local model", &b);
+                    if b.clicked() {
+                        proposed = Some(Action::Eject);
+                    }
+                }
+            },
+        );
+    });
+    if data.ready && !data.models.iter().any(|m| m.path == data.current) {
+        rows::inset(ui, |ui| rows::value(ui, "Current model", &data.current));
+    }
+    if data.warning {
+        ui.colored_label(
+            Color32::LIGHT_RED,
+            "Check the download records before changing files. The host reported a recovery issue.",
+        );
+    }
+    if data.read_only {
+        ui.weak(if data.switching {
+            "Refresh when the model finishes switching."
+        } else if !data.managed {
+            "There’s no app-managed engine available for this profile."
+        } else {
+            "Read-only. The host couldn’t verify the local model controls."
+        });
+    } else {
+        ui.weak("Use the chat’s model picker to change its selection.");
+    }
+    proposed
+}
+
 pub(super) fn draw(
     ui: &mut Ui,
     library: &mut Library,
+    deck: &Deck,
     manager: &mut sidebar::Manager,
 ) -> Option<Value> {
     let now = Instant::now();
@@ -125,15 +275,13 @@ pub(super) fn draw(
     let mut engine = false;
     let mut startup = false;
     let show_startup = library.startup_supported && library.data.is_some();
-    let narrow = show_startup && ui.available_width() < 415.;
-    if narrow {
-        ui.strong("Installed models");
-    }
-    ui.horizontal(|ui| {
-        if !narrow {
-            ui.strong("Installed models");
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    rows::split(
+        ui,
+        if show_startup { 254. } else { 168. },
+        |ui| {
+            forms::section(ui, "Local engine");
+        },
+        |ui| {
             let b = ui.button("Refresh");
             manager.watch("Refresh local models", &b);
             refresh = b.clicked();
@@ -148,8 +296,8 @@ pub(super) fn draw(
                 manager.watch("Local startup", &button);
                 startup = button.clicked();
             }
-        });
-    });
+        },
+    );
     if startup {
         return library.review_startup(now);
     }
@@ -161,53 +309,16 @@ pub(super) fn draw(
     if refresh {
         return library.refresh(now);
     }
-    let data = library.data.as_ref()?;
-    let mut proposed = None;
+    let mut proposed = library
+        .data
+        .as_ref()
+        .and_then(|data| engine_status(ui, data, manager));
+    if capabilities(ui, library, deck, manager, now) {
+        return library.check_capabilities(deck, now);
+    }
     let mut removal = None;
-    let state = if data.switching {
-        "Switching models"
-    } else if data.ready {
-        "Running"
-    } else {
-        "Stopped"
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.colored_label(if data.ready { GREEN } else { MUTED }, state);
-        if let Some((free, total)) = data.memory {
-            ui.weak(format!(
-                "{:.1} of {:.1} GiB RAM free",
-                free as f64 / 1024.,
-                total as f64 / 1024.
-            ));
-        }
-        if data.allowed(Action::Eject) {
-            let b = ui.button("Eject…");
-            manager.watch("Eject local model", &b);
-            if b.clicked() {
-                proposed = Some(Action::Eject);
-            }
-        }
-    });
-    if data.ready && !data.models.iter().any(|m| m.path == data.current) {
-        entry(ui, &data.current);
-    }
-    if data.warning {
-        ui.colored_label(
-            Color32::LIGHT_RED,
-            "Check the download records before changing files. The host reported a recovery issue.",
-        );
-    }
-    if data.read_only {
-        ui.weak(if data.switching {
-            "Refresh when the model finishes switching."
-        } else if !data.managed {
-            "There’s no app-managed engine available for this profile."
-        } else {
-            "Read-only. The host couldn’t verify the local model controls."
-        });
-    } else {
-        ui.weak("Use the chat’s model picker to change its selection.");
-    }
+    let data = library.data.as_ref()?;
+    forms::section(ui, "Installed models");
     if data.models.is_empty() {
         ui.add_space(12.);
         ui.label("No installed models found.");
@@ -236,43 +347,47 @@ pub(super) fn draw(
         }
         found = true;
         ui.separator();
-        ui.add(Label::new(RichText::new(&model.label).strong()).wrap());
-        ui.horizontal_wrapped(|ui| {
-            if model.path == data.current {
-                if data.ready {
-                    ui.colored_label(GREEN, "Loaded");
-                } else {
-                    ui.label("Selected");
+        rows::split(
+            ui,
+            185.,
+            |ui| {
+                ui.add(
+                    Label::new(RichText::new(&model.label).font(forms::strong(ui, 13.5))).wrap(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if model.path == data.current {
+                        ui.colored_label(
+                            if data.ready { GREEN } else { SECONDARY },
+                            if data.ready { "Loaded" } else { "Selected" },
+                        );
+                    }
+                    rows::meta(ui, size(model.bytes));
+                    if !model.projector.is_empty() {
+                        rows::meta(ui, "Vision");
+                    }
+                    if model.downloaded {
+                        rows::meta(ui, "Downloaded");
+                    }
+                });
+            },
+            |ui| {
+                if data.allowed(Action::Load(index)) {
+                    let button = ui.button("Load…");
+                    manager.watch(&format!("Load model {index}"), &button);
+                    if button.clicked() {
+                        proposed = Some(Action::Load(index));
+                    }
                 }
-            }
-            ui.weak(size(model.bytes));
-            if !model.projector.is_empty() {
-                ui.weak("Vision");
-            }
-            if model.downloaded {
-                ui.weak("Downloaded");
-            }
-            if data.allowed(Action::Load(index)) {
-                let button = ui.button("Load…");
-                manager.watch(&format!("Load model {index}"), &button);
-                if button.clicked() {
-                    proposed = Some(Action::Load(index));
+                if let Some(target) = library.hub.as_ref().and_then(|p| p.removable(model)) {
+                    let button = ui.button("Remove…");
+                    manager.watch(&format!("Remove model {index}"), &button);
+                    if button.clicked() {
+                        removal = Some(crate::local_models::hub::Operation::Remove(target));
+                    }
                 }
-            }
-            if let Some(target) = library.hub.as_ref().and_then(|p| p.removable(model)) {
-                let button = ui.button("Remove…");
-                manager.watch(&format!("Remove model {index}"), &button);
-                if button.clicked() {
-                    removal = Some(crate::local_models::hub::Operation::Remove(target));
-                }
-            }
-        });
-        ui.add(
-            Label::new(RichText::new(&model.path).size(11.).color(MUTED))
-                .truncate()
-                .selectable(true),
-        )
-        .on_hover_text(&model.path);
+            },
+        );
+        path_label(ui, &model.path);
     }
     if !found && !data.models.is_empty() {
         ui.weak("No matching models.");

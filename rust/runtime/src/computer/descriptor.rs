@@ -15,7 +15,7 @@ static COMPUTER: LazyLock<Value> = LazyLock::new(|| {
             "query":{"type":"string","required":false}
          }},
         {"name":"focus","signature":"focus(name=None, window=None)",
-         "description":"Focus exactly one returned window or one unambiguous title match.",
+         "description":"Verify that one returned window or unambiguous title match is already in the foreground and return its view. Does not activate a window or switch apps.",
          "effect_class":"external_side_effect","parallel_safe":false,"touches_desktop":true,
          "params":{
             "name":{"type":"string","required":false},

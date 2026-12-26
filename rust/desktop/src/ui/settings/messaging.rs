@@ -46,14 +46,23 @@ fn room_limit(rooms: usize) -> String {
 
 fn summary(ui: &mut Ui, platform: &str, row: &Policy) {
     ui.horizontal_wrapped(|ui| {
-        ui.strong(platform);
-        ui.weak(if !row.enabled {
+        ui.label(RichText::new(platform).font(forms::strong(ui, 14.)));
+        let status = if !row.enabled {
             "Disabled"
         } else if row.connected {
             "Connected"
         } else {
             "Offline"
-        });
+        };
+        ui.label(
+            RichText::new(status)
+                .monospace()
+                .color(if row.enabled && row.connected {
+                    GREEN
+                } else {
+                    SECONDARY
+                }),
+        );
         if matches!(platform, "telegram" | "discord") && row.configured == Some(false) {
             ui.weak("Account required");
         }
@@ -98,7 +107,7 @@ fn review(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, now: Instant) ->
             "Revoke pairing",
         ),
     };
-    ui.strong(heading);
+    forms::subheading(ui, heading);
     ui.separator();
     person(ui, pair);
     ui.separator();
@@ -136,6 +145,7 @@ fn list(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, data: &Snapshot) -
     ];
     let mut total = 0;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
         for (tab, name, len) in groups {
             if tab == Tab::Setup && panel.setup.is_none() && panel.tab != Tab::Setup {
                 continue;
@@ -148,7 +158,7 @@ fn list(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, data: &Snapshot) -
             } else {
                 format!("{name} ({len})")
             };
-            let response = ui.add(Button::new(title).selected(panel.tab == tab));
+            let response = forms::tab(ui, &title, panel.tab == tab);
             m.watch(&format!("Messaging {name}"), &response);
             if response.clicked() && tab != panel.tab {
                 action = Some(Action::Tab(tab));
@@ -210,7 +220,7 @@ fn list(ui: &mut Ui, m: &mut sidebar::Manager, panel: &Panel, data: &Snapshot) -
     };
     for (index, row) in rows.iter().enumerate().skip(panel.page * PAGE).take(PAGE) {
         ui.push_id(index, |ui| {
-            person(ui, row);
+            forms::inset(ui, |ui| person(ui, row));
             if !data.policies.contains_key(&row.platform) {
                 ui.weak("Platform policy unavailable. Read-only.");
             } else if panel.editable() {
@@ -246,7 +256,7 @@ pub(super) fn draw(
     }
     let mut action = None;
     ui.horizontal(|ui| {
-        ui.strong("Messaging");
+        forms::section(ui, "Connections");
         if let Some(data) = &panel.data {
             ui.weak(if data.enabled {
                 "Gateway enabled"

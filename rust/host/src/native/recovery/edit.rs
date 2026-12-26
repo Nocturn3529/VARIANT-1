@@ -53,7 +53,7 @@ impl Edit {
         catalog.verify_cloud(&settings).map_err(|_| Conflict)?;
         let policy = options::read(&settings)?;
         let models = catalog.recovery_models();
-        let (choices, truncated) = options::choices(&models);
+        let (choices, truncated) = options::choices(&settings, &models);
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes)
             .ok()
@@ -64,6 +64,7 @@ impl Edit {
         result["valid_ms"] = json!(TTL.as_millis());
         result["choices"] = Value::Array(choices);
         result["choices_truncated"] = json!(truncated);
+        result["explicit_providers"] = json!(options::providers(&settings));
         result["python_reapproval_required"] = Value::Bool(true);
         let edit = Self {
             request,
@@ -86,13 +87,17 @@ impl Edit {
         connected: impl Fn() -> bool,
     ) -> Result<Value> {
         let approved = msg["approved"].as_bool().ok_or(INVALID)?;
+        let explicit = approved && msg["allow_explicit"] == true;
         ensure!(
             msg["edit_id"] == self.id
                 && msg["request_id"] != self.request
                 && msg["expected_revision"] == self.revision
-                && msg
-                    .as_object()
-                    .is_some_and(|o| o.len() == if approved { 6 } else { 5 })
+                && msg.as_object().is_some_and(|o| o.len()
+                    == if approved {
+                        6 + usize::from(explicit)
+                    } else {
+                        5
+                    })
                 && approved == msg.get("config").is_some(),
             INVALID
         );
@@ -115,7 +120,7 @@ impl Edit {
                 Conflict
             );
             catalog.verify_cloud(settings).map_err(|_| Conflict)?;
-            let next = options::review(catalog, settings, &models, &msg["config"])?;
+            let next = options::review(catalog, settings, &models, &msg["config"], explicit)?;
             ensure!(current(), Conflict);
             next.apply(settings);
             Ok(next)

@@ -102,6 +102,53 @@ fn choose(value: &Value, fallback: Value) -> Value {
     }
 }
 
+fn valid_token(secret: &str) -> bool {
+    (16..=512).contains(&secret.len())
+        && secret
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~'))
+}
+
+pub(super) fn webhook_text_editable(task: &Value) -> bool {
+    task["trigger"]["type"] == "webhook"
+        && task["trigger"]["token"].as_str().is_some_and(valid_token)
+        && task["enabled"].is_boolean()
+        && task["name"].is_string()
+        && task["prompt"].is_string()
+        && empty(&task["scheduled_claim"])
+        && empty(&task["trigger_claims"])
+}
+
+// Validate under the same document lock as the write. Omission preserves
+// an existing URL. An explicit empty token requests a newly generated URL.
+fn webhook_token(tasks: &Document, trigger: &mut Value, previous: Option<&Value>) -> Result<()> {
+    if trigger["type"] != "webhook" {
+        return Ok(());
+    }
+    let prior = previous
+        .filter(|task| task["trigger"]["type"] == "webhook")
+        .and_then(|task| task["trigger"]["token"].as_str())
+        .filter(|s| !s.is_empty());
+    let secret = match trigger.get("token") {
+        None if prior.is_some() => prior.unwrap_or_default().to_owned(),
+        None => token::<16>()?,
+        Some(Value::String(s)) if s.is_empty() => token::<16>()?,
+        Some(Value::String(s)) => s.clone(),
+        _ => return Err(Rejected::new("invalid_webhook_token").into()),
+    };
+    ensure!(valid_token(&secret), Rejected::new("invalid_webhook_token"));
+    ensure!(
+        !tasks.rows().iter().any(|other| {
+            previous.is_none_or(|task| task["id"] != other["id"])
+                && other["trigger"]["type"] == "webhook"
+                && other["trigger"]["token"] == secret
+        }),
+        Rejected::new("duplicate_webhook_token")
+    );
+    trigger["token"] = secret.into();
+    Ok(())
+}
+
 pub(super) fn add(tasks: &mut Document, msg: &Value, route: Option<&Value>) -> Result<Value> {
     let create = msg
         .get("create_request_id")
@@ -134,9 +181,7 @@ pub(super) fn add(tasks: &mut Document, msg: &Value, route: Option<&Value>) -> R
         task["create_request_id"] = json!(create);
         task["create_fingerprint"] = hash.into();
     }
-    if trigger["type"] == "webhook" && empty(&trigger["token"]) {
-        task["trigger"]["token"] = token::<8>()?.into();
-    }
+    webhook_token(tasks, &mut task["trigger"], None)?;
     let id = token::<6>()?;
     ensure!(tasks.find(&id).is_none(), "automation identity collision");
     if !create.is_empty() {
@@ -171,14 +216,23 @@ pub(super) fn discard(task: &mut Value) -> bool {
     changed
 }
 
-pub(super) fn update(task: &mut Value, msg: &Value, route: Option<&Value>) -> Result<()> {
-    if let Some(trigger) = msg.get("trigger") {
-        validate(trigger)?;
-        if task["trigger"] != *trigger {
+pub(super) fn update(
+    tasks: &mut Document,
+    pos: usize,
+    msg: &Value,
+    route: Option<&Value>,
+) -> Result<()> {
+    if let Some(mut trigger) = msg.get("trigger").cloned() {
+        validate(&trigger)?;
+        webhook_token(tasks, &mut trigger, Some(&tasks.rows()[pos]))?;
+        let task = &mut tasks.rows_mut()[pos];
+        if task["trigger"] != trigger {
             task["schedule_started_at"] = now()?.into();
+            task["trigger"] = trigger;
         }
     }
-    for key in ["name", "prompt", "trigger"] {
+    let task = &mut tasks.rows_mut()[pos];
+    for key in ["name", "prompt"] {
         if let Some(value) = msg.get(key) {
             task[key] = value.clone();
         }
@@ -235,6 +289,9 @@ pub(super) fn listing(tasks: &Document, revisions: bool) -> Result<Value> {
         }
         if revisions {
             row["definition_revision"] = super::guard::revision(task)?.into();
+            if webhook_text_editable(task) {
+                row["webhook_text_editable"] = true.into();
+            }
         }
         Ok(row)
     }).collect::<Result<Vec<_>>>()?;

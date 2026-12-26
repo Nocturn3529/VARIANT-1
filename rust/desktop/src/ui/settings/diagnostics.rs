@@ -1,5 +1,92 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct Health {
+    pending: Option<String>,
+    sample: Option<(bool, bool, u64)>,
+}
+
+impl Health {
+    pub(super) fn refresh(&mut self) -> Value {
+        let id = Uuid::new_v4().to_string();
+        self.pending = Some(id.clone());
+        self.sample = None;
+        json!({"type":"desktop:health:get","request_id":id})
+    }
+
+    pub(super) fn receive(&mut self, msg: &Value) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|id| msg["request_id"] == *id)
+        {
+            self.pending = None;
+            self.sample = msg["default_model_ready"]
+                .as_bool()
+                .zip(msg["scheduler_running"].as_bool())
+                .zip(msg["active_jobs"].as_u64())
+                .map(|((model, running), jobs)| (model, running, jobs));
+        }
+    }
+
+    pub(super) fn draw(&self, ui: &mut Ui, deck: &Deck) {
+        let connected = deck.epoch > 0;
+        let (model, scheduler) = match self.sample {
+            Some((ready, running, jobs)) if connected => (
+                if ready {
+                    "Default model ready"
+                } else {
+                    "Default model unavailable"
+                },
+                format!(
+                    "{} · {jobs} active",
+                    if running { "Running" } else { "Stopped" }
+                ),
+            ),
+            _ => ("Status unavailable", "Status unavailable".to_owned()),
+        };
+        let rows = [
+            (
+                "Backend",
+                if !connected {
+                    "Offline"
+                } else if deck.recovery.native {
+                    "Native host connected"
+                } else {
+                    "Connected"
+                },
+            ),
+            ("Model runtime", model),
+            (
+                "Session context",
+                if deck.history_error().is_some() {
+                    "History unavailable"
+                } else if !deck.ready() {
+                    "Waiting for chat"
+                } else if deck.context_export {
+                    "History and export available"
+                } else {
+                    "History available"
+                },
+            ),
+            ("Scheduler", scheduler.as_str()),
+        ];
+        forms::section(ui, "System health");
+        let count = if ui.available_width() >= 380. { 2 } else { 1 };
+        forms::inset(ui, |ui| {
+            for row in rows.chunks(count) {
+                ui.columns(count, |columns| {
+                    for (col, &(name, value)) in columns.iter_mut().zip(row) {
+                        col.spacing_mut().item_spacing.y = 3.;
+                        col.label(forms::caption(name));
+                        col.add(Label::new(value).truncate()).on_hover_text(value);
+                    }
+                });
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
     Ok,
@@ -26,7 +113,7 @@ impl Level {
             Self::Warning => ("Warning", Color32::from_rgb(220, 184, 123)),
             Self::Critical => ("Critical", Color32::LIGHT_RED),
         };
-        RichText::new(name).size(12.).color(color)
+        RichText::new(name).monospace().size(12.).color(color)
     }
 }
 
@@ -98,8 +185,7 @@ impl Report {
             return;
         }
         ui.add_space(12.);
-        ui.strong(heading);
-        ui.separator();
+        forms::section(ui, heading);
         match self {
             Self::Idle => (),
             Self::Failed => {
@@ -113,17 +199,29 @@ impl Report {
             Self::Ready(rows) => {
                 for row in rows {
                     ui.add_space(4.);
-                    ui.horizontal_wrapped(|ui| {
+                    let details = |ui: &mut Ui| {
+                        ui.spacing_mut().item_spacing.y = 4.;
+                        forms::subheading(ui, &row.title);
+                        ui.add(Label::new(&row.detail).wrap().selectable(true));
+                        if !row.fix.is_empty() {
+                            ui.add(
+                                Label::new(RichText::new(&row.fix).color(MUTED))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        }
+                    };
+                    if ui.available_width() < 380. {
                         ui.label(row.level.label());
-                        ui.label(RichText::new(&row.title).strong());
-                    });
-                    ui.add(Label::new(&row.detail).wrap().selectable(true));
-                    if !row.fix.is_empty() {
-                        ui.add(
-                            Label::new(RichText::new(&row.fix).color(MUTED))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        ui.scope(details);
+                    } else {
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui(vec2(76., 18.), |ui| {
+                                ui.set_min_width(76.);
+                                ui.label(row.level.label());
+                            });
+                            ui.vertical(details);
+                        });
                     }
                     ui.add_space(3.);
                 }
@@ -161,7 +259,7 @@ impl Panel {
             || matches!(self.runtime, Report::Waiting { .. })
     }
 
-    fn run(&mut self, epoch: u64, now: Instant) -> Option<[Value; 2]> {
+    pub(super) fn run(&mut self, epoch: u64, now: Instant) -> Option<[Value; 2]> {
         if self.waiting() || epoch == 0 || epoch != self.epoch {
             return None;
         }
@@ -220,10 +318,13 @@ impl Panel {
             *self = Self::new(epoch);
         }
         self.expire(now);
-        ui.strong("Diagnostics");
+        forms::section(ui, "Local checks");
         ui.label("Review this profile and its model settings. Checks run locally without starting services, contacting providers or changing settings.");
         ui.add_space(6.);
-        let run = ui.add_enabled(epoch > 0 && !self.waiting(), Button::new("Run checks"));
+        let run = ui.add_enabled(
+            epoch > 0 && !self.waiting(),
+            Button::new(RichText::new("Run checks").strong().color(INK)).fill(PAPER),
+        );
         manager.watch("Run checks", &run);
         let commands = if run.clicked() {
             self.run(epoch, now)

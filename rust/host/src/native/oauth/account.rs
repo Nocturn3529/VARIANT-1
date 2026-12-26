@@ -18,7 +18,7 @@ pub(super) struct Original {
     generation: Weak<ModelCatalog>,
     previous: Value,
     revision: u64,
-    personal: Option<subscription::Personal>,
+    xai_policy: Option<&'static str>,
 }
 
 impl Original {
@@ -26,12 +26,12 @@ impl Original {
         catalog: &Catalog,
         cloud: &Value,
         id: &str,
-        personal: Option<subscription::Personal>,
+        xai_policy: Option<&'static str>,
     ) -> Result<Self> {
-        ensure!(personal.is_some() || editable(cloud, id), FAILED);
+        ensure!(xai_policy.is_some() || editable(cloud, id), FAILED);
         Ok(Self {
             provider: id.into(),
-            personal,
+            xai_policy,
             generation: catalog.model_generation(),
             previous: cloud["oauth"][id].clone(),
             revision: revision(cloud, id).context(FAILED)?,
@@ -41,43 +41,20 @@ impl Original {
     pub(super) fn request(catalog: &Catalog, request: &Request, disconnect: bool) -> Result<Self> {
         catalog.inspect_cloud(|settings| {
             let cloud = &settings["cloud"];
-            let personal = if request.provider == "xai" {
-                let approved = subscription::personal(cloud).context(FAILED)?;
-                ensure!(
-                    request.policy == Some(approved.policy)
-                        && request.expected.is_some()
-                        && (!disconnect || request.fallback == Some(approved.key_after_disconnect)),
-                    FAILED
-                );
-                Some(approved)
+            let xai_policy = if request.provider == "xai" {
+                ensure!(disconnect && request.expected.is_some(), FAILED);
+                Some(subscription::xai_disconnect_policy(cloud).context(FAILED)?)
             } else {
                 None
             };
-            let original = Self::read(catalog, cloud, &request.provider, personal)?;
-            let stored = subscription::owned(&original.provider, &original.previous);
-            if request.provider == subscription::google::PROVIDER {
-                let source = catalog.google().context(FAILED)?;
-                ensure!(
-                    !stored
-                        || source.verifies(
-                            catalog.credential_path().context(FAILED)?,
-                            &original.previous
-                        ),
-                    FAILED
-                );
-            }
-            if subscription::chat_scoped(&request.provider) {
-                ensure!(request.expected.is_some() && stored == disconnect, FAILED);
-            }
+            let original = Self::read(catalog, cloud, &request.provider, xai_policy)?;
+            let stored = subscription::removable(&original.provider, &original.previous);
             ensure!(
                 request.expected == Some(original.revision)
-                    || (!disconnect
-                        && !stored
-                        && request.expected.is_none()
-                        && original.revision == 0),
+                    && stored == disconnect
+                    && (disconnect || request.provider == subscription::CHATGPT),
                 FAILED
             );
-            ensure!(!disconnect || stored, FAILED);
             Ok(original)
         })
     }
@@ -85,7 +62,9 @@ impl Original {
     pub(super) fn for_refresh(catalog: &Catalog, id: &str) -> Result<Option<Self>> {
         catalog.inspect_cloud(|settings| {
             let cloud = &settings["cloud"];
-            if !subscription::permitted(cloud, id) || !Account::due(id, &cloud["oauth"][id], now())
+            if subscription::legacy_only(id)
+                || !subscription::permitted(cloud, id)
+                || !Account::due(id, &cloud["oauth"][id], now())
             {
                 return Ok(None);
             }
@@ -93,14 +72,19 @@ impl Original {
         })
     }
 
+    pub(super) fn principal(&self) -> Result<String> {
+        subscription::principal(&self.provider, &self.previous).context(FAILED)
+    }
+
     pub(super) fn current(&self, catalog: &Catalog) -> bool {
         self.generation.ptr_eq(&catalog.model_generation())
     }
 
     fn matches(&self, cloud: &Value) -> bool {
-        let valid = match self.personal {
+        let valid = match self.xai_policy {
             Some(approved) => {
-                self.provider == "xai" && subscription::personal(cloud) == Some(approved)
+                self.provider == "xai"
+                    && subscription::xai_disconnect_policy(cloud) == Some(approved)
             }
             None => editable(cloud, &self.provider),
         };
@@ -126,24 +110,30 @@ impl Original {
         catalog: &Catalog,
         idle: impl Fn() -> bool + Send + Sync,
     ) -> Result<Change> {
-        if self.provider == subscription::google::PROVIDER {
-            return account
-                .refresh_google(
-                    catalog.google().context(FAILED)?,
-                    self.previous.clone(),
-                    || idle() && self.permitted(catalog),
-                )
-                .await;
-        }
+        ensure!(
+            self.provider == subscription::CHATGPT && idle() && self.permitted(catalog),
+            FAILED
+        );
         account.refresh(self.previous.clone()).await
     }
 
-    pub(super) fn revocation(&self, catalog: &Catalog) -> Result<Option<subscription::Revocation>> {
-        let account = self.open(catalog)?;
-        if self.provider == subscription::WORKSPACE {
+    pub(super) fn previous(&self) -> &Value {
+        &self.previous
+    }
+
+    pub(super) fn revocation(
+        &self,
+        catalog: &Catalog,
+        local_only: bool,
+    ) -> Result<Option<subscription::Revocation>> {
+        if self.provider == subscription::CHATGPT {
             ensure!(self.permitted(catalog), FAILED);
-            return Ok(Some(account.revocation(&self.previous)?));
+            return self
+                .open(catalog)?
+                .chatgpt_revocation(&self.previous, local_only);
         }
+        // A previous registration does not authorize us to impersonate that
+        // client to revoke. Disconnect only removes local credentials.
         Ok(None)
     }
 
@@ -178,22 +168,26 @@ impl Original {
                 cloud["oauth"][provider] = row;
             } else {
                 ensure!(
-                    !renew && subscription::owned(provider, &self.previous),
+                    !renew && subscription::removable(provider, &self.previous),
                     FAILED
                 );
-                cloud["oauth"]
-                    .as_object_mut()
-                    .context(FAILED)?
-                    .remove(provider)
-                    .context(FAILED)?;
-            }
-            if provider == subscription::google::PROVIDER {
-                let source = catalog.google().context(FAILED)?;
-                let row = cloud["oauth"].get(provider).unwrap_or(&self.previous);
-                ensure!(
-                    source.verifies(catalog.credential_path().context(FAILED)?, row),
-                    FAILED
-                );
+                let retained = if provider == subscription::CHATGPT {
+                    self.open(catalog)?.chatgpt_signed_out(&self.previous)?
+                } else {
+                    None
+                };
+                if let Some(registrations) = retained {
+                    cloud["oauth"][provider] = registrations;
+                } else {
+                    cloud["oauth"]
+                        .as_object_mut()
+                        .context(FAILED)?
+                        .remove(provider)
+                        .context(FAILED)?;
+                    if provider == "xai" && cloud["xai_credential_policy"] != "api_key_only" {
+                        cloud["xai_credential_policy"] = "subscription_only".into();
+                    }
+                }
             }
             if !renew {
                 cloud["credential_revisions"][provider] = (self.revision + 1).into();

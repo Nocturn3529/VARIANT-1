@@ -16,7 +16,7 @@ const ORIGIN: &str = "https://chatgpt.com/backend-api/codex";
 
 pub(in crate::models) struct Fixture {
     _dir: tempfile::TempDir,
-    selector: PathBuf,
+    pub(super) selector: PathBuf,
     pub(in crate::models) settings: Value,
 }
 
@@ -60,7 +60,9 @@ impl Fixture {
     }
 
     pub(in crate::models) fn access(&self) -> ModelAccess {
-        ModelAccess::open(&self.settings, &self.selector).unwrap()
+        ModelAccess::open(&self.settings, &self.selector)
+            .unwrap()
+            .inspect_fixture()
     }
 
     fn profile(&self, access: &ModelAccess, route: &Value) -> ChatProfile {
@@ -450,4 +452,25 @@ async fn only_private_continuation_can_insert_opaque_items_after_validation() {
     assert!(profile
         .prepare_with_replay(&messages, &options, &replay)
         .is_err());
+}
+
+#[test]
+fn codex_reserves_worker_and_summary_space_without_sending_output_caps() {
+    use crate::models::{RequestKind, RequestPolicy};
+    let fixture = Fixture::new();
+    let access = fixture.access();
+    for (kind, limit) in [(RequestKind::Worker, 1024), (RequestKind::Compaction, 1900)] {
+        let plan = RequestPolicy::from_settings(&Value::Null)
+            .preflight(kind, false, None, &history(), None)
+            .unwrap();
+        assert_eq!(plan.output_reserve, limit);
+        let payload = fixture
+            .profile(&access, &route(MODEL))
+            .prepare(&history(), &plan.options)
+            .unwrap()
+            .payload;
+        for key in ["max_tokens", "max_output_tokens", "max_completion_tokens"] {
+            assert!(payload.get(key).is_none());
+        }
+    }
 }

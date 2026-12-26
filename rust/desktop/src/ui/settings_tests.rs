@@ -49,6 +49,10 @@ pub(super) fn render(
     let mut labels = HashMap::new();
     for shape in out.shapes {
         if let Shape::Text(text) = shape.shape {
+            // An empty TextEdit also emits a glyph-free shape beside its visible hint.
+            if text.galley.text().is_empty() {
+                continue;
+            }
             let center = text.visual_bounding_rect().center();
             assert!(
                 center.x >= 0. && center.x < width,

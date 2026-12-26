@@ -98,6 +98,13 @@ pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
     }
     if let Some(limit) = context_length(row) {
         detail["context_length"] = json!(limit);
+    } else if provider == "opencode-go" {
+        if let Some(limit) = row["limit"]["context"]
+            .as_u64()
+            .filter(|n| (1..=2_147_483_647).contains(n))
+        {
+            detail["context_length"] = json!(limit);
+        }
     }
     if provider == "openrouter" {
         if let Some(options) = reasoning(row) {
@@ -135,6 +142,9 @@ impl Discovery {
 
     pub(super) fn target(profile: &ChatProfile) -> String {
         let base = profile.base_url();
+        if profile.builtin == Some("opencode-go") && !profile.is_loopback() {
+            return format!("{base}/v1/models");
+        }
         if profile.builtin == Some(google_ai::PROVIDER) {
             return google_ai::LIST.to_owned();
         }
@@ -162,6 +172,22 @@ impl Discovery {
             return format!("{base}{version}/models{query}");
         }
         format!("{base}/models")
+    }
+
+    /// A user-reviewed, one-off GET for a draft server without account access.
+    pub fn anonymous_preview(profile: ChatProfile) -> Result<Self, ResponseError> {
+        if (!profile.is_loopback() && !profile.base_url().starts_with("https://"))
+            || profile.grant.is_some()
+            || profile.builtin.is_some()
+        {
+            return Err(ResponseError::Configuration);
+        }
+        let mut probe = Self::new(profile, None)?;
+        probe.headers.clear();
+        probe
+            .headers
+            .insert(ACCEPT, HeaderValue::from_static("application/json"));
+        Ok(probe)
     }
 
     pub fn loopback(profile: ChatProfile, key: Option<&str>) -> Result<Self, ResponseError> {
@@ -303,6 +329,22 @@ impl Discovery {
     }
 
     fn details(&self, data: &[u8]) -> Option<Vec<Value>> {
+        if self.builtin == Some(crate::credentials::subscription::CHATGPT) {
+            let access = self
+                .headers
+                .get(AUTHORIZATION)?
+                .to_str()
+                .ok()?
+                .strip_prefix("Bearer ")?;
+            let rows = super::chatgpt::listing(data)?;
+            return (!access.is_empty()
+                && rows.iter().all(|r| {
+                    ["id", "label"]
+                        .iter()
+                        .all(|&key| r[key].as_str().is_some_and(|s| !s.contains(access)))
+                }))
+            .then_some(rows);
+        }
         if matches!(self.builtin, Some(WORKSPACE | google_ai::PROVIDER)) {
             let (bearer, rows) = if self.builtin == Some(google_ai::PROVIDER) {
                 (self.google_bearer()?, google_ai::listing(data)?)
@@ -342,6 +384,14 @@ impl Discovery {
         let mut seen = HashSet::new();
         let mut details = Vec::new();
         for row in rows {
+            // Go also lists embeddings, speech and decisions on this endpoint.
+            // No provider-supplied URL or API descriptor controls dispatch.
+            if self.builtin == Some("opencode-go")
+                && self.target.starts_with("https://opencode.ai/")
+                && (row["type"] != "chat" || !row["id"].as_str().is_some_and(super::chatgpt::slug))
+            {
+                continue;
+            }
             if let Some(id) = self.row_id(row).filter(|id| seen.insert(*id)) {
                 details.push(detail(self.builtin.unwrap_or_default(), id, row));
                 if details.len() == MAX_MODELS {
@@ -368,6 +418,32 @@ impl Discovery {
             details: Vec::new(),
             status: 0,
         };
+        let plan = self.builtin == Some(crate::credentials::subscription::CHATGPT);
+        if self.grant.as_ref().is_some_and(Grant::legacy_subscription)
+            || (plan
+                && (self.target != super::chatgpt::MODELS
+                    || self.endpoint != Endpoint::Responses
+                    || self
+                        .grant
+                        .as_ref()
+                        .and_then(|g| g.principal.as_deref())
+                        .is_none_or(str::is_empty)
+                    || self.headers.len() != 3
+                    || self
+                        .headers
+                        .get(USER_AGENT)
+                        .is_none_or(|h| h != "VARIANT-1")
+                    || self
+                        .headers
+                        .get(ACCEPT)
+                        .is_none_or(|h| h != "application/json")
+                    || self
+                        .headers
+                        .get(AUTHORIZATION)
+                        .is_none_or(|h| !h.is_sensitive())))
+        {
+            return result;
+        }
         let google = self.builtin == Some(google_ai::PROVIDER);
         if google
             && self
@@ -435,13 +511,13 @@ impl Discovery {
         let Ok(mut response) = request.send().await else {
             return result;
         };
-        let current = || !google || self.grant.as_ref().is_some_and(Grant::current);
+        let current = || !(google || plan) || self.grant.as_ref().is_some_and(Grant::current);
         if !current() {
             return result;
         }
         result.status = response.status().as_u16();
         if !response.status().is_success()
-            || ((google || self.builtin == Some(CODEX)) && result.status != 200)
+            || ((google || plan || self.builtin == Some(CODEX)) && result.status != 200)
             || response
                 .content_length()
                 .is_some_and(|n| n > BODY_LIMIT as u64)

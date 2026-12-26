@@ -21,6 +21,8 @@ pub(crate) fn mention_url(value: &str) -> bool {
 
 fn tab_reference(owner: &str, tab: &Tab) -> Option<Reference> {
     if tab.popup.active()
+        || !tab.valid_host()
+        || tab.diagnostics.open
         || tab.meta.internal
         || tab.loading.get()
         || tab.document.get() == 0
@@ -54,7 +56,8 @@ pub(crate) struct Page {
 
 impl Page {
     fn pin(owner: &str, tab: &Tab) -> Option<Self> {
-        if tab.popup.active() {
+        if tab.popup.active() || !tab.valid_host() || tab.diagnostics.open || tab.outline.is_some()
+        {
             return None;
         }
         let view = tab.view.as_ref()?;

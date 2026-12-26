@@ -105,6 +105,9 @@ impl GenerateContent {
             if let Some(parts) = content.get("parts") {
                 let rows = parts.as_array().ok_or(StreamError::MalformedEvent)?;
                 for (index, part) in rows.iter().enumerate() {
+                    if part.as_object().is_some_and(|fields| fields.is_empty()) {
+                        continue;
+                    }
                     if part.get("thought").is_some_and(|v| !v.is_boolean()) {
                         return Err(StreamError::MalformedEvent);
                     }
@@ -119,8 +122,9 @@ impl GenerateContent {
                 }
             }
         }
-        if let Some(reason) = candidate.get("finishReason") {
+        if let Some(reason) = candidate.get("finishReason").filter(|v| !v.is_null()) {
             self.finish = Some(match reason.as_str().ok_or(StreamError::MalformedEvent)? {
+                "FINISH_REASON_UNSPECIFIED" => return Ok(()),
                 "STOP" => Disposition::Stop,
                 "MAX_TOKENS" => Disposition::Truncated,
                 "CANCELLED" | "CANCELED" | "ABORTED" => Disposition::Aborted,

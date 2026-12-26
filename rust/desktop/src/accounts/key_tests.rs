@@ -81,28 +81,103 @@ fn no_unverified_destinations_mixed_authority_or_confused_counts() {
     assert!(keys::profiles(&config).is_empty());
 }
 
-#[test]
-fn dual_auth_requires_no_active_subscription() {
-    let mut config = fixture(&[]);
+fn xai(ids: &[&str], dormant: bool) -> Value {
+    let mut config = fixture(ids);
     let row = &mut config["providers"][0];
-    row["name"] = "xai".into();
-    row["auth_methods"] = json!(["api_key", "oauth"]);
-    row["base_url"] = "https://api.x.ai/v1".into();
+    row["name"] = json!("xai");
+    row["base_url"] = json!("https://api.x.ai/v1");
     row["api_key_review"]["base_url"] = row["base_url"].clone();
-    config["credentials_by_provider"]["xai"] = json!([]);
+    row["api_key_configured"] = json!(!dormant && !ids.is_empty());
+    row["configured"] = row["api_key_configured"].clone();
+    if dormant {
+        row["api_key_review"]["xai_key_only"] = json!(true);
+    }
+    let mut items = config["credentials_by_provider"][ID].take();
+    for item in items.as_array_mut().unwrap() {
+        item["base_url"] = json!("https://api.x.ai/v1");
+    }
+    config["credentials_by_provider"]["xai"] = items;
     config["credential_revision_by_provider"]["xai"] = 6.into();
-    assert!(keys::profiles(&config).is_empty());
-    config["oauth_by_provider"]["xai"] =
-        json!({"stored":false,"connected":false,"policy":"try_both"});
-    assert_eq!(keys::profiles(&config).len(), 1);
-    for field in ["stored", "connected", "policy"] {
-        let mut changed = config.clone();
-        changed["oauth_by_provider"]["xai"][field] = if field == "policy" {
-            json!("subscription_only")
-        } else {
-            json!(true)
-        };
-        assert!(keys::profiles(&changed).is_empty());
+    config["oauth_by_provider"]["xai"] = json!({"stored":false,"connected":false,"key_after_disconnect":false,"policy":if dormant {"subscription_only"} else {"api_key_only"}});
+    config
+}
+
+#[test]
+fn dual_auth_requires_no_active_subscription_or_implicit_chargeable_fallback() {
+    for dormant in [false, true] {
+        let config = xai(&[], dormant);
+        let profiles = keys::profiles(&config);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].xai_key_only, dormant);
+        for (path, value) in [
+            ("/oauth_by_provider/xai/stored", json!(true)),
+            ("/oauth_by_provider/xai/connected", json!(true)),
+            ("/oauth_by_provider/xai/key_after_disconnect", json!(true)),
+            ("/oauth_by_provider/xai/policy", json!("try_both")),
+            ("/oauth_by_provider/xai/policy", json!("subscription_first")),
+            (
+                "/oauth_by_provider/xai/policy",
+                json!(if dormant {
+                    "api_key_only"
+                } else {
+                    "subscription_only"
+                }),
+            ),
+            ("/providers/0/auth_methods", json!(["api_key", "oauth"])),
+        ] {
+            let mut changed = config.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(keys::profiles(&changed).is_empty(), "{path}");
+        }
+    }
+    let mut dormant = xai(&[], true);
+    dormant["providers"][0]["configured"] = true.into();
+    assert!(keys::profiles(&dormant).is_empty());
+    let mut other = fixture(&[]);
+    other["providers"][0]["api_key_review"]["xai_key_only"] = true.into();
+    assert!(keys::profiles(&other).is_empty());
+}
+
+#[test]
+fn dormant_xai_cannot_enable_or_append_and_only_fresh_set_can_switch_billing() {
+    let now = Instant::now();
+    for (ids, operation, selected, allowed) in [
+        (vec![], Operation::Set, None, true),
+        (vec!["one"], Operation::Set, None, true),
+        (vec!["one", "two"], Operation::Set, None, false),
+        (vec!["one"], Operation::Clear, None, true),
+        (vec!["one", "two"], Operation::Remove, Some("two"), true),
+        (vec!["one"], Operation::Add, None, false),
+        (vec!["one"], Operation::Enable, Some("one"), false),
+        (vec!["one"], Operation::Priority, Some("one"), false),
+        (vec!["one", "two"], Operation::Strategy, None, false),
+    ] {
+        let mut a = Accounts::open(now).0;
+        let mut frame = xai(&ids, true);
+        frame["providers"][0]["api_key_review"]["pool_controls"] = true.into();
+        frame["providers"][0]["credential_strategy"] = "priority".into();
+        a.keys = keys::profiles(&frame);
+        assert!(a.keys[0].strategy.is_none());
+        a.stage = Stage::ManageKeys("xai");
+        a.review_key(operation, selected.map(str::to_owned), now);
+        assert_eq!(matches!(a.stage, Stage::ReviewKey(_)), allowed);
+        if let Stage::ReviewKey(r) = &mut a.stage {
+            if operation == Operation::Set {
+                assert!(!r.ready());
+                *r.key = "synthetic".into();
+            }
+            let cmd = a.confirm_key(now).unwrap();
+            assert_eq!(cmd["expected_revision"], 6);
+            assert_eq!(cmd["expected_guard"], "7a".repeat(32));
+            assert_eq!(
+                cmd.get("key_mode_confirmed").is_some(),
+                operation == Operation::Set
+            );
+            if operation == Operation::Set {
+                assert_eq!(cmd["key_mode_confirmed"], true);
+            }
+            assert!(a.confirm_key(now).is_none());
+        }
     }
 }
 
@@ -233,4 +308,219 @@ fn only_matching_receipt_changes_the_display_and_reloads_once() {
         assert_eq!(panel.take_model_refresh(), revision == Some(7));
         assert!(panel.receive(parse(receipt, now).unwrap(), now).is_none());
     }
+}
+
+fn managed_pool(now: Instant) -> Accounts {
+    let (mut panel, read) = Accounts::open(now);
+    let mut config = fixture(&["two", "one"]);
+    config["request_id"] = read["request_id"].clone();
+    config["providers"][0]["api_key_review"]["pool_controls"] = true.into();
+    config["credential_strategy_by_provider"] = json!({(ID):"priority"});
+    config["credentials_by_provider"][ID][0]["local_label"] = "NOT_A_PRESET".into();
+    config["credentials_by_provider"][ID][1]["local_label"] = "Research".into();
+    panel.receive(parse(config, now).unwrap(), now);
+    assert_eq!(panel.keys[0].items[0].label, Some("Research"));
+    assert_eq!(panel.keys[0].items[1].label, None);
+    panel.stage = Stage::ManageKeys(ID);
+    panel
+}
+
+#[test]
+fn guarded_pool_requires_offer_exact_scope_and_an_actual_change() {
+    let now = Instant::now();
+    for (op, selected, key, change) in [
+        (Operation::Priority, Some("two"), "priority", json!(-10)),
+        (Operation::Enable, Some("one"), "enabled", json!(false)),
+        (Operation::Strategy, None, "strategy", json!("round_robin")),
+    ] {
+        let mut old = panel(now, &["one", "two"]);
+        old.review_key(op, selected.map(str::to_owned), now);
+        assert!(matches!(old.stage, Stage::ManageKeys(_)));
+        let mut managed = managed_pool(now);
+        managed.review_key(op, Some("missing".into()), now);
+        assert!(matches!(managed.stage, Stage::ManageKeys(_)));
+        managed.review_key(op, selected.map(str::to_owned), now);
+        let Stage::ReviewKey(review) = &mut managed.stage else {
+            panic!()
+        };
+        if op == Operation::Priority {
+            assert!(!review.ready());
+            review.priority = -10001;
+            assert!(!review.ready());
+            review.priority = -10;
+        }
+        let command = managed.confirm_key(now).unwrap();
+        assert_eq!(command[key], change);
+        assert_eq!(command["expected_guard"], "7a".repeat(32));
+        assert_eq!(command["expected_revision"], 6);
+        assert_eq!(command["approved"], true);
+        assert_eq!(command["credential_id"].as_str(), selected);
+        assert!(command.get("key").is_none());
+        assert!(managed.confirm_key(now).is_none());
+        let mut ack = json!({"type":"cloud:credential:accepted","provider":ID,"request_id":command["request_id"],
+            "operation":command["operation"],"revision":7});
+        ack[key] = change;
+        if let Some(id) = selected {
+            ack["credential_id"] = id.into();
+        }
+        assert_eq!(
+            managed.receive(parse(ack, now).unwrap(), now).unwrap()["type"],
+            "config:get"
+        );
+    }
+}
+
+#[test]
+fn reject_mismatched_key_receipt_and_untrusted_labels() {
+    let now = Instant::now();
+    let mut managed = managed_pool(now);
+    managed.review_key(Operation::Enable, Some("one".into()), now);
+    let cmd = managed.confirm_key(now).unwrap();
+    let wrong = json!({"type":"cloud:credential:accepted","provider":ID,"request_id":cmd["request_id"],
+        "operation":"enable","revision":7,"credential_id":"two","enabled":false});
+    assert!(managed.receive(parse(wrong, now).unwrap(), now).is_none());
+    assert!(matches!(managed.stage, Stage::Uncertain));
+    let mut managed = managed_pool(now);
+    managed.review_key(Operation::Add, None, now);
+    let Stage::ReviewKey(review) = &mut managed.stage else {
+        panic!()
+    };
+    review.key.push_str("SYNTHETIC_KEY");
+    review.label = Some("custom");
+    assert!(!review.ready());
+    review.label = Some("Testing");
+    let command = managed.confirm_key(now).unwrap();
+    assert_eq!(command["local_label"], "Testing");
+    assert!(command.get("label").is_none());
+}
+
+#[test]
+fn explicit_nicknames_require_host_support_and_exclude_keys() {
+    let now = Instant::now();
+    let mut a = managed_pool(now);
+    a.keys[0].custom_nickname = true;
+    a.review_key(Operation::Add, None, now);
+    let Stage::ReviewKey(r) = &mut a.stage else {
+        panic!()
+    };
+    r.key.push_str("API_SECRET");
+    for bad in [
+        "private API_SECRET",
+        "sk-forbidden",
+        "invisible\u{202e}",
+        "a\nb",
+    ] {
+        r.nickname = bad.into();
+        assert!(!r.ready());
+    }
+    r.nickname = "Studio experiments".into();
+    let cmd = a.confirm_key(now).unwrap();
+    assert_eq!(cmd["nickname"], "Studio experiments");
+    assert!(cmd.get("label").is_none() && cmd.get("local_label").is_none());
+}
+const GO_BASE: &str = "https://opencode.ai/inference/go";
+
+fn go_keys(now: Instant, edit: impl FnOnce(&mut Value)) -> Accounts {
+    let (mut a, get) = Accounts::open(now);
+    let mut f = fixture::config(get["request_id"].as_str().unwrap(), false, false);
+    fixture::key(&mut f, keys::GO, GO_BASE);
+    edit(&mut f);
+    assert!(a.receive(parse(f, now).unwrap(), now).is_none());
+    a.stage = Stage::ManageKeys(keys::GO);
+    a
+}
+
+#[test]
+fn go_listing_requires_an_exact_reviewed_destination_and_ready_key() {
+    let now = Instant::now();
+    for (path, v) in [
+        ("/providers/1/api_key_configured", json!(false)),
+        ("/providers/1/configured", json!(false)),
+        (
+            "/providers/1/base_url",
+            json!("https://opencode.ai/zen/go/v1"),
+        ),
+        (
+            "/providers/1/api_key_review/base_url",
+            json!("https://opencode.ai/inference/go/v1"),
+        ),
+        (
+            "/credentials_by_provider/opencode-go/0/enabled",
+            json!(false),
+        ),
+        (
+            "/credentials_by_provider/opencode-go/0/status",
+            json!("cooldown"),
+        ),
+    ] {
+        let mut a = go_keys(now, |f| *f.pointer_mut(path).unwrap() = v);
+        a.review_go(now);
+        assert!(a.list_go(now).is_none(), "{path}");
+    }
+    let mut a = go_keys(now, |_| {});
+    assert!(a.list_go(now).is_none());
+    a.review_go(now);
+    assert!(a.cancel(now).is_none());
+    assert!(a.list_go(now).is_none());
+    a.review_go(now);
+    assert_eq!(
+        a.list_go(now + Duration::from_secs(121)).unwrap()["type"],
+        "config:get"
+    );
+    let mut a = go_keys(now, |_| {});
+    a.review_go(now);
+    a.keys.clear();
+    assert_eq!(a.list_go(now).unwrap()["type"], "config:get");
+}
+
+#[test]
+fn go_model_listing_is_one_use_and_only_confirms_that_a_list_was_returned() {
+    let now = Instant::now();
+    for (state, at, expected) in [
+        ("ready", 1, true),
+        ("ready", 0, false),
+        ("unchecked", 1, false),
+        ("unavailable", 1, false),
+    ] {
+        let mut a = go_keys(now, |_| {});
+        a.review_go(now);
+        let cmd = a.list_go(now).unwrap();
+        assert_eq!(
+            cmd,
+            json!({"type":"cloud:provider:check","provider":"opencode-go","expected_revision":23,"expected_guard":"ab".repeat(32),"request_id":cmd["request_id"]})
+        );
+        assert!(a.list_go(now).is_none());
+        let mut reply = json!({"type":"cloud:provider:checked","provider":"chatgpt","request_id":cmd["request_id"],
+            "connection":{"state":state,"checked_at":at,"detail":"private"}});
+        assert!(a.receive(parse(reply.clone(), now).unwrap(), now).is_none());
+        assert!(matches!(a.stage, Stage::ListingGo { .. }));
+        reply["provider"] = keys::GO.into();
+        assert!(a.receive(parse(reply.clone(), now).unwrap(), now).is_none());
+        assert_eq!(a.take_model_refresh(), expected);
+        assert!(matches!(a.stage, Stage::ManageKeys(keys::GO)));
+        let msg = a.notice.unwrap();
+        assert!(!msg.contains("private"));
+        assert_eq!(msg.contains("doesn’t verify"), expected);
+        assert!(a.receive(parse(reply, now).unwrap(), now).is_none());
+        assert!(!a.take_model_refresh());
+    }
+}
+
+#[test]
+fn removal_of_retired_xai_login_does_not_change_an_existing_paid_key_policy() {
+    let now = Instant::now();
+    let (mut panel, get) = Accounts::open(now);
+    let mut f = fixture::config(get["request_id"].as_str().unwrap(), false, false);
+    fixture::legacy(&mut f, Provider::Xai);
+    f["oauth_by_provider"]["xai"]["policy"] = "api_key_only".into();
+    f["providers"][1]["api_key_configured"] = true.into();
+    f["providers"][1]["configured"] = true.into();
+    panel.receive(parse(f, now).unwrap(), now);
+    assert!(panel.keys.is_empty());
+    panel.review(Provider::Xai, Action::Disconnect, now);
+    let cmd = panel.confirm(now).unwrap();
+    assert_eq!(
+        cmd,
+        json!({"type":"cloud:oauth:disconnect","provider":"xai","request_id":cmd["request_id"],"expected_revision":37})
+    );
 }

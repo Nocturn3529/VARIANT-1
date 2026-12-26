@@ -13,7 +13,11 @@ use std::time::Duration;
 use tokio::sync::mpsc::Sender;
 
 #[cfg(test)]
+mod chatgpt_tests;
+#[cfg(test)]
 pub(super) mod codex_tests;
+#[cfg(test)]
+mod plan_key_tests;
 #[cfg(test)]
 mod xai_tests;
 
@@ -45,6 +49,7 @@ pub struct ChatProfile {
     pub(super) google_chat: Option<String>,
     pub(super) contract: Option<Arc<super::desktop::Contract>>,
     pub(super) workspace_reasoning: Option<Arc<super::efforts::Workspace>>,
+    pub(super) plan_summaries: bool,
     endpoint: Endpoint,
     pub(super) base_url: String,
     pub(super) builtin: Option<&'static str>,
@@ -398,6 +403,7 @@ impl ChatProfile {
             grant: None,
             egress: None,
             workspace_reasoning: None,
+            plan_summaries: false,
             google_project: None,
             google_chat: None,
             contract: None,
@@ -405,7 +411,7 @@ impl ChatProfile {
     }
 
     pub fn with_api_key(mut self, credential: &str) -> Result<Self, ResponseError> {
-        if self.grant.is_some() {
+        if self.grant.is_some() || self.builtin == Some(crate::credentials::subscription::CHATGPT) {
             return Err(ResponseError::Configuration);
         }
         if matches!(
@@ -466,7 +472,7 @@ impl ChatProfile {
         messages: &[Value],
         options: &ChatOptions,
     ) -> Result<PreparedChatRequest, ResponseError> {
-        self.prepare_inner(messages, options, None)
+        self.prepare_inner(messages, options, None, false)
     }
 
     pub fn prepare_with_replay(
@@ -475,7 +481,18 @@ impl ChatProfile {
         options: &ChatOptions,
         replay: &super::ResponsesReplay,
     ) -> Result<PreparedChatRequest, ResponseError> {
-        self.prepare_inner(messages, options, Some(replay))
+        self.prepare_inner(messages, options, Some(replay), false)
+    }
+
+    /// On an interactive turn, ask supported providers for their display text.
+    /// Do this before the outbound checks and request binding.
+    pub fn prepare_interactive(
+        &self,
+        messages: &[Value],
+        options: &ChatOptions,
+        replay: &super::ResponsesReplay,
+    ) -> Result<PreparedChatRequest, ResponseError> {
+        self.prepare_inner(messages, options, Some(replay), true)
     }
 
     fn prepare_inner(
@@ -483,6 +500,7 @@ impl ChatProfile {
         messages: &[Value],
         options: &ChatOptions,
         replay: Option<&super::ResponsesReplay>,
+        interactive: bool,
     ) -> Result<PreparedChatRequest, ResponseError> {
         if self.needs_credential()
             || self.grant.as_ref().is_some_and(|grant| !grant.current())
@@ -493,6 +511,39 @@ impl ChatProfile {
             return Err(ResponseError::Configuration);
         }
         let mut payload = super::profiles::prepare(self, options, messages)?;
+        let plan = self.builtin == Some(crate::credentials::subscription::CHATGPT);
+        if plan {
+            if self.endpoint != Endpoint::Responses
+                || self.base_url != super::chatgpt::BASE
+                || self.url != super::chatgpt::RESPONSES
+                || self
+                    .grant
+                    .as_ref()
+                    .and_then(|grant| grant.principal.as_deref())
+                    .is_none_or(str::is_empty)
+                || payload["store"] != false
+                || payload["stream"] != true
+            {
+                return Err(ResponseError::Configuration);
+            }
+            if interactive
+                && self.plan_summaries
+                && options.reasoning_budget != Some(0)
+                && payload["reasoning"]["effort"] != "none"
+            {
+                payload["reasoning"]["summary"] = "auto".into();
+            }
+        }
+        if interactive
+            && self.endpoint == Endpoint::Gemini
+            && self.builtin == Some("gemini")
+            && self.reasoning_supported()
+            && self.enabled != Some(false)
+            && options.reasoning_budget != Some(0)
+            && payload["generationConfig"]["thinkingConfig"]["includeThoughts"].is_null()
+        {
+            payload["generationConfig"]["thinkingConfig"]["includeThoughts"] = true.into();
+        }
         let model = payload.get("model").cloned();
         if let Some(guard) = &self.egress {
             let cache = payload.get("prompt_cache_key").cloned();
@@ -500,6 +551,7 @@ impl ChatProfile {
             let choice = payload.get("tool_choice").cloned();
             guard.apply(&mut payload)?;
             if payload.get("model") != model.as_ref()
+                || (plan && (payload["store"] != false || payload["stream"] != true))
                 || payload.get("prompt_cache_key") != cache.as_ref()
                 || payload.get("tools") != tools.as_ref()
                 || payload.get("tool_choice") != choice.as_ref()
@@ -529,7 +581,8 @@ impl ChatProfile {
             }
         }
         let google = self.google_request(messages, &payload, continuation.as_ref())?;
-        let bound = google.is_some()
+        let bound = plan
+            || google.is_some()
             || helper.is_some()
             || self.builtin == Some(super::foundry::ID)
             || self.builtin == Some(super::builtin::CODEX)
@@ -680,6 +733,14 @@ impl ChatClient {
         cancelled: impl Future<Output = ()>,
         current: impl FnOnce() -> Result<(), ResponseError>,
     ) -> Result<AssistantTurn, ResponseError> {
+        if request
+            .destination
+            .grant
+            .as_ref()
+            .is_some_and(Grant::legacy_subscription)
+        {
+            return Err(ResponseError::Configuration);
+        }
         let url = request.validated_url(self.identity.as_ref())?;
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();

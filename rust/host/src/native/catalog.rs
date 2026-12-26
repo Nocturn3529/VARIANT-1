@@ -15,7 +15,7 @@ use cloud::Generation;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use variant1_host::credentials::subscription::{self, google};
+use variant1_host::credentials::subscription::google;
 use variant1_host::gateway::CredentialResolver;
 use variant1_host::models::{
     foundry, AdmittedRequest, CatalogModel, ChatClient, ChatProfile, DesktopProvider, LocalEngine,
@@ -47,9 +47,14 @@ fn build(settings: &Value, access: Option<&ModelAccess>) -> Result<ModelCatalog>
         Some(access) => access.catalog(settings),
         None => ModelCatalog::from_settings(settings),
     }
+    .map(ModelCatalog::direct_routes)
 }
 
 impl Catalog {
+    pub(super) fn chatgpt_host_dir(&self) -> &Path {
+        &self.dir
+    }
+
     #[cfg(test)]
     fn open(profile: &Path, key: Option<&Path>) -> Result<Self> {
         Self::open_from(profile, profile, key)
@@ -102,6 +107,7 @@ impl Catalog {
             listing: state.models.clone(),
             state,
             owner: None,
+            reviewed_route: None,
             server: None,
             attachment_required: false,
         }
@@ -196,7 +202,9 @@ impl Catalog {
             target.as_object_mut()?.remove("wire_identity");
             return Some(target);
         }
-        self.snapshot().state.models.normalized_route(route)
+        let view = self.snapshot();
+        let normalized = view.state.models.normalized_route(route)?;
+        (!view.state.chat_scoped(field(&normalized, "provider"))).then_some(normalized)
     }
 
     fn choice(&self, msg: &Value) -> Result<Value, Rejection> {
@@ -333,7 +341,7 @@ impl Catalog {
         ensure!(settings["cloud"].is_object(), "invalid cloud settings");
         let provider = field(route, "provider");
         ensure!(
-            !subscription::chat_scoped(provider),
+            !state.chat_scoped(provider),
             "Choose this workspace model for an individual chat."
         );
         let effective = state.effective(settings)?;
@@ -372,12 +380,19 @@ pub(super) struct Snapshot<'a> {
     state: Arc<Generation>,
     listing: Arc<ModelCatalog>,
     owner: Option<String>,
+    reviewed_route: Option<Value>,
     server: Option<Arc<attachment::Server>>,
     attachment_required: bool,
 }
 
 impl Snapshot<'_> {
     pub(super) fn default_route(&self) -> Value {
+        if self
+            .state
+            .chat_scoped(field(&self.state.configured, "provider"))
+        {
+            return Value::Null;
+        }
         if self.state.configured["mode"] == "local" {
             local::default(&self.catalog.local).unwrap_or(Value::Null)
         } else {
@@ -406,6 +421,9 @@ impl Snapshot<'_> {
         );
         ensure!(
             self.owner.as_ref().is_none_or(|id| id == chat_id)
+                && (!self.state.chat_scoped(field(route, "provider"))
+                    || self.reviewed_route.as_ref() == Some(route)
+                        && self.owner.as_deref() == Some(chat_id))
                 && Arc::ptr_eq(&self.catalog.snapshot().listing, &self.listing),
             "model settings changed"
         );
@@ -546,7 +564,7 @@ impl Snapshot<'_> {
         if let Some(rows) = providers.as_array_mut() {
             rows.retain_mut(|group| {
                 let provider = field(group, "id");
-                if !subscription::chat_scoped(provider) {
+                if !self.state.chat_scoped(provider) {
                     return true;
                 }
                 let Some(binding) = owner.and_then(|chat| self.binding(chat, provider)) else {

@@ -145,29 +145,36 @@ fn log(raw: &[u8], width: usize) -> Check<Vec<Commit>> {
 
 impl History {
     pub fn toggle(&mut self, index: usize, extend: bool) {
-        if index >= self.commits.len() {
+        self.select(index, extend, None);
+    }
+
+    pub fn extend_visible(&mut self, index: usize, visible: &[usize]) {
+        self.select(index, true, Some(visible));
+    }
+
+    fn select(&mut self, index: usize, extend: bool, visible: Option<&[usize]>) {
+        let shown = |i: &usize| visible.is_none_or(|rows| rows.binary_search(i).is_ok());
+        if index >= self.commits.len() || !shown(&index) {
             return;
         }
         let mut next = self.selected.clone();
-        if let Some(anchor) = self.anchor.filter(|_| extend) {
-            let range = anchor.min(index)..=anchor.max(index);
-            if anchor.abs_diff(index) < MAX_SELECTED {
-                next.retain(|i| !range.contains(i));
-                next.extend(range);
-            } else {
-                self.error = Some("Select up to 100 commits at a time.");
-                return;
-            }
+        if let Some(anchor) = self.anchor.filter(|i| extend && shown(i)) {
+            next.extend(
+                (anchor.min(index)..=anchor.max(index))
+                    .filter(shown)
+                    .take(MAX_SELECTED + 1),
+            );
         } else if next.contains(&index) {
             next.retain(|i| *i != index);
         } else {
             next.push(index);
         }
+        next.sort_unstable();
+        next.dedup();
         if next.len() > MAX_SELECTED {
             self.error = Some("Select up to 100 commits at a time.");
             return;
         }
-        next.sort_unstable();
         self.selected = next;
         self.anchor = Some(index);
         self.error = None;

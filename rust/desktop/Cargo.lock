@@ -4459,6 +4459,7 @@ dependencies = [
  "objc2-web-kit",
  "resvg",
  "rustix 1.1.6",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

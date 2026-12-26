@@ -1,3 +1,5 @@
+mod compose;
+
 use super::*;
 use crate::peers::{
     Action, Connection, Controller, Data, Launch, Panel, Permission, Query, Sessions, Setup, Source,
@@ -8,14 +10,14 @@ fn code(ui: &mut Ui, id: &str) {
 }
 
 fn tab(ui: &mut Ui, name: &str, active: bool, manager: &mut sidebar::Manager) -> bool {
-    let button = ui.add(Button::new(name).selected(active));
+    let button = forms::tab(ui, name, active);
     manager.watch(&format!("Peers {name}"), &button);
     !active && button.clicked()
 }
 
 fn review(ui: &mut Ui, row: &Connection, until: Instant, now: Instant) -> Option<Action> {
     let mut action = None;
-    ui.strong("Save inbox delivery for this peer?");
+    forms::subheading(ui, "Save inbox delivery for this peer?");
     code(ui, &row.peer);
     ui.separator();
     Grid::new("delivery-preference")
@@ -160,7 +162,7 @@ fn bridge(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
 }
 
 fn setup(ui: &mut Ui, review: &Setup, now: Instant) -> Option<Action> {
-    ui.strong("Grok adapter setup");
+    forms::subheading(ui, "Grok adapter setup");
     ui.label("Grok will trust and enable the VARIANT-1 peer adapter on this computer. Future connections will use the profile below. Setup won’t start a chat or send a message.");
     ui.separator();
     if !review.previous.is_empty() && review.previous != review.profile {
@@ -397,7 +399,7 @@ fn launch(ui: &mut Ui, state: &Launch, now: Instant) -> Option<Action> {
 }
 
 fn sessions(ui: &mut Ui, state: &Sessions, now: Instant) -> Option<Action> {
-    ui.strong("Saved Grok sessions");
+    forms::subheading(ui, "Saved Grok sessions");
     if let Some(review) = &state.review {
         ui.label("Listing this page starts a temporary Grok helper. It may access the selected Grok account to read session IDs, titles, directories and update times. It won’t open conversations or send prompts.");
         ui.separator();
@@ -460,6 +462,7 @@ fn page(
     let mut action = None;
     let history = matches!(panel.page, Query::History { .. });
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
         if tab(
             ui,
             "Inbox",
@@ -467,6 +470,14 @@ fn page(
             manager,
         ) {
             action = Some(Action::Show(Query::inbox()));
+        }
+        if tab(
+            ui,
+            "Sent",
+            matches!(panel.page, Query::Sent { .. }),
+            manager,
+        ) {
+            action = Some(Action::Show(Query::Sent { before: 0 }));
         }
         if tab(
             ui,
@@ -479,6 +490,7 @@ fn page(
         if tab(ui, "Grok bridge", panel.page == Query::Bridge, manager) {
             action = Some(Action::Show(Query::Bridge));
         }
+        ui.add_space(6.);
         let refresh = ui.add(Button::new("Refresh"));
         manager.watch("Refresh peers", &refresh);
         if refresh.clicked() {
@@ -494,6 +506,15 @@ fn page(
     if panel.waiting() {
         ui.weak(panel.waiting_label());
         return None;
+    }
+    for (request, peer) in panel.unconfirmed() {
+        ui.push_id(&request, |ui| {
+            ui.label("Delivery unconfirmed. Check Sent before retyping.");
+            code(ui, &peer);
+            if ui.small_button("Review delivery…").clicked() {
+                action = Some(Action::ReopenLookup(request.clone()));
+            }
+        });
     }
     if matches!(panel.page, Query::Directory { .. }) {
         ui.horizontal(|ui| {
@@ -521,11 +542,13 @@ fn page(
             }
             if panel.next.is_some()
                 && ui
-                    .button(if matches!(panel.page, Query::Inbox { .. }) {
-                        "Older messages"
-                    } else {
-                        "Next page"
-                    })
+                    .button(
+                        if matches!(panel.page, Query::Inbox { .. } | Query::Sent { .. }) {
+                            "Older messages"
+                        } else {
+                            "Next page"
+                        },
+                    )
                     .clicked()
             {
                 action = Some(Action::Next);
@@ -533,17 +556,20 @@ fn page(
         });
     }
     if let Query::History { peer, .. } = &panel.page {
-        ui.strong("Message history");
+        forms::subheading(ui, "Message history");
         code(ui, peer);
         ui.weak("Oldest first");
     }
     ui.separator();
     match &panel.data {
         Some(Data::Directory(rows)) => {
+            if panel.messaging {
+                ui.weak("Send an inbox notice or result to another native chat.");
+            }
             if rows.is_empty() {
                 ui.label("No peers match this search.");
             }
-            for row in rows {
+            for (index, row) in rows.iter().enumerate() {
                 ui.push_id(&row.peer, |ui| {
                     let current = row.peer == format!("chat:{}", deck.active);
                     ui.add(Label::new(RichText::new(&row.name).strong()).wrap());
@@ -560,6 +586,13 @@ fn page(
                         });
                         ui.label(&row.status);
                         if !current {
+                            if panel.messaging && !row.external && !row.archived {
+                                let compose = ui.small_button("Message…");
+                                manager.watch("Compose peer message", &compose);
+                                if compose.clicked() {
+                                    action = Some(Action::Compose(index));
+                                }
+                            }
                             let history = ui.add(Button::new("History").small());
                             manager.watch("Peer history", &history);
                             if history.clicked() {
@@ -575,21 +608,39 @@ fn page(
             if rows.is_empty() {
                 ui.label(if history {
                     "No messages with this peer."
+                } else if matches!(panel.page, Query::Sent { .. }) {
+                    "No sent messages for this chat."
                 } else {
                     "No incoming messages for this chat."
                 });
             }
-            for row in rows {
+            for (index, row) in rows.iter().enumerate() {
                 ui.push_id(row.sequence, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(if row.sent { "Sent" } else { "Received" });
                         ui.weak(format!("{}   ·   #{}", row.kind, row.sequence));
+                        if panel.messaging && !row.sent && row.peer.starts_with("chat:") {
+                            let reply = ui.small_button("Reply…");
+                            manager.watch("Reply to peer", &reply);
+                            if reply.clicked() {
+                                action = Some(Action::ReplyTo(index));
+                            }
+                        }
                         if !history && ui.add(Button::new("History").small()).clicked() {
                             action = Some(Action::Show(Query::history(&row.peer)));
                         }
                     });
                     if !history {
                         code(ui, &row.peer);
+                    }
+                    if let Some(id) = &row.request {
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("Request  {id}")).small().color(MUTED),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
                     }
                     let expanded = panel.expanded == Some(row.sequence);
                     let cutoff = row.body.char_indices().nth(240).map(|p| p.0);
@@ -633,8 +684,7 @@ pub(super) fn draw(
 ) -> Option<Value> {
     let now = Instant::now();
     panel.tick(deck, now);
-    ui.strong("Peers");
-    ui.add(Label::new(deck.title()).truncate());
+    forms::context(ui, "This chat", deck.title());
     ui.add_space(4.);
     if !panel.active(deck) {
         ui.weak("Reopen Peers in the active chat.");
@@ -651,7 +701,9 @@ pub(super) fn draw(
     {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
-    let action = if let Some((row, until)) = panel.reviewing() {
+    let action = if let Some(draft) = &mut panel.composer {
+        compose::draw(ui, draft, &deck.active, manager, now)
+    } else if let Some((row, until)) = panel.reviewing() {
         review(ui, row, until, now)
     } else if let Some(plan) = panel.setup_review() {
         setup(ui, plan, now)

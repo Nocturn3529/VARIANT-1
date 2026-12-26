@@ -76,7 +76,14 @@ fn save(dir: &Path, before: Option<Vec<u8>>, data: &Value) -> Result<()> {
     Ok(())
 }
 
-fn prices(cloud: &Value, provider: &str, model: &str) -> Option<(f64, f64)> {
+struct Prices {
+    input: f64,
+    output: f64,
+    read: f64,
+    write: f64,
+}
+
+fn prices(cloud: &Value, provider: &str, model: &str) -> Option<Prices> {
     let custom = &cloud["pricing"];
     let item = custom.get(model).unwrap_or(&custom[provider][model]);
     let number = |key: &str| {
@@ -85,18 +92,68 @@ fn prices(cloud: &Value, provider: &str, model: &str) -> Option<(f64, f64)> {
             .or_else(|| item[key].as_str()?.parse().ok())
             .filter(|n| (0.0..1e12).contains(n))
     };
-    if let (Some(input), Some(output)) = (number("input_per_million"), number("output_per_million"))
+    let custom = number("input_per_million").zip(number("output_per_million"));
+    let (input, output) =
+        custom.or_else(|| match (provider, model.to_ascii_lowercase().as_str()) {
+            ("gemini", "gemini-3.5-flash") => Some((1.5, 9.0)),
+            ("anthropic", "claude-sonnet-4-6" | "claude-sonnet-4-5") => Some((3., 15.)),
+            ("openai", "gpt-5.4") => Some((2.5, 15.)),
+            ("openai", "gpt-5.2") => Some((1.75, 14.)),
+            ("xai", "grok-4.3") => Some((1.25, 2.5)),
+            _ => None,
+        })?;
+    // A cache request is not a hit. Without a quoted cache rate or
+    // explicit charge, keep the regular input rate and mark it estimated.
+    Some(Prices {
+        input,
+        output,
+        read: number("cache_read_per_million").unwrap_or(input),
+        write: number("cache_write_per_million").unwrap_or(input),
+    })
+}
+
+fn cost(
+    receipt: &Value,
+    prompt: u64,
+    completion: u64,
+    settings: impl FnOnce() -> Value,
+) -> (&'static str, f64) {
+    let route = &receipt["route"];
+    let provider = field(route, "provider");
+    let counts = &receipt["usage"];
+    if let Some(n) = counts["cost_usd"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.)
     {
-        return Some((input, output));
+        return ("exact_calls", n);
     }
-    match (provider, model.to_ascii_lowercase().as_str()) {
-        ("gemini", "gemini-3.5-flash") => Some((1.5, 9.0)),
-        ("anthropic", "claude-sonnet-4-6" | "claude-sonnet-4-5") => Some((3., 15.)),
-        ("openai", "gpt-5.4") => Some((2.5, 15.)),
-        ("openai", "gpt-5.2") => Some((1.75, 14.)),
-        ("xai", "grok-4.3") => Some((1.25, 2.5)),
-        _ => None,
+    // xAI supports both account types. Use the actual adapter on this
+    // receipt, not the user's current (potentially edited) billing choice.
+    if variant1_host::credentials::subscription::supported(provider)
+        || route["adapter"] == "xai.responses"
+        || !counts["input_tokens"].is_u64()
+        || !counts["output_tokens"].is_u64()
+    {
+        return ("unpriced_calls", 0.);
     }
+    let Some(rates) = prices(&settings()["cloud"], provider, field(route, "model")) else {
+        return ("unpriced_calls", 0.);
+    };
+    let cached = counts["cached_input_tokens"].as_u64().unwrap_or_default();
+    let write = counts["cache_write_input_tokens"]
+        .as_u64()
+        .unwrap_or_default();
+    let Some(base) = prompt
+        .checked_sub(cached)
+        .and_then(|v| v.checked_sub(write))
+    else {
+        return ("unpriced_calls", 0.);
+    };
+    let usd = base as f64 * rates.input
+        + completion as f64 * rates.output
+        + cached as f64 * rates.read
+        + write as f64 * rates.write;
+    ("estimated_calls", usd / 1e6)
 }
 
 fn object<'a>(
@@ -236,24 +293,9 @@ pub(super) fn record(
         }
     }
     let total = count("token_volume").max(prompt + completion);
-    let cost = counts["cost_usd"].as_f64();
-    let (kind, cost) = match cost {
-        Some(n) => ("exact_calls", n),
-        None => {
-            let pricing = document::load(dir).unwrap_or_default();
-            let rates = prices(&pricing["cloud"], provider, model);
-            if let Some((input, output)) = rates.filter(|_| {
-                counts["input_tokens"].is_number() && counts["output_tokens"].is_number()
-            }) {
-                (
-                    "estimated_calls",
-                    (prompt as f64 * input + completion as f64 * output) / 1e6,
-                )
-            } else {
-                ("unpriced_calls", 0.0)
-            }
-        }
-    };
+    let (kind, cost) = cost(receipt, prompt, completion, || {
+        document::load(dir).unwrap_or_default()
+    });
     let common = [
         ("prompt_tokens", prompt),
         ("completion_tokens", completion),
@@ -369,4 +411,56 @@ fn month(dir: &Path, stored: &Value) -> Value {
         .filter(|n| n.is_finite())
         .map(|n| n.max(0.));
     snapshot::month(stored, budget, active)
+}
+
+#[test]
+fn cache_metering_only_counts_observed_tokens_and_preserves_provider_charges() {
+    use variant1_host::models::Usage;
+    let model = "claude-sonnet-4-6";
+    let usage = Usage {
+        input_tokens: Some(100),
+        output_tokens: Some(20),
+        cached_tokens: Some(70),
+        cache_write_tokens: Some(30),
+        ..Default::default()
+    };
+    let mut receipt = json!({"route":{"provider":"anthropic","model":model,"adapter":"anthropic.messages"},
+        "usage":manifest::normalize(&usage,&Value::Null,true,false)});
+    assert_eq!(receipt["usage"]["prompt_token_volume"], 200);
+    assert_eq!(receipt["usage"]["uncached_input_tokens"], 130);
+    let pricing = || json!({"cloud":{"pricing":{model:{"input_per_million":3,"output_per_million":15,"cache_read_per_million":1,"cache_write_per_million":5}}}});
+    assert_eq!(
+        cost(&receipt, 200, 20, pricing),
+        ("estimated_calls", 820. / 1e6)
+    );
+    assert_eq!(
+        cost(&receipt, 200, 20, Value::default),
+        ("estimated_calls", 900. / 1e6)
+    );
+    let no_prices = || panic!("subscription or exact charge must not read settings");
+    for (provider, adapter) in [
+        ("openai-codex", "openai_codex.responses"),
+        ("chatgpt", "chatgpt.responses"),
+        ("xai", "xai.responses"),
+        ("opencode-go-workspace", "openai.responses"),
+    ] {
+        receipt["route"]["provider"] = provider.into();
+        receipt["route"]["adapter"] = adapter.into();
+        assert_eq!(cost(&receipt, 200, 20, no_prices), ("unpriced_calls", 0.));
+        for exact in [0., 0.125] {
+            receipt["usage"]["cost_usd"] = exact.into();
+            assert_eq!(cost(&receipt, 200, 20, no_prices), ("exact_calls", exact));
+        }
+        receipt["usage"]["cost_usd"] = Value::Null;
+    }
+    receipt["route"] =
+        json!({"provider":"xai","adapter":"openai.chat_completions","model":"grok-4.3"});
+    assert_eq!(
+        cost(&receipt, 200, 20, Value::default),
+        ("estimated_calls", 300. / 1e6)
+    );
+    assert_eq!(
+        cost(&receipt, 50, 20, Value::default),
+        ("unpriced_calls", 0.)
+    );
 }

@@ -1,5 +1,6 @@
 mod credentials;
 mod display;
+mod options;
 mod sample;
 
 use super::{
@@ -27,6 +28,7 @@ struct Ticket {
     settings: Digest32,
     projection: Digest32,
     sample: Option<Value>,
+    editor: Option<Value>,
     reply: Option<(String, String)>,
 }
 
@@ -96,7 +98,7 @@ impl Review {
         scope: Weak<()>,
         allow_sample: bool,
     ) -> Result<(String, Value)> {
-        self.issue_for(chat, request, scope, allow_sample, None)
+        self.issue_for(chat, request, scope, allow_sample, None, None)
     }
 
     fn issue_for(
@@ -106,12 +108,24 @@ impl Review {
         scope: Weak<()>,
         allow_sample: bool,
         reply: Option<(String, String)>,
+        editor: Option<&Value>,
     ) -> Result<(String, Value)> {
         self.clear();
         self.speech.inspect_config(|config| {
             let (settings, mut voice) = self.inspect(config)?;
             let projection = stamp(&voice)?;
-            if !allow_sample {
+            let editor = if let Some(target) = editor {
+                ensure!(allow_sample && reply.is_none(), STALE);
+                let edit = options::offer(&voice, config, target)?;
+                voice["editor"] = edit.clone();
+                Some(edit)
+            } else {
+                None
+            };
+            if allow_sample && reply.is_none() {
+                voice["provider_options"] = true.into();
+            }
+            if !allow_sample || editor.is_some() {
                 if let Some(fields) = voice.as_object_mut() {
                     fields.remove("sample");
                 }
@@ -127,6 +141,7 @@ impl Review {
                 expires: Instant::now() + Duration::from_secs(300),
                 settings,
                 projection,
+                editor,
                 sample: voice.get("sample").cloned(),
                 reply,
             };
@@ -153,7 +168,10 @@ impl Review {
         ensure!(
             ticket.expires > Instant::now()
                 && ticket.scope.strong_count() != 0
-                && ticket.reply.is_some() == (msg["type"] == "speech:reply"),
+                && ticket.reply.is_some() == (msg["type"] == "speech:reply")
+                && ticket.editor.is_some()
+                    == (msg["type"] == "speech:settings:set"
+                        && matches!(field(msg, "key"), "stt_options" | "tts_options")),
             STALE
         );
         Ok(ticket)
@@ -171,22 +189,34 @@ impl Review {
         Ok(voice)
     }
 
-    fn apply(&self, msg: &Value) -> Result<()> {
+    fn apply(&self, msg: &Value, scope: &Weak<()>) -> Result<()> {
         let ticket = self.take(msg)?;
         let key = field(msg, "key");
         let value = &msg["value"];
         ensure!(
             msg.as_object().is_some_and(|o| o.len() == 7)
+                && ticket.scope.ptr_eq(scope)
+                && msg["request_id"] != ticket.request
                 && matches!(
                     key,
-                    "tts_provider" | "stt_provider" | "voice" | "speed" | "auto_tts"
+                    "tts_provider"
+                        | "stt_provider"
+                        | "voice"
+                        | "speed"
+                        | "auto_tts"
+                        | "stt_options"
+                        | "tts_options"
                 ),
             STALE
         );
         ensure!(
             self.speech.set_config_with(key, value, |before, next| {
                 let voice = self.confirm(before, &ticket)?;
-                display::validate(&voice, key, value)?;
+                if let Some(editor) = &ticket.editor {
+                    options::validate(&voice, editor, key, value)?;
+                } else {
+                    display::validate(&voice, key, value)?;
+                }
                 self.host.save_checked(next, Some(ticket.settings))
             })?,
             STALE
@@ -288,19 +318,29 @@ impl Session {
                     return send(&self.out, response).await;
                 }
             } else if kind != READ
-                || (input.as_object().is_some_and(|o| o.len() == 3)
-                    && owner.review.speech.discover_engines().await.is_ok())
+                || (input.as_object().is_some_and(|o| {
+                    o.len() == 3 || allow_sample && o.len() == 4 && o.contains_key("editor")
+                }) && owner.review.speech.discover_engines().await.is_ok())
             {
                 let result = tokio::task::spawn_blocking(move || -> Result<_> {
                     if field(&input, "type") == READ {
-                        Ok(Some(owner.review.issue(
-                            field(&input, "session_id"),
-                            field(&input, "request_id"),
-                            scope,
-                            allow_sample,
-                        )?))
+                        let chat = field(&input, "session_id");
+                        let request = field(&input, "request_id");
+                        let pair = if let Some(editor) = input.get("editor") {
+                            owner.review.issue_for(
+                                chat,
+                                request,
+                                scope,
+                                allow_sample,
+                                None,
+                                Some(editor),
+                            )?
+                        } else {
+                            owner.review.issue(chat, request, scope, allow_sample)?
+                        };
+                        Ok(Some(pair))
                     } else {
-                        owner.review.apply(&input)?;
+                        owner.review.apply(&input, &scope)?;
                         Ok(None)
                     }
                 })

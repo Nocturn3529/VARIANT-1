@@ -63,6 +63,9 @@ fn historical(db: &Connection, root: &Path, chat: &str) -> Result<(Vec<Value>, b
 
 pub fn read_history(db: &Connection, astb: &Path, req: &Value) -> Result<Value> {
     let action = required(req, "action", 64)?;
+    if action == "handle_wait" {
+        return super::state::handle_wait(db, req);
+    }
     ensure!(
         matches!(action, "list" | "tree" | "wait"),
         "child observation required"

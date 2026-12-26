@@ -2,10 +2,10 @@ use super::*;
 use crate::accounts::foundry::{KEY_LIMIT, Operation, Target};
 
 fn target(ui: &mut Ui, t: &Target) {
-    ui.weak("Endpoint");
-    ui.add(Label::new(RichText::new(&t.base).monospace()).wrap());
-    ui.weak("Deployment or model ID");
-    ui.add(Label::new(RichText::new(&t.model).monospace()).wrap());
+    model_rows::inset(ui, |ui| {
+        model_rows::value(ui, "Endpoint", &t.base);
+        model_rows::value(ui, "Deployment or model ID", &t.model);
+    });
 }
 
 pub(super) fn row(
@@ -17,8 +17,6 @@ pub(super) fn row(
     let Some(row) = &panel.foundry else {
         return false;
     };
-    ui.add_space(5.);
-    ui.separator();
     let saved = !row.target.base.is_empty();
     let has_key = row.keys > 0;
     let label = if !saved {
@@ -34,10 +32,10 @@ pub(super) fn row(
     };
     ui.horizontal_wrapped(|ui| {
         ui.strong("Azure AI Foundry");
-        ui.weak(label);
+        model_rows::meta(ui, label);
     });
     if saved {
-        ui.add(Label::new(format!("{} · {}", row.target.model, row.target.base)).truncate())
+        model_rows::meta(ui, format!("{} · {}", row.target.model, row.target.base))
             .on_hover_ui(|ui| target(ui, &row.target));
     }
     let (edit, key, clear) = ui
@@ -91,7 +89,7 @@ pub(super) fn actions(
     let row = panel.foundry.as_ref()?;
     match &mut panel.stage {
         Stage::EditFoundry(draft) => {
-            ui.strong("Azure AI Foundry");
+            forms::section(ui, "Azure AI Foundry");
             ui.weak("Enter your deployment settings. Save the API key separately.");
             ui.add_space(6.);
             ui.label("HTTPS endpoint");
@@ -128,7 +126,7 @@ pub(super) fn actions(
             });
         }
         Stage::ReviewFoundry(review) => {
-            ui.strong("Review Azure AI Foundry");
+            forms::section(ui, "Review Azure AI Foundry");
             target(ui, &review.target);
             ui.add_space(8.);
             let title = match review.operation {

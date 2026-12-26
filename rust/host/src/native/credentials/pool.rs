@@ -46,13 +46,20 @@ fn metadata(row: &Value, target: Option<&str>, now: u64) -> Result<Value> {
     let base = target
         .filter(|base| *base == field(row, "base_url").trim_end_matches('/'))
         .unwrap_or_default();
-    Ok(
-        json!({"id":id,"label":label.chars().take(80).collect::<String>(),
+    let mut item = json!({"id":id,"label":label.chars().take(80).collect::<String>(),
         "base_url":base,"priority":row["priority"].as_i64().unwrap_or_default(),
         "enabled":enabled,"source":if row["source"]=="legacy" {"legacy"} else {"pool"},
         "status":status,
-        "cooldown_until":if status=="cooldown" {cooldown} else {0},"failures":row["failures"].as_u64().unwrap_or_default(),"last_error":""}),
-    )
+        "cooldown_until":if status=="cooldown" {cooldown} else {0},"failures":row["failures"].as_u64().unwrap_or_default(),"last_error":""});
+    if let Some(nickname) = super::review::local_label(&row["local_label"]) {
+        item["local_label"] = nickname.into();
+    } else if let Some(label) = row["reviewed_nickname"]
+        .as_str()
+        .filter(|s| super::review::valid_nickname(s))
+    {
+        item["reviewed_nickname"] = label.into();
+    }
+    Ok(item)
 }
 
 fn legacy(token: Value) -> Value {
@@ -76,6 +83,13 @@ pub(super) fn snapshot(settings: &Value, name: &str, request: &str) -> Result<Va
         let mut item = metadata(&legacy(Value::Null), None, now)?;
         item["source"] = "legacy".into();
         items.push(item);
+    }
+    if name == "opencode-go" {
+        for item in &mut items {
+            if item["base_url"] == "" {
+                item["status"] = "invalid".into();
+            }
+        }
     }
     let strategy = if cloud["pool_strategies"][name] == "round_robin" {
         "round_robin"
@@ -160,12 +174,21 @@ pub(super) fn edit(
         Change::Save {
             secret,
             label,
+            local_label,
             priority,
             base,
             replace,
         } => {
             let destination = target.as_deref().context(INVALID)?;
             ensure!(base.as_deref().is_none_or(|s| s == destination), INVALID);
+            if name == "opencode-go" && destination.starts_with("https://") {
+                ensure!(base.as_deref() == Some(destination), INVALID);
+                let options = &cloud["provider_options"][name];
+                if field(options, "base_url").trim_end_matches('/') == provider::OLD_GO {
+                    ensure!(*replace && request.expected == Some(before), INVALID);
+                    cloud["provider_options"][name]["base_url"] = destination.into();
+                }
+            }
             if name == foundry::ID && !replace {
                 ensure!(foundry::bound(cloud, destination), INVALID);
             }
@@ -209,6 +232,15 @@ pub(super) fn edit(
                     .context(INVALID)?,
             };
             let mut row = json!({"id":new_id()?,"label":label,"base_url":destination,"priority":priority,"enabled":true,"status":"ready","failures":0,"cooldown_until":0});
+            if let Some(nickname) = local_label {
+                let value = Value::String(nickname.clone());
+                let slot = if super::review::local_label(&value).is_some() {
+                    "local_label"
+                } else {
+                    "reviewed_nickname"
+                };
+                row[slot] = value;
+            }
             if !*replace {
                 ack["credential"] = row.clone();
             }

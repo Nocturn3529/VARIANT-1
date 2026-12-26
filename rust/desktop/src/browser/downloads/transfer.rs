@@ -1,4 +1,6 @@
 use super::super::{permitted, store};
+use super::history::{History, Outcome};
+use super::links::Link;
 use super::output::{MAX_BYTES, Output, valid_name};
 use std::{
     cell::{Cell, RefCell},
@@ -75,7 +77,6 @@ impl Drop for Choice {
 }
 
 pub(super) struct Offer {
-    pub name: String,
     pub source: String,
     decision: Decision,
 }
@@ -89,6 +90,7 @@ enum Phase {
 
 struct Job {
     transfer: Transfer,
+    name: String,
     phase: Phase,
     since: Instant,
     terminal: Option<bool>,
@@ -107,9 +109,12 @@ pub(super) struct Gate {
     page: RefCell<Option<Page>>,
     job: RefCell<Option<Job>>,
     status: Cell<Option<&'static str>>,
+    pub(super) history: RefCell<History>,
+    pub(super) link: RefCell<Option<Link>>,
 }
 
 pub(super) enum Display {
+    Awaiting,
     Review(String),
     Choosing,
     Saving,
@@ -119,36 +124,58 @@ pub(super) enum Display {
 impl Gate {
     pub fn bind(&self, next: Option<Page>) {
         if *self.page.borrow() != next {
+            self.dismiss_link();
+            self.page.take();
+            self.stop(Outcome::Interrupted);
+            self.history.borrow_mut().bind(next.as_ref());
             self.page.replace(next);
-            self.cancel();
         }
     }
 
     pub fn cancel(&self) {
+        self.stop(Outcome::Cancelled);
+    }
+
+    fn record(&self, name: &str, outcome: Outcome) {
+        self.status.set(outcome.notice());
+        self.history.borrow_mut().record(name, outcome);
+    }
+
+    fn stop(&self, outcome: Outcome) {
         self.status.set(None);
-        let prior = self.job.take();
-        if let Some(job) = prior {
+        if let Some(job) = self.job.take() {
+            self.record(&job.name, outcome);
             job.cancel()
         }
     }
 
+    pub(super) fn eligible_page(&self, request: &Request<'_>) -> Option<Page> {
+        self.page
+            .borrow()
+            .as_ref()
+            .filter(|p| {
+                p.view == request.view
+                    && p.document == request.document
+                    && p.address == request.page
+                    && request.main_frame
+                    && request.user
+                    && request.front
+                    && origin(request.url).is_some()
+            })
+            .cloned()
+    }
+
     pub fn accept(&self, request: Request<'_>, transfer: Transfer) -> bool {
-        let eligible = self.page.borrow().as_ref().is_some_and(|p| {
-            p.view == request.view
-                && p.document == request.document
-                && p.address == request.page
-                && request.main_frame
-                && request.user
-                && request.front
-                && origin(request.url).is_some()
-        });
-        if !eligible || self.job.borrow().is_some() || transfer.id == 0 {
+        if self.eligible_page(&request).is_none() || self.job.borrow().is_some() || transfer.id == 0
+        {
             (transfer.stop)();
             return false;
         }
+        self.dismiss_link();
         self.status.set(None);
         self.job.replace(Some(Job {
             transfer,
+            name: "download".into(),
             phase: Phase::Awaiting,
             since: Instant::now(),
             terminal: None,
@@ -165,25 +192,24 @@ impl Gate {
         };
         let Some(source) = origin(url).filter(|_| size <= MAX_BYTES as i64) else {
             slot.take();
-            self.status.set(Some(
-                "Download unavailable. Use an HTTP or HTTPS file up to 256 MiB.",
-            ));
+            self.record("download", Outcome::Unavailable);
             return;
         };
-        job.phase = Phase::Review(Offer {
-            source,
-            name: if valid_name(name) { name } else { "download" }.into(),
-            decision,
-        });
+        if valid_name(name) {
+            job.name = name.into();
+        }
+        job.phase = Phase::Review(Offer { source, decision });
     }
 
     pub fn display(&self) -> Option<Display> {
         if let Some(s) = self.status.get() {
             return Some(Display::Notice(s));
         }
-        match &self.job.borrow().as_ref()?.phase {
-            Phase::Awaiting => None,
-            Phase::Review(o) => Some(Display::Review(format!("{} from {}", o.name, o.source))),
+        let slot = self.job.borrow();
+        let job = slot.as_ref()?;
+        match &job.phase {
+            Phase::Awaiting => Some(Display::Awaiting),
+            Phase::Review(o) => Some(Display::Review(format!("{} from {}", job.name, o.source))),
             Phase::Choosing(_, _) => Some(Display::Choosing),
             Phase::Writing(_) => Some(Display::Saving),
         }
@@ -194,6 +220,7 @@ impl Gate {
             let slot = self.job.borrow();
             let Some(Job {
                 transfer,
+                name,
                 phase: Phase::Review(offer),
                 terminal: None,
                 ..
@@ -201,7 +228,7 @@ impl Gate {
             else {
                 return;
             };
-            (transfer.id, offer.name.clone(), offer.source.clone())
+            (transfer.id, name.clone(), offer.source.clone())
         };
         let picker = present(&name, &source);
         let Some(mut job) = self.job.take() else {
@@ -211,7 +238,10 @@ impl Gate {
             && job.terminal.is_none()
             && let Phase::Review(offer) = job.phase
         {
-            let Some(picker) = picker else { return };
+            let Some(picker) = picker else {
+                self.record(&job.name, Outcome::PickerUnavailable);
+                return;
+            };
             job.phase = Phase::Choosing(offer, picker);
         }
         self.job.replace(Some(job));
@@ -246,33 +276,30 @@ impl Gate {
             || !(job.transfer.bounded)()
             || matches!(&job.phase, Phase::Writing(out) if !out.within_limit())
         {
+            self.record(&job.name, Outcome::Limit);
             job.cancel();
-            self.status.set(Some(
-                "Download stopped. The time or size limit was reached.",
-            ));
             return;
         }
         if let Some(success) = job.terminal {
-            let saved = success
-                && match job.phase {
-                    Phase::Writing(out) => out.finish().is_ok(),
-                    _ => false,
-                };
-            self.status.set(Some(if saved {
-                "Saved locally."
-            } else {
-                "Could not save. Choose a new file and try again."
-            }));
+            let outcome = match job.phase {
+                Phase::Writing(out) if success => {
+                    out.finish().map_or(Outcome::Failed, Outcome::Saved)
+                }
+                _ => Outcome::Failed,
+            };
+            self.record(&job.name, outcome);
             return;
         }
         if let Phase::Choosing(_, picker) = &mut job.phase
             && let Some(chosen) = picker.value.take()
         {
             picker.dismiss = None;
-            let Some(path) = chosen else { return };
+            let Some(path) = chosen else {
+                self.record(&job.name, Outcome::Cancelled);
+                return;
+            };
             let Ok(out) = Output::prepare(&path, profile) else {
-                self.status
-                    .set(Some("Choose a new file in an existing local folder."));
+                self.record(&job.name, Outcome::Destination);
                 return;
             };
             let staged = out.path().to_owned();

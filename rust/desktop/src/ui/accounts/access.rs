@@ -11,28 +11,35 @@ fn state(ui: &mut Ui, enabled: bool) {
 
 fn comparison(ui: &mut Ui, status: &Access, proposed: Option<Scopes>) {
     let next = proposed.unwrap_or(status.saved);
-    Grid::new("credential scopes")
-        .num_columns(3)
-        .spacing([18., 6.])
-        .show(ui, |ui| {
-            ui.weak("Credentials");
-            ui.weak("Now");
-            ui.weak(if proposed.is_some() {
-                "Proposed"
-            } else {
-                "Saved"
-            });
-            ui.end_row();
-            for (name, current, future) in [
-                ("Models", status.current.models, next.models),
-                ("Services", status.current.services, next.services),
-            ] {
-                ui.label(name);
-                state(ui, current);
-                state(ui, future);
+    model_rows::inset(ui, |ui| {
+        let gap = if ui.available_width() > 400. {
+            40.
+        } else {
+            12.
+        };
+        Grid::new("credential scopes")
+            .num_columns(3)
+            .spacing([gap, 8.])
+            .show(ui, |ui| {
+                ui.label(forms::caption("Credentials"));
+                ui.label(forms::caption("Now"));
+                ui.label(forms::caption(if proposed.is_some() {
+                    "Proposed"
+                } else {
+                    "Saved"
+                }));
                 ui.end_row();
-            }
-        });
+                for (name, current, future) in [
+                    ("Models", status.current.models, next.models),
+                    ("Services", status.current.services, next.services),
+                ] {
+                    ui.label(name);
+                    state(ui, current);
+                    state(ui, future);
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 fn options(ui: &mut Ui, manager: &mut sidebar::Manager, status: &Access, next: &mut Scopes) {
@@ -59,10 +66,10 @@ fn options(ui: &mut Ui, manager: &mut sidebar::Manager, status: &Access, next: &
         ui.label("This profile can’t enable additional access.");
         return;
     }
-    ui.strong("Allow access after relaunch");
-    let models = ui.checkbox(&mut next.models, "Model providers");
+    forms::section(ui, "Allow access after relaunch");
+    let models = model_rows::toggle(ui, "Model providers", &mut next.models);
     manager.watch("Model providers", &models);
-    let services = ui.checkbox(&mut next.services, "Connected services");
+    let services = model_rows::toggle(ui, "Connected services", &mut next.services);
     manager.watch("Connected services", &services);
     ui.weak(if status.key_state == Key::Absent {
         "Enabling access will create a key in this profile."
@@ -77,8 +84,7 @@ pub(super) fn actions(
     manager: &mut sidebar::Manager,
     now: Instant,
 ) -> Option<Value> {
-    ui.strong("Credential access");
-    ui.add_space(6.);
+    forms::section(ui, "Credential access");
     match &mut panel.stage {
         Stage::ReadingAccess { .. } => {
             ui.weak("Checking this profile…");

@@ -29,7 +29,6 @@ fn append(
     settings: &Value,
     id: &str,
     endpoint: Option<&Value>,
-    personal: bool,
     storage: bool,
 ) {
     let cloud = &settings["cloud"];
@@ -43,6 +42,8 @@ fn append(
     let stored = rows
         .iter()
         .any(|row| row["enabled"] == true && row["status"] == "ready");
+    let dormant = endpoint.is_none() && subscription::xai_key_setup(cloud, id);
+    let retains_grant = id == "xai" && subscription::xai_has_record(cloud);
     let key = can_edit && stored;
     let state = catalog.snapshot();
     let group = state.provider_profile(id);
@@ -92,51 +93,50 @@ fn append(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(u64::MAX, |t| t.as_secs());
         let mut status = subscription::status(id, &cloud["oauth"][id], now);
-        if subscription::available(cloud, id) {
-            let ready = subscription::permitted(cloud, id)
-                && status["connected"] == true
-                && group.is_some()
-                && catalog.credential_path().is_some();
+        status["key_after_disconnect"] = false.into();
+        status["policy"] = if dormant {
+            "subscription_only"
+        } else {
+            "api_key_only"
+        }
+        .into();
+        if retains_grant {
+            let removable = subscription::xai_disconnect_policy(cloud)
+                .filter(|_| storage && !custom && status["stored"] == true);
+            status["policy"] = removable.unwrap_or("subscription_only").into();
+            status["disconnect_only"] = removable.is_some().into();
             provider["auth_style"] = "oauth".into();
-            provider["api_style"] = status["adapter"].clone();
-            provider["auth_methods"] = json!([]);
-            provider["configured"] = ready.into();
-            provider["base_url"] = ChatProfile::builtin_base(id).into();
-            let detail = if ready {
-                "Using the saved xAI subscription."
+            provider["auth_methods"] = if removable.is_some() {
+                json!(["oauth"])
             } else {
-                "The saved xAI subscription is unavailable."
+                json!([])
+            };
+            provider["base_url"] = ChatProfile::builtin_base(id).into();
+            let detail = if key {
+                "Only the separate paid xAI API key is active. Remove the old sign-in locally."
+            } else {
+                "The old Grok sign-in is inactive. Removing it will not enable a paid API key."
             };
             provider["description"] = detail.into();
-            provider["connection"] =
-                json!({"state":if ready {"saved"}else{"unchecked"},"detail":detail,"checked_at":0});
-        }
-        if let Some(allowed) = subscription::personal(cloud).filter(|_| personal && !custom) {
-            status["personal_pkce"] = true.into();
-            status["auth_flow"] = "pkce".into();
-            status["policy"] = allowed.policy.into();
-            status["key_after_disconnect"] = allowed.key_after_disconnect.into();
-            provider["auth_methods"]
-                .as_array_mut()
-                .unwrap()
-                .push("oauth".into());
-            if !configured && status["stored"] == false {
-                let detail = "Connect a personal xAI subscription to use this provider.";
-                provider["description"] = detail.into();
-                provider["connection"]["detail"] = detail.into();
-            }
+            provider["connection"]["detail"] = detail.into();
         }
         result["oauth_by_provider"][id] = status;
     }
-    if storage && can_edit && !custom {
+    if storage && (can_edit || dormant) && !custom && !retains_grant {
         if let Some(review) = catalog
             .credential_path()
             .and_then(|key| credentials::review::offer(settings, id, key, &view).ok())
         {
+            if dormant {
+                let detail = "Paid xAI API access is off. Review a new key and select a model separately in each chat.";
+                provider["description"] = detail.into();
+                provider["connection"]["detail"] = detail.into();
+                provider["auth_methods"] = json!(["api_key"]);
+            }
             provider["api_key_review"] = review;
         }
     }
-    if let Some(connection) = state.connection(id) {
+    if let Some(connection) = state.connection(id).filter(|_| !dormant && !retains_grant) {
         provider["connection"] = connection.clone();
     }
     if result["provider"] == id {
@@ -200,39 +200,38 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(u64::MAX, |t| t.as_secs());
-    let source = if id == subscription::google::PROVIDER {
-        let Some(source) = catalog.google() else {
-            return;
-        };
-        Some(source)
-    } else {
-        None
-    };
-    let ready = storage
-        && subscription::editable(cloud, id)
-        && source.is_none_or(|g| {
-            let row = &cloud["oauth"][id];
-            row.is_null()
-                || row.as_object().is_some_and(|row| row.is_empty())
-                || catalog
-                    .credential_path()
-                    .is_some_and(|key| g.verifies(key, row))
-        });
-    let mut status = subscription::status(id, &cloud["oauth"][id], now);
-    if id == subscription::WORKSPACE {
-        status["console_workspace"] = ready.into();
-    } else if let Some(source) = source {
-        status["google_pkce"] = ready.into();
-        status["client_id"] = source.id().into();
-        if !ready {
-            status["usable"] = false.into();
-            status["connected"] = false.into();
-            status["needs_refresh"] = false.into();
+    let account = &cloud["oauth"][id];
+    let mut status = subscription::status(id, account, now);
+    let legacy = subscription::legacy_only(id);
+    let unverified = id == subscription::CHATGPT
+        && status["stored"] == true
+        && !catalog
+            .credential_path()
+            .and_then(|path| CredentialStore::open(path).ok())
+            .is_some_and(|store| subscription::verified_chatgpt(&store, account));
+    if unverified {
+        for field in [
+            "connected",
+            "usable",
+            "needs_refresh",
+            "client_id_set",
+            "account_id_present",
+        ] {
+            status[field] = false.into();
         }
+        status["local_removal_only"] = true.into();
+        status["scope"] = "".into();
+        status["registrations"] = json!([]);
     }
+    let ready =
+        storage && subscription::editable(cloud, id) && (!legacy || status["stored"] == true);
     let current = catalog.snapshot();
     let configured = ready && status["connected"] == true && current.provider_profile(id).is_some();
-    let chosen = selected_name(cloud, id);
+    let chosen = if id == subscription::CHATGPT {
+        ""
+    } else {
+        selected_name(cloud, id)
+    };
     let default = if subscription::chat_scoped(id) && configured {
         cloud["oauth"][id]["workspace_models"][0]["id"]
             .as_str()
@@ -241,14 +240,20 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
         ChatProfile::subscription_default(id).unwrap_or("")
     };
     let model = if chosen.is_empty() { default } else { chosen };
-    let detail = if !ready {
+    let detail = if legacy && status["stored"] == true {
+        "This older connection is disabled. Disconnect removes it locally only."
+    } else if legacy {
+        "Sign-in with this client is retired."
+    } else if unverified {
+        "The saved ChatGPT grant could not be verified. Disconnect removes it locally only."
+    } else if !ready {
         "Subscription sign-in is unavailable for this configuration."
     } else if configured {
-        "Check this account to verify current access."
-    } else if subscription::chat_scoped(id) && status["stored"] == true {
-        "Check this workspace for available coding models."
+        "ChatGPT plan usage and available credits may apply. Check for current models."
+    } else if status["stored"] == true {
+        "Check this account for available models or disconnect to sign in again."
     } else {
-        "Sign in to connect this subscription."
+        "Continue with ChatGPT to allow access to your plan and available credits."
     };
     let mut row = json!({"name":id,"display_name":ChatProfile::subscription_name(id),
         "custom":false,"origin":"builtin","auth_methods":if ready{json!(["oauth"])}else{json!([])},
@@ -261,7 +266,7 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
         row["supports_reasoning"] = true.into();
         row["supports_vision"] = true.into();
     }
-    if let Some(connection) = current.connection(id) {
+    if let Some(connection) = current.connection(id).filter(|_| !legacy) {
         row["connection"] = connection.clone();
     }
     output["providers"].as_array_mut().unwrap().push(row);
@@ -321,7 +326,7 @@ fn desktop_row(
     output["providers"].as_array_mut().unwrap().push(row);
 }
 
-pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
+pub(super) fn snapshot(catalog: &Catalog, main: bool) -> Value {
     let current = || {
         config(
             &catalog.default_route(),
@@ -357,15 +362,7 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
                     && CredentialStore::open(key).is_ok()
             });
             for id in ChatProfile::builtin_providers() {
-                append(
-                    &mut output,
-                    catalog,
-                    settings,
-                    id,
-                    None,
-                    personal && storage,
-                    storage,
-                );
+                append(&mut output, catalog, settings, id, None, storage);
             }
             foundry_row(&mut output, catalog, settings, storage);
             for helper in DesktopProvider::all() {
@@ -381,7 +378,6 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
                     settings,
                     field(row, "id"),
                     Some(row),
-                    false,
                     false,
                 );
             }

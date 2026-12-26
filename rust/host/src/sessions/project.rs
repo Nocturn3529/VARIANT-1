@@ -33,11 +33,7 @@ fn input_path(raw: &str) -> PathBuf {
             (n > 0).then_some((&tail[..n], n + 1))
         };
         let (key, used) = variable.unwrap_or(("", 1));
-        let value = if !key.is_empty() && variant1_execution_hosts::child_variable(key) {
-            std::env::var(key).ok()
-        } else {
-            None
-        };
+        let value = variant1_execution_hosts::directory_variable(key);
         path.push_str(value.as_deref().unwrap_or(&rest[..used]));
         rest = &rest[used..];
     }
@@ -166,7 +162,7 @@ fn selected(raw: Option<&str>) -> Result<Value> {
     Ok(binding(&path, None))
 }
 
-fn state(db: &Connection, head: &SessionHead) -> Result<(Value, i64)> {
+pub(super) fn state(db: &Connection, head: &SessionHead) -> Result<(Value, i64)> {
     let current = db
         .query_row(
             "SELECT branch_id, json_type(state_json), state_json -> '$.project',
@@ -210,6 +206,14 @@ impl SessionStore {
     }
 
     pub fn project_workspace(&self, sid: &str) -> Result<(Value, Option<PathBuf>)> {
+        self.project_workspace_at_head(sid)
+            .map(|(_, binding, root)| (binding, root))
+    }
+
+    pub fn project_workspace_at_head(
+        &self,
+        sid: &str,
+    ) -> Result<(SessionHead, Value, Option<PathBuf>)> {
         self.read(|snapshot| {
             let head = resolve(snapshot.db, sid)?;
             let (raw, revision) = state(snapshot.db, &head)?;
@@ -227,6 +231,7 @@ impl SessionStore {
                 Some(saved_directory(Path::new(root)).context("project_root_unavailable")?)
             };
             Ok((
+                head,
                 json!({"project":project, "project_revision":revision}),
                 location,
             ))

@@ -40,6 +40,7 @@ pub struct Job {
     pub outcome_unconfirmed: bool,
     pub progress: u64,
     pub step: String,
+    pub output: String,
     pub bytes: Option<(u64, u64)>,
 }
 
@@ -62,7 +63,32 @@ impl Job {
             .as_str()
             .filter(|s| text(s, 160))
             .unwrap_or(status);
+        let mut logs: Vec<&str> = row["logs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(26)
+            .filter_map(Value::as_str)
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "Checking llama.cpp release"
+                        | "Downloading llama.cpp"
+                        | "Unpacking runtime"
+                        | "Verifying llama-server"
+                        | "Publishing runtime"
+                        | "Activating runtime"
+                        | "Installed"
+                )
+            })
+            .collect();
+        logs.push(if row["outcome_unconfirmed"] == true {
+            "Installation unconfirmed"
+        } else {
+            status
+        });
         Some(Self {
+            output: logs.join("\n"),
             id: id.into(),
             status: status.into(),
             outcome_unconfirmed: status == "error" && row["outcome_unconfirmed"] == true,

@@ -1,62 +1,126 @@
 name: cua-driver bump
 
-# Weekly: pin the newest upstream cua-driver and open (or refresh) one draft
-# PR for the owner to review and merge. Nothing is merged or released here.
+# The automation branch is the output. Only the default branch schedules checks.
 on:
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Pin this exact cua-driver version instead of the newest'
+        description: 'Optional exact cua-driver release (x.y.z), including a rollback'
         required: false
+        type: string
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: cua-driver-bump
   cancel-in-progress: false
 
+env:
+  BRANCH: automation/cua-driver-bump
+
 jobs:
-  bump:
+  check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+      digest: ${{ steps.candidate.outputs.digest }}
+      previous: ${{ steps.candidate.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Find a new release and skip an unchanged draft
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/driver/bump-cua-driver.js "$VERSION"
+          pins=(scripts/driver/cua-driver.version scripts/driver/cua-driver-sha256.json)
+          if git diff --quiet -- "${pins[@]}"; then exit 0; fi
+          repo="repos/$GITHUB_REPOSITORY"
+          previous=$(gh api "$repo/git/matching-refs/heads/$BRANCH" |
+            jq -r --arg ref "refs/heads/$BRANCH" '.[] | select(.ref == $ref) | .object.sha')
+          pr=$(gh pr list --base main --head "$BRANCH" --state open --json isDraft,headRefOid |
+            jq -r '.[0] | if . then "\(.isDraft) \(.headRefOid)" else "" end')
+          if [[ -n "$pr" && "$pr" != "true $previous" ]]; then
+            echo "The update is under review or the branch has moved. Leaving it alone."
+            exit 0
+          fi
+          if [[ -n "$previous" ]]; then
+            # Never run the proposal or replace a maintainer's work.
+            commit=$(gh api "$repo/commits/$previous")
+            test "$(jq -r '.committer.login' <<< "$commit")" = 'github-actions[bot]'
+            actual=$(jq -r '.files[] | [.filename,.sha] | @tsv' <<< "$commit" | sort)
+            expected=$(for file in "${pins[@]}"; do printf '%s\t%s\n' "$file" "$(git hash-object "$file")"; done | sort)
+            if [[ -n "$pr" && "$actual" == "$expected" ]]; then
+              echo "This draft already contains the candidate."
+              exit 0
+            fi
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "version=$(cat "${pins[0]}")" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "${pins[@]}" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Verify the Linux download without write credentials
+        if: steps.candidate.outputs.version != ''
+        env:
+          VERSION: ${{ steps.candidate.outputs.version }}
+          CUA_DRIVER_RS_TELEMETRY_ENABLED: '0'
+          DO_NOT_TRACK: '1'
+        run: |
+          set -euo pipefail
+          node --test scripts/tests/install-cua-driver.test.js
+          node scripts/driver/install-cua-driver.js
+          bin/cua-driver/cua-driver --version | tail -n 1 | awk '{print $NF}' | grep -Fx "$VERSION"
+
+  propose:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Pin the release
-        id: bump
+      - name: Recreate the verified pin and open or refresh one draft
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event.inputs.version }}
-        run: node scripts/driver/bump-cua-driver.js $VERSION >> "$GITHUB_OUTPUT"
-      - name: Download and verify the new pin
-        if: steps.bump.outputs.changed == 'true'
+          VERSION: ${{ needs.check.outputs.version }}
+          DIGEST: ${{ needs.check.outputs.digest }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
         run: |
           set -euo pipefail
-          node --test scripts/tests/install-cua-driver.test.js
-          node scripts/driver/install-cua-driver.js
-          CUA_DRIVER_RS_TELEMETRY_ENABLED=0 DO_NOT_TRACK=1 bin/cua-driver/cua-driver --version | grep -F "${{ steps.bump.outputs.version }}"
-      - name: Open or refresh the draft PR
-        if: steps.bump.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.bump.outputs.version }}
-        run: |
-          set -euo pipefail
-          branch=automation/cua-driver-bump
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          node scripts/driver/bump-cua-driver.js "$VERSION"
+          pins=(scripts/driver/cua-driver.version scripts/driver/cua-driver-sha256.json)
+          test "$(sha256sum "${pins[@]}" | sha256sum | cut -d' ' -f1)" = "$DIGEST"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git checkout -B "$branch"
-          git add scripts/driver/install-cua-driver.js
+          git add -- "${pins[@]}"
           git commit -m "Pin cua-driver $VERSION"
-          git push --force origin "$branch"
-          body="Pins cua-driver $VERSION (trycua/cua cua-driver-rs-v$VERSION) using GitHub's published asset digests. The Linux binary was downloaded, checked against its pin and reported its version. Run CI on this branch (pull requests opened by Actions do not start it on their own), then review and merge."
-          if gh pr view "$branch" --json state --jq .state 2>/dev/null | grep -qx OPEN; then
-            gh pr edit "$branch" --title "Pin cua-driver $VERSION" --body "$body"
+          ref="refs/heads/$BRANCH"
+          git push --force-with-lease="$ref:$PREVIOUS" origin "HEAD:$ref"
+          title="Pin cua-driver $VERSION"
+          body="Updates the installer, Rust host and CI checks to [cua-driver $VERSION](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v$VERSION). Verified the published SHA-256 values exist for all five archives and checked the Linux x64 download and version. Review CI, approve any pending workflow run, and verify desktop control on all three platforms before merging."
+          number=$(gh pr list --base main --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --title "$title" --body "$body"
           else
-            gh pr create --draft --base main --head "$branch" --title "Pin cua-driver $VERSION" --body "$body"
+            gh pr create --draft --base main --head "$BRANCH" --title "$title" --body "$body"
           fi

@@ -7,34 +7,72 @@ use anyhow::{ensure, Context, Result};
 use owner::{Owners, Ticket};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use variant1_host::credentials::subscription::{self, Change};
 
 const FAILED: &str = "Could not verify or save this account. Refresh settings and try again.";
 const INVALID: &str = "Interactive sign-in is unavailable for this provider or request.";
 
+// Each provider serializes token exchange. A queued caller re-reads the saved
+// credential under this lock. A failed or abandoned exchange defers further
+// attempts for the same login even if another catalog setting changes.
+#[derive(Default)]
+struct RefreshGate {
+    last: Option<(String, Instant)>,
+    failed: u8,
+    usable: bool,
+}
+
+impl RefreshGate {
+    fn ready(&self, principal: &str, now: Instant) -> bool {
+        self.last
+            .as_ref()
+            .is_none_or(|(prior, next)| prior != principal || now >= *next)
+    }
+
+    fn begin(&mut self, principal: String, now: Instant) {
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|(prior, _)| prior != &principal)
+        {
+            self.failed = 0;
+        }
+        self.usable = false;
+        self.failed = self.failed.saturating_add(1).min(4);
+        self.last = Some((principal, now + self.delay()));
+    }
+
+    fn delay(&self) -> Duration {
+        Duration::from_secs(15 << self.failed.saturating_sub(1))
+    }
+
+    fn finish(&mut self, succeeded: bool, now: Instant) {
+        self.usable = succeeded;
+        if succeeded {
+            self.failed = 0;
+        }
+        let delay = self.delay();
+        if let Some((_, next)) = &mut self.last {
+            *next = now + delay;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct OAuth {
     owners: Owners,
-    pub(super) personal: bool,
-    global: Mutex<()>,
-    china: Mutex<()>,
-    codex: Mutex<()>,
-    workspace: Mutex<()>,
-    google: Mutex<()>,
-    xai: Mutex<()>,
+    chatgpt: Mutex<RefreshGate>,
 }
 
 impl OAuth {
-    pub(super) fn new(packaged: bool) -> Self {
-        Self {
-            personal: !packaged,
-            ..Self::default()
-        }
+    pub(super) fn new(_packaged: bool) -> Self {
+        Self::default()
     }
 
     fn accepts(&self, request: &Request, msg: &Value) -> bool {
-        (request.provider != "xai" || self.personal) && request.accepts(msg)
+        request.accepts(msg)
     }
 
     pub(super) fn disconnect(&self, peer: &str) {
@@ -50,9 +88,8 @@ struct Request {
     provider: String,
     id: String,
     expected: Option<u64>,
-    policy: Option<&'static str>,
-    fallback: Option<bool>,
-    enrollment: Option<subscription::google::Enrollment>,
+    registration: Option<String>,
+    local_only: bool,
 }
 
 fn code(v: &str) -> bool {
@@ -92,76 +129,49 @@ impl Request {
             provider: text("provider").to_ascii_lowercase(),
             id: text("request_id"),
             expected: msg["expected_revision"].as_u64(),
-            policy: ["subscription_first", "subscription_only", "try_both"]
-                .into_iter()
-                .find(|v| msg["expected_policy"] == *v),
-            fallback: msg["accept_key_fallback"].as_bool(),
-            enrollment: msg["allow_free_enrollment"].as_bool().map(Into::into),
+            local_only: msg["local_removal_only"] == true,
+            registration: msg["registration_id"]
+                .as_str()
+                .filter(|id| {
+                    id.is_empty()
+                        || id.len() == 16
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+                .map(str::to_owned),
         }
     }
 
     fn accepts(&self, msg: &Value) -> bool {
-        if self.provider == "xai" {
-            if self.id.is_empty() || msg["provider"] != "xai" {
-                return false;
-            }
-            let Some(map) = msg.as_object() else {
-                return false;
-            };
-            if msg["type"] == "cloud:oauth:cancel" {
-                return map.len() == 3;
-            }
-            return map.len() == 7
-                && self.expected.is_some()
-                && self.policy.is_some()
-                && msg["personal_use_confirmed"] == true
-                && (msg["type"] == "cloud:oauth:start" && msg["open_browser"] == false
-                    || msg["type"] == "cloud:oauth:disconnect" && self.fallback.is_some());
-        }
-        if self.provider == subscription::google::PROVIDER {
-            if self.id.is_empty()
-                || msg["provider"] != self.provider
-                || msg["request_id"] != self.id
-            {
-                return false;
-            }
-            let Some(fields) = msg.as_object() else {
-                return false;
-            };
-            if msg["type"] == "cloud:oauth:cancel" {
-                return fields.len() == 3;
-            }
-            return self.expected.is_some()
-                && msg["expected_client_id"].is_string()
-                && ((msg["type"] == "cloud:oauth:start"
-                    && msg["open_browser"] == false
-                    && self.enrollment.is_some()
-                    && fields.len() == 7)
-                    || (msg["type"] == "cloud:oauth:disconnect" && fields.len() == 5));
-        }
-        if self.provider == subscription::WORKSPACE
-            && (msg["provider"] != subscription::WORKSPACE
-                || msg["request_id"] != self.id
-                || (msg["type"] != "cloud:oauth:cancel" && self.expected.is_none())
-                || (msg["type"] == "cloud:oauth:start" && msg["open_browser"] != false))
+        if !subscription::manages(&self.provider)
+            || self.id.is_empty()
+            || msg["provider"] != self.provider
+            || msg["request_id"] != self.id
         {
             return false;
         }
-        subscription::supported(&self.provider)
-            && !self.id.is_empty()
-            && (self.provider != "openai-codex"
-                || msg["type"] != "cloud:oauth:start"
-                || self.expected.is_some() && msg["open_browser"] == false)
-            && msg.as_object().is_some_and(|row| {
-                row.keys().all(|k| match k.as_str() {
-                    "request_id" | "provider" | "type" => true,
-                    "expected_revision" => {
-                        self.expected.is_some() && msg["type"] != "cloud:oauth:cancel"
-                    }
-                    "open_browser" => msg["type"] == "cloud:oauth:start" && msg[k].is_boolean(),
-                    _ => false,
-                })
-            })
+        let Some(map) = msg.as_object() else {
+            return false;
+        };
+        match field(msg, "type") {
+            "cloud:oauth:cancel" => self.provider == subscription::CHATGPT && map.len() == 3,
+            "cloud:oauth:disconnect" => {
+                self.expected.is_some()
+                    && (map.len() == 4
+                        || (map.len() == 5
+                            && self.provider == subscription::CHATGPT
+                            && self.local_only))
+            }
+            "cloud:oauth:start" => {
+                self.provider == subscription::CHATGPT
+                    && self.expected.is_some()
+                    && msg["open_browser"] == false
+                    && self.registration.is_some()
+                    && map.len() == 6
+            }
+            _ => false,
+        }
     }
 
     fn reply(&self, event: &str) -> Value {
@@ -186,55 +196,33 @@ impl Native {
         request: &Request,
         original: &Original,
     ) -> Result<Change> {
-        ensure!(ticket.live(), FAILED);
-        let account = original.open(&self.catalog)?;
-        let personal = request.provider == "xai";
-        let google = request.provider == subscription::google::PROVIDER;
-        let pending = if google {
-            ensure!(original.permitted(&self.catalog), FAILED);
-            account
-                .start_google(
-                    self.catalog.google().context(FAILED)?,
-                    request.enrollment.clone().context(FAILED)?,
-                )
-                .await?
-        } else if personal {
-            ensure!(
-                self.oauth.personal && original.permitted(&self.catalog),
-                FAILED
-            );
-            account.start_personal().await?
-        } else {
-            account.start().await?
-        };
-        ensure!(ticket.live() && original.current(&self.catalog), FAILED);
-        let (url, code, expires) = pending.verification();
-        ensure!(expires > 0, FAILED);
+        ensure!(
+            ticket.live()
+                && request.provider == subscription::CHATGPT
+                && original.permitted(&self.catalog),
+            FAILED
+        );
+        let pending = original
+            .open(&self.catalog)?
+            .start_chatgpt(
+                self.catalog.chatgpt_host_dir(),
+                original.previous(),
+                request.registration.as_deref().context(FAILED)?,
+            )
+            .await?;
+        let (url, expires) = pending.verification();
+        ensure!(
+            ticket.live() && original.permitted(&self.catalog) && (1..=300).contains(&expires),
+            FAILED
+        );
         let mut reply = request.reply("pending");
         reply["verification_url"] = url.into();
-        if google {
-            ensure!(
-                code.is_empty()
-                    && expires <= 600
-                    && original.permitted(&self.catalog)
-                    && self.catalog.google().is_some(),
-                FAILED
-            );
-            reply["auth_flow"] = subscription::google::FLOW.into();
-        } else if personal {
-            ensure!(
-                code.is_empty() && expires <= 300 && original.permitted(&self.catalog),
-                FAILED
-            );
-            reply["auth_flow"] = "pkce".into();
-        } else {
-            reply["user_code"] = code.into();
-        }
+        reply["auth_flow"] = "pkce".into();
         reply["expires_in"] = expires.into();
         send(&ticket.out, reply).await?;
         ensure!(ticket.live() && original.current(&self.catalog), FAILED);
         pending
-            .poll_checked(|| {
+            .complete(|| {
                 ticket.live() && !*self.stopping.borrow() && original.permitted(&self.catalog)
             })
             .await
@@ -254,7 +242,7 @@ impl Native {
         .await??;
         let mut revocation = None;
         let outcome = if disconnect {
-            revocation = original.revocation(&self.catalog)?;
+            revocation = original.revocation(&self.catalog, request.local_only)?;
             None
         } else {
             let mut revoked = ticket.cancellation();
@@ -282,8 +270,12 @@ impl Native {
             "complete"
         });
         reply["status"] = status;
-        if let Some(revocation) = revocation {
-            reply["revoked"] = revocation.revoke().await.is_ok().into();
+        if disconnect && request.provider == subscription::CHATGPT {
+            reply["revoked"] = match revocation {
+                Some(attempt) => attempt.revoke().await.is_ok(),
+                None => false,
+            }
+            .into();
         }
         let _ = send(&out, reply).await;
         self.notify_accounts().await;
@@ -320,20 +312,11 @@ impl Native {
                 .then(|| self.oauth.owners.cancel(&peer.id, &request))
                 .flatten();
             reply["cancelled"] = cancelled.is_some().into();
-            if cancelled == Some(true) {
-                reply["may_have_applied"] = true.into();
-                reply["error"]="Check Google AI enrollment before trying again. It may already have completed.".into();
-            }
             return send(out, reply).await;
         }
         let disconnect = kind == "cloud:oauth:disconnect";
         if !(disconnect || kind == "cloud:oauth:start")
             || !self.oauth.accepts(&request, msg)
-            || (request.provider == subscription::google::PROVIDER
-                && self
-                    .catalog
-                    .google()
-                    .is_none_or(|g| msg["expected_client_id"] != g.id()))
             || self.catalog.credential_path().is_none()
         {
             return send(out, request.error(disconnect, INVALID)).await;
@@ -341,7 +324,19 @@ impl Native {
         let Ok(permit) = self.waiters.clone().try_acquire_owned() else {
             return send(out, request.error(disconnect, FAILED)).await;
         };
-        let ticket = match self.oauth.owners.claim(&peer.id, &request, out.clone()) {
+        // Refuse an overlapping edit while a one-use refresh token is rotating.
+        // Once claimed, the ticket itself excludes the next refresh.
+        let claim = if request.provider == subscription::CHATGPT {
+            self.oauth
+                .chatgpt
+                .try_lock()
+                .ok()
+                .context(FAILED)
+                .and_then(|_guard| self.oauth.owners.claim(&peer.id, &request, out.clone()))
+        } else {
+            self.oauth.owners.claim(&peer.id, &request, out.clone())
+        };
+        let ticket = match claim {
             Ok(Some(ticket)) => ticket,
             Ok(None) if !disconnect => {
                 let mut reply = request.reply("busy");
@@ -355,17 +350,14 @@ impl Native {
         tokio::spawn(async move {
             let _permit = permit;
             if let Err(error) = host.account_update(&request, ticket, disconnect).await {
-                let mut reply = request.error(disconnect, FAILED);
-                if request.provider == subscription::google::PROVIDER
-                    && (request
-                        .enrollment
-                        .as_ref()
-                        .is_some_and(subscription::google::Enrollment::may_have_applied)
-                        || error.is::<subscription::google::EnrollmentUnconfirmed>())
+                let reply = if let Some(reason) = error.downcast_ref::<subscription::PlanRequired>()
                 {
-                    reply["error"]="Sign-in did not complete. Check the Google AI account before starting another enrollment.".into();
-                    reply["may_have_applied"] = true.into();
-                }
+                    let mut reply = request.error(disconnect, &reason.to_string());
+                    reply["code"] = "plan_required".into();
+                    reply
+                } else {
+                    request.error(disconnect, FAILED)
+                };
                 let _ = send(&out, reply).await;
             }
         });
@@ -377,24 +369,25 @@ impl Native {
         provider: &str,
         epoch: &std::sync::Weak<variant1_host::models::ModelCatalog>,
     ) -> Result<()> {
-        let gate = match provider {
-            "minimax-oauth" => &self.oauth.global,
-            "minimax-oauth-cn" => &self.oauth.china,
-            "openai-codex" => &self.oauth.codex,
-            subscription::WORKSPACE => &self.oauth.workspace,
-            subscription::google::PROVIDER => &self.oauth.google,
-            "xai" => &self.oauth.xai,
-            _ => return Ok(()),
-        };
-        let _guard = gate.lock().await;
+        if provider != subscription::CHATGPT {
+            return Ok(());
+        }
+        let mut guard = self.oauth.chatgpt.lock().await;
         let Some(original) = Original::for_refresh(&self.catalog, provider)? else {
             return Ok(());
         };
         ensure!(
-            epoch.ptr_eq(&self.catalog.model_generation()) && self.oauth.owners.idle(provider),
+            self.oauth.owners.idle(provider) && original.current(&self.catalog),
             FAILED
         );
+        let principal = original.principal()?;
+        if !guard.ready(&principal, Instant::now()) {
+            ensure!(guard.usable && original.unexpired(), FAILED);
+            return Ok(());
+        }
+        ensure!(epoch.ptr_eq(&self.catalog.model_generation()), FAILED);
         let account = original.open(&self.catalog)?;
+        guard.begin(principal, Instant::now());
         let mut stop = self.stopping.subscribe();
         let result = tokio::select! {
             biased;
@@ -407,14 +400,13 @@ impl Native {
                 && original.current(&self.catalog),
             FAILED
         );
-        match result {
-            Ok(change) => {
-                original.publish(&self.catalog, Some(change), true)?;
-                Ok(())
-            }
-            Err(_) if !subscription::chat_scoped(provider) && original.unexpired() => Ok(()),
-            Err(_) => anyhow::bail!(FAILED),
-        }
+        // Expiry skew is only for scheduling refresh. A failed rotation
+        // never authorizes continued use of the previous access token.
+        let published =
+            result.and_then(|change| original.publish(&self.catalog, Some(change), true));
+        guard.finish(published.is_ok(), Instant::now());
+        ensure!(guard.usable, FAILED);
+        Ok(())
     }
 }
 

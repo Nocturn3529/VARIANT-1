@@ -31,6 +31,11 @@ impl ChatProfile {
 
     pub fn adapter(&self) -> &'static str {
         match self.endpoint() {
+            Endpoint::Responses
+                if self.builtin == Some(crate::credentials::subscription::CHATGPT) =>
+            {
+                super::chatgpt::ADAPTER
+            }
             Endpoint::Responses if self.builtin == Some(super::builtin::CODEX) => {
                 "openai_codex.responses"
             }
@@ -59,7 +64,8 @@ impl ChatProfile {
             .and_then(|grant| grant.principal.as_deref())
             .unwrap_or(account_id);
         let adapter = match (provider, self.endpoint()) {
-            (super::builtin::CODEX, Endpoint::Responses)
+            (crate::credentials::subscription::CHATGPT, Endpoint::Responses)
+            | (super::builtin::CODEX, Endpoint::Responses)
             | (super::builtin::XAI, Endpoint::Responses)
             | ("anthropic", Endpoint::Anthropic)
             | (google::PROVIDER, Endpoint::Gemini)
@@ -77,6 +83,12 @@ impl ChatProfile {
             account_id.trim(),
             self.wire_transport(),
         )
+    }
+
+    /// Opaque API-key slot for transient rate limiting only. Subscription
+    /// principals are already part of the wire identity.
+    pub fn cooldown_slot(&self) -> Option<[u8; 32]> {
+        self.grant.as_ref().and_then(|grant| grant.cooldown_slot())
     }
 
     pub fn projection_route(&self, provider: &str, account_id: &str) -> Value {

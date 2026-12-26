@@ -1,5 +1,6 @@
 pub(crate) mod live;
 mod policy;
+pub(crate) mod schema;
 pub(crate) mod setup;
 mod snapshot;
 use crate::local_models::hex;

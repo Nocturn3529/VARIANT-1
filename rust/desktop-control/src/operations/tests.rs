@@ -57,7 +57,7 @@ fn snapshot() -> Option<Snapshot> {
         birth,
         &mut last,
         &mut issued,
-        |name, args| match name {
+        |name, args, _| match name {
             "list_windows" => Ok(json!([row()])),
             "get_window_state" => {
                 assert_eq!(args["include_screenshot"], true);
@@ -124,7 +124,7 @@ fn private_lease_rejects_replays_missing_owners_and_invalid_actions() {
 }
 
 #[test]
-fn list_and_logical_focus_do_not_issue_input_or_collect_images() {
+fn list_and_confirmed_foreground_focus_do_not_issue_input_or_collect_images() {
     let mut last = None;
     let mut issued = false;
     let windows = perform(
@@ -132,7 +132,7 @@ fn list_and_logical_focus_do_not_issue_input_or_collect_images() {
         birth,
         &mut last,
         &mut issued,
-        |name, args| {
+        |name, args, _| {
             assert_eq!(name, "list_windows");
             assert_eq!(args, &json!({}));
             Ok(json!([row()]))
@@ -145,7 +145,7 @@ fn list_and_logical_focus_do_not_issue_input_or_collect_images() {
         birth,
         &mut last,
         &mut issued,
-        |name, args| match name {
+        |name, args, _| match name {
             "list_windows" => Ok(json!([row()])),
             "get_window_state" => {
                 assert_eq!(args["include_screenshot"], false);
@@ -157,9 +157,136 @@ fn list_and_logical_focus_do_not_issue_input_or_collect_images() {
     )
     .unwrap();
     assert!(!issued);
+    assert_eq!(reply["window"]["foreground"], true);
     assert_eq!(reply["view"]["width"], 420);
     assert_eq!(reply["view"]["controls"][0]["ref"], "s1:4");
     assert!(reply.get("data_b64").is_none());
+}
+
+#[test]
+fn busy_or_unavailable_controller_declines_without_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    let controller = DesktopControl::new(root.path(), root.path(), true);
+    let request = request("type_text");
+    let held = controller.access.lock().unwrap();
+    let busy = controller.execute(&request, &|| false).unwrap();
+    assert_eq!(busy, failure(&request, "stale"));
+    drop(held);
+    assert_eq!(
+        controller.execute(&request, &|| false).unwrap(),
+        failure(&request, "denied")
+    );
+}
+
+#[test]
+fn focus_refuses_background_or_missing_evidence_without_observing_content() {
+    let mut req = request("focus");
+    req["binding"]["window"]["foreground"] = false.into();
+    let mut background = row();
+    background["focused"] = false.into();
+    let mut unknown = row();
+    unknown.as_object_mut().unwrap().remove("focused");
+    for target in [background, unknown] {
+        let mut last = snapshot();
+        let mut issued = false;
+        let result = perform(&req, birth, &mut last, &mut issued, |name, args, queued| {
+            assert_eq!(name, "list_windows");
+            assert_eq!(args, &json!({"pid":50}));
+            *queued = true;
+            Ok(json!([target]))
+        })
+        .unwrap();
+        assert_eq!(result, failure(&req, "denied"));
+        assert!(!issued && last.is_none());
+    }
+}
+
+#[test]
+fn focus_must_stay_unique_and_on_the_bound_process_and_window_through_observation() {
+    let mut other = row();
+    other["window_id"] = 8.into();
+    let mut ambiguous = row();
+    ambiguous["foreground"] = false.into();
+    let mut lost = row();
+    lost["focused"] = false.into();
+    let mut replaced = row();
+    replaced["birth"] = 200.125.into();
+    let mut contradicted = state();
+    contradicted["foreground"] = false.into();
+    let mut wrong_pid = state();
+    wrong_pid["pid"] = 51.into();
+    for (before, view, after) in [
+        (json!([ambiguous]), state(), json!([row()])),
+        (json!([row(), other]), state(), json!([row()])),
+        (json!([row()]), contradicted, json!([row()])),
+        (json!([row()]), wrong_pid, json!([row()])),
+        (json!([row()]), state(), json!([other])),
+        (json!([row()]), state(), json!([lost])),
+        (json!([row()]), state(), json!([replaced])),
+        (json!([row()]), state(), json!([row(), {"focused":true}])),
+    ] {
+        let mut last = snapshot();
+        let mut issued = false;
+        let mut read = false;
+        assert!(perform(
+            &request("focus"),
+            birth,
+            &mut last,
+            &mut issued,
+            |name, _, queued| {
+                *queued = true;
+                match name {
+                    "list_windows" if !read => Ok(before.clone()),
+                    "get_window_state" => {
+                        read = true;
+                        Ok(view.clone())
+                    }
+                    "list_windows" => Ok(after.clone()),
+                    _ => panic!("unexpected call {name}"),
+                }
+            }
+        )
+        .is_err());
+        assert!(last.is_none() && !issued);
+    }
+}
+
+#[test]
+fn background_typing_never_claims_focus_and_queue_boundary_is_explicit() {
+    let mut req = request("type_text");
+    req["binding"]["window"]["foreground"] = false.into();
+    req["details"]["input"]["text"] = "hello".into();
+    let mut background = row();
+    background["focused"] = false.into();
+    for (dispatch, confirm) in [(false, false), (true, false), (true, true)] {
+        let mut last = snapshot();
+        last.as_mut().unwrap().window["foreground"] = false.into();
+        let mut issued = false;
+        let mut attempts = 0;
+        let reply = perform(
+            &req,
+            birth,
+            &mut last,
+            &mut issued,
+            |name, args, queued| match name {
+                "list_windows" => Ok(json!([background])),
+                "get_window_state" => Ok(state()),
+                "type_text" => {
+                    attempts += 1;
+                    assert_eq!(args["delivery_mode"], "background");
+                    assert_eq!(args["window_id"], 7);
+                    *queued = dispatch;
+                    ensure!(confirm, "no reply");
+                    Ok(json!({"input_sent":true}))
+                }
+                _ => panic!("unexpected call {name}"),
+            },
+        );
+        assert_eq!(issued, dispatch);
+        assert_eq!(attempts, 1);
+        assert_eq!(last.is_some(), confirm);
+        assert_eq!(reply.is_ok(), confirm);
+    }
 }
 
 #[test]
@@ -167,11 +294,12 @@ fn send_once_recheck_owner_and_return_only_the_fresh_view() {
     let mut last = snapshot();
     let mut issued = false;
     let mut calls = Vec::new();
-    let reply=perform(&request("click"),birth,&mut last,&mut issued,|name,args|{
+    let reply=perform(&request("click"),birth,&mut last,&mut issued,|name,args,queued|{
         calls.push(name.to_string());
         match name {
             "list_windows"=>Ok(json!([row()])),
             "click"=>{
+                *queued = true;
                 assert_eq!(args,&json!({"pid":50,"window_id":7,"delivery_mode":"background","element_token":"s1:4"}));
                 Ok(json!({"effect":"confirmed","delivery":{"mode":"background"}}))
             }
@@ -204,7 +332,7 @@ fn send_once_recheck_owner_and_return_only_the_fresh_view() {
         birth,
         &mut last,
         &mut issued,
-        |name, _| {
+        |name, _, _| {
             assert_eq!(name, "list_windows");
             Ok(json!([row()]))
         }
@@ -242,9 +370,10 @@ fn ambiguity_after_dispatch_never_becomes_permission_to_retry() {
             birth,
             &mut last,
             &mut issued,
-            |name, _| match name {
+            |name, _, queued| match name {
                 "list_windows" if sent == 0 => Ok(json!([row()])),
                 "click" => {
+                    *queued = true;
                     sent += 1;
                     ensure!(!response.is_null(), "lost reply");
                     Ok(response.clone())
@@ -285,7 +414,7 @@ fn stale_or_edited_target_is_rejected_before_any_input() {
         let mut last = snapshot();
         let mut issued = false;
         assert!(
-            perform(&req, birth, &mut last, &mut issued, |name, _| {
+            perform(&req, birth, &mut last, &mut issued, |name, _, _| {
                 assert_eq!(name, "list_windows", "{path}");
                 Ok(json!([row()]))
             })
@@ -307,7 +436,7 @@ fn stale_or_edited_target_is_rejected_before_any_input() {
             birth,
             &mut snapshot(),
             &mut issued,
-            |name, _| {
+            |name, _, _| {
                 assert_eq!(name, "list_windows");
                 Ok(json!([changed]))
             }

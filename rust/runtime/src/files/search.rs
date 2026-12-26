@@ -316,7 +316,13 @@ impl Files {
         for component in root.strip_prefix(project)? {
             ancestor.push(component);
             if ignore.ignored(project, &ancestor, true)? {
-                return Ok(false);
+                return Err(super::error(
+                    "search_root_excluded",
+                    format!(
+                        "Search skipped: {} is excluded by project search rules.",
+                        ancestor.display()
+                    ),
+                ));
             }
         }
         let mut stack = vec![root.clone()];
@@ -343,7 +349,7 @@ impl Files {
                     || self
                         .journal_root
                         .as_ref()
-                        .is_some_and(|p| super::inside_journal(&path, p))
+                        .is_some_and(|p| super::path_within(&path, p))
                     || ignore.ignored(project, &path, kind.is_dir())?
                 {
                     continue;
@@ -380,34 +386,29 @@ impl Files {
         let matcher = glob(pattern)?;
         let mut hits = Vec::new();
         let mut total = 0;
-        let capped = self.walk(
-            &root,
-            !list,
-            cancelled,
-            &mut Coverage::default(),
-            |file, dir, _| {
-                if list {
-                    total += 1;
-                    if hits.len() < LIST {
-                        let name = file.file_name().unwrap().to_string_lossy();
-                        hits.push(if dir {
-                            format!("[dir] {name}")
-                        } else {
-                            name.into_owned()
-                        });
-                    }
-                } else if matcher.is_match(&relative(
-                    file.strip_prefix(&root).unwrap_or(file),
-                    cfg!(windows),
-                )) {
-                    hits.push(file.display().to_string());
-                    return Ok(hits.len() >= FIND);
+        let mut coverage = Coverage::default();
+        let capped = self.walk(&root, !list, cancelled, &mut coverage, |file, dir, _| {
+            if list {
+                total += 1;
+                if hits.len() < LIST {
+                    let name = file.file_name().unwrap().to_string_lossy();
+                    hits.push(if dir {
+                        format!("[dir] {name}")
+                    } else {
+                        name.into_owned()
+                    });
                 }
-                Ok(false)
-            },
-        )?;
+            } else if matcher.is_match(&relative(
+                file.strip_prefix(&root).unwrap_or(file),
+                cfg!(windows),
+            )) {
+                hits.push(file.display().to_string());
+                return Ok(hits.len() >= FIND);
+            }
+            Ok(false)
+        })?;
         let location = root.display();
-        let text = if list {
+        let mut text = if list {
             if hits.is_empty() {
                 format!("(empty) {location}")
             } else if total > hits.len() {
@@ -429,6 +430,13 @@ impl Files {
             };
             format!("{} match(es){suffix}:\n{}", hits.len(), hits.join("\n"))
         };
+        let notice = coverage.notice(0);
+        if !notice.is_empty() {
+            if hits.is_empty() {
+                text = format!("No entries found in the folders searched under {path}.");
+            }
+            text.push_str(&notice);
+        }
         Ok(result(text))
     }
 

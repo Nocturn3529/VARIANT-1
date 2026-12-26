@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{Chat, Deck};
+use super::{Chat, Deck, PendingTurn, mentions};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde_json::{Value, json};
@@ -63,12 +63,52 @@ pub(super) fn history(row: &Value) -> Vec<Chip> {
 
 pub struct File {
     pub chip: Chip,
+    pub bytes: usize,
+    pub thumbnail: Option<Thumbnail>,
     mime: Option<&'static str>,
     body: Zeroizing<String>,
     cost: usize,
 }
 
+// The pixels come from the validated attachment, never from reopening a path.
+// One texture per prepared file, even for identical basenames in different folders.
+pub struct Thumbnail {
+    pixels: eframe::egui::ColorImage,
+    texture: std::sync::OnceLock<eframe::egui::TextureHandle>,
+}
+
+impl Thumbnail {
+    fn new(source: &image::DynamicImage) -> Self {
+        let image = source.thumbnail(56, 56).into_rgba8();
+        Self {
+            pixels: eframe::egui::ColorImage::from_rgba_unmultiplied(
+                [image.width() as usize, image.height() as usize],
+                image.as_raw(),
+            ),
+            texture: Default::default(),
+        }
+    }
+
+    pub fn texture(&self, ctx: &eframe::egui::Context) -> &eframe::egui::TextureHandle {
+        self.texture.get_or_init(|| {
+            ctx.load_texture(
+                "draft attachment",
+                self.pixels.clone(),
+                eframe::egui::TextureOptions::LINEAR,
+            )
+        })
+    }
+}
+
 impl File {
+    pub fn kind(&self) -> &'static str {
+        match self.mime {
+            Some("image/png") => "PNG",
+            Some("image/jpeg") => "JPEG",
+            _ => "Text",
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         if !path.is_absolute() {
             return Err(INVALID);
@@ -172,6 +212,8 @@ impl File {
                     name: name.to_owned(),
                     image: mime.is_some(),
                 },
+                bytes: bytes.len(),
+                thumbnail: preview.as_ref().map(Thumbnail::new),
                 mime,
                 body: Zeroizing::new(body),
                 cost,
@@ -270,7 +312,84 @@ impl io::Write for Budget {
     }
 }
 
+// Keep the original snapshots, never paths to re-read on a later retry. One
+// in-flight send at a time reserves its slot before leaving the composer.
+#[derive(Default)]
+pub(crate) struct HeldDrafts {
+    entries: std::collections::VecDeque<Held>,
+    pub(crate) reviewing: bool,
+}
+
+pub(crate) struct Held {
+    pub(crate) text: String,
+    pub(crate) files: Files,
+    pub(crate) mentions: mentions::Draft,
+}
+
+impl HeldDrafts {
+    pub(super) fn full(&self) -> bool {
+        self.entries.len() >= 3
+    }
+
+    pub(super) fn hold(&mut self, mut turn: PendingTurn) {
+        turn.mentions.invalidate();
+        self.reviewing = false;
+        self.entries.push_back(Held {
+            text: turn.text,
+            files: turn.files,
+            mentions: turn.mentions,
+        });
+    }
+
+    pub(crate) fn first(&self) -> Option<&Held> {
+        self.entries.front()
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 impl Chat {
+    pub(crate) fn has_draft(&self) -> bool {
+        !self.draft.is_empty() || !self.files.is_empty() || !self.mentions.is_empty()
+    }
+
+    pub(crate) fn has_rejected(&self) -> bool {
+        self.rejected.first().is_some()
+    }
+
+    pub(crate) fn take_rejected(&mut self, from: &mut Self) {
+        self.rejected.reviewing = false;
+        self.rejected.entries.append(&mut from.rejected.entries);
+        from.rejected.reviewing = false;
+        for saved in &mut self.rejected.entries {
+            saved.mentions.invalidate();
+        }
+    }
+
+    pub(crate) fn resolve_held(&mut self, restore: bool) {
+        if !self.rejected.reviewing || self.pending.is_some() || !self.controls_idle() {
+            return;
+        }
+        self.rejected.reviewing = false;
+        let Some(mut saved) = self.rejected.entries.pop_front() else {
+            return;
+        };
+        if restore {
+            // A project or connection may have changed even while this draft
+            // stayed in the same chat. Never restore authority to old references.
+            saved.mentions.invalidate();
+            std::mem::swap(&mut self.draft, &mut saved.text);
+            std::mem::swap(&mut self.files, &mut saved.files);
+            std::mem::swap(&mut self.mentions, &mut saved.mentions);
+            self.goals.draft_edited();
+            if !saved.text.is_empty() || !saved.files.is_empty() || !saved.mentions.is_empty() {
+                self.rejected.entries.push_back(saved);
+            }
+        }
+    }
+
     pub fn has_input(&self) -> bool {
         if !self.mentions.is_empty() {
             return self.inline_attachments

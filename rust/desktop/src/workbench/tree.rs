@@ -94,7 +94,7 @@ impl Tree {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Selection {
     folder: bool,
     pub owner: Owner,
@@ -105,6 +105,20 @@ pub(crate) struct Selection {
 }
 
 impl Workspace {
+    pub fn locate(&self, path: &Path) -> Option<(Option<usize>, usize)> {
+        let root = self.listing.as_ref()?;
+        let parent = path.parent()?;
+        let (branch, dir) = if parent == root.path {
+            (None, root)
+        } else {
+            let index = self.tree.branches.iter().position(|b| b.path == parent)?;
+            (Some(index), &self.tree.branches[index])
+        };
+        let name = path.file_name()?.to_str()?;
+        let index = dir.entries.iter().position(|entry| entry.name == name)?;
+        Some((branch, index))
+    }
+
     pub fn selection(
         &self,
         owner: &Owner,
@@ -119,6 +133,12 @@ impl Workspace {
             Some(i) => self.tree.child(i)?,
             None => self.listing.as_ref()?,
         };
+        Selection::in_listing(owner, listing, index)
+    }
+}
+
+impl Selection {
+    pub(super) fn in_listing(owner: &Owner, listing: &Listing, index: usize) -> Option<Self> {
         let entry = listing.entries.get(index)?;
         Some(Selection {
             folder: entry.folder,
@@ -135,6 +155,81 @@ impl Workspace {
 }
 
 impl Selection {
+    #[cfg(target_os = "macos")]
+    pub fn contains_project(&self, candidate: &Path) -> bool {
+        let selected = self.owner.root.join(&self.path);
+        self.folder
+            && candidate
+                .ancestors()
+                .any(|p| p.as_os_str().eq_ignore_ascii_case(selected.as_os_str()))
+    }
+
+    pub fn relative(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn read_text(&self) -> io::Result<String> {
+        Ok(self.snapshot()?.text.body)
+    }
+
+    /// Read the selected identity under the editor's size and text constraints.
+    pub(super) fn snapshot(&self) -> io::Result<Snapshot> {
+        if self.folder {
+            return Err(Error::other("Choose a file to preview."));
+        }
+        let file = disk::load(&self.owner.root, &self.path, self.location)?;
+        #[cfg(not(windows))]
+        if !file.is_entry(self.location, self.inode) {
+            return Err(Error::other(
+                "The file changed. Refresh Files and select it again.",
+            ));
+        }
+        Ok(file)
+    }
+
+    pub fn folder_reference(&self) -> Option<String> {
+        if !self.folder {
+            return None;
+        }
+        let path = self.path.to_str()?;
+        if path.is_empty()
+            || path.len() > 4096
+            || path.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+        {
+            return None;
+        }
+        Some(format!(
+            "Project folder: {}",
+            serde_json::to_string(path).ok()?
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn trash(&self, root: &Path) -> io::Result<()> {
+        use objc2_foundation::{NSFileManager, NSURL};
+        if self.owner.root != root {
+            return Err(Error::other("Project changed. Refresh Files."));
+        }
+        let manager = NSFileManager::defaultManager();
+        let path = self.verified_path()?;
+        let url = if self.folder {
+            NSURL::from_directory_path(path)
+        } else {
+            NSURL::from_file_path(path)
+        }
+        .ok_or_else(|| Error::other("This item cannot be moved to Trash."))?;
+        // No unlink or permanent-delete fallback, including on unsupported volumes.
+        manager
+            .trashItemAtURL_resultingItemURL_error(&url, None)
+            .map_err(|_| {
+                Error::other(
+                    "Could not confirm the move. Check Files and Trash before trying again.",
+                )
+            })
+    }
+
     pub fn name(&self) -> &str {
         self.path
             .file_name()
@@ -202,5 +297,36 @@ impl Selection {
             .map_err(
                 |_| "Could not read this file. Refresh Files and choose a regular file up to 6 MB.",
             )
+    }
+}
+
+#[cfg(all(test, unix))]
+mod reference_tests {
+    use super::*;
+    #[test]
+    fn folder_references_are_relative_text_only_and_never_attachment_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owner {
+            chat: "a".into(),
+            root: dir.path().canonicalize().unwrap(),
+        };
+        let name = "folder with spaces";
+        std::fs::create_dir(owner.root.join(name)).unwrap();
+        std::fs::write(owner.root.join(name).join("private"), "ignored").unwrap();
+        let mut ws = Workspace::default();
+        let task = ws.request(Action::Refresh).unwrap();
+        ws.complete(task.run(&owner.root));
+        let entry = ws.entry(&owner, None, 0).unwrap();
+        assert_eq!(
+            entry.folder_reference().as_deref(),
+            Some(r#"Project folder: "folder with spaces""#)
+        );
+        assert!(entry.read().is_err() && ws.selection(&owner, None, 0).is_none());
+        assert!(!ws.tree.expanded());
+        #[cfg(target_os = "macos")]
+        {
+            assert!(entry.contains_project(&owner.root.join(name).join("nested")));
+            assert!(!entry.contains_project(&owner.root.join("folder with spaces2")));
+        }
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::credentials::subscription::{principal, status, with_access};
+use crate::credentials::subscription::{inspect_token, principal, status};
 use axum::{
     extract::OriginalUri,
     http::{HeaderMap, Method},
@@ -179,8 +179,13 @@ async fn google_pkce_sealed_login_rechecks_exact_project_on_refresh() -> Result<
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let account = || Account::open(PROVIDER, &f.key);
     assert!(account()?.start().await.is_err());
-    let pending = account()?
+    assert!(account()?
         .start_google(&f.source, Enrollment::default())
+        .await
+        .is_err());
+    assert!(received.lock().unwrap().is_empty());
+    let pending = account()?
+        .google_handshake(&f.source, Enrollment::default())
         .await?;
     let url = reqwest::Url::parse(pending.verification().0)?;
     let fields: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
@@ -207,16 +212,20 @@ async fn google_pkce_sealed_login_rechecks_exact_project_on_refresh() -> Result<
     let login = principal(PROVIDER, &row).unwrap();
     assert!(account()?.refresh(row.clone()).await.is_err());
     assert!(account()?
-        .refresh_google(&f.source, row.clone(), || false)
+        .refresh_google(&f.source, row.clone(), || true)
+        .await
+        .is_err());
+    assert!(account()?
+        .google_renew(&f.source, row.clone(), || false)
         .await
         .is_err());
     let next = account()?
-        .refresh_google(&f.source, row, || true)
+        .google_renew(&f.source, row, || true)
         .await?
         .finish(PROVIDER)?;
     assert!(f.source.verifies(&f.key, &next));
     assert_eq!(principal(PROVIDER, &next).unwrap(), login);
-    assert!(with_access(
+    assert!(inspect_token(
         &account()?.store,
         PROVIDER,
         &next,
@@ -225,7 +234,7 @@ async fn google_pkce_sealed_login_rechecks_exact_project_on_refresh() -> Result<
     )?);
     for _ in ["changed account", "missing account", "changed project"] {
         assert!(account()?
-            .refresh_google(&f.source, next.clone(), || true)
+            .google_renew(&f.source, next.clone(), || true)
             .await
             .is_err());
     }

@@ -44,6 +44,18 @@ fn size(row: &Value) -> Result<usize> {
     Ok(out.0)
 }
 
+fn page_size(row: &mut Value) -> Result<usize> {
+    let bytes = size(row)?;
+    // display::merge already placed the full passages in ordered steps.
+    // Avoid losing the reply to the page limit just because those passages
+    // also have a second representation for older transcript readers.
+    if bytes > MAX_BYTES - 2 && row["provider_summaries"].is_array() && row["steps"].is_array() {
+        row.as_object_mut().unwrap().remove("provider_summaries");
+        return size(row);
+    }
+    Ok(bytes)
+}
+
 impl store::SessionStore {
     pub fn saved_assistant_text(&self, sid: &str, node: &str) -> Result<String> {
         self.read(|snapshot| {
@@ -105,6 +117,9 @@ impl Snapshot<'_> {
             return Ok(None);
         };
         let owner = store::resolve(self.db, sid)?;
+        if entry["project"].is_object() {
+            entry["branch_id"] = json!(owner.branch_id);
+        }
         let ids = history::ordered(self.db, &cid, &head)?;
         let total = ids.len();
         let (end, limit) = match before {
@@ -125,7 +140,7 @@ impl Snapshot<'_> {
             let mut row = self
                 .visible_messages(&cid, &state, std::slice::from_ref(id))?
                 .remove(0);
-            let mut len = size(&row)?;
+            let mut len = page_size(&mut row)?;
             if len > MAX_BYTES - 2 {
                 row = json!({"node_id":id,"role":row["role"],"ts":row["ts"],
                     "text":"Message too large for this view.","content_omitted":true});
@@ -155,4 +170,23 @@ impl Snapshot<'_> {
             earlier,
         }))
     }
+}
+
+#[test]
+fn long_passages_can_fit_alongside_the_reply_after_deduplicating_history() {
+    let pages: Vec<_> = (1..=48)
+        .map(|n| {
+            json!({"kind":"thinking","label":"Reasoning",
+        "id":format!("thought_{n:032x}"),"source":"provider_reasoning","status":"done",
+        "segment":1,"summary_page":n,"summary_revision":2,"detail":"範".repeat(16_000)})
+        })
+        .collect();
+    let mut row = json!({"role":"assistant","text":"answer","provider_summaries":pages});
+    super::display::merge(&mut row);
+    assert!(size(&row).unwrap() > MAX_BYTES);
+    assert!(page_size(&mut row).unwrap() <= MAX_BYTES - 2);
+    assert_eq!(row["steps"].as_array().unwrap().len(), 48);
+    assert_eq!(row["steps"][47]["summary_page"], 48);
+    assert_eq!(row["steps"][47]["detail"], "範".repeat(16_000));
+    assert_eq!(row["text"], "answer");
 }

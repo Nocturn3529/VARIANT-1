@@ -27,6 +27,31 @@ pub(super) struct Binding {
     pub(super) nonce: String,
     pub(super) managed_epoch: Option<u64>,
     revision: i64,
+    scope: Value,
+}
+
+pub(super) fn owner_scope(
+    store: &variant1_host::sessions::SessionStore,
+    chat: &str,
+) -> Result<Value> {
+    let (head, project, _) = store.project_workspace_at_head(chat)?;
+    Ok(
+        json!({"chat_id":head.session_id,"conversation_id":head.conversation_id,
+        "branch_id":head.branch_id,"workspace_revision":project["project_revision"]}),
+    )
+}
+
+impl Binding {
+    pub(super) fn permits(&self, scope: &Value) -> bool {
+        [
+            "chat_id",
+            "conversation_id",
+            "branch_id",
+            "workspace_revision",
+        ]
+        .iter()
+        .all(|key| self.scope[*key] == scope[*key])
+    }
 }
 
 impl External {
@@ -136,13 +161,40 @@ impl External {
 
 impl Browser {
     pub(super) async fn binding(&self, chat: &str) -> Result<(Value, Option<Binding>)> {
+        let _guard = self.external.changed.lock().await;
+        self.binding_locked(chat).await
+    }
+
+    async fn binding_locked(&self, chat: &str) -> Result<(Value, Option<Binding>)> {
         let prefs = self.preferences.clone();
         let id = chat.to_owned();
-        let mut info = tokio::task::spawn_blocking(move || prefs.stored(&id)).await??;
-        let binding = self
-            .external
-            .approved(chat, &info)
-            .filter(|entry| entry.managed_epoch == self.managed_epoch());
+        let sessions = self.sessions.clone();
+        let approved = self.external.approved.lock().unwrap().contains_key(chat);
+        let (mut info, scope) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let info = prefs.stored(&id)?;
+            let scope = if approved {
+                Some(owner_scope(&sessions, &id)?)
+            } else {
+                None
+            };
+            Ok((info, scope))
+        })
+        .await??;
+        let binding = self.external.approved(chat, &info).filter(|entry| {
+            entry.managed_epoch == self.managed_epoch()
+                && scope.as_ref().is_some_and(|s| entry.permits(s))
+        });
+        if approved && binding.is_none() {
+            {
+                let mut host = self.inside.lock().unwrap();
+                host.revoke_trace(chat, None);
+                host.observations.forget_chat(chat);
+                if host.viewed == chat {
+                    host.capture = None;
+                }
+            }
+            self.external.retire(chat).await?;
+        }
         info["selection"] = preferences::public(&info["selection"]);
         if binding.is_some() {
             info["approved_for_process"] = true.into();
@@ -158,7 +210,7 @@ impl Browser {
         selection: &Value,
     ) -> Result<Value> {
         let _guard = self.external.changed.lock().await;
-        let (_, binding) = self.binding(chat).await?;
+        let (_, binding) = self.binding_locked(chat).await?;
         ensure!(
             binding.is_some_and(|grant| grant.managed_epoch == Some(epoch)
                 && grant.revision == revision
@@ -187,13 +239,15 @@ impl Browser {
         revision: i64,
         confirmed: bool,
         managed_epoch: Option<u64>,
+        review_scope: Option<String>,
     ) -> Result<Value> {
         let _guard = self.external.changed.lock().await;
         ensure!(managed_epoch == self.managed_epoch(), preferences::STALE);
         let prefs = self.preferences.clone();
         let id = chat.to_owned();
         let runtime = self.external.runtime.clone();
-        let (prefs, chosen) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let sessions = self.sessions.clone();
+        let (prefs, chosen, scope) = tokio::task::spawn_blocking(move || -> Result<_> {
             ensure!(
                 prefs.stored(&id)?["revision"] == revision,
                 preferences::STALE
@@ -211,6 +265,16 @@ impl Browser {
                         .is_some_and(|m| m.contains(&selection["mode"])),
                     preferences::UNSUPPORTED
                 );
+                if matches!(field(&selection, "mode"), "managed" | "personal")
+                    && selection.get("executable_path").is_none()
+                {
+                    let engine = if selection["headed"] == false {
+                        "headless_available"
+                    } else {
+                        "headed_available"
+                    };
+                    ensure!(catalog[engine] == true, preferences::UNSUPPORTED);
+                }
                 if selection["record_sessions"] == true {
                     ensure!(
                         catalog["fields"].as_array().is_some_and(|fields| fields
@@ -220,7 +284,24 @@ impl Browser {
                     );
                 }
             }
-            Ok((prefs, selection))
+            let scope = if selection["mode"] == "embedded" {
+                Value::Null
+            } else {
+                owner_scope(&sessions, &id)?
+            };
+            if let Some(expected) = review_scope {
+                ensure!(
+                    super::settings::digest(&scope)? == expected,
+                    preferences::STALE
+                );
+                if selection["mode"] == "personal" {
+                    ensure!(
+                        runtime.personal_copies(&id, &scope)?.contains(&selection),
+                        preferences::UNSUPPORTED
+                    );
+                }
+            }
+            Ok((prefs, selection, scope))
         })
         .await??;
         let next = if chosen["mode"] == "embedded" {
@@ -228,6 +309,7 @@ impl Browser {
         } else {
             Some(Binding {
                 selection: chosen.clone(),
+                scope,
                 nonce: secret()?,
                 managed_epoch,
                 revision: revision.checked_add(1).context(preferences::STALE)?,
@@ -366,5 +448,75 @@ impl Request<'_> {
         } else {
             anyhow::bail!("Could not confirm the external browser result. Check the session.")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_branch_revokes_only_its_own_browser_approval() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = variant1_host::sessions::SessionStore::open(root.path())?;
+        let first = store.active()?.session_id;
+        let second = store.create("other", "request")?.session_id;
+        let artifacts =
+            variant1_runtime::artifacts::ArtifactStore::open(root.path().join("artifacts"))?;
+        let browser = Browser::new(
+            Default::default(),
+            store.clone(),
+            Arc::new(artifacts),
+            root.path(),
+            root.path(),
+            false,
+            None,
+        )?;
+        let selection = preferences::normalize(
+            &json!({"mode":"managed","headed":false,"record_sessions":false}),
+        )?;
+        for chat in [&first, &second] {
+            browser.preferences.select(chat, &selection, 0)?;
+            let grant = Binding {
+                selection: selection.clone(),
+                nonce: secret()?,
+                managed_epoch: None,
+                revision: 1,
+                scope: owner_scope(&store, chat)?,
+            };
+            browser
+                .external
+                .approved
+                .lock()
+                .unwrap()
+                .insert(chat.clone(), grant);
+        }
+        let (_, grant) = browser.binding(&first).await?;
+        let grant = grant.unwrap();
+        assert!(!grant.permits(&owner_scope(&store, &second)?));
+        let before = store.head(&first)?;
+        store.append(&before, &[json!({"role":"user","text":"normal progress"})])?;
+        assert!(browser.binding(&first).await?.1.is_some());
+        browser
+            .external
+            .approved
+            .lock()
+            .unwrap()
+            .get_mut(&first)
+            .unwrap()
+            .scope["branch_id"] = "old".into();
+        let (info, current) = browser.binding(&first).await?;
+        assert!(current.is_none());
+        assert_ne!(info["approved_for_process"], true);
+        assert!(!browser
+            .external
+            .approved
+            .lock()
+            .unwrap()
+            .contains_key(&first));
+        assert!(browser.binding(&second).await?.1.is_some());
+        store.set_project_snapshot(&second, root.path().to_str())?;
+        assert!(browser.binding(&second).await?.1.is_none());
+        Ok(())
     }
 }

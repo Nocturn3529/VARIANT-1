@@ -1,17 +1,74 @@
+mod inline;
 mod transfer;
 use super::*;
 use serde_json::json;
 use std::{collections::HashMap, time::Instant};
 use transfer::{Phase, Transfer};
 
+// Keep the native title and buttons for the Window menu, accessibility and
+// close handling. Only the background and title text move into the content.
+pub(super) fn utility_viewport(builder: ViewportBuilder) -> ViewportBuilder {
+    if cfg!(target_os = "macos") {
+        builder
+            .with_fullsize_content_view(true)
+            .with_title_shown(false)
+            .with_titlebar_shown(false)
+            .with_titlebar_buttons_shown(true)
+    } else {
+        builder
+    }
+}
+
+fn title_region(top: Rect, controls: f32) -> Rect {
+    let left = (top.left() + 84.).min(top.right());
+    Rect::from_min_max(
+        pos2(left, top.top()),
+        pos2((top.right() - controls).max(left), top.bottom()),
+    )
+}
+
+pub(super) fn drag_title(ui: &mut Ui, area: Rect) {
+    let drag = ui.interact(
+        area,
+        ui.scope_id().with("detached title drag"),
+        Sense::drag(),
+    );
+    if drag.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+pub(super) fn utility_title(ui: &mut Ui, label: &str) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+    ui.painter().rect_filled(top, 0., INK);
+    ui.painter().hline(top.x_range(), top.bottom(), (1., EDGE));
+    let area = title_region(top, 95.);
+    drag_title(ui, area);
+    crate::widgets::fit_font(ui.painter(), area, label, crate::art::semibold(12.), PAPER);
+}
+
 #[derive(Default)]
 pub(crate) struct Windows {
     pub(super) supported: bool,
     entries: HashMap<String, Window>,
-    to_detach: Option<(u64, String, String)>,
+    inline: Option<inline::Split>,
+    to_detach: Option<SidebarTransfer>,
+}
+
+// The host requires the main connection to view the target before it can transfer
+// it. Keep the previous selection local and restore it only for this handoff.
+struct SidebarTransfer {
+    epoch: u64,
+    owner: String,
+    request: String,
+    previous: String,
 }
 
 struct Window {
+    previous: Option<String>,
     handoff: Transfer,
     view: Box<Desktop>,
     draft_moved: bool,
@@ -97,10 +154,11 @@ fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
     to.files = std::mem::take(&mut from.files);
     to.mentions = std::mem::take(&mut from.mentions);
     to.mentions.invalidate();
+    to.take_rejected(from);
     from.draft_mentions = false;
 }
 
-fn idle(view: &Desktop) -> bool {
+pub(super) fn idle(view: &Desktop) -> bool {
     view.deck.ready()
         && !view.continuity.writing()
         && !view.attachments.busy()
@@ -121,6 +179,14 @@ fn idle(view: &Desktop) -> bool {
 }
 
 impl Windows {
+    pub(super) fn detached(&self, id: &str) -> bool {
+        self.contains(id) && self.inline.as_ref().is_none_or(|s| s.owner != id)
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.entries.len()
+    }
+
     pub(super) fn take_quit(&mut self) -> bool {
         let mut quit = false;
         for w in self.entries.values_mut() {
@@ -149,11 +215,30 @@ impl Windows {
     }
 
     pub(super) fn reset(&mut self, deck: &mut Deck) {
+        self.inline = None;
         self.supported = false;
         self.to_detach = None;
         for (_, mut w) in self.entries.drain() {
             w.restore(deck);
         }
+    }
+
+    pub(super) fn opening(&self, id: &str) -> bool {
+        self.contains(id) || self.to_detach.as_ref().is_some_and(|p| p.owner == id)
+    }
+
+    pub(super) fn request_dock(&mut self, id: &str) {
+        if let Some(window) = self.entries.get_mut(id)
+            && window.handoff.phase == Phase::Live
+        {
+            window.dock = true;
+        }
+    }
+
+    pub(super) fn dockable(&self, id: &str) -> bool {
+        self.entries
+            .get(id)
+            .is_some_and(|w| w.handoff.phase == Phase::Live)
     }
 
     pub(super) fn contains(&self, id: &str) -> bool {
@@ -326,7 +411,17 @@ impl Window {
                 self.view.post(Some(self.handoff.session()));
             }
         }
-        self.view.attachments.poll(&mut self.view.deck);
+        if self.handoff.phase == Phase::Live
+            && self.view.link.is_some()
+            && self.view.deck.active == self.handoff.owner
+            && self.view.deck.epoch == self.handoff.epoch
+        {
+            self.view.attachments.poll(&mut self.view.deck);
+        } else {
+            // Never apply a read from a previous handoff, even after returning
+            // to the same chat and transport epoch.
+            self.view.attachments = Default::default();
+        }
         if std::mem::take(&mut self.dock) && self.handoff.phase == Phase::Live {
             if idle(&self.view) {
                 self.request(main, Phase::Returning)
@@ -363,13 +458,32 @@ impl Window {
         ViewportId::from_hash_of(("chat", &self.handoff.owner, &self.handoff.id))
     }
 
+    fn escape(&mut self, ctx: &Context) {
+        if self.dock
+            || self.handoff.phase != Phase::Live
+            || self.view.deck.epoch != self.handoff.epoch
+            || self.view.deck.active != self.handoff.owner
+            || !self.view.draft_had_focus(ctx)
+            || self.view.attachments.reviewing()
+            || self.view.footer_ui.blocking()
+            || self.view.deck.questions.pending(&self.handoff.owner)
+            || self.view.dismiss_composer(ctx)
+        {
+            return;
+        }
+        let cmd = self.view.deck.cancel();
+        self.view.post(cmd);
+    }
+
     fn render(&mut self, ctx: &Context, quitting: bool) {
         let id = self.viewport();
         let name = self.view.deck.title().to_string();
-        let builder = ViewportBuilder::default()
-            .with_title(format!("{name} · VARIANT-1"))
-            .with_inner_size([745., 710.])
-            .with_min_inner_size([380., 375.]);
+        let builder = utility_viewport(
+            ViewportBuilder::default()
+                .with_title(format!("{name} · VARIANT-1"))
+                .with_inner_size([745., 710.])
+                .with_min_inner_size([380., 375.]),
+        );
         ctx.show_viewport_immediate(id, builder, |ui, _| {
             let ctx = ui.ctx().clone();
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -395,20 +509,29 @@ impl Window {
             let rect = ui.max_rect();
             let top = Rect::from_min_size(rect.min, vec2(rect.width(), 44.));
             ui.painter().rect_filled(rect, 0., INK);
-            ui.painter().rect_filled(top, 0., PANEL);
+            ui.painter().rect_filled(
+                top,
+                0.,
+                if cfg!(target_os = "macos") {
+                    INK
+                } else {
+                    PANEL
+                },
+            );
             ui.painter().hline(top.x_range(), top.bottom(), (1., EDGE));
             let back = Rect::from_center_size(top.right_center() - vec2(66., 0.), vec2(105., 29.));
             let agents = Rect::from_center_size(back.left_center() - vec2(41., 0.), vec2(70., 29.));
-            fit(
-                ui.painter(),
+            let title = if cfg!(target_os = "macos") {
+                let area = title_region(top, top.right() - agents.left() + 10.);
+                drag_title(ui, area);
+                area
+            } else {
                 Rect::from_min_max(
                     top.min + vec2(16., 0.),
                     pos2(agents.left() - 10., top.bottom()),
-                ),
-                &name,
-                14.,
-                PAPER,
-            );
+                )
+            };
+            fit(ui.painter(), title, &name, 14., PAPER);
             let mut body = Rect::from_min_max(top.left_bottom(), rect.max);
             if self.handoff.phase == Phase::Live {
                 body.min.y = self.view.trial_banner(ui, body.min, body.width());
@@ -434,9 +557,21 @@ impl Window {
                 let foot = Rect::from_min_max(body.left_bottom() - vec2(0., 25.), body.max);
                 body.max.y = foot.top();
                 if !self.view.pinned_agents(ui, agents, body) {
-                    self.view.conversation(ui, body);
+                    if ui.is_enabled()
+                        && self.view.draft_had_focus(&ctx)
+                        && !self.view.attachments.reviewing()
+                        && !Popup::is_any_open(&ctx)
+                        && ctx.input_mut(|i| take_key(i, Modifiers::NONE, Key::Escape))
+                    {
+                        self.escape(&ctx);
+                    }
+                    self.view.conversation(ui, body, true);
                 }
                 self.view.footer(ui, foot);
+                #[cfg(any(windows, target_os = "linux", test))]
+                if !quitting {
+                    self.view.attachment_modal(&ctx, self.dock);
+                }
                 self.view.footer_surfaces(
                     &ctx,
                     quitting || self.dock || self.view.attachments.reviewing(),
@@ -495,13 +630,24 @@ impl Desktop {
                 .deck
                 .switching
                 .as_ref()
-                .map(|(key, _)| (self.deck.epoch, id.to_owned(), key.clone()));
+                .map(|(key, _)| SidebarTransfer {
+                    epoch: self.deck.epoch,
+                    owner: id.to_owned(),
+                    request: key.clone(),
+                    previous: self.deck.active.clone(),
+                });
             self.post(Some(cmd));
         }
     }
 
     pub(super) fn finish_sidebar_detach(&mut self, ctx: &Context) {
-        let Some((epoch, id, request)) = &self.windows.to_detach else {
+        let Some(SidebarTransfer {
+            epoch,
+            owner: id,
+            request,
+            ..
+        }) = &self.windows.to_detach
+        else {
             return;
         };
         if *epoch == self.deck.epoch
@@ -523,9 +669,30 @@ impl Desktop {
                 .sessions
                 .iter()
                 .any(|row| row.id == *id && !row.archived);
-        self.windows.to_detach = None;
-        if ready {
+        if let Some(pending) = self.windows.to_detach.take()
+            && ready
+        {
             self.detach(ctx);
+            if let Some(window) = self.windows.entries.get_mut(&pending.owner) {
+                window.previous = Some(pending.previous);
+            } else {
+                self.restore_selection(&pending.previous);
+            }
+        }
+    }
+
+    fn restore_selection(&mut self, previous: &str) {
+        if !previous.is_empty()
+            && !self.quit_active()
+            && !self.windows.contains(previous)
+            && self
+                .deck
+                .sessions
+                .iter()
+                .any(|s| s.id == previous && !s.archived)
+        {
+            let cmd = self.deck.navigate(Some(previous));
+            self.post(cmd);
         }
     }
 
@@ -580,6 +747,7 @@ impl Desktop {
         self.windows.entries.insert(
             owner.clone(),
             Window {
+                previous: None,
                 handoff: Transfer::new(owner, epoch),
                 view,
                 draft_moved: false,
@@ -597,8 +765,17 @@ impl Desktop {
 
     pub(super) fn poll_windows(&mut self, ctx: &Context) {
         let mut windows = std::mem::take(&mut self.windows.entries);
+        let mut restore = None;
         windows.retain(|id, w| {
             w.poll(self, ctx);
+            if self.deck.active != *id
+                || self.deck.switching.is_some()
+                || self.deck.epoch != w.handoff.epoch
+            {
+                w.previous = None;
+            } else if matches!(w.handoff.phase, Phase::Live | Phase::Closed) {
+                restore = w.previous.take();
+            }
             if w.handoff.phase != Phase::Closed {
                 return true;
             }
@@ -613,6 +790,10 @@ impl Desktop {
             false
         });
         self.windows.entries = windows;
+        if let Some(previous) = restore {
+            self.restore_selection(&previous);
+        }
+        self.windows.prune_inline();
     }
 
     pub(super) fn window_placeholder(&mut self, ui: &mut Ui, r: Rect) -> bool {
@@ -646,8 +827,8 @@ impl Desktop {
 
     pub(super) fn show_windows(&mut self, ctx: &Context) {
         let quitting = self.quit_active();
-        for window in self.windows.entries.values_mut() {
-            if window.draft_moved {
+        for (id, window) in &mut self.windows.entries {
+            if window.draft_moved && !self.windows.inline.as_ref().is_some_and(|s| s.owner == *id) {
                 window.render(ctx, quitting)
             }
         }
@@ -656,9 +837,6 @@ impl Desktop {
 
 #[cfg(feature = "smoke")]
 impl Windows {
-    pub(crate) fn count(&self) -> usize {
-        self.entries.len()
-    }
     pub(crate) fn active(&mut self, owner: &str) -> Option<&mut Desktop> {
         let w = self.entries.get_mut(owner)?;
         if w.handoff.phase == Phase::Live && w.view.deck.ready() {
@@ -688,6 +866,27 @@ impl Windows {
 mod tests {
     use super::*;
     use crate::deck::attachments::File;
+
+    #[test]
+    fn utility_chrome_preserves_the_system_title_and_keeps_drag_off_controls() {
+        let builder = utility_viewport(ViewportBuilder::default().with_title("Overview"));
+        assert_eq!(builder.title.as_deref(), Some("Overview"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(builder.title_shown, Some(false));
+            assert_eq!(builder.titlebar_shown, Some(false));
+            assert_eq!(builder.titlebar_buttons_shown, Some(true));
+            assert_eq!(builder.fullsize_content_view, Some(true));
+        } else {
+            assert_eq!(builder.titlebar_shown, None);
+        }
+        for (width, buttons) in [(380., 210.), (460., 85.), (960., 85.)] {
+            let top = Rect::from_min_size(pos2(3., 2.), vec2(width, 34.));
+            let drag = title_region(top, buttons);
+            assert!(drag.is_positive());
+            assert!(drag.left() >= top.left() + 84.);
+            assert!(drag.right() <= top.right() - buttons);
+        }
+    }
 
     #[test]
     fn transfer_moves_the_one_draft_and_files_without_changing_another_chat() {

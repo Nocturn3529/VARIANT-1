@@ -1,7 +1,7 @@
 use super::{
     configured_model, first, google, qualification, ChatProfile, Group, ModelAccess, Rule,
 };
-use crate::credentials::subscription::{WORKSPACE, WORKSPACE_BASE};
+use crate::credentials::subscription::{CHATGPT, WORKSPACE, WORKSPACE_BASE};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -13,6 +13,7 @@ pub(super) fn supported(rules: &[Rule], model: &str, adapter: &str) -> bool {
 
 pub(super) fn destination(id: &str) -> Option<&'static str> {
     match id {
+        CHATGPT => Some(crate::models::chatgpt::BASE),
         WORKSPACE => Some(WORKSPACE_BASE),
         google::PROVIDER => Some(google::BASE),
         _ => None,
@@ -25,6 +26,9 @@ pub(super) fn selected<'a>(
     discovered: &BTreeMap<String, Vec<Value>>,
 ) -> Option<(Vec<&'a Value>, bool)> {
     let account = &cloud["oauth"][id];
+    if id == CHATGPT && !crate::models::chatgpt::valid_listing(&account["workspace_models"]) {
+        return None;
+    }
     let saved = account["workspace_models"].as_array()?;
     if account
         .get("listing_unavailable")
@@ -86,14 +90,19 @@ pub(super) fn group(
             continue;
         };
         profile.grant = Some(grant.clone());
-        if id == WORKSPACE {
+        if id == CHATGPT {
+            profile.plan_summaries = row["supports_reasoning_summaries"] == true;
+        }
+        if matches!(id, CHATGPT | WORKSPACE) {
             profile.workspace_reasoning =
                 crate::models::efforts::Workspace::from_row(row).map(Into::into);
         }
         group.add(cloud, rules, id, profile, row, live.then_some(row));
     }
-    if let Some(model) = configured_model(cloud, id) {
-        first(&mut group.rows, model);
+    if id != CHATGPT {
+        if let Some(model) = configured_model(cloud, id) {
+            first(&mut group.rows, model);
+        }
     }
     group
 }

@@ -50,6 +50,16 @@ fn cursor(head: &SessionHead, node: &str, count: usize, mut hash: Sha256) -> Val
 impl Canonical {
     pub(super) fn read(db: &Connection, head: &SessionHead, covered: &Value) -> Result<Self> {
         let ids = history::ancestry(db, &head.conversation_id, &head.head_node_id)?;
+        Self::read_ancestry(db, head, covered, &ids)
+    }
+
+    // Reuse the exact ancestry already resolved under the same store lock.
+    pub(super) fn read_ancestry(
+        db: &Connection,
+        head: &SessionHead,
+        covered: &Value,
+        ids: &[String],
+    ) -> Result<Self> {
         ensure!(
             ids.last().map(String::as_str).unwrap_or_default() == head.head_node_id,
             "invalid conversation head"
@@ -73,7 +83,7 @@ impl Canonical {
              FROM json_each(?) wanted CROSS JOIN conversation_node n ON n.node_id=wanted.value
              WHERE n.conversation_id=? ORDER BY wanted.key",
         )?;
-        let mut rows = stmt.query(params![serde_json::to_string(&ids)?, head.conversation_id])?;
+        let mut rows = stmt.query(params![serde_json::to_string(ids)?, head.conversation_id])?;
         let mut records = Vec::with_capacity(ids.len());
         for (index, id) in ids.iter().enumerate() {
             let row = rows.next()?.context("missing canonical node")?;

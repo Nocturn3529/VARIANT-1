@@ -193,9 +193,10 @@ impl RequestPolicy {
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&v| v > 0)
                 .unwrap_or(defaults.max_tokens),
-            reasoning_tokens: integer(&sampling["reasoning_max_tokens"])
-                .unwrap_or(1_024)
-                .max(1),
+            reasoning_tokens: match integer(&sampling["reasoning_max_tokens"]) {
+                Some(n) if n < 0 => 1,
+                value => value.unwrap_or(1_024),
+            },
         }
     }
 

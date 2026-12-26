@@ -1,4 +1,4 @@
-"""Personal xAI account controls with disposable sealed records and no provider requests."""
+"""Retired Grok sign-ins and independent xAI key controls with disposable sealed records and no provider requests."""
 
 import json
 import os
@@ -9,7 +9,10 @@ import pytest
 
 from tests.host.test_host import BINARY, ROOT, frame, native_session, running
 from tests.host.test_credentials import FIRST, MODEL, SECOND, command, options, safe, selected
+from tests.host.test_key_review import apply, draft, offer
 from tests.models.test_provider_setup import config, entry
+from tests.models.test_provider_recovery import command as recovery
+
 XAI_DEFAULT_SCOPE = "openid profile email offline_access grok-cli:access api:access"
 XAI_GROK_CLI_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 
@@ -77,10 +80,12 @@ def install(root, settings):
     return path
 
 
-def personal(row, status, policy, fallback):
-    assert "oauth" in row["auth_methods"]
-    assert status["personal_pkce"] is True and status["auth_flow"] == "pkce"
-    assert status["policy"] == policy and status["key_after_disconnect"] is fallback
+def retired(row, status, policy):
+    assert row["auth_methods"] == ["oauth"]
+    assert "api_key_review" not in row and "personal_pkce" not in status
+    assert status["policy"] == policy and status["key_after_disconnect"] is False
+    assert status["stored"] and status["disconnect_only"]
+    assert not status["connected"] and not status["usable"] and not status["needs_refresh"]
 
 
 def observe(root, settings, *, detached=False, stale=False):
@@ -121,22 +126,18 @@ def qualified(groups):
 
 
 @pytest.mark.parametrize("expired", [False, True], ids=["valid", "refreshable"])
-def test_passive_xai_subscription_status_is_private_and_uses_responses(tmp_path, settings, expired):
+def test_passive_xai_subscription_is_private_and_disconnected(tmp_path, settings, expired):
     cloud = settings["cloud"]
     if expired:
         cloud["oauth"][NAME]["expires_at"] = 1
     else:
         cloud["credential_pools"].pop(NAME)
     row, status, groups = observe(tmp_path, settings, detached=True)
-    personal(row, status, "subscription_first", expired)
-    assert row["configured"] and not row["api_key_configured"]
-    assert row["auth_style"] == "oauth" and row["api_style"] == status["adapter"] == "xai.responses"
+    retired(row, status, "subscription_first")
+    assert not row["configured"] and not row["api_key_configured"]
+    assert row["auth_style"] == "oauth"
     assert row["base_url"] == BASE and not row["base_url_editable"]
-    assert status["stored"] and status["connected"] and not status["managed_external"]
-    assert status["usable"] is not expired and status["needs_refresh"] is expired
-    assert status["transport"] == "responses" and status["auth_flow"] == "pkce"
-    assert not status["scope"]
-    qualified(groups)
+    assert not status["scope"] and not groups
 
 
 @pytest.mark.parametrize("replacement", [
@@ -158,7 +159,7 @@ def test_invalid_subscription_never_activates_the_stored_key(tmp_path, settings,
         assert "oauth" not in row["auth_methods"]
 
 
-@pytest.mark.parametrize("policy", ["subscription_only", "invalid-policy"])
+@pytest.mark.parametrize("policy", ["subscription_only", "subscription_first", "try_both", "invalid-policy"])
 def test_missing_subscription_does_not_authorize_a_key_for_this_policy(tmp_path, settings, policy):
     cloud = settings["cloud"]
     cloud["oauth"].pop(NAME)
@@ -166,8 +167,8 @@ def test_missing_subscription_does_not_authorize_a_key_for_this_policy(tmp_path,
     row, status, groups = observe(tmp_path, settings)
     assert not status["stored"] and not status["connected"]
     assert not row["configured"] and not groups
-    if policy == "subscription_only":
-        personal(row, status, policy, False)
+    if policy != "invalid-policy":
+        assert row["api_key_review"]["xai_key_only"] and row["auth_methods"] == ["api_key"]
     else:
         assert "oauth" not in row["auth_methods"]
 
@@ -180,9 +181,9 @@ def test_explicit_key_only_uses_only_the_enabled_api_key_and_chat_transport(tmp_
         cloud["credential_pools"].pop(NAME)
     elif key == "disabled":
         cloud["credential_pools"][NAME][0]["enabled"] = False
-    row, _, groups = observe(tmp_path, settings, stale=key == "authorized")
-    assert "oauth" not in row["auth_methods"]
-    assert row["auth_style"] == "api_key" and row["api_style"] == "openai.chat_completions"
+    row, status, groups = observe(tmp_path, settings, stale=key == "authorized")
+    retired(row, status, "api_key_only")
+    assert row["api_style"] == "openai.chat_completions"
     assert row["base_url"] == BASE and not row["base_url_editable"]
     expected = key == "authorized"
     assert row["configured"] is expected and row["api_key_configured"] is expected
@@ -216,19 +217,16 @@ def disconnect(ws, request, payload, *, accepted=False):
     return reply
 
 
-def consent(policy, fallback):
-    return {"expected_revision": REVISION, "expected_policy": policy,
-            "personal_use_confirmed": True, "accept_key_fallback": fallback}
-
-
-@pytest.mark.parametrize(("policy", "key", "fallback"), [
-    (None, "legacy", True),
-    ("subscription_first", "pool", True),
-    ("subscription_first", "absent", False),
-    ("try_both", "disabled", True),
-    ("subscription_only", "pool", False),
+@pytest.mark.parametrize(("policy", "key"), [
+    (None, "legacy"),
+    ("subscription_first", "pool"),
+    ("subscription_first", "absent"),
+    ("try_both", "disabled"),
+    ("try_both", "pool"),
+    ("subscription_only", "pool"),
+    ("api_key_only", "pool"),
 ])
-def test_personal_disconnect_requires_exact_fallback_and_preserves_the_pool(tmp_path, settings, policy, key, fallback):
+def test_disconnect_preserves_the_pool_without_switching_billing(tmp_path, settings, policy, key):
     cloud = settings["cloud"]
     if policy is None:
         cloud.pop("xai_credential_policy")
@@ -243,18 +241,18 @@ def test_personal_disconnect_requires_exact_fallback_and_preserves_the_pool(tmp_
         cloud["credential_pools"][NAME][0]["enabled"] = False
     path = install(tmp_path, settings)
     before = path.read_bytes()
-    request = consent(policy, fallback)
+    request = {"expected_revision": REVISION}
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             sid = native_session(ws)
             state = config(ws)
-            personal(entry(state, NAME), state["oauth_by_provider"][NAME], policy, fallback)
+            retired(entry(state, NAME), state["oauth_by_provider"][NAME], policy)
             with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as other:
                 frame(other, "hello")
                 other.send(json.dumps({"type": "cloud:oauth:disconnect", "provider": NAME,
                                        "request_id": "pinned", **request}))
                 assert frame(other, "error", request_id="pinned")["error"] == "main_deck_required"
-            disconnect(ws, "wrong-fallback", {**request, "accept_key_fallback": not fallback})
+            disconnect(ws, "wrong-fallback", {**request, "accept_key_fallback": True})
             assert path.read_bytes() == before
             reply = disconnect(ws, "approved", request, accepted=True)
             assert not reply["status"]["stored"] and not reply["status"]["connected"]
@@ -262,28 +260,29 @@ def test_personal_disconnect_requires_exact_fallback_and_preserves_the_pool(tmp_
             redacted(updated)
             assert updated["credential_revision_by_provider"][NAME] == REVISION + 1
             row, status = entry(updated, NAME), updated["oauth_by_provider"][NAME]
-            personal(row, status, policy, fallback)
+            assert status["key_after_disconnect"] is False and row["auth_methods"] == ["api_key"]
             assert not status["stored"] and not status["connected"] and not status["usable"]
             providers = [p for p in options(ws, sid)["providers"] if p["id"] == NAME]
-            if fallback and key != "disabled":
+            if policy == "api_key_only":
                 assert row["auth_style"] == "api_key" and row["api_style"] == "openai.chat_completions"
                 qualified(providers)
             else:
-                assert not providers
+                assert row["api_key_review"]["xai_key_only"]
+                assert not row["api_key_configured"] and not providers
             disconnect(ws, "approved", request)
         host.shutdown()
     saved = json.loads(path.read_bytes())["cloud"]
     assert saved["credential_revisions"][NAME] == REVISION + 1
     assert saved["oauth"] == {FOREIGN: cloud["oauth"][FOREIGN]}
     assert saved["keys"] == cloud["keys"] and saved["credential_pools"] == cloud["credential_pools"]
-    assert saved.get("xai_credential_policy") == cloud.get("xai_credential_policy")
+    assert saved["xai_credential_policy"] == ("api_key_only" if policy == "api_key_only" else "subscription_only")
     redacted((tmp_path / "host.log").read_text(errors="replace"))
 
 
 def test_disconnect_refusals_leave_the_legacy_account_byte_for_byte_intact(tmp_path, settings):
     path = install(tmp_path, settings)
     prior = path.read_bytes()
-    request = consent("subscription_first", True)
+    request = {"expected_revision": REVISION}
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             native_session(ws)
@@ -313,7 +312,7 @@ def test_only_an_owned_personal_account_can_be_removed(tmp_path, settings, owner
     elif owner == "wrong-provider":
         row["provider"] = "openai-codex"
     elif owner == "wrong-policy":
-        cloud["xai_credential_policy"] = "api_key_only"
+        cloud["xai_credential_policy"] = "unknown"
     else:
         row["expires_at"] = "invalid"
     path = install(tmp_path, settings)
@@ -322,7 +321,7 @@ def test_only_an_owned_personal_account_can_be_removed(tmp_path, settings, owner
         with host.ws() as ws:
             native_session(ws)
             assert "oauth" not in entry(config(ws), NAME)["auth_methods"]
-            disconnect(ws, "refuse", consent(cloud["xai_credential_policy"], True))
+            disconnect(ws, "refuse", {"expected_revision": REVISION})
         host.shutdown()
     assert path.read_bytes() == prior
 
@@ -356,3 +355,69 @@ def test_source_without_a_credential_store_does_not_advertise_personal_login(tmp
             native_session(ws)
             assert "oauth" not in entry(config(ws), NAME)["auth_methods"]
         host.shutdown()
+
+
+@pytest.mark.parametrize("multiple", [True, False])
+def test_inactive_pool_requires_isolated_confirmed_replacement_and_fresh_selection(tmp_path, settings, multiple):
+    cloud = settings["cloud"]
+    if multiple:
+        pool = cloud["credential_pools"][NAME]
+        pool.append({**pool[0], "id": "second"})
+    path = install(tmp_path, settings)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        command(ws, "set", "blocked", NAME, rejected=True, key=FIRST, expected_revision=REVISION)
+        disconnect(ws, "remove", {"expected_revision": REVISION}, accepted=True)
+        review = offer(frame(ws, "config"), NAME)
+        assert review["xai_key_only"] is True and not review["pool_controls"]
+        before = path.read_bytes()
+        command(ws, "set", "unreviewed", NAME, rejected=True, key=SECOND, expected_revision=REVISION+1)
+        for tag, payload in [
+            ("unconfirmed", draft(review, provider=NAME, key=SECOND)),
+            ("false", draft(review, provider=NAME, key=SECOND, key_mode_confirmed=False)),
+            ("add", draft(review, "add", NAME, key=FIRST, key_mode_confirmed=True)),
+            ("rename", draft(review, provider=NAME, key=FIRST, local_label="Work", key_mode_confirmed=True)),
+            ("enabled", draft(review, "enable", NAME, credential_id="fixture-key", enabled=False)),
+            ("stale", dict(draft(review, provider=NAME, key=SECOND, key_mode_confirmed=True), expected_guard="0"*64)),
+        ]:
+            apply(ws, tag, payload, reject=True)
+        assert before == path.read_bytes()
+        old = draft(review, provider=NAME, key=SECOND, key_mode_confirmed=True)
+        if multiple:
+            apply(ws, "multiple", old, reject=True)
+            remove = draft(review, "remove", NAME, credential_id="second")
+        else:
+            remove = draft(review, "clear", NAME)
+        apply(ws, "extra", dict(remove, key_mode_confirmed=True), reject=True)
+        state = apply(ws, "trim", remove)
+        review = offer(state, NAME)
+        assert review["xai_key_only"] is True and not entry(state, NAME)["configured"]
+        apply(ws, "replay", old, reject=True)
+        assert all(g["id"] != NAME for g in options(ws, sid)["providers"])
+        state = apply(ws, "replace", draft(review, provider=NAME, key=SECOND, key_mode_confirmed=True))
+        redacted(state)
+        assert state["oauth_by_provider"][NAME]["policy"] == "api_key_only"
+        assert entry(state, NAME)["api_key_configured"] and not offer(state, NAME).get("xai_key_only")
+        apply(ws, "ordinary", draft(offer(state, NAME), provider=NAME, key=FIRST, key_mode_confirmed=True), reject=True)
+        picker = options(ws, sid)
+        assert (picker["default"] or {}).get("provider") != NAME
+        dialog = recovery(ws, "edit", "review-routes")
+        assert dialog["ok"], dialog
+        routes = dialog["result"]
+        assert NAME not in routes["explicit_providers"]
+        assert all(r["provider"] != NAME for r in routes["choices"])
+        blocked = {"mode": "cloud", "provider": NAME, "model": MODEL_ID}
+        change = dict(routes["config"], enabled=True, fallback_routes=[blocked])
+        assert not recovery(ws, "set", "reject-default", config=change, expected_revision=routes["revision"])["ok"]
+        group, = [g for g in picker["providers"] if g["id"] == NAME]
+        binding = group["account_binding"]
+        assert len(binding) == 64
+        for tag, fields, result in (("no", {}, "rejected"), ("bad", {"expected_account_binding":"0"*64}, "rejected"),
+                                    ("choose", {"expected_account_binding":binding}, "applied")):
+            ws.send(json.dumps(dict(type="mode:set", scope="session", id=sid, request_id=tag, mode="cloud",
+                                    provider=NAME, model=MODEL_ID, **fields)))
+            assert safe(frame(ws, "session:settings:ack", request_id=tag, session_id=sid))["status"] == result
+    saved = json.loads(path.read_bytes())["cloud"]
+    assert saved["xai_credential_policy"] == "api_key_per_chat" and NAME not in saved["oauth"]
+    assert saved["credential_pools"][NAME][0]["secret"] != cloud["credential_pools"][NAME][0]["secret"]
+    redacted((tmp_path / "host.log").read_text(errors="replace"))

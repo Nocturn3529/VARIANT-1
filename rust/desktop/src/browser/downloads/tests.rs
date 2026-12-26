@@ -1,3 +1,4 @@
+use super::history::Outcome;
 use super::output::{MAX_BYTES, Output, valid_name};
 use super::transfer::{Choice, Decision, Request, Transfer};
 use super::*;
@@ -161,6 +162,7 @@ fn no_grant_for_a_missing_or_mismatched_visible_human_page() {
     }
     assert_eq!(state.stops.get(), 10);
     assert!(!gate.busy() && gate.display().is_none());
+    assert!(gate.history.borrow().entries().is_empty());
     gate.offer(ID, FILE, "stray.txt", 10, state.answer());
     assert_eq!(*state.decisions.borrow(), [None]);
 }
@@ -181,6 +183,7 @@ fn save_is_explicit_private_bounded_and_committed_once() {
     assert!(!file.exists());
     gate.completed(ID, true);
     assert!(!file.exists());
+    assert!(gate.history.borrow().entries().is_empty());
     gate.tick(Instant::now(), profile());
     assert_eq!(fs::read(&file).unwrap(), b"report bytes");
     assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
@@ -195,6 +198,10 @@ fn save_is_explicit_private_bounded_and_committed_once() {
     gate.completed(ID, true);
     gate.cancel();
     assert_eq!(fs::read(file).unwrap(), b"report bytes");
+    assert_eq!(
+        gate.history.borrow().entries(),
+        [("report.txt".to_owned(), Outcome::Saved(12))]
+    );
 }
 
 #[test]
@@ -308,6 +315,15 @@ fn failed_cancelled_late_oversize_and_expired_transfers_never_publish() {
         gate.tick(tick, profile());
         assert_eq!(dir.path().read_dir().unwrap().count(), 0, "{reason}");
         assert!(!gate.busy());
+        let expected = match reason {
+            "cancelled" => Outcome::Cancelled,
+            "progress" | "file_limit" | "expired" => Outcome::Limit,
+            _ => Outcome::Failed,
+        };
+        assert_eq!(
+            gate.history.borrow().entries(),
+            [("report.txt".to_owned(), expected)]
+        );
         assert_eq!(log.decisions.borrow().len(), 1);
         assert_eq!(
             log.stops.get(),
@@ -355,6 +371,10 @@ fn unsuitable_response_names_and_unapproved_origins_are_never_used_as_paths() {
         assert!(gate.accept(request(), state.transfer(ID)));
         gate.offer(ID, url, "report.txt", size, state.answer());
         assert!(!gate.busy());
+        assert_eq!(
+            gate.history.borrow().entries(),
+            [("download".to_owned(), Outcome::Unavailable)]
+        );
         assert_eq!(*state.decisions.borrow(), [None]);
     }
 }
@@ -494,6 +514,226 @@ fn cancellation_while_the_save_sheet_opens_does_not_revive_the_offer() {
 }
 
 #[test]
+fn save_dialog_failures_cancellation_and_interruption_are_distinct() {
+    for outcome in [
+        Outcome::PickerUnavailable,
+        Outcome::Cancelled,
+        Outcome::Destination,
+        Outcome::Interrupted,
+    ] {
+        let (gate, log) = offered();
+        match outcome {
+            Outcome::PickerUnavailable => gate.review(|_, _| None),
+            Outcome::Cancelled => log.choose(&gate, None),
+            Outcome::Destination => log.choose(&gate, Some(Path::new("relative"))),
+            Outcome::Interrupted => gate.bind(None),
+            _ => unreachable!(),
+        }
+        gate.completed(ID, true);
+        gate.tick(Instant::now(), profile());
+        gate.cancel();
+        assert_eq!(*log.decisions.borrow(), [None]);
+        assert_eq!(
+            gate.history.borrow().entries(),
+            [("report.txt".to_owned(), outcome)]
+        );
+    }
+}
+
+#[test]
+fn history_is_bounded_private_to_the_tab_and_forgotten_on_close() {
+    let local = Local::default();
+    let signals = local.signals.clone();
+    let gate = &signals.gate;
+    let log = Rc::new(Log::default());
+    gate.bind(Some(page()));
+    for i in 0..10 {
+        assert!(gate.accept(request(), log.transfer(ID + i)));
+        assert!(matches!(gate.display(), Some(Display::Awaiting)));
+        gate.offer(ID + i, FILE, &format!("{i}.txt"), 12, log.answer());
+        gate.cancel();
+    }
+    let entries = gate.history.borrow().entries();
+    assert_eq!(entries.len(), 8);
+    assert_eq!(entries[0].0, "9.txt");
+    assert_eq!(entries[7].0, "2.txt");
+    local.start_navigation();
+    gate.bind(Some(Page {
+        document: 8,
+        ..page()
+    }));
+    assert_eq!(gate.history.borrow().entries(), entries);
+    for changed in [
+        Page {
+            tab: "other".into(),
+            ..page()
+        },
+        Page {
+            owner: "other".into(),
+            ..page()
+        },
+    ] {
+        gate.bind(Some(changed));
+        assert!(gate.history.borrow().entries().is_empty());
+        gate.bind(Some(page()));
+        assert!(gate.accept(request(), log.transfer(ID)));
+        gate.offer(ID, FILE, "report?private=secret", 12, log.answer());
+        gate.cancel();
+        assert_eq!(
+            gate.history.borrow().entries(),
+            [("download".to_owned(), Outcome::Cancelled)]
+        );
+    }
+    drop(local);
+    assert!(gate.history.borrow().entries().is_empty());
+}
+
+#[test]
+fn link_actions_require_the_original_visible_document_and_expire_on_change() {
+    let now = Instant::now();
+    let local = Local::default();
+    let gate = &local.signals.gate;
+    gate.bind(Some(page()));
+    for invalid in [
+        Request {
+            main_frame: false,
+            ..request()
+        },
+        Request {
+            front: false,
+            ..request()
+        },
+        Request {
+            document: 8,
+            ..request()
+        },
+        Request {
+            view: 9,
+            ..request()
+        },
+        Request {
+            page: FILE,
+            ..request()
+        },
+        Request {
+            url: "file:///tmp/no",
+            ..request()
+        },
+        Request {
+            url: "https://account:secret@example.invalid/",
+            ..request()
+        },
+        Request {
+            url: "https://files.invalid/x\ny",
+            ..request()
+        },
+    ] {
+        assert!(!gate.offer_link(invalid, now));
+    }
+    for stale in [
+        Some(Page {
+            owner: "other".into(),
+            ..page()
+        }),
+        Some(Page {
+            tab: "other".into(),
+            ..page()
+        }),
+        Some(Page {
+            document: 9,
+            ..page()
+        }),
+        Some(Page { view: 99, ..page() }),
+        Some(Page {
+            address: FILE.into(),
+            ..page()
+        }),
+        None,
+    ] {
+        assert!(gate.offer_link(request(), now));
+        assert!(!gate.offer_link(request(), now));
+        assert!(gate.reviewed_link(Some(&page()), now).is_some());
+        assert!(gate.reviewed_link(stale.as_ref(), now).is_none());
+        assert!(gate.reviewed_link(Some(&page()), now).is_none());
+    }
+    assert!(gate.offer_link(request(), now));
+    assert!(
+        gate.reviewed_link(Some(&page()), now + Duration::from_secs(20))
+            .is_none()
+    );
+    assert!(gate.offer_link(request(), now));
+    assert!(local.dismiss_link());
+    assert!(!local.dismiss_link());
+    assert!(gate.offer_link(request(), now));
+    local.start_navigation();
+    assert!(gate.reviewed_link(Some(&page()), now).is_none());
+    assert!(gate.history.borrow().entries().is_empty());
+}
+
+#[test]
+fn file_review_takes_priority_over_unconfirmed_link_choices() {
+    let now = Instant::now();
+    let gate = Gate::default();
+    gate.bind(Some(page()));
+    assert!(gate.offer_link(request(), now));
+    let log = Rc::new(Log::default());
+    assert!(gate.accept(request(), log.transfer(ID)));
+    assert!(!gate.dismiss_link());
+    assert!(!gate.offer_link(request(), now));
+    gate.offer(ID, FILE, "report.txt", 12, log.answer());
+    assert!(!gate.offer_link(request(), now));
+    log.offer(&gate);
+}
+
+#[test]
+fn history_can_expand_and_clear_without_touching_an_active_review() {
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, pos2, vec2};
+    let local = Local::default();
+    let gate = &local.signals.gate;
+    gate.bind(Some(page()));
+    let log = Rc::new(Log::default());
+    assert!(gate.accept(request(), log.transfer(ID)));
+    gate.offer(ID, FILE, "report.txt", 12, log.answer());
+    gate.cancel();
+    let current = Rc::new(Log::default());
+    assert!(gate.accept(request(), current.transfer(ID + 1)));
+    gate.offer(ID + 1, FILE, "report.txt", 12, current.answer());
+    let ctx = Context::default();
+    let frame = |owner: &str, tab: &str, height: f32, click: Option<f32>| {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(260., height));
+        let mut input = RawInput {
+            screen_rect: Some(area),
+            ..Default::default()
+        };
+        if let Some(x) = click {
+            let pos = pos2(x, 12.);
+            input.events.push(Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+        let mut used = 0.;
+        let mut out = ctx.run_ui(input, |ui| used = local.history(ui, area, owner, tab));
+        out.textures_delta.clear();
+        used
+    };
+    assert_eq!(frame("other", "tab-1", 160., None), 0.);
+    assert_eq!(frame("one", "other", 160., None), 0.);
+    assert_eq!(frame("one", "tab-1", 70., None), 0.);
+    assert_eq!(frame("one", "tab-1", 160., None), 24.);
+    assert_eq!(frame("one", "tab-1", 160., Some(30.)), 48.);
+    assert_eq!(frame("one", "tab-1", 160., None), 48.);
+    assert_eq!(frame("one", "tab-1", 160., Some(234.)), 0.);
+    assert!(gate.history.borrow().entries().is_empty());
+    current.offer(gate);
+}
+
+#[test]
 fn bridge_inventory_and_automatic_polls_never_share_the_download_or_select_its_path() {
     use super::super::{Browser, Group, Saved};
     use crate::deck::Deck;
@@ -528,6 +768,13 @@ fn bridge_inventory_and_automatic_polls_never_share_the_download_or_select_its_p
         let log = Rc::new(Log::default());
         let signals = tab.downloads.signals.clone();
         signals.gate.bind(Some(page()));
+        let previous = Rc::new(Log::default());
+        assert!(signals.gate.accept(request(), previous.transfer(ID + 1)));
+        signals
+            .gate
+            .offer(ID + 1, FILE, "history-private.txt", 12, previous.answer());
+        signals.gate.cancel();
+        assert_eq!(signals.gate.history.borrow().entries().len(), 1);
         assert!(signals.gate.accept(request(), log.transfer(ID)));
         signals.gate.offer(ID, FILE, "report.txt", 12, log.answer());
         group.tabs.push(tab);
@@ -548,6 +795,7 @@ fn bridge_inventory_and_automatic_polls_never_share_the_download_or_select_its_p
         let value = &frames[0]["result"];
         for private in [
             "report.txt",
+            "history-private.txt",
             "files.invalid",
             "private=value",
             "decision",

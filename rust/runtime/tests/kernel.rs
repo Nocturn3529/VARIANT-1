@@ -813,6 +813,107 @@ async fn chat_tombstone_drains_nested_and_queued_cells_without_checkpointing_or_
 }
 
 #[tokio::test]
+async fn hard_stop_after_steer_retires_a_worker_without_a_terminal_reply() -> Result<()> {
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let mut config = KernelConfig::source(Scratch::app(), scratch.0.path(), "stop-after-steer")?;
+    config.interrupt_grace = Duration::from_millis(500);
+    let manager = KernelManager::open(config)?;
+    let request = scratch.cell(
+        &manager,
+        "a",
+        "ignore-both",
+        r#"
+import asyncio
+for stage in ("ready", "steered", "stopped"):
+    try:
+        print(stage, flush=True)
+        await asyncio.sleep(30)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        pass
+"#,
+    )?;
+    let (_keep, cancel) = watch::channel(false);
+    let (progress, mut events) = mpsc::channel::<Value>(16);
+    let host = manager.clone();
+    let task =
+        tokio::spawn(async move { host.execute(request, no_calls(), cancel, progress).await });
+    for (marker, intent) in [("ready", "steer"), ("steered", "stop")] {
+        timeout(WAIT, async {
+            loop {
+                let event = events.recv().await.context("missing worker marker")?;
+                if event["type"] == "stdout"
+                    && event["text"].as_str().is_some_and(|s| s.trim() == marker)
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+        let reply = manager.interrupt("a", Some(1), intent)?;
+        assert_eq!(reply["status"], "requested");
+        assert_eq!(reply["hard_kill_on_grace"], intent == "stop");
+    }
+    let result = timeout(Duration::from_secs(6), task).await???;
+    assert!(result.text.contains("stopped"), "{}", result.to_dict());
+    assert!(result.retired);
+    assert_eq!(result.status, "unknown_effect");
+    assert_eq!(manager.generation("a")?, 2);
+    assert_eq!(
+        manager.recent_cells("a")?["items"][0]["status"],
+        "unknown_effect"
+    );
+    manager.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn steer_bounds_an_unsettled_nested_cancellation() -> Result<()> {
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let mut config = KernelConfig::source(Scratch::app(), scratch.0.path(), "bounded-drain")?;
+    config.interrupt_grace = Duration::from_millis(300);
+    let manager = KernelManager::open(config)?;
+    let mut request = scratch.cell(
+        &manager,
+        "nested",
+        "unsettled",
+        "await tools.read_file.async_(path='synthetic')",
+    )?;
+    mount_reader(&mut request);
+    let started = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let begin = started.clone();
+    let end = cancelled.clone();
+    let handler = Arc::new(move |_: Value, cancel: Cancellation| {
+        let begin = begin.clone();
+        let end = end.clone();
+        async move {
+            begin.notify_one();
+            cancel.cancelled().await;
+            end.notify_one();
+            std::future::pending::<Result<Value>>().await
+        }
+    });
+    let host = manager.clone();
+    let task = tokio::spawn(async move { execute(&host, request, handler).await });
+    timeout(WAIT, started.notified()).await?;
+    let steer = manager.interrupt("nested", Some(1), "steer")?;
+    assert_eq!(steer["status"], "requested");
+    timeout(Duration::from_secs(3), cancelled.notified()).await?;
+    let (result, _) = timeout(Duration::from_secs(6), task).await???;
+    assert!(result.retired);
+    assert_eq!(result.status, "unknown_effect");
+    assert_eq!(
+        result.to_dict()["error"]["code"],
+        "kernel_execution_unconfirmed"
+    );
+    assert_eq!(manager.generation("nested")?, 2);
+    manager.shutdown().await
+}
+
+#[tokio::test]
 async fn terminal_intent_survives_an_interpreter_that_catches_interrupts() -> Result<()> {
     let Some(scratch) = Scratch::create()? else {
         return Ok(());

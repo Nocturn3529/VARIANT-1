@@ -93,50 +93,53 @@ impl Report {
     }
 
     fn draw(&self, ui: &mut Ui) {
-        ui.strong("This computer");
+        forms::subheading(ui, "This computer");
         let s = &self.system;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(s.cpu_percent.map_or_else(
-                || "CPU usage unavailable".into(),
-                |n| format!("{}% CPU", rate(n)),
-            ));
-            if let Some(count) = s.logical_cpus {
-                ui.weak(format!("Logical CPUs  {count}"));
-            }
-        });
-        ui.label(match (s.total_bytes, s.available_bytes) {
-            (Some(total), Some(free)) => {
-                format!("Memory  {} available of {}", memory(free), memory(total))
-            }
-            (Some(total), None) => {
-                format!("Memory  {} total · availability unknown", memory(total))
-            }
-            _ => "Memory unavailable".into(),
+        forms::inset(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(s.cpu_percent.map_or_else(
+                    || "CPU usage unavailable".into(),
+                    |n| format!("{}% CPU", rate(n)),
+                ));
+                if let Some(count) = s.logical_cpus {
+                    ui.weak(format!("Logical CPUs  {count}"));
+                }
+            });
+            ui.monospace(match (s.total_bytes, s.available_bytes) {
+                (Some(total), Some(free)) => {
+                    format!("Memory  {} available of {}", memory(free), memory(total))
+                }
+                (Some(total), None) => {
+                    format!("Memory  {} total · availability unknown", memory(total))
+                }
+                _ => "Memory unavailable".into(),
+            });
         });
         ui.weak("CPU and memory cover the whole system. Refresh for a new reading.");
         ui.add_space(6.);
-        ui.separator();
-        ui.strong("Local inference  ·  Last 5 minutes");
+        forms::subheading(ui, "Local inference  ·  Last 5 minutes");
         let l = &self.local;
-        ui.label(format!("{} active now", l.active));
-        ui.label(format!(
-            "{} completed  ·  {} failed  ·  {} cancelled",
-            l.completed, l.failed, l.cancelled
-        ));
-        if l.completed > 0 {
-            ui.add_space(4.);
-            ui.label(format!("Output tokens  {}", l.output_tokens));
-            for (label, value, unit) in [
-                ("Average decode speed", l.avg_decode_tps, "tokens/s"),
-                ("Average time to first token", l.avg_first_token_ms, "ms"),
-            ] {
-                let measured = value.map_or_else(
-                    || "unavailable".to_owned(),
-                    |v| format!("{} {unit}", rate(v)),
-                );
-                ui.label(format!("{label}  {measured}"));
+        forms::inset(ui, |ui| {
+            ui.monospace(format!("{} active now", l.active));
+            ui.monospace(format!(
+                "{} completed  ·  {} failed  ·  {} cancelled",
+                l.completed, l.failed, l.cancelled
+            ));
+            if l.completed > 0 {
+                ui.add_space(4.);
+                ui.monospace(format!("Output tokens  {}", l.output_tokens));
+                for (label, value, unit) in [
+                    ("Average decode speed", l.avg_decode_tps, "tokens/s"),
+                    ("Average time to first token", l.avg_first_token_ms, "ms"),
+                ] {
+                    let measured = value.map_or_else(
+                        || "unavailable".to_owned(),
+                        |v| format!("{} {unit}", rate(v)),
+                    );
+                    ui.monospace(format!("{label}  {measured}"));
+                }
             }
-        }
+        });
         ui.weak("Up to 512 finished llama.cpp requests across chats since this host started. Tokens and timings cover successful requests only.");
     }
 }

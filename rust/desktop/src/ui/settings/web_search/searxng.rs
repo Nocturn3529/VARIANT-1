@@ -174,6 +174,17 @@ impl Panel {
 }
 
 impl Service {
+    pub(super) fn saving(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.request, Request::Decision(_, true)))
+    }
+
+    pub(super) fn background(&mut self, now: Instant) -> Option<&'static str> {
+        self.tick(now);
+        (!self.saving()).then_some(self.notice.unwrap_or(UNKNOWN))
+    }
+
     fn send(&mut self, request: Request, mut msg: Value, now: Instant) -> Value {
         let id = Uuid::new_v4().to_string();
         msg["request_id"] = json!(id);

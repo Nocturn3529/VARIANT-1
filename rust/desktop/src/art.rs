@@ -86,6 +86,13 @@ pub fn wordmark(p: &Painter, logo: &TextureHandle, center: Pos2, width: f32) {
 }
 
 mod meadow;
+mod pet;
+pub(crate) mod ridge;
+
+pub fn setup_art(ui: &egui::Ui, rect: Rect, animate: bool) {
+    let t = pet::time(ui, "model setup", animate, Canvas::Meadow);
+    pet::garden(&ui.painter_at(rect), rect, t);
+}
 
 fn hash(x: u32, y: u32) -> f32 {
     let n = x.wrapping_mul(1_597_334_677) ^ y.wrapping_mul(3_812_015_801);
@@ -93,78 +100,75 @@ fn hash(x: u32, y: u32) -> f32 {
     (n ^ (n >> 13)) as f32 / 4_294_967_296.
 }
 
-fn sprout(p: &Painter, base: Pos2, t: f32) {
-    let palette = [
-        0x265438, 0x437f35, 0x69ac2c, 0x8dd628, 0xaeeb39, 0xd1fd68, 0xebffad, 0x142209,
-    ];
-    let x0 = base.x + (t * 0.31).sin() * 28.;
-    let bob = (t * 3.1).sin() * 0.85;
-    let pixel = |x: f32, y: f32, color: usize, w: f32, h: f32| {
-        let rgb = palette[color];
-        let fill = Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-        p.rect_filled(
-            Rect::from_min_size(
-                pos2(x0.round() + x.round() * 2., base.y.round() + y.round() * 2.),
-                vec2(w * 2., h * 2.),
-            ),
-            0.,
-            fill,
-        );
-    };
-    for index in 0..4 {
-        let x = index as f32 * 4.5 - 7.5;
-        let y = -2. - (t * 7. + index as f32 * 3.).sin().max(0.);
-        pixel(x, y - 1., 1, 3., 3.);
-        pixel(x, y, 3, 3., 1.);
-    }
-    for sign in [-1., 1.] {
-        let top = -13. + bob;
-        let length = if sign < 0. { 7.0 } else { 5. };
-        let end = sign * 5.8 + (t * 2. + sign).sin() * 1.4;
-        for j in 0..12 {
-            let r = j as f32 / 11.;
-            pixel(1.4 * sign + end * r * r, top + 1. - length * r, 3, 1., 1.);
-        }
-        pixel(end + 1.4 * sign - 1., top - length, 4, 3., 2.);
-        pixel(end + 1.4 * sign - 1., top - length, 6, 2., 1.);
-    }
-    for row in 0..13 {
-        let half = [3, 5, 6, 7, 8, 9, 9, 10, 10, 10, 10, 9, 8][row];
-        for col in -half..half {
-            let x = col as f32;
-            let y = row as f32 - 14. + bob;
-            let shade = (5. - (row as f32 * 0.28) - (x.abs() / 7.) - 0.09 * x
-                + hash(row as u32, (col + 11) as u32))
-            .clamp(0., 5.) as usize;
-            pixel(x, y, shade, 1., 1.);
-        }
-    }
-    let blink = if t % 4.3 < 0.14 { 1. } else { 4. };
-    for x in [-4., 2.] {
-        pixel(x, -7. + bob - blink * 0.6, 7, 2., blink);
-    }
-    pixel(-1., -5. + bob, 7, 1., 1.);
-    pixel(-6., -10. + bob, 6, 2., 1.);
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Canvas {
+    #[default]
+    Ridgeline,
+    Meadow,
+    Fireflies,
+    Cells,
+    Mascot,
+    Logo,
 }
 
-pub fn welcome(ui: &egui::Ui, rect: Rect, logo: &TextureHandle, animate: bool, writing: bool) {
-    if rect.height() <= 39. {
+fn fireflies(p: &Painter, rect: Rect, t: f32) {
+    for i in 0..64 {
+        let phase = hash(i, 1) * std::f32::consts::TAU;
+        let drift = t.mul_add(0.25 + hash(i, 3) * 0.3, phase);
+        let at = rect.left_top()
+            + vec2(
+                hash(i, 4) * rect.width() + drift.sin() * 12.,
+                hash(i, 5) * rect.height() + (drift * 1.6).cos() * 9.,
+            );
+        let light = (0.55 + 0.45 * (phase + t * 1.3).cos()) * (0.45 + hash(i, 2) * 0.55);
+        for (radius, glow) in [(9., 0.05), (4., 0.17), (1.45, 0.96)] {
+            p.circle_filled(at, radius, GREEN.gamma_multiply(glow * light));
+        }
+    }
+}
+
+fn cells(p: &Painter, rect: Rect, t: f32, pitch: f32) {
+    for y in 0..(rect.height() / pitch).ceil().min(60.) as u32 {
+        for x in 0..(rect.width() / pitch).ceil() as u32 {
+            let n = hash(x, y);
+            if n > 0.58 {
+                continue;
+            }
+            let at = rect.min + vec2(x as f32 + 0.5, y as f32 + 0.5) * pitch;
+            let distance = at.distance(rect.center()) / pitch;
+            let wave = (distance * 0.62 - t * 1.4 + n * 2.).sin();
+            let opacity = (0.16 + wave * 0.12) * (distance / 10.).min(1.);
+            let tile = Rect::from_center_size(at, vec2(1., 1.) * (pitch - 4.) * (0.6 + n * 0.5));
+            p.rect_filled(tile, 0., GREEN.gamma_multiply(opacity));
+        }
+    }
+}
+
+pub fn welcome(
+    ui: &egui::Ui,
+    rect: Rect,
+    logo: &TextureHandle,
+    animate: bool,
+    writing: bool,
+    canvas: Canvas,
+    session: &str,
+) {
+    if rect.height() <= 39. || !ui.is_rect_visible(rect) {
         return;
     }
     let p = ui.painter_at(rect);
-    let width = 230.0_f32.min(rect.width() * 0.66);
-    if rect.height() <= 135. {
+    // The asset includes transparent padding. Its 556-unit content box
+    // corresponds to the 34-point mark in the chat layout.
+    let width = (34.0_f32 * 3786. / 556.).min(rect.width());
+    if rect.height() <= 135. || canvas == Canvas::Logo {
         wordmark(&p, logo, rect.center(), width);
         return;
     }
-    let t = if animate {
-        ui.input(|i| i.time) as f32
-    } else {
-        2.
-    };
-    if animate && ui.input(|i| i.focused) {
-        ui.ctx().request_repaint_after(Duration::from_millis(84));
-    }
+    let seconds = pet::time(ui, session, animate, canvas);
+    let t = seconds as f32;
     let short = rect.height() <= 205.;
     let mut scene = p.clone();
     scene.set_opacity(if writing {
@@ -174,8 +178,39 @@ pub fn welcome(ui: &egui::Ui, rect: Rect, logo: &TextureHandle, animate: bool, w
     } else {
         0.94
     });
-    meadow::show(&scene, rect, t);
+    match canvas {
+        Canvas::Ridgeline => {
+            ridge::welcome(ui, &scene, rect, logo, seconds);
+            return;
+        }
+        Canvas::Meadow => meadow::show(&scene, rect, t),
+        Canvas::Fireflies => fireflies(&scene, rect, t),
+        Canvas::Cells => cells(&scene, rect, t, (rect.width() / 46.).max(17.)),
+        Canvas::Mascot | Canvas::Logo => (),
+    }
     let center = rect.center() + vec2(0., if short { 21. } else { -8. });
+    pet::paint(&p, center, session, seconds);
     wordmark(&p, logo, center, width);
-    sprout(&p, center + vec2(width * 0.17, -width * 0.095), t);
+}
+
+/// Static samples never advance the active chat's animation clock.
+pub(crate) fn canvas_sample(ui: &egui::Ui, rect: Rect, logo: &TextureHandle, scene: Canvas) {
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0., INK);
+    match scene {
+        Canvas::Ridgeline => ridge::sample(ui, rect),
+        Canvas::Meadow => {
+            let landscape =
+                Rect::from_center_size(rect.center(), vec2(rect.height() * 4.37, rect.height()));
+            pet::garden(
+                &p,
+                landscape.translate(vec2(-landscape.width() * 0.12, 0.)),
+                0.,
+            );
+        }
+        Canvas::Fireflies => fireflies(&p, rect, 0.),
+        Canvas::Cells => cells(&p, rect, 1., 10.),
+        Canvas::Mascot => pet::sample(&p, rect.center()),
+        Canvas::Logo => wordmark(&p, logo, rect.center(), rect.width().min(104.) * 0.9),
+    }
 }

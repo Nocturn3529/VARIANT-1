@@ -64,11 +64,12 @@ class Host:
             self.env["VARIANT1_RUST_HOST_MODE"] = mode
         self.http = httpx.Client(trust_env=False, timeout=4)
         with self.log.open("ab") as output:
+            self.started = time.perf_counter()
             self.proc = subprocess.Popen(
                 self.cmd, cwd=profile, env=self.env, stdout=output, stderr=subprocess.STDOUT,
             )
 
-    def ready(self):
+    def ready(self, *, poll_interval=.05):
         deadline = time.monotonic() + 45
         read_error = None
         while time.monotonic() < deadline and self.proc.poll() is None:
@@ -91,7 +92,7 @@ class Host:
                         return response.json()
                 except httpx.TransportError:
                     pass
-            time.sleep(.05)
+            time.sleep(poll_interval)
         if read_error is not None:
             raise read_error
         pytest.fail(self.log.read_text(errors="replace")[-1800:])
@@ -123,11 +124,11 @@ class Host:
 
 
 @contextmanager
-def running(profile, owner=None, mode=None, *, packaged_trial=False):
+def running(profile, owner=None, mode=None, *, packaged_trial=False, poll_interval=.05):
     assert Path(BINARY).is_absolute()
     host = Host(profile, owner or os.getpid(), mode, packaged_trial=packaged_trial)
     try:
-        health = host.ready()
+        health = host.ready(poll_interval=poll_interval)
         assert health["host_runtime"] == host.info["host_runtime"] == "rust"
         assert health["status"] == "ok" and health["version"] == host.info["version"]
         assert host.info["pid"] == host.proc.pid

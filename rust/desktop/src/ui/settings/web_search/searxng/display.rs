@@ -62,18 +62,18 @@ impl Action {
     fn prompt(self, ui: &mut Ui) -> Option<bool> {
         let button = match self {
             Self::Check => {
-                ui.strong("Check the local service?");
+                forms::subheading(ui, "Check the local service?");
                 ui.label("Read /config at the address above and inspect the saved container if present. No search query will be sent.");
                 "Check service"
             }
             Self::Start => {
-                ui.strong("Start the local service?");
+                forms::subheading(ui, "Start the local service?");
                 ui.label("VARIANT-1 may write private SearXNG settings, start its container or run the local image, then read /config. It won’t pull an image.");
                 ui.label("When used, the running service may contact search providers.");
                 "Start service"
             }
             Self::Stop => {
-                ui.strong("Stop this app’s container?");
+                forms::subheading(ui, "Stop this app’s container?");
                 ui.label("This can interrupt searches across chats. The automatic startup preference stays unchanged.");
                 "Stop service"
             }
@@ -100,7 +100,7 @@ impl Panel {
     ) -> Option<Value> {
         let service = self.service.as_mut()?;
         service.tick(now);
-        ui.strong("SearXNG status");
+        forms::subheading(ui, "SearXNG status");
         if let Some(p) = &service.pending {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
             ui.weak(match p.request {

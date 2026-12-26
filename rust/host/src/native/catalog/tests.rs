@@ -396,3 +396,109 @@ fn rejects_linked_configuration_lock_and_parent_paths() {
     assert_eq!(other.get(), original);
     assert_eq!(catalog.default_route()["model"], "grok-4.6");
 }
+
+#[test]
+fn unavailable_discovery_keeps_only_qualified_hints_and_removal_retires_a_saved_model() -> Result<()>
+{
+    let fixture = Fixture::new();
+    let catalog = fixture.open();
+    let sessions = fixture.sessions();
+    let primary = catalog.default_route();
+    let chat = sessions
+        .create_with_default("", "first", &primary)?
+        .session_id;
+    let other = sessions
+        .create_with_default("", "second", &primary)?
+        .session_id;
+    let provider = "xai";
+    let dynamic = "grok-fixture-01";
+    let select = choose(provider, dynamic);
+    let check = |state: &str, rows: Vec<Value>, definitive: bool, at: f64| {
+        catalog.finish_probe(
+            catalog.begin_probe(provider)?,
+            rows,
+            &json!({"state":state,"checked_at":at}),
+            || true,
+            definitive.then_some(&sessions),
+        )
+    };
+    assert!(catalog.profile_for(&select).is_none());
+    check(
+        "ready",
+        vec![
+            json!({"id":dynamic}),
+            json!({"id":"disabled","extra":"private"}),
+        ],
+        true,
+        100.,
+    )?;
+    assert!(catalog.profile_for(&choose(provider, "disabled")).is_none());
+    let route = catalog.save_session(&sessions, &chat, &select)?;
+    assert_eq!(route["model"], dynamic);
+    assert!(sessions.model_receipt(&chat, &route)?.is_some());
+    for attempt in [110., 120.] {
+        check("unavailable", vec![], false, attempt)?;
+        let view = catalog.snapshot();
+        let status = &view.state.connections[provider];
+        assert_eq!(
+            status["last_known_listing"],
+            json!({"checked_at":100.,"ids":[dynamic],"selectable":false})
+        );
+        assert_eq!(status["state"], "unavailable");
+        assert!(catalog.profile_for(&route).is_none());
+        assert!(catalog.profile_for(&primary).is_some());
+        assert!(catalog.save_session(&sessions, &other, &select).is_err());
+        assert!(sessions.model_receipt(&chat, &route)?.is_some());
+        assert_eq!(sessions.model_route(&other)?, Some(primary.clone()));
+        assert_eq!(catalog.default_route(), primary);
+    }
+    check("ready", vec![json!({"id":"grok-fixture-02"})], true, 130.)?;
+    assert!(catalog.snapshot().state.connections[provider]
+        .get("last_known_listing")
+        .is_none());
+    assert!(catalog.profile_for(&route).is_none());
+    assert!(sessions.model_receipt(&chat, &route)?.is_none());
+    check("unavailable", vec![], true, 140.)?;
+    check("unavailable", vec![], false, 150.)?;
+    assert!(catalog.snapshot().state.connections[provider]
+        .get("last_known_listing")
+        .is_none());
+    drop(sessions);
+    let saved = fixture.sessions();
+    assert_eq!(saved.model_route(&chat)?, Some(route.clone()));
+    assert!(fixture.open().pin(Some((&saved, &chat)), &route).is_err());
+    assert_eq!(saved.model_route(&other)?, Some(primary));
+    Ok(())
+}
+
+#[test]
+fn choosing_a_session_fallback_survives_restart_without_rewriting_the_default_or_neighbor(
+) -> Result<()> {
+    let fixture = Fixture::new();
+    let settings = fixture.get();
+    let catalog = fixture.open();
+    let original = catalog.default_route();
+    let sessions = fixture.sessions();
+    let a = sessions
+        .create_with_default("", "one", &original)?
+        .session_id;
+    let b = sessions
+        .create_with_default("", "two", &original)?
+        .session_id;
+    let fallback = catalog.save_session(&sessions, &a, &choose("opencode-go", "kimi-k3.1-pro"))?;
+    assert_ne!(fallback, original);
+    drop(sessions);
+    drop(catalog);
+    for _ in 0..2 {
+        let catalog = fixture.open();
+        let sessions = fixture.sessions();
+        assert_eq!(catalog.default_route(), original);
+        assert_eq!(fixture.get(), settings);
+        for (chat, route) in [(&a, &fallback), (&b, &original)] {
+            assert_eq!(sessions.model_route(chat)?.as_ref(), Some(route));
+            let pin = catalog.pin(Some((&sessions, chat)), route)?;
+            assert!(catalog.pinned(&pin, route, chat).is_ok());
+        }
+    }
+    Ok(())
+}

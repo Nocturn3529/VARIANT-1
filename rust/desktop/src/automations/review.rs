@@ -109,7 +109,7 @@ impl Automations {
     pub fn review_worker(&mut self, id: &str, epoch: u64) -> Option<Value> {
         if epoch == 0
             || self.history
-            || !self.open
+            || !self.visible()
             || self.busy()
             || self.refresh
             || !self.loaded

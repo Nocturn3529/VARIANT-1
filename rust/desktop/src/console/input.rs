@@ -17,6 +17,11 @@ pub(crate) struct Direct {
 }
 
 impl Direct {
+    pub fn blur(&mut self) {
+        self.focused = false;
+        self.queue.clear();
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -30,7 +35,7 @@ pub(super) struct Paste {
     bracketed: bool,
 }
 
-fn invalid(c: char) -> bool {
+pub(super) fn invalid(c: char) -> bool {
     c.is_control()
         || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }
@@ -38,6 +43,8 @@ fn invalid(c: char) -> bool {
 impl Console {
     pub fn can_type(&self) -> bool {
         self.controls()
+            && self.output.search.is_none()
+            && !self.picking_split
             && self.guarded_input
             && self.output.screen.is_some()
             && self

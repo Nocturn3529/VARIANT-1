@@ -2,7 +2,7 @@ use super::cloud::CloudLease;
 use super::connect::{self, milliseconds};
 use super::core::{identifier, status, Config, Work};
 use super::profiles::Profile;
-use super::protocol::{Signal, Wire};
+use super::protocol::{PageFailure, Signal, Wire};
 use super::tabs::Tabs;
 use super::transport::Driver;
 use super::{field, settings};
@@ -13,6 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
+
+#[cfg(test)]
+mod recovery;
 
 pub(super) fn validate(command: &Value) -> Result<()> {
     let action = field(command, "action");
@@ -167,6 +170,22 @@ const OWNER_KEYS: [&str; 6] = [
 
 fn authorized(pins: &Value, scope: &Value) -> bool {
     OWNER_KEYS.iter().all(|&key| pins[key] == scope[key]) && super::legacy::permits(pins, scope)
+}
+
+async fn page_command(tabs: &mut Tabs, wire: &mut Wire, command: &Value) -> Result<Value> {
+    let error = match tabs.execute(wire, command).await {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let failure = error.downcast::<PageFailure>()?;
+    tabs.recover_page(wire, command).await?;
+    if matches!(failure, PageFailure::Stale)
+        || matches!(field(command, "action"), "read" | "screenshot" | "wait")
+    {
+        return Ok(super::elements::stale());
+    }
+    Ok(json!({"ok":false,"phase":"action","code":"UNCONFIRMED",
+        "error":"Browser action unconfirmed. Observe the tab before continuing."}))
 }
 
 impl Session {
@@ -363,10 +382,8 @@ impl Owner {
                 if work.command["action"] == "cleanup_run" {
                     session.wire.discard_trace().await?;
                 }
-                let value = session
-                    .tabs
-                    .execute(&mut session.wire, &work.command)
-                    .await?;
+                let value =
+                    page_command(&mut session.tabs, &mut session.wire, &work.command).await?;
                 Ok((value, None))
             };
             let reply = tokio::select! {

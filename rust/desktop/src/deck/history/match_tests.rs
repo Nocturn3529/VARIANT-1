@@ -43,6 +43,23 @@ fn open(d: &mut Deck, now: Instant) -> Value {
     cmd
 }
 
+#[test]
+fn rejected_local_send_clears_only_the_matching_history_request() {
+    use crate::transport::Link;
+    for action in [Action::ViewMatch, Action::Earlier] {
+        let now = Instant::now();
+        let mut deck = found(true);
+        let cmd = deck.history_action(action, now).unwrap();
+        let mut stale = cmd.clone();
+        stale["request_id"] = "old".into();
+        Link::send_history(None, &mut deck, stale);
+        assert!(deck.history_header(now).unwrap().waiting);
+        Link::send_history(None, &mut deck, cmd);
+        assert!(!deck.history_header(now).unwrap().waiting);
+        assert_eq!(deck.chats["a"].draft, "Keep this draft");
+    }
+}
+
 fn reply(cmd: &Value) -> Value {
     let messages: Vec<_> = (0..5)
         .map(|i| {
@@ -207,4 +224,34 @@ fn match_changes_timeouts_and_rejections_never_reactivate_a_late_response() {
         assert!(d.ingest(reply(&cmd)).is_empty());
         assert!(d.match_window().is_none(), "{case}");
     }
+}
+
+#[test]
+fn cycle_hits_preserves_draft_and_ignores_prior_inspection_replies() {
+    let now = Instant::now();
+    let mut deck = found(false);
+    let cmd = crate::library::tests::search(&mut deck.library, "again");
+    deck.ingest(json!({"type":"chat:search:results","request_id":cmd["request_id"],"query":"again",
+        "items":[
+            {"kind":"message","session_id":"a","branch_id":"x","node_id":"a1","role":"user","ts":1.0,"snippet":"again one"},
+            {"kind":"message","session_id":"b","branch_id":"main","node_id":"b1","role":"assistant","ts":1.0,"snippet":"again b"},
+            {"kind":"message","session_id":"a","branch_id":"y","node_id":"a2","role":"assistant","ts":2.0,"snippet":"again two"},
+            {"kind":"message","session_id":"a","branch_id":"y","node_id":"a2","role":"assistant","ts":2.0,"snippet":"again two"}
+        ]}));
+    assert_eq!(deck.library.match_position("a"), Some((0, 2)));
+    assert_eq!(deck.library.match_position("b"), Some((0, 1)));
+    let prior = deck.history_action(Action::ViewMatch, now).unwrap();
+    assert_eq!(prior["node_id"], "a1");
+    deck.history_action(Action::CloseMatch, now);
+    assert!(deck.library.step_match("a", true));
+    let current = deck.history_action(Action::ViewMatch, now).unwrap();
+    assert_eq!(current["node_id"], "a2");
+    assert_eq!(current["expected_branch_id"], "y");
+    assert_ne!(current["request_id"], prior["request_id"]);
+    deck.ingest(json!({"type":"chat:history:window","session_id":"a","request_id":prior["request_id"],"ok":false}));
+    assert!(deck.history_header(now).unwrap().waiting);
+    assert_eq!(deck.chats["a"].draft, "Keep this draft");
+    deck.library.reset_search();
+    assert!(deck.history_header(now).is_none());
+    assert!(!deck.library.step_match("a", true));
 }

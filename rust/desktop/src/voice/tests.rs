@@ -391,3 +391,129 @@ mod dictation {
         }
     }
 }
+
+fn open_editor(deck: &Deck, now: Instant) -> (Box<Panel>, Value) {
+    let (mut panel, request) = Panel::open(deck, now);
+    let mut first = response(&request);
+    first["voice"]["provider_options"] = true.into();
+    panel.receive(deck, &first, now);
+    let target = options::Target {
+        capability: credentials::Capability::Tts,
+        provider: "kokoro".into(),
+    };
+    let query = panel.edit_provider(Some(target), now).unwrap();
+    assert_eq!(
+        query["editor"],
+        json!({"capability":"tts","provider":"kokoro"})
+    );
+    let mut edit = response(&query);
+    edit["voice"]["provider_options"] = true.into();
+    edit["voice"]["editor"] = json!({"provider":"kokoro","capability":"tts","fields":{"voice":"a","base_url":"","model":"kokoro"}});
+    panel.receive(deck, &edit, now);
+    (panel, edit)
+}
+
+#[test]
+fn provider_changes_require_the_exact_editor_review_and_verified_readback() {
+    let now = Instant::now();
+    let d = deck();
+    for matches in [true, false] {
+        let (mut p, mut response) = open_editor(&d, now);
+        let draft = p.draft.as_mut().unwrap();
+        draft.fields.insert("voice".into(), "custom_name".into());
+        draft.fields.insert("model".into(), "other/model".into());
+        let delta = p
+            .draft
+            .as_ref()
+            .unwrap()
+            .changed(p.state().unwrap())
+            .unwrap();
+        p.propose(Change::Options(delta.clone()));
+        p.cancel();
+        assert!(p.confirm(&d, now).is_none());
+        assert_eq!(p.draft.as_ref().unwrap().fields["voice"], "custom_name");
+        p.propose(Change::Options(delta));
+        let save = p.confirm(&d, now).unwrap();
+        assert_eq!(save["key"], "tts_options");
+        assert_eq!(
+            save["value"],
+            json!({"provider":"kokoro","fields":{"voice":"custom_name","model":"other/model"}})
+        );
+        assert!(p.confirm(&d, now).is_none());
+        assert!(p.draft.is_none());
+        let read=p.receive(&d,&json!({"type":"speech:settings:saved","session_id":"main","request_id":save["request_id"],"ok":true}),now).unwrap();
+        assert_eq!(
+            read["editor"],
+            json!({"capability":"tts","provider":"kokoro"})
+        );
+        response["request_id"] = read["request_id"].clone();
+        response["voice"]["editor"]["fields"]["model"] = "other/model".into();
+        if matches {
+            response["voice"]["editor"]["fields"]["voice"] = "custom_name".into();
+            response["voice"]["tts"]["providers"][0]["voice"] = "custom_name".into();
+            response["voice"]["tts"]["voice"] = "custom_name".into();
+        }
+        p.receive(&d, &response, now);
+        assert_eq!(
+            p.notice,
+            if matches {
+                "Voice setting saved."
+            } else {
+                UNCONFIRMED
+            }
+        );
+    }
+}
+
+#[test]
+fn provider_review_rejects_a_change_to_an_unoffered_field() {
+    let now = Instant::now();
+    let d = deck();
+    let (mut panel, _) = open_editor(&d, now);
+    let before = panel.state.as_mut().unwrap().editor.as_mut().unwrap();
+    before.fields.remove("model");
+    let mut change = before.clone();
+    change.fields.clear();
+    change.fields.insert("voice".into(), "custom".into());
+    assert!(change.allowed(panel.state().unwrap()));
+    change.fields.insert("model".into(), "new-model".into());
+    panel.propose(Change::Options(change));
+    assert!(panel.review().is_none());
+    assert!(panel.confirm(&d, now).is_none());
+}
+
+#[test]
+fn mismatched_or_unsafe_edits_cannot_select_providers_send_audio_or_change_secrets() {
+    let now = Instant::now();
+    let mut d = deck();
+    let (mut p, _) = open_editor(&d, now);
+    for (field, value) in [
+        ("voice", "../evil"),
+        ("voice", "\n"),
+        ("api_key", "fake"),
+        ("ref_audio", "file.wav"),
+        ("model", ".."),
+        ("base_url", "https://example.invalid"),
+        ("base_url", "http://user@127.0.0.1"),
+        ("base_url", "http://127.0.0.1/v1?key=secret"),
+    ] {
+        let mut edit = p.draft.clone().unwrap();
+        edit.fields.insert(field.into(), value.into());
+        p.propose(Change::Options(edit.changed(p.state().unwrap()).unwrap()));
+        assert!(p.confirm(&d, now).is_none());
+    }
+    p.propose(Change::Speaker("edge".into()));
+    assert!(p.confirm(&d, now).is_none());
+    let mut edit = p.draft.clone().unwrap();
+    edit.fields
+        .insert("base_url".into(), "http://127.0.0.1:8880/v1".into());
+    let delta = edit.changed(p.state().unwrap()).unwrap();
+    p.state.as_mut().unwrap().tts.enabled = true;
+    assert!(!delta.allowed(p.state().unwrap()));
+    p.state.as_mut().unwrap().tts.enabled = false;
+    p.propose(Change::Options(delta));
+    assert!(p.review().is_some());
+    d.active = "other".into();
+    assert!(p.confirm(&d, now).is_none());
+    assert!(p.state().is_none() && p.draft.is_none());
+}

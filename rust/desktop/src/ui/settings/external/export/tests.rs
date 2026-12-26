@@ -404,3 +404,25 @@ fn timeout_without_a_reply_and_disconnect_never_rearm_export() {
     assert!(!lost.saving() && !lost.take_export(&d, &pending, now));
     assert!(lost.receive(&success(&pending)) && lost.external.is_none());
 }
+
+#[test]
+fn agent_export_review_binds_the_exact_chat_agent_view_and_destination() {
+    let (mut d, mut p, now) = super::super::tests::agent_selected();
+    d.context_export = true;
+    p.act(&d, Action::Export, now);
+    select(&mut p, Format::Markdown, PATH);
+    assert!(p.decide(&d, Decision::Review, now).is_none());
+    assert!(p.act(&d, Action::Source(None), now).is_none());
+    let command = p.decide(&d, Decision::Confirm, now).unwrap();
+    assert_eq!(command["child_id"], "agent");
+    assert_eq!(command["chat_id"], "home");
+    assert_eq!(command["view_id"], "saved");
+    let mut s = settings(p);
+    let mut other = command.clone();
+    other["child_id"] = json!("other");
+    assert!(!s.take_export(&d, &other, now));
+    other.as_object_mut().unwrap().remove("child_id");
+    assert!(!s.take_export(&d, &other, now));
+    assert!(s.take_export(&d, &command, now));
+    assert!(!s.take_export(&d, &command, now));
+}

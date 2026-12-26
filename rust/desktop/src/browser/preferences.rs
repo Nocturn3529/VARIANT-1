@@ -1,4 +1,6 @@
+pub(crate) mod options;
 pub(crate) mod trace;
+mod video;
 use crate::deck::Deck;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -37,10 +39,10 @@ impl Selection {
         Some(Self {
             label: match mode {
                 "embedded" => "Built-in browser",
-                "personal" => "Personal browser",
+                "personal" => "Personal profile copy",
                 "managed" => "Managed browser",
                 "cloud" => "Cloud browser",
-                "cdp" => "External browser",
+                "cdp" => "Existing browser (CDP)",
                 _ => return None,
             },
             embedded: mode == "embedded",
@@ -50,16 +52,18 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Target {
     BuiltIn,
     Managed,
     Trace,
+    Configured(Value, String),
 }
 
 impl Target {
-    fn selection(self) -> Value {
+    fn selection(&self) -> Value {
         match self {
+            Self::Configured(selection, _) => selection.clone(),
             Self::BuiltIn => json!({"mode":"embedded"}),
             Self::Managed | Self::Trace => {
                 json!({"mode":"managed","headed":false,"record_sessions":false})
@@ -67,8 +71,15 @@ impl Target {
         }
     }
 
-    fn matches(self, selection: &Value) -> bool {
+    fn matches(&self, msg: &Value) -> bool {
+        let selection = &msg["selection"];
         match self {
+            Self::Configured(chosen, _) => {
+                msg["approved_for_process"] == true
+                    && options::public(chosen) == *selection
+                    && (msg["type"] == "browser:state"
+                        || msg["reviewed_sha256"] == options::digest(chosen))
+            }
             Self::BuiltIn => selection["mode"] == "embedded",
             Self::Managed | Self::Trace => *selection == self.selection(),
         }
@@ -80,6 +91,7 @@ pub struct Status {
     pub inherited: bool,
     pub summary: &'static str,
     pub requires_choice: bool,
+    help: Option<&'static str>,
 }
 impl Status {
     fn read(msg: &Value) -> Option<Self> {
@@ -87,20 +99,26 @@ impl Status {
         let state = msg["state"].as_str()?;
         let summary = match state {
             "idle" if selection.embedded => "No tabs open",
-            "idle" if selection.managed => "Approved for this launch · Not started",
-            "connecting" if selection.managed => "Connecting…",
-            "login_required" if selection.managed => "Sign-in required",
-            "ready" if selection.embedded || selection.managed => "Connected",
-            "connection_failed" if selection.managed => "Couldn’t connect",
+            "idle" => "Approved for this launch · Not started",
+            "connecting" if !selection.embedded => "Connecting…",
+            "login_required" if !selection.embedded => "Sign-in required",
+            "ready" => "Connected",
+            "connection_failed" if !selection.embedded => "Couldn’t connect",
             "connection_failed" if selection.embedded => "Couldn’t check open tabs",
             "selection_required" if operation(msg).is_some() => "Waiting for you",
-            "selection_required" if selection.managed => "Approval required for this chat",
-            "selection_required" if !selection.embedded => "Unavailable in this desktop",
+            "selection_required" if !selection.embedded => "Approval required for this chat",
             _ => return None,
         };
         Some(Self {
             selection,
             summary,
+            help: match state {
+                "connecting" => Some("Connecting to the selected browser…"),
+                "login_required" => Some("Browser sign-in required."),
+                "connection_failed" => Some("Browser connection failed."),
+                "selection_required" => Some("Review this chat’s browser choice."),
+                _ => None,
+            },
             requires_choice: state == "selection_required",
             inherited: match msg["selection_source"].as_str()? {
                 "default" => true,
@@ -134,7 +152,7 @@ fn allowed(msg: &Value, selection: Selection) -> Option<Action> {
     let retry = actions.iter().any(|a| a == "retry");
     match (select, retry) {
         (true, false) if !selection.embedded => Some(Action::Choose),
-        (false, true) if selection.embedded || selection.managed => Some(Action::Retry),
+        (false, true) => Some(Action::Retry),
         _ => None,
     }
 }
@@ -153,7 +171,7 @@ enum Query {
     Settings,
     Recordings,
     Save(Scope, i64, Target),
-    Resolve(String),
+    Resolve(String, Action),
 }
 
 struct Request {
@@ -164,6 +182,7 @@ struct Request {
 
 #[derive(Default)]
 pub struct Preferences {
+    pub(crate) options: Option<Box<options::Editor>>,
     chat: String,
     epoch: u64,
     request: Option<Request>,
@@ -171,7 +190,8 @@ pub struct Preferences {
     previous: Option<String>,
     pub current: Option<Status>,
     pub default: Option<Selection>,
-    pub recordings: Option<Vec<(String, u64)>>,
+    pub recordings: Option<Vec<video::Recording>>,
+    pub(crate) review_video: Option<usize>,
     pub error: &'static str,
     pub notice: Option<&'static str>,
     pub confirm_default: bool,
@@ -180,6 +200,8 @@ pub struct Preferences {
     pub(crate) trace: Option<Box<Trace>>,
     pub(crate) allow_next_trace: bool,
     trace_capability: bool,
+    managed_turn: Option<(String, String)>,
+    dismissed: Option<&'static str>,
 }
 
 impl Preferences {
@@ -187,7 +209,13 @@ impl Preferences {
         let id = Uuid::new_v4().to_string();
         let mut cmd = match &kind {
             Query::State => json!({"type":"browser:state:get","chat_id":self.chat}),
-            Query::Settings => json!({"type":"browser:settings:get"}),
+            Query::Settings => {
+                let mut cmd = json!({"type":"browser:settings:get"});
+                if !self.chat.is_empty() {
+                    cmd["profile_chat_id"] = json!(self.chat);
+                }
+                cmd
+            }
             Query::Recordings => json!({"type":"browser:recordings:get","chat_id":self.chat}),
             Query::Save(scope, revision, target) => {
                 let mut cmd = json!({"type":"browser:selection:set","scope":scope.name(),
@@ -195,7 +223,13 @@ impl Preferences {
                 if *target == Target::Trace && *scope == Scope::Chat {
                     cmd["allow_next_trace"] = json!(true);
                 }
-                if matches!(target, Target::Managed | Target::Trace) {
+                if let Target::Configured(_, scope) = target {
+                    cmd["review_scope"] = json!(scope);
+                    if let Some(wait) = &self.waiting {
+                        cmd["operation_id"] = json!(wait.id);
+                    }
+                }
+                if *target != Target::BuiltIn {
                     cmd["confirmed"] = json!(true);
                 }
                 if *scope == Scope::Chat {
@@ -203,10 +237,18 @@ impl Preferences {
                 }
                 cmd
             }
-            Query::Resolve(operation) => json!({"type":"browser:resolve","chat_id":self.chat,
-                 "operation_id":operation}),
+            Query::Resolve(operation, action) => {
+                json!({"type":"browser:resolve","chat_id":self.chat,
+                 "operation_id":operation,"action":if *action == Action::Retry { "retry" } else { "cancel" }})
+            }
         };
         cmd["request_id"] = json!(id);
+        self.review_video = None;
+        if matches!(kind, Query::Settings) {
+            self.options = None;
+        } else if let Some(editor) = &mut self.options {
+            editor.close();
+        }
         self.request = Some(Request {
             id,
             kind,
@@ -225,6 +267,75 @@ impl Preferences {
 
     pub fn prompt(&self) -> Option<Action> {
         self.waiting.as_ref().map(|w| w.action)
+    }
+
+    pub(crate) fn help(
+        &mut self,
+        deck: &Deck,
+        slow_action: bool,
+        now: Instant,
+    ) -> Option<&'static str> {
+        if self.epoch != deck.epoch
+            || self.chat != deck.active
+            || self.chat.is_empty()
+            || !deck.ready()
+            || self.waiting.is_some()
+            || self.trace.is_some()
+        {
+            return None;
+        }
+        let pending = deck
+            .current()?
+            .pending
+            .as_ref()
+            .is_some_and(|turn| !turn.stopping);
+        let resuming = self.managed_turn.as_ref().is_some_and(|(run, admission)| {
+            deck.current()
+                .is_some_and(|c| c.active_turn(run, admission))
+        });
+        let message =
+            if !self.error.is_empty() {
+                Some("Browser status unavailable.")
+            } else if self.request.as_ref().is_some_and(|q| {
+                q.deadline.saturating_duration_since(now) <= Duration::from_secs(9)
+            }) {
+                Some("Waiting for the browser…")
+            } else if let Some(help) = self.current.as_ref().and_then(|s| s.help) {
+                Some(help)
+            } else if slow_action {
+                Some("Waiting for the built-in browser…")
+            } else if pending
+                && (resuming
+                    || self
+                        .current
+                        .as_ref()
+                        .is_some_and(|s| s.selection.managed && !s.requires_choice))
+            {
+                Some("Managed browser for this chat")
+            } else {
+                None
+            };
+        if self.dismissed == message {
+            return None;
+        }
+        self.dismissed = None;
+        message
+    }
+
+    pub(crate) fn dismiss_help(&mut self, message: &'static str) {
+        self.dismissed = Some(message);
+    }
+
+    pub(crate) fn check_status(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        if self.chat != deck.active || self.epoch != deck.epoch || self.chat.is_empty() {
+            return None;
+        }
+        self.sync(deck, now);
+        if !deck.ready() || self.busy() || self.waiting.is_some() || self.trace.is_some() {
+            return None;
+        }
+        self.dismissed = None;
+        Some(self.request(Query::State, now))
     }
 
     fn reset_chat(&mut self, deck: &Deck) {
@@ -259,7 +370,7 @@ impl Preferences {
                 self.current = None;
                 if !matches!(
                     self.request.as_ref().map(|r| &r.kind),
-                    Some(Query::Resolve(_))
+                    Some(Query::Resolve(..))
                 ) {
                     self.request = None;
                 }
@@ -361,6 +472,10 @@ impl Preferences {
     }
 
     pub(crate) fn cancel_managed(&mut self) {
+        self.review_video = None;
+        if let Some(options) = self.options.as_mut().filter(|o| o.open) {
+            options.close();
+        }
         self.confirm_managed = false;
         self.allow_next_trace = false;
     }
@@ -405,13 +520,7 @@ impl Preferences {
             ),
             Action::Refresh => self.request(Query::State, now),
             Action::Retry | Action::Cancel => {
-                let mut cmd = self.request(Query::Resolve(wait.id.clone()), now);
-                cmd["action"] = json!(if action == Action::Retry {
-                    "retry"
-                } else {
-                    "cancel"
-                });
-                cmd
+                self.request(Query::Resolve(wait.id.clone(), action), now)
             }
         })
     }
@@ -446,11 +555,12 @@ impl Preferences {
         }
         self.confirm_default = false;
         self.cancel_managed();
+        self.options = None;
         self.current = None;
         self.default = None;
         if matches!(
             self.request.take().map(|req| req.kind),
-            Some(Query::Resolve(_))
+            Some(Query::Resolve(..))
         ) {
             self.waiting = None;
             self.notice = Some(LOST);
@@ -492,6 +602,7 @@ impl Preferences {
             selected: None,
         });
         self.previous = Some(id.to_owned());
+        self.options = None;
         self.current = Some(status);
         self.request = None;
         self.confirm_default = false;
@@ -533,6 +644,8 @@ impl Preferences {
                     "Browser settings changed. Refresh before trying again."
                 }
                 Some("session_busy") => "Finish the current turn before changing browsers.",
+                Some("unsupported_selection") => "Browser options unavailable. Check the selected installation, profile or provider and refresh.",
+                Some("browser_owner_required") => "Open this chat in the connected main window and refresh.",
                 _ => UNKNOWN,
             });
             return None;
@@ -543,16 +656,26 @@ impl Preferences {
                 if let Some(default) = Selection::read(&msg["default"]) =>
             {
                 self.default = Some(default);
+                self.options = options::Editor::read(msg, &self.chat);
+                if self.waiting.is_some()
+                    && self.current.as_ref().is_some_and(|s| !s.selection.managed)
+                    && let Some(editor) = self.options.as_mut()
+                {
+                    editor.reset();
+                }
                 self.trace_capability = msg["catalog"]["managed_trace_review"] == 1
                     && msg["catalog"]["trace_requires_share"] == true;
-                self.managed_available = msg["catalog"]["modes"]
-                    .as_array()
-                    .is_some_and(|modes| modes.iter().any(|m| m == "managed"));
+                self.managed_available = msg["catalog"]["headless_available"] != false
+                    && msg["catalog"]["modes"]
+                        .as_array()
+                        .is_some_and(|modes| modes.iter().any(|m| m == "managed"));
                 if self.waiting.is_none() {
                     next = Some(Query::State);
                 }
             }
             (Query::State, "browser:state") if let Some(status) = Status::read(msg) => {
+                self.managed_turn = None;
+                self.dismissed = None;
                 if let Some(w) = &mut self.waiting {
                     if operation(msg) != Some(w.id.as_str())
                         || msg["run_id"] != w.run
@@ -564,9 +687,8 @@ impl Preferences {
                     } else if let Some(action) = allowed(msg, status.selection) {
                         w.action = if action == Action::Retry
                             && (status.inherited
-                                || !w.selected.is_some_and(|(target, revision)| {
-                                    status.selection.revision == revision
-                                        && target.matches(&msg["selection"])
+                                || !w.selected.as_ref().is_some_and(|(target, revision)| {
+                                    status.selection.revision == *revision && target.matches(msg)
                                 })) {
                             Action::Cancel
                         } else {
@@ -582,7 +704,7 @@ impl Preferences {
             (Query::Save(scope, revision, target), "browser:selection:result")
                 if msg["ok"] == true
                     && msg["scope"] == scope.name()
-                    && target.matches(&msg["selection"])
+                    && target.matches(msg)
                     && revision
                         .checked_add(1)
                         .is_some_and(|n| msg["revision"] == n) =>
@@ -595,17 +717,30 @@ impl Preferences {
                     self.trace = Some(grant);
                 }
                 if let Some(wait) = &mut self.waiting {
-                    wait.selected = msg["revision"].as_i64().map(|r| (*target, r));
+                    wait.selected = msg["revision"].as_i64().map(|r| (target.clone(), r));
                 }
-                next = Some(if *scope == Scope::Default {
-                    Query::Settings
-                } else {
-                    Query::State
-                });
+                next = Some(
+                    if *scope == Scope::Default
+                        || self.waiting.is_none()
+                            && self.options.is_some()
+                            && *target != Target::Trace
+                    {
+                        Query::Settings
+                    } else {
+                        Query::State
+                    },
+                );
             }
-            (Query::Resolve(id), "browser:resolve:result")
+            (Query::Resolve(id, action), "browser:resolve:result")
                 if msg["operation_id"] == *id && msg["ok"] == true =>
             {
+                self.managed_turn = self
+                    .waiting
+                    .as_ref()
+                    .filter(|w| {
+                        *action == Action::Retry && matches!(w.selected, Some((Target::Managed, _)))
+                    })
+                    .map(|w| (w.run.clone(), w.admission.clone()));
                 self.waiting = None;
                 self.confirm_managed = false;
                 self.current = None;
@@ -623,26 +758,12 @@ impl Preferences {
     }
 }
 
-fn recordings(msg: &Value) -> Option<Vec<(String, u64)>> {
+fn recordings(msg: &Value) -> Option<Vec<video::Recording>> {
     let items = msg["items"].as_array()?;
-    if items.len() > 4096 {
+    if items.len() > 8192 {
         return None;
     }
-    items
-        .iter()
-        .filter(|item| item["complete"] == true)
-        .map(|item| {
-            let name = item["name"].as_str()?;
-            if !name.ends_with(".webm")
-                || name.len() > 255
-                || name.contains(['/', '\\'])
-                || name.chars().any(char::is_control)
-            {
-                return None;
-            }
-            Some((name.to_owned(), item["bytes"].as_u64()?))
-        })
-        .collect()
+    items.iter().map(video::Recording::read).collect()
 }
 
 #[cfg(test)]

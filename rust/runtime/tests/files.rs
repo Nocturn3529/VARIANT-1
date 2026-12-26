@@ -99,11 +99,8 @@ fn trailing_double_star_and_multi_segment_globs_match_project_search_rules() -> 
     for name in ["keep.log", "tmp.txt"] {
         assert!(text.contains(name));
     }
-    let nested = files.grep(&json!({"path":"generated/src","pattern":"needle"}))?;
-    assert!(nested["result"]
-        .as_str()
-        .unwrap()
-        .starts_with("No content matches"));
+    let nested = files.grep(&json!({"path":"generated/src","pattern":"needle"}));
+    assert_eq!(error_code(&nested.unwrap_err()), "search_root_excluded");
     let selected = files.glob(&json!({"pattern":"a/**/mid/**/report.txt"}))?;
     let text = selected["result"].as_str().unwrap();
     assert!(text.starts_with("2 match(es)"), "{text}");
@@ -876,13 +873,38 @@ fn cancellation_after_first_publication_rolls_back_without_harming_later_saves()
                 false
             }
         });
-        assert_eq!(error_code(&result.unwrap_err()), "cancelled");
-        assert_eq!(
-            fs::read_to_string(&file)?,
-            if external { "newer save" } else { "before" }
-        );
-        assert!(!project.cwd.join("folder").exists());
-        assert!(wal(&project.journal).is_none());
+        let code = error_code(&result.unwrap_err());
+        if external {
+            assert_eq!(code, "unknown_effect");
+            let path = wal(&project.journal).unwrap();
+            let saved = fs::read(&path)?;
+            let doc: Value = serde_json::from_slice(&saved)?;
+            let backup = Path::new(doc["operations"][0]["backup"].as_str().unwrap());
+            for _ in 0..2 {
+                assert_eq!(Files::recover_patches(&project.journal)?, 0);
+                assert_eq!(fs::read_to_string(&file)?, "newer save");
+                assert_eq!(fs::read_to_string(backup)?, "before");
+                assert_eq!(fs::read(&path)?, saved);
+                let err = project
+                    .patch("new", json!({"path":"first","content":"later"}))
+                    .unwrap_err();
+                assert_eq!(error_code(&err), "needs_reconciliation");
+                #[cfg(any(windows, target_os = "macos"))]
+                {
+                    let alternate = project
+                        .patch("alias", json!({"path":"FIRST","content":"later"}))
+                        .unwrap_err();
+                    assert_eq!(error_code(&alternate), "needs_reconciliation");
+                }
+            }
+            project.patch("unrelated", json!({"path":"unrelated","content":"safe"}))?;
+            assert_eq!(fs::read_to_string(&file)?, "newer save");
+        } else {
+            assert_eq!(code, "cancelled");
+            assert_eq!(fs::read_to_string(&file)?, "before");
+            assert!(!project.cwd.join("folder").exists());
+            assert!(wal(&project.journal).is_none());
+        }
     }
     Ok(())
 }
@@ -948,5 +970,97 @@ fn symlinks_and_foreign_journal_entries_cannot_redirect_edits_or_cleanup() -> Re
     assert!(fs::read_dir(&project.journal)?
         .flatten()
         .any(|f| f.path().extension().is_some_and(|x| x == "needs-review")));
+    Ok(())
+}
+
+#[test]
+fn explicit_create_never_overwrites_and_keyed_retry_keeps_the_first_receipt() -> Result<()> {
+    let project = Project::new()?;
+    let args = json!({"changes":[{"path":"note","action":"create","content":"hello"}]});
+    let apply = |nested: &str, value: &Value| {
+        let auth = PatchAuthorization::approved(
+            &project.journal,
+            "chat",
+            "run",
+            "outer",
+            nested,
+            "stable",
+            value,
+        )?;
+        project.files.apply_patch(value, &auth, &|| false)
+    };
+    let original = apply("one", &args)?;
+    fs::write(project.cwd.join("note"), "later")?;
+    assert_eq!(apply("two", &args)?, original);
+    let changed = json!({"path":"note","content":"another"});
+    assert_eq!(
+        error_code(&apply("three", &changed).unwrap_err()),
+        "idempotency_conflict"
+    );
+    assert_eq!(
+        error_code(&project.patch("other", args).unwrap_err()),
+        "file_already_exists"
+    );
+    let collision = json!({"changes":[{"path":"fresh","content":"one"},{"path":"fresh","action":"create","content":"two"}]});
+    assert_eq!(
+        error_code(&project.patch("fresh", collision).unwrap_err()),
+        "file_already_exists"
+    );
+    assert!(!project.cwd.join("fresh").exists());
+    assert_eq!(fs::read_to_string(project.cwd.join("note"))?, "later");
+    Ok(())
+}
+
+#[test]
+fn interrupted_delete_keeps_staged_bytes_if_the_path_was_recreated() -> Result<()> {
+    let project = Project::new()?;
+    let target = project.cwd.join("remove-me");
+    fs::write(&target, "original")?;
+    let args = json!({"changes":[{"path":"remove-me","action":"delete"},{"path":"other","content":"later"}]});
+    let auth = project.auth("cancel-delete", &args)?;
+    let error = project
+        .files
+        .apply_patch(&args, &auth, &|| {
+            if !target.exists() {
+                fs::write(&target, "editor").unwrap();
+                return true;
+            }
+            false
+        })
+        .unwrap_err();
+    assert_eq!(error_code(&error), "unknown_effect");
+    let path = wal(&project.journal).unwrap();
+    let doc: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for _ in 0..2 {
+        assert_eq!(Files::recover_patches(&project.journal)?, 0);
+        assert_eq!(
+            fs::read_to_string(doc["operations"][0]["deleted"].as_str().unwrap())?,
+            "original"
+        );
+        assert_eq!(fs::read_to_string(&target)?, "editor");
+    }
+    fs::remove_file(&target)?;
+    assert_eq!(Files::recover_patches(&project.journal)?, 1);
+    assert_eq!(fs::read_to_string(&target)?, "original");
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn explicit_excluded_subroots_are_distinct_from_no_matches() -> Result<()> {
+    let project = Project::new()?;
+    fs::create_dir_all(project.cwd.join("target/hidden"))?;
+    let args = json!({"path":"target/hidden","pattern":"missing"});
+    for err in [
+        project.files.glob(&args).unwrap_err(),
+        project.files.grep(&args).unwrap_err(),
+    ] {
+        assert_eq!(error_code(&err), "search_root_excluded");
+    }
+    let miss = project.files.grep(&json!({"pattern":"missing"}))?;
+    assert!(miss["result"]
+        .as_str()
+        .unwrap()
+        .starts_with("No content matches"));
     Ok(())
 }

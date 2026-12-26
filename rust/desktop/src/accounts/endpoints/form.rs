@@ -59,7 +59,7 @@ pub(super) fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
 }
 
-fn visible(value: &str) -> bool {
+pub(super) fn visible(value: &str) -> bool {
     !value.is_empty() && value.trim() == value && !value.chars().any(|c|
         c.is_control() || matches!(c, '\u{00ad}'|'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'))
 }
@@ -67,6 +67,9 @@ fn visible(value: &str) -> bool {
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Draft {
     pub name: String,
+    pub provider_id: String,
+    pub discover: bool,
+    pub make_default: bool,
     pub base: String,
     pub model: String,
     pub context: String,
@@ -84,9 +87,16 @@ impl Draft {
         (value == 0 || (1024..=2_147_483_647).contains(&value)).then_some(value)
     }
 
+    pub fn can_test(&self) -> bool {
+        visible(&self.name) && self.name.chars().count() <= 120 && destination(&self.base)
+    }
     pub fn problem(&self) -> Option<&'static str> {
         if !visible(&self.name) || self.name.chars().count() > 120 {
             Some("Enter a name of up to 120 characters with no surrounding spaces.")
+        } else if !self.provider_id.is_empty() && !valid_id(&self.provider_id) {
+            Some(
+                "Use custom- followed by lowercase letters, numbers, dots, underscores or dashes, up to 80 characters.",
+            )
         } else if !destination(&self.base) {
             Some(
                 "Use an exact HTTPS address or a local HTTP loopback IP. Leave out credentials, queries and the final slash.",
@@ -115,6 +125,10 @@ pub(crate) struct Endpoint {
     pub models: Vec<String>,
     context_length: u64,
     pub discover_models: bool,
+    #[serde(default)]
+    guarded_discovery: bool,
+    #[serde(default)]
+    can_activate: bool,
     pub is_current: bool,
     has_api_key: bool,
     pub credential_count: u64,
@@ -126,9 +140,23 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
+    pub fn can_discover(&self, storage: bool) -> bool {
+        self.guarded_discovery
+            && self.protocol == PROTOCOL
+            && self.displayable()
+            && match self.credential_count {
+                0 => !self.has_api_key && self.base_url.starts_with("http://"),
+                1 => self.has_api_key && storage && self.can_replace_key,
+                _ => false,
+            }
+    }
+
     pub fn draft(&self) -> Draft {
         Draft {
             name: self.name.clone(),
+            provider_id: self.id.clone(),
+            discover: self.discover_models,
+            make_default: false,
             base: self.base_url.clone(),
             model: self.model.clone(),
             context: if self.context_length == 0 {
@@ -160,6 +188,9 @@ impl Endpoint {
         }
         match action {
             Action::Create => false,
+            Action::Activate => {
+                self.can_activate && !self.is_current && (!self.has_api_key || storage)
+            }
             Action::Edit => self.editable && !self.in_use && !self.is_current,
             Action::Remove => {
                 self.can_remove
@@ -175,7 +206,9 @@ impl Endpoint {
 
     pub fn changed(&self, draft: &Draft) -> bool {
         self.base_url == draft.base
-            && (self.model != draft.model
+            && self.id == draft.provider_id
+            && (self.discover_models != draft.discover
+                || self.model != draft.model
                 || self.name != draft.name
                 || Some(self.context_length) != draft.tokens())
     }

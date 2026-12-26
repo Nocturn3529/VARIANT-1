@@ -84,6 +84,42 @@ pub struct IdleQueues<'a> {
 }
 
 impl Ledger {
+    // Keep remove/claim from racing the catalog write. The ledger revision advances
+    // on every change to a non-initial ticket, including changes to its contents.
+    pub fn with_catalog_queue<T>(
+        &self,
+        sid: &str,
+        parked: Option<&Value>,
+        apply: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        validate(sid, 256)?;
+        let db = self.db.try_lock().ok().context("session_busy")?;
+        let mut query = db.prepare_cached(
+            "SELECT ticket_id,state FROM astb_input_ticket WHERE chat_id=?
+             AND state IN ('queued','resume_queued','parked','selected','preparing')
+             ORDER BY created_at,ticket_id",
+        )?;
+        let mut rows = query.query([sid])?;
+        let mut tickets = Vec::new();
+        while let Some(row) = rows.next()? {
+            ensure!(row.get::<_, String>(1)? == "parked", "session_busy");
+            tickets.push(row.get::<_, String>(0)?);
+        }
+        if let Some(expected) = parked {
+            schema::writable(&db, sid)?;
+            ensure!(
+                !tickets.is_empty()
+                    && expected == &json!({"revision":revision(&db, sid)?, "tickets":tickets}),
+                "stale_queue_revision"
+            );
+        } else {
+            ensure!(tickets.is_empty(), "stale_queue_revision");
+        }
+        drop(rows);
+        drop(query);
+        apply()
+    }
+
     pub fn pending_input_count(&self) -> Result<usize> {
         let db = self.db.try_lock().ok().context("session busy")?;
         Ok(db.query_row(

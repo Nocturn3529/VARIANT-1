@@ -25,7 +25,7 @@ fn view(id: &str) -> Value {
     json!({"schema":SCHEMA,"view_id":id,"counts":{"message":2,"cell":1,"snapshot":1}})
 }
 
-fn opened() -> (Deck, Panel, Instant) {
+pub(super) fn opened() -> (Deck, Panel, Instant) {
     let d = ready();
     let now = Instant::now();
     let (mut p, initial) = Panel::open(&d, now).unwrap();
@@ -106,9 +106,9 @@ fn only_correlated_home_chat_views_in_descending_order() {
     ] {
         let mut bad = views();
         *bad.pointer_mut(path).unwrap() = value;
-        assert!(Views::parse(&bad, "home", None).is_none());
+        assert!(Views::parse(&bad, "home", None, None).is_none());
     }
-    assert!(Views::parse(&views(), "home", p.views.as_ref()).is_none());
+    assert!(Views::parse(&views(), "home", None, p.views.as_ref()).is_none());
 }
 
 #[test]
@@ -227,8 +227,10 @@ fn expansion_preserves_exact_scalar_boundaries_and_source_identity() {
     );
     let mut data = json!({"schema":SCHEMA,"view_id":"saved","source":{"source_id":"message:a","kind":"message","source_chat_id":"home"},
         "text":"𝌆".repeat(12000),"offset":0,"total_chars":12003,"has_more":true,"next_offset":12000,"offset_unit":"Unicode characters"});
+    let beginning = data.clone();
     p.receive(&reply(&cmd, data.clone()), now);
     assert!(p.detail.is_some());
+    assert!(p.act(&d, Action::PreviousText, now).is_none());
     data["text"] = json!("अe\u{301}");
     data["offset"] = json!(12000);
     data["has_more"] = json!(false);
@@ -252,6 +254,58 @@ fn expansion_preserves_exact_scalar_boundaries_and_source_identity() {
     p.receive(&reply(&next, data), now);
     assert_eq!(p.detail.as_ref().unwrap().text, "अe\u{301}");
     assert!(p.act(&d, Action::Continue, now).is_none());
+    let prev = p.act(&d, Action::PreviousText, now).unwrap();
+    assert_eq!(prev["offset"], 0);
+    assert_eq!(prev["source_id"], cmd["source_id"]);
+    p.receive(&reply(&prev, beginning), now);
+    assert_eq!(p.detail.as_ref().unwrap().next, Some(CHUNK));
+}
+
+#[test]
+fn previous_page_reuses_verified_boundary_and_never_advances_on_bad_reply() {
+    let (d, mut p, now) = selected();
+    let first = p.act(&d, Action::Page(false), now).unwrap();
+    p.receive(&reply(&first, entries()), now);
+    assert!(p.act(&d, Action::Previous, now).is_none());
+    let second = p.act(&d, Action::Next, now).unwrap();
+    let mut page = entries();
+    page["items"][0]["ordinal"] = 1.into();
+    page["items"][0]["source_id"] = "message:b".into();
+    page["has_more"] = false.into();
+    page["next_cursor"] = Value::Null;
+    p.receive(&reply(&second, page), now);
+    assert_eq!(p.previous, vec![0]);
+    let back = p.act(&d, Action::Previous, now).unwrap();
+    assert_eq!(back["after"], 0);
+    let mut bad = entries();
+    bad["view_id"] = "other".into();
+    p.receive(&reply(&back, bad), now);
+    assert_eq!(p.previous, vec![0]);
+    let retry = p.act(&d, Action::Previous, now).unwrap();
+    p.receive(&reply(&retry, entries()), now);
+    assert!(p.previous.is_empty());
+    assert_eq!(p.records.as_ref().unwrap().cursor, Some(1));
+}
+
+#[test]
+fn manual_child_needs_a_verified_view_list_for_this_owner_before_capture() {
+    let (d, mut p, now) = opened();
+    for id in ["  ", "bad\nid", "bad\u{202e}id", &"x".repeat(513)] {
+        p.child_id = id.into();
+        assert!(p.act(&d, Action::EnterChild, now).is_none());
+    }
+    p.child_id = " agent ".into();
+    let get = p.act(&d, Action::EnterChild, now).unwrap();
+    assert_eq!(get["chat_id"], "home");
+    assert_eq!(get["child_id"], "agent");
+    assert_eq!(get["operation"], "views");
+    assert!(p.views.is_none() && p.child_id.is_empty());
+    p.receive(&reply(&get, views()), now);
+    assert!(p.views.is_none());
+    assert!(p.act(&d, Action::Review, now).is_none() && !p.reviewing);
+    let retry = p.act(&d, Action::List, now).unwrap();
+    p.receive(&reply(&retry, child_views()), now);
+    assert!(p.views.is_some());
 }
 
 #[test]
@@ -286,5 +340,87 @@ fn compact_panel_requires_separate_confirmation_and_explains_trial_storage() {
         assert!(cmd.is_none() && labels.contains_key("The new view stays in the trial copy."));
         assert!(draw(&mut p, Some(labels["Back"])).1.is_none());
         assert!(!p.reviewing && p.pending.is_none());
+    }
+}
+
+fn child_views() -> Value {
+    let mut rows = views();
+    rows["items"][0]["child_id"] = json!("agent");
+    rows["items"][0]["source_chat_id"] = json!("childchat_kept");
+    rows
+}
+
+fn child_status() -> Value {
+    let mut status = view("saved");
+    status["counts"] = json!({"cell":1});
+    status["watermarks"] = json!({"source_chat_id":"childchat_kept"});
+    status
+}
+
+pub(super) fn agent_selected() -> (Deck, Panel, Instant) {
+    let (d, mut p, now) = opened();
+    let request = p.act(&d, Action::Children, now).unwrap();
+    assert_eq!(request["operation"], "children");
+    assert!(request.get("child_id").is_none());
+    let roster = json!({"items":[{"child_id":"agent", "name":"Research", "deletion_state":""}],"truncated":false});
+    p.receive(&reply(&request, roster), now);
+    let request = p.act(&d, Action::Source(Some(0)), now).unwrap();
+    assert!(p.views.is_none());
+    assert_eq!(request["operation"], "views");
+    assert_eq!(request["chat_id"], "home");
+    assert_eq!(request["child_id"], "agent");
+    p.receive(&reply(&request, child_views()), now);
+    let request = p.act(&d, Action::Open(0), now).unwrap();
+    assert_eq!(request["child_id"], "agent");
+    p.receive(&reply(&request, child_status()), now);
+    assert_eq!(p.selected.as_ref().unwrap().source, "childchat_kept");
+    (d, p, now)
+}
+
+#[test]
+fn child_context_is_scoped_to_the_selected_agent_across_reads_and_review() {
+    let (d, mut p, now) = agent_selected();
+    let request = p.act(&d, Action::Page(false), now).unwrap();
+    assert_eq!(request["child_id"], "agent");
+    p.receive(&reply(&request, entries()), now);
+    assert!(p.records.is_none());
+    let request = p.act(&d, Action::Page(false), now).unwrap();
+    let mut page = entries();
+    page["items"][0]["source_chat_id"] = json!("childchat_kept");
+    page["items"][0]["kind"] = json!("cell");
+    page["has_more"] = json!(false);
+    page["next_cursor"] = Value::Null;
+    p.receive(&reply(&request, page), now);
+    assert!(p.records.is_some());
+    assert!(p.act(&d, Action::Source(None), now).is_none());
+    assert!(p.act(&d, Action::Review, now).is_none() && p.reviewing);
+    assert!(p.act(&d, Action::Source(None), now).is_none());
+    let save = p.act(&d, Action::Save, now).unwrap();
+    assert_eq!(save["operation"], "refresh");
+    assert_eq!(save["child_id"], "agent");
+    let mut wrong = child_status();
+    wrong["watermarks"]["source_chat_id"] = json!("childchat_other");
+    wrong["view_id"] = json!("fresh");
+    p.receive(
+        &reply(&save, json!({"view_id":"fresh","status":wrong})),
+        now,
+    );
+    assert!(p.selected.is_none() && p.views.is_none());
+    assert_eq!(p.notice, UNKNOWN);
+    let request = p.act(&d, Action::Source(None), now).unwrap();
+    assert!(request.get("child_id").is_none());
+    p.receive(&reply(&request, child_views()), now);
+    assert!(p.views.is_none());
+}
+
+#[test]
+fn child_roster_refuses_duplicate_identifiers_or_uncertain_deletion() {
+    let row = json!({"child_id":"agent","name":"Agent","deletion_state":""});
+    for items in [
+        json!([row, row]),
+        json!([{"child_id":"agent","deletion_state":"deleted"}]),
+        json!([{"child_id":"agent"}]),
+    ] {
+        assert!(owners::Roster::parse(&json!({"items":items,"truncated":false})).is_none());
     }
 }

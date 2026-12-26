@@ -173,12 +173,34 @@ impl BrowserRuntime {
             .is_some_and(|(_, headless, _)| headless)
     }
 
+    pub fn personal_copies(&self, chat: &str, scope: &Value) -> Result<Vec<Value>> {
+        let cfg = &self.config;
+        ensure!(identifier(chat), "Missing browser owner.");
+        let Some((headed, headless, recorder)) = Driver::availability(&cfg.app, cfg.installed)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut copies = super::legacy::copies(&cfg.db, &cfg.profiles, chat, scope)?;
+        copies.retain(|copy| {
+            (if copy["headed"] == false {
+                headless
+            } else {
+                headed
+            }) && (copy["record_sessions"] != true || recorder)
+        });
+        Ok(copies)
+    }
+
     pub fn available_catalog_for(&self, chat: &str, selection: &Value) -> Value {
         let mut catalog = Self::catalog();
         let cfg = &self.config;
         let binaries = Driver::availability(&cfg.app, cfg.installed);
         let driver = binaries.is_some();
         let (headed, headless, ffmpeg) = binaries.unwrap_or_default();
+        catalog["headed_available"] = headed.into();
+        catalog["headless_available"] = headless.into();
+        catalog["local_only"] = cfg.local_only.into();
+        catalog["agent_evaluation"] = false.into();
         let local = headed || headless;
         let personal = local
             && identifier(chat)
@@ -441,10 +463,11 @@ impl BrowserRuntime {
         let slot = self.lock().slots.get(chat).cloned();
         if let Some(slot) = slot {
             slot.stop.cancel();
-            slot.join().await?;
+            let closed = slot.join().await;
             self.lock()
                 .slots
                 .retain(|_, other| !Arc::ptr_eq(other, &slot));
+            closed?;
         }
         Ok(())
     }
@@ -471,6 +494,43 @@ impl BrowserRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_release_retires_only_the_finished_owner() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let runtime =
+            BrowserRuntime::open(&tmp.path().join("app"), &tmp.path().join("profile"), true)?;
+        let slot = || {
+            let (complete, done) = watch::channel(None);
+            let slot = Arc::new(Slot {
+                send: mpsc::channel(1).0,
+                assignment: json!({"mode":"managed"}),
+                gate: Arc::new(Semaphore::new(1)),
+                stop: Cancellation::default(),
+                state: watch::channel(Value::Null).1,
+                done,
+            });
+            (slot, complete)
+        };
+        let (old, finish) = slot();
+        runtime.lock().slots.insert("chat".into(), old.clone());
+        let release = runtime.release("chat");
+        tokio::pin!(release);
+        tokio::select! {
+            _ = old.stop.cancelled() => (),
+            _ = &mut release => panic!("Release completed before cleanup."),
+        }
+        let (new, fail) = slot();
+        runtime.lock().slots.insert("chat".into(), new.clone());
+        finish.send_replace(Some(false));
+        assert!(release.await.is_err());
+        assert!(Arc::ptr_eq(&runtime.lock().slots["chat"], &new));
+        assert!(!new.stop.is_cancelled());
+        fail.send_replace(Some(false));
+        assert!(runtime.release("chat").await.is_err());
+        assert!(runtime.lock().slots.is_empty());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn html_rejected_before_unsupported_session_or_profile_work() -> Result<()> {

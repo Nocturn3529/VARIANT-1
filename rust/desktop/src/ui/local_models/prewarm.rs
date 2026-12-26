@@ -10,8 +10,7 @@ pub(super) fn draw(
 ) -> Option<Value> {
     let panel = library.startup.as_mut()?;
     panel.tick(now);
-    ui.strong("Local model startup");
-    ui.separator();
+    forms::section(ui, "Local model startup");
     match panel.as_ref() {
         State::Complete(note) => {
             library.notice = Some(note);
@@ -41,17 +40,17 @@ pub(super) fn draw(
                 "Prewarming is off. Turn it on to load this managed model on future regular launches, even when using a cloud model. This can increase startup time and memory use."
             });
             ui.weak("This changes only the startup preference for this profile. It won’t load or eject a model now. Chats can still request a local model.");
-            for (name, file) in [
-                ("llama.cpp", &review.binary),
-                ("Model", &review.model),
-                ("Projector", &review.projector),
-            ] {
-                if !file.is_empty() {
-                    ui.add_space(6.);
-                    ui.strong(name);
-                    entry(ui, file);
+            rows::inset(ui, |ui| {
+                for (name, file) in [
+                    ("llama.cpp", &review.binary),
+                    ("Model", &review.model),
+                    ("Projector", &review.projector),
+                ] {
+                    if !file.is_empty() {
+                        rows::value(ui, name, file);
+                    }
                 }
-            }
+            });
             if review.enabled && (review.binary.is_empty() || review.model.is_empty()) {
                 ui.weak(
                     "The saved files could not be verified. You can still turn prewarming off.",
@@ -59,7 +58,7 @@ pub(super) fn draw(
             }
             ui.separator();
             let remaining = (review.expires - now).as_millis().div_ceil(1000);
-            ui.weak(format!("Review expires in {remaining} s"));
+            rows::meta(ui, format!("Review expires in {remaining} s"));
             ui.ctx().request_repaint_after(Duration::from_millis(500));
             let mut decision = None;
             ui.horizontal_wrapped(|ui| {

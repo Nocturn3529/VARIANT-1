@@ -268,3 +268,234 @@ fn stale_mismatched_lost_or_rejected_receipts_reread_without_replay() {
         assert!(matches!(panel(&mut a).page, Page::Unavailable));
     }
 }
+
+fn discovery_fixture(now: Instant, keyed: bool) -> Accounts {
+    let (mut a, read) = begin(now);
+    let mut frame = list(&read);
+    let item = &mut frame["items"][0];
+    item["guarded_discovery"] = true.into();
+    item["discover_models"] = false.into();
+    if keyed {
+        item["credential_count"] = 1.into();
+        item["has_api_key"] = true.into();
+    } else {
+        item["base_url"] = "http://127.0.0.1:8080/v1".into();
+    }
+    a.receive(parse(frame, now).unwrap(), now);
+    let p = panel(&mut a);
+    p.review_discovery(0, now);
+    assert!(matches!(p.page, Page::Discovery(_)) && p.request_id().is_none());
+    a
+}
+
+fn confirm_discovery(p: &mut Panel, now: Instant) -> Option<Value> {
+    let Page::Discovery(probe) = &mut p.page else {
+        panic!()
+    };
+    probe.confirm(&p.inventory, now)
+}
+
+fn discovered(request: &Value) -> Value {
+    json!({"type":"cloud:custom-endpoint:validated","operation":"validate","request_id":request["request_id"],
+        "ok":true,"reachable":true,"base_url":request["endpoint"]["base_url"],"latency_ms":42,"models":["test-model","β"],
+        "message":"untrusted server text"})
+}
+
+#[test]
+fn discovery_requires_approved_exact_destination_without_saving_or_sending_a_key() {
+    use discovery::State;
+    let now = Instant::now();
+    for keyed in [true, false] {
+        let mut a = discovery_fixture(now, keyed);
+        let p = panel(&mut a);
+        let cmd = confirm_discovery(p, now).unwrap();
+        assert_eq!(
+            cmd,
+            json!({"type":"cloud:custom-endpoint:validate","approved":true,
+            "request_id":cmd["request_id"],"expected_revision":"a".repeat(64),
+            "endpoint":{"id":ID,"name":"Tea","model":MODEL,"discover_models":true,
+                "base_url":if keyed {BASE} else {"http://127.0.0.1:8080/v1"}}})
+        );
+        assert!(confirm_discovery(p, now).is_none());
+        let mut old = discovered(&cmd);
+        old["request_id"] = nonce().into();
+        assert!(a.receive(parse(old, now).unwrap(), now).is_none());
+        assert!(panel(&mut a).request_id().is_some());
+        assert!(
+            a.receive(parse(discovered(&cmd), now).unwrap(), now)
+                .is_none()
+        );
+        assert!(!a.take_model_refresh());
+        let p = panel(&mut a);
+        let Page::Discovery(probe) = &p.page else {
+            panic!()
+        };
+        assert!(
+            matches!(&probe.state, State::Complete(reply) if reply.models == ["test-model","β"] && reply.status.is_none() && reply.latency_ms == 42)
+        );
+        assert!(!p.inventory.items[0].discover_models);
+        assert_eq!(p.inventory.items[0].models, ["legacy"]);
+        assert!(confirm_discovery(p, now).is_none());
+    }
+}
+
+#[test]
+fn discovery_needs_host_guard_and_live_unchanged_review() {
+    let now = Instant::now();
+    let mut old = loaded(now);
+    let p = panel(&mut old);
+    p.inventory.items[0].base_url = "http://127.0.0.1:8080/v1".into();
+    p.review_discovery(0, now);
+    assert!(matches!(p.page, Page::List));
+    for case in 0..4 {
+        let mut a = discovery_fixture(now, true);
+        let p = panel(&mut a);
+        let mut current = now;
+        match case {
+            0 => current += Duration::from_secs(60),
+            1 => p.inventory.revision = "b".repeat(64),
+            2 => p.inventory.items[0].base_url = "https://changed.invalid".into(),
+            _ => p.inventory.items[0].credential_count = 2,
+        }
+        assert!(confirm_discovery(p, current).is_none());
+        assert!(p.request_id().is_none());
+    }
+}
+
+#[test]
+fn discovery_rejects_crossed_late_and_untrusted_results_without_retry() {
+    let now = Instant::now();
+    for case in 0..6 {
+        let mut a = discovery_fixture(now, true);
+        let cmd = confirm_discovery(panel(&mut a), now).unwrap();
+        let mut result = discovered(&cmd);
+        let mut current = now;
+        match case {
+            0 => result["base_url"] = "https://other.invalid".into(),
+            1 => result["api_key"] = "private".into(),
+            2 => result["models"] = json!(["model\u{202e}other"]),
+            3 => result["models"] = json!(["model", "model"]),
+            4 => result["discovery_skipped"] = true.into(),
+            _ => current += Duration::from_secs(30),
+        }
+        assert!(
+            a.receive(parse(result, current).unwrap(), current)
+                .is_none()
+        );
+        let p = panel(&mut a);
+        let Page::Discovery(probe) = &p.page else {
+            panic!()
+        };
+        assert!(matches!(probe.state, discovery::State::Unavailable));
+        assert!(p.request_id().is_none());
+        assert!(confirm_discovery(p, current).is_none());
+    }
+}
+
+#[test]
+fn reviewed_draft_probe_does_not_send_model_key_or_id_and_only_saves_after_confirmation() {
+    let now = Instant::now();
+    let mut a = loaded(now);
+    let p = panel(&mut a);
+    p.inventory.endpoint_options = true;
+    p.choose(Action::Create, None, now);
+    let Page::Form { draft, .. } = &mut p.page else {
+        panic!()
+    };
+    *draft = Draft {
+        name: "Rack".into(),
+        base: BASE.into(),
+        provider_id: "custom-rack".into(),
+        discover: true,
+        ..Draft::default()
+    };
+    p.test_draft(now);
+    let Page::Discovery(probe) = &mut p.page else {
+        panic!()
+    };
+    let cmd = probe.confirm(&p.inventory, now).unwrap();
+    assert_eq!(
+        cmd["endpoint"],
+        json!({"base_url":BASE,"name":"Rack","discover_models":true})
+    );
+    assert_eq!(cmd["draft"], true);
+    assert_eq!(cmd["approved"], true);
+    assert!(probe.confirm(&p.inventory, now).is_none());
+    let mut draft = probe.draft.clone();
+    draft.model = MODEL.into();
+    p.page = Page::Form {
+        selected: None,
+        draft,
+    };
+    assert!(p.confirm(now).is_none());
+    p.review_form(now);
+    let save = p.confirm(now).unwrap();
+    assert_eq!(
+        save["options"],
+        json!({"provider_id":"custom-rack","discover_models":true})
+    );
+    assert!(save["endpoint"].get("id").is_none());
+}
+
+#[test]
+fn stale_and_duplicate_manual_ids_and_unoffered_activation_are_refused() {
+    let now = Instant::now();
+    let (mut a, read) = begin(now);
+    let mut view = list(&read);
+    view["endpoint_options"] = true.into();
+    view["items"][0]["can_activate"] = true.into();
+    a.receive(parse(view, now).unwrap(), now);
+    let p = panel(&mut a);
+    p.choose(Action::Activate, Some(0), now);
+    assert!(p.confirm(now + Duration::from_secs(121)).is_none());
+    let cmd = p.confirm(now).unwrap();
+    assert_eq!(cmd["action"], "activate");
+    assert_eq!(cmd["id"], ID);
+    assert_eq!(cmd["base_url"], BASE);
+    let mut a = loaded(now);
+    let p = panel(&mut a);
+    p.choose(Action::Activate, Some(0), now);
+    assert!(matches!(p.page, Page::List));
+    p.inventory.endpoint_options = true;
+    assert!(
+        p.inventory
+            .form_problem(&p.inventory.items[0].draft(), None)
+            .unwrap()
+            .contains("already in use")
+    );
+    p.page = Page::Form {
+        selected: None,
+        draft: p.inventory.items[0].draft(),
+    };
+    p.review_form(now);
+    assert!(matches!(p.page, Page::Form { .. }));
+}
+
+#[test]
+fn default_only_edit_reviews_the_saved_endpoint_without_rewriting_it() {
+    let now = Instant::now();
+    for offered in [false, true] {
+        let (mut a, read) = begin(now);
+        let mut view = list(&read);
+        view["endpoint_options"] = true.into();
+        view["items"][0]["can_activate"] = offered.into();
+        a.receive(parse(view, now).unwrap(), now);
+        let p = panel(&mut a);
+        p.choose(Action::Edit, Some(0), now);
+        let Page::Form { draft, .. } = &mut p.page else {
+            panic!()
+        };
+        draft.make_default = true;
+        p.review_form(now);
+        if offered {
+            assert!(matches!(&p.page, Page::Review(review) if review.action == Action::Activate));
+            let command = p.confirm(now).unwrap();
+            assert_eq!(command["action"], "activate");
+            assert_eq!(command["id"], ID);
+            assert!(command.get("endpoint").is_none());
+        } else {
+            assert!(matches!(p.page, Page::Form { .. }));
+            assert!(p.confirm(now).is_none());
+        }
+    }
+}

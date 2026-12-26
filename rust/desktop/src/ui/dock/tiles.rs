@@ -6,7 +6,7 @@ const SIDE: f32 = 270.;
 const ROW: f32 = 306.;
 
 #[derive(Clone, PartialEq, Debug)]
-pub(super) struct Tiles(Vec<Vec<Pane>>);
+pub(super) struct Tiles(pub(super) Vec<Vec<Pane>>);
 
 impl Default for Tiles {
     fn default() -> Self {
@@ -41,7 +41,13 @@ impl Tiles {
         self.retain(|item| open.contains(&item));
         for &item in open {
             if !self.items().any(|p| p == item) {
-                self.0.push(vec![item]);
+                if item == Pane::Terminal
+                    && let Some(column) = self.0.last_mut()
+                {
+                    column.push(item);
+                } else {
+                    self.0.push(vec![item]);
+                }
                 *focus = item;
             }
         }
@@ -76,6 +82,9 @@ impl Tiles {
         let side_count = self.0.len().saturating_sub(1);
         let side_width = match side_count {
             0 => 0.,
+            // A project tree is a sidebar. Let the conversation absorb the extra width.
+            1 if self.0.iter().any(|column| column == &[Pane::Files]) => 237.,
+            1 if self.0.iter().any(|column| column == &[Pane::Changes]) => 360.,
             1 => (area.width() * 0.43).max(320.),
             _ => area.width() / self.0.len() as f32,
         }
@@ -170,6 +179,26 @@ impl Tiles {
         }
         let active = if keep_chat { Pane::Chat } else { focus };
         layout(Self(vec![vec![active]]), ordered)
+    }
+
+    pub fn narrow(&self, area: Rect, drawer: Option<Pane>, keep_chat: bool) -> Plan {
+        // Never repack or resize the stored grid to show a compact tool.
+        let selected = drawer.filter(|p| self.items().any(|item| item == *p));
+        if area.width() < CHAT + SIDE {
+            return self.tabbed(area, selected.unwrap_or(Pane::Chat), keep_chat);
+        }
+        let Some(pane) = selected else {
+            return Self::default().plan(area, Pane::Chat, true);
+        };
+        let mut chat = area;
+        let mut tool = area;
+        chat.max.x = (area.right() - 360.).max(area.left() + CHAT);
+        tool.min.x = chat.right();
+        Plan {
+            tiles: Self(vec![vec![Pane::Chat], vec![pane]]),
+            slots: vec![(Pane::Chat, chat), (pane, tool)],
+            tabs: Vec::new(),
+        }
     }
 
     pub fn tabbed(&self, area: Rect, focus: Pane, keep_chat: bool) -> Plan {

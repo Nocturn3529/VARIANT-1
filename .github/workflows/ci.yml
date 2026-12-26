@@ -144,6 +144,7 @@ jobs:
             echo "::error::release $TAG already exists"
             exit 1
           fi
+          python -IB scripts/packaging/native-release.py check-msi --repository "$GITHUB_REPOSITORY"
           prerelease=()
           case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
           gh release create "$TAG" --verify-tag --draft "${prerelease[@]}" \

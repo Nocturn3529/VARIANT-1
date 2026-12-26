@@ -28,7 +28,8 @@ impl Movement {
                 return Err(document::stale());
             }
             if action == "reload" {
-                view.reload().ok_or_else(unavailable)?;
+                let load = view.reload().ok_or_else(unavailable)?;
+                tab.tracker.borrow_mut().issue(load);
                 return Ok(Some(Self::Reload));
             }
             let list = view.backForwardList();
@@ -39,12 +40,13 @@ impl Movement {
             }) else {
                 return Ok(None);
             };
-            if back {
+            let load = if back {
                 view.goBack()
             } else {
                 view.goForward()
             }
             .ok_or_else(unavailable)?;
+            tab.tracker.borrow_mut().issue(load);
             Ok(Some(Self::Visit(item)))
         }
     }
@@ -66,6 +68,7 @@ impl Movement {
                         return Ok(false);
                     }
                     if tab.document.get() == prior {
+                        tab.tracker.borrow_mut().same_document();
                         tab.document.set(super::super::next_document());
                     }
                     Ok(true)

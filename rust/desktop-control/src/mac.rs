@@ -343,7 +343,7 @@ mod tests {
         let install = Installation {
             identity: identity(&path.canonicalize().unwrap()).unwrap(),
             executable: path.canonicalize().unwrap(),
-            version: "0.57.0".into(),
+            version: crate::DRIVER_VERSION.into(),
         };
         let cfg = Config::with_env(root.path(), root.path(), false, "darwin", []);
         let a = Daemon::new(&cfg, &install).unwrap();
