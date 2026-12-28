@@ -2,7 +2,8 @@ use crate::art::*;
 use eframe::egui::{self, *};
 
 mod icons;
-pub use icons::{Icon, symbol};
+pub use icons::{Icon, symbol, symbol_at};
+pub mod forms;
 
 pub fn tool(ui: &mut Ui, tag: &str, rect: Rect, icon: Icon, on: bool) -> Response {
     let r = ui

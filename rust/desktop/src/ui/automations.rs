@@ -50,6 +50,17 @@ fn age(finished: f64) -> String {
     }
 }
 
+fn result(status: &str) -> (&'static str, Color32) {
+    match status {
+        "ok" | "succeeded" => ("Completed", GREEN),
+        "skipped" => ("Skipped", MUTED),
+        "cancelled" => ("Cancelled", MUTED),
+        "interrupted" | "unknown_effect" => ("Interrupted", WARNING),
+        "failed" | "error" => ("Failed", WARNING),
+        _ => ("Unknown", MUTED),
+    }
+}
+
 fn history(ui: &mut Ui, tasks: &Automations) {
     if !tasks.busy() && tasks.error.is_empty() {
         if tasks.runs.is_empty() {
@@ -65,14 +76,7 @@ fn history(ui: &mut Ui, tasks: &Automations) {
             .iter()
             .find(|t| t.id == run.task)
             .map_or("Deleted automation", |t| t.fields.name.as_str());
-        let (text, color) = match run.status.as_str() {
-            "ok" | "succeeded" => ("Completed", GREEN),
-            "skipped" => ("Skipped", MUTED),
-            "cancelled" => ("Cancelled", MUTED),
-            "interrupted" | "unknown_effect" => ("Interrupted", WARNING),
-            "failed" | "error" => ("Failed", WARNING),
-            _ => ("Unknown", MUTED),
-        };
+        let (text, color) = result(&run.status);
         ui.horizontal_wrapped(|ui| {
             ui.strong(title);
             ui.colored_label(color, text);
@@ -105,6 +109,37 @@ impl sidebar::Manager {
         );
         self.watch("Instructions", &prompt);
         ui.add_space(5.);
+        if let Some(event) = editor
+            .original
+            .as_ref()
+            .filter(|t| t.fields.frequency == "webhook")
+        {
+            ui.label("Event · Webhook");
+            ui.label(small(if event.enabled {
+                "The webhook stays enabled. Future requests will use the saved instructions."
+            } else {
+                "The webhook stays paused."
+            }));
+            ui.label(small(
+                "Saving preserves the webhook URL, trigger settings and model.",
+            ));
+        } else {
+            self.schedule(ui, f);
+        }
+        ui.add_space(5.);
+        ui.separator();
+        if editor.model.is_empty() {
+            ui.colored_label(WARNING, "Choose a model in your chat before scheduling.");
+        } else {
+            ui.label(small(format!("Model   {}", editor.model)));
+        }
+        if editor.original.is_none() {
+            ui.checkbox(&mut editor.enable, "Enable this schedule when saved");
+        }
+        ui.label(small("Automations run with your account permissions and can use tools without prompting you."));
+    }
+
+    fn schedule(&mut self, ui: &mut Ui, f: &mut crate::automations::Fields) {
         ui.label("Schedule");
         ui.horizontal_wrapped(|ui| {
             choose(ui, "Frequency", &mut f.frequency, &FREQUENCIES);
@@ -145,17 +180,6 @@ impl sidebar::Manager {
                 "When the app reopens, catch up on the most recent missed run.",
             ));
         }
-        ui.add_space(5.);
-        ui.separator();
-        if editor.model.is_empty() {
-            ui.colored_label(WARNING, "Choose a model in your chat before scheduling.");
-        } else {
-            ui.label(small(format!("Model   {}", editor.model)));
-        }
-        if editor.original.is_none() {
-            ui.checkbox(&mut editor.enable, "Enable this schedule when saved");
-        }
-        ui.label(small("Automations run with your account permissions and can use tools without prompting you."));
     }
 
     fn toolbar(&mut self, ui: &mut Ui, tasks: &mut Automations, deck: &Deck, trial: bool) {
@@ -254,7 +278,22 @@ impl sidebar::Manager {
                         });
                     });
                 });
-                ui.label(small(format!("{}   ·   {}", task.schedule, task.model)));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(small(&task.schedule));
+                    if let Some(latest) = &tasks.latest {
+                        if let Some((status, at)) = latest.get(&task.id) {
+                            let (text, color) = result(status);
+                            ui.label(small(format!("· Last result · {text} · {}", age(*at))).color(color));
+                        } else {
+                            ui.label(small("· No saved result"));
+                        }
+                    } else {
+                        ui.label(small("· Last result unavailable"));
+                    }
+                    if !task.model.is_empty() {
+                        ui.label(small(format!("· {}", task.model)));
+                    }
+                });
                 ui.add(Label::new(&task.fields.prompt).truncate());
                 if trial {
                     if task.invalid {
@@ -318,6 +357,12 @@ impl sidebar::Manager {
                             }
                         }
                     });
+                } else if !trial && task.can_edit_webhook(deck) {
+                    let button = ui.button("Edit instructions");
+                    self.watch("Edit automation", &button);
+                    if button.clicked() {
+                        edit = Some(task.clone());
+                    }
                 } else if !trial {
                     ui.label(small("This trigger is read-only here."));
                 }
@@ -426,6 +471,28 @@ fn run_receipts(ui: &mut Ui, tasks: &mut Automations, online: bool) -> Option<St
     check
 }
 
+fn panel_title(tasks: &Automations) -> &'static str {
+    if tasks.review.is_some() {
+        "Review tool category"
+    } else if let Some(editor) = &tasks.editor {
+        if editor.original.is_none() {
+            "New automation"
+        } else {
+            "Edit automation"
+        }
+    } else if let Some((op, _)) = &tasks.confirm {
+        op.label()
+    } else {
+        "Automations"
+    }
+}
+
+fn body_heading(ui: &mut Ui, title: &str, detached: bool) {
+    if !detached || !cfg!(target_os = "macos") {
+        ui.heading(title);
+    }
+}
+
 fn confirmation(ui: &mut Ui, action: Action, task: &Task) {
     ui.strong(&task.fields.name);
     ui.label(small(format!("{}   ·   {}", task.schedule, task.model)));
@@ -442,8 +509,21 @@ fn confirmation(ui: &mut Ui, action: Action, task: &Task) {
 impl Desktop {
     pub(super) fn automations(&mut self, ctx: &Context) {
         let t = &mut self.tasks;
-        if self.pinned || !t.open {
+        if self.pinned || !t.visible() {
             return;
+        }
+        let window_id = ViewportId::from_hash_of("automations utility");
+        let detached = t.window.is_some();
+        let mut focus = false;
+        if let Some(window) = &mut t.window {
+            let present = ctx.input(|input| input.raw.viewports.contains_key(&window_id));
+            if ctx.embed_viewports() || (window.listed && !present) {
+                t.dock();
+                ctx.request_repaint();
+                return;
+            }
+            window.listed |= present;
+            focus = std::mem::take(&mut window.focus);
         }
         let online = self.deck.epoch > 0;
         let trial = self.trial_profile;
@@ -451,114 +531,173 @@ impl Desktop {
         if trial && editing {
             t.cancel();
         }
+        let title = panel_title(t);
         let detail = !trial && editing;
         let mut review = None;
         let mut check = None;
         let mut submit = false;
         let mut close = false;
         let mut cancel = false;
-        let modal = Modal::new(Id::unique("automations-dialog"))
-            .frame(Frame::new().fill(PANEL).inner_margin(20).stroke((1., EDGE)))
-            .show(ctx, |ui| {
+        let mut toggle_window = false;
+        let mut contents = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            if !detached {
                 ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 574.));
                 ui.set_max_height(ctx.content_rect().height() - 72.);
-                ui.horizontal(|ui| {
-                    ui.heading(if t.review.is_some() {
-                        "Review tool category"
-                    } else if let Some(e) = t.editor.as_ref() {
-                        if e.original.is_none() {
-                            "New automation"
-                        } else {
-                            "Edit automation"
-                        }
-                    } else if let Some((op, _)) = &t.confirm {
-                        op.label()
-                    } else {
-                        "Automations"
-                    });
+            }
+            ui.horizontal(|ui| {
+                body_heading(ui, title, detached);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !detail {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let button = ui.add(Button::new("Close").frame(false));
-                            self.manager.watch("Close automations", &button);
-                            close = button.clicked();
-                        });
+                        let button = ui.add(Button::new("Close").frame(false));
+                        self.manager.watch("Close automations", &button);
+                        close = button.clicked();
+                    }
+                    if !ctx.embed_viewports() {
+                        let (label, title) = if detached {
+                            ("Dock", "Return Automations to the main window")
+                        } else {
+                            ("Pop out", "Open Automations in its own window")
+                        };
+                        let button = ui.add(Button::new(label).frame(false)).on_hover_text(title);
+                        self.manager.watch(title, &button);
+                        toggle_window = button.clicked();
                     }
                 });
-                ui.add_space(6.);
-                let waiting = t.busy();
-                if !detail {
-                    self.manager.toolbar(ui, t, &self.deck, trial);
-                }
-                let limit = (ctx.content_rect().height() - 224.).clamp(140., 466.);
-                ScrollArea::vertical()
-                    .id_salt(("schedule-scroll", detail, t.history, t.receipts.len()))
-                    .max_height(limit)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!waiting, |ui| {
-                            if !detail && !t.history {
-                                check = run_receipts(ui, t, online);
-                            }
-                            if let Some(e) = &mut t.editor {
-                                self.manager.editor(ui, e);
-                            } else if let Some((op, task)) = &t.confirm {
-                                confirmation(ui, *op, task);
-                            } else if let Some(current) = &t.review {
-                                worker_review(ui, current);
-                            } else if t.history {
-                                history(ui, t);
-                            } else {
-                                review = self.manager.list(ui, t, &self.deck, trial);
-                            }
-                        });
-                    });
-                if !online {
-                    ui.colored_label(WARNING, "Offline. Reconnecting…");
-                } else if waiting {
-                    ui.label(small("Waiting for the host…"));
-                } else if !t.error.is_empty() {
-                    ui.colored_label(WARNING, t.error);
-                } else if !t.notice.is_empty() {
-                    ui.label(small(t.notice));
-                }
-                if detail {
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let label = t.confirm.as_ref().map_or_else(
-                                || {
-                                    if t.review.is_some() {
-                                        "Confirm category"
-                                    } else if t
-                                        .editor
-                                        .as_ref()
-                                        .is_some_and(|e| e.original.is_none() && !e.enable)
-                                    {
-                                        "Save paused"
-                                    } else {
-                                        "Save"
-                                    }
-                                },
-                                |(action, _)| action.label(),
-                            );
-                            let save = ui.add_enabled(
-                                online && !waiting && t.loaded && t.can_confirm(&self.deck),
-                                primary(label),
-                            );
-                            self.manager.watch("Confirm automation", &save);
-                            submit = save.clicked();
-                            let cancel_button = ui.add_enabled(!waiting, Button::new("Cancel"));
-                            self.manager.watch("Cancel automation", &cancel_button);
-                            cancel = cancel_button.clicked();
-                        });
-                    });
-                }
             });
-        if close || (!detail && modal.should_close()) {
+            ui.add_space(6.);
+            let waiting = t.busy();
+            if !detail {
+                self.manager.toolbar(ui, t, &self.deck, trial);
+            }
+            let limit = if detached {
+                (ui.available_height() - 92.).max(100.)
+            } else {
+                (ctx.content_rect().height() - 224.).clamp(140., 466.)
+            };
+            ScrollArea::vertical()
+                .id_salt(("schedule-scroll", detail, t.history, t.receipts.len()))
+                .max_height(limit)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(!waiting, |ui| {
+                        if !detail && !t.history {
+                            check = run_receipts(ui, t, online);
+                        }
+                        if let Some(e) = &mut t.editor {
+                            self.manager.editor(ui, e);
+                        } else if let Some((op, task)) = &t.confirm {
+                            confirmation(ui, *op, task);
+                        } else if let Some(current) = &t.review {
+                            worker_review(ui, current);
+                        } else if t.history {
+                            history(ui, t);
+                        } else {
+                            review = self.manager.list(ui, t, &self.deck, trial);
+                        }
+                    });
+                });
+            if !online {
+                ui.colored_label(WARNING, "Offline. Reconnecting…");
+            } else if waiting {
+                ui.label(small("Waiting for the host…"));
+            } else if !t.error.is_empty() {
+                ui.colored_label(WARNING, t.error);
+            } else if !t.notice.is_empty() {
+                ui.label(small(t.notice));
+            }
+            if detail {
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = t.confirm.as_ref().map_or_else(
+                            || {
+                                if t.review.is_some() {
+                                    "Confirm category"
+                                } else if t
+                                    .editor
+                                    .as_ref()
+                                    .is_some_and(|e| e.original.is_none() && !e.enable)
+                                {
+                                    "Save paused"
+                                } else {
+                                    "Save"
+                                }
+                            },
+                            |(action, _)| action.label(),
+                        );
+                        let save = ui.add_enabled(
+                            online && !waiting && t.loaded && t.can_confirm(&self.deck),
+                            primary(label),
+                        );
+                        self.manager.watch("Confirm automation", &save);
+                        submit = save.clicked();
+                        let cancel_button = ui.add_enabled(!waiting, Button::new("Cancel"));
+                        self.manager.watch("Cancel automation", &cancel_button);
+                        cancel = cancel_button.clicked();
+                    });
+                });
+            }
+        };
+        let mut dock = false;
+        let mut quit = false;
+        let dismiss = if detached {
+            let builder = crate::ui::windows::utility_viewport(
+                ViewportBuilder::default()
+                    .with_title("Automations · VARIANT-1")
+                    .with_inner_size([680., 620.])
+                    .with_min_inner_size([460., 390.]),
+            );
+            ctx.show_viewport_immediate(window_id, builder, |ui, class| {
+                if class != ViewportClass::Immediate {
+                    dock = true;
+                    return false;
+                }
+                let view = ui.ctx().clone();
+                let requested = view.input(|input| input.viewport().close_requested());
+                if requested {
+                    view.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                if view.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Q)) {
+                    quit = true;
+                    return false;
+                }
+                if requested
+                    || view.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::W))
+                {
+                    dock = detail;
+                    return true;
+                }
+                if focus {
+                    view.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    view.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                ui.painter().rect_filled(ui.max_rect(), 0., PANEL);
+                crate::ui::windows::utility_title(ui, title);
+                Frame::new().inner_margin(18).show(ui, &mut contents);
+                !Popup::is_any_open(&view)
+                    && view.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+            })
+        } else {
+            Modal::new(Id::unique("automations-dialog"))
+                .frame(Frame::new().fill(PANEL).inner_margin(20).stroke((1., EDGE)))
+                .show(ctx, contents)
+                .should_close()
+        };
+        if quit {
+            self.request_exit(ctx);
+            ctx.request_repaint_of(ViewportId::ROOT);
+        } else if dock || toggle_window {
+            if detached {
+                t.dock();
+            } else {
+                t.detach();
+            }
+            ctx.request_repaint_of(ViewportId::ROOT);
+        } else if close || (!detail && dismiss) {
             t.close();
-        } else if cancel
-            || ((t.confirm.is_some() || t.review.is_some()) && !t.busy() && modal.should_close())
-        {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        } else if cancel || ((t.confirm.is_some() || t.review.is_some()) && !t.busy() && dismiss) {
             t.cancel();
         } else if let Some(id) = check {
             let cmd = t.check_run(&id, &self.deck);

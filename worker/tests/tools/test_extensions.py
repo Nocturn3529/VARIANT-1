@@ -74,8 +74,20 @@ def wait_job(ws, job_id, status="succeeded"):
     pytest.fail("extension package task did not settle")
 
 
+def reviewed(ws, chat, op, request, **options):
+    snapshot = command(ws, op, request, chat_id=chat, preview=True, **options)
+    if "receipt" in snapshot:
+        assert op == "package" and "review_id" not in snapshot
+        return snapshot["receipt"]
+    assert snapshot["schema"] == "variant1.extension-change.v1"
+    item = snapshot["item"]
+    assert item["chat_id"] == chat and item["operation"] == op
+    return command(ws, op, request + "-approve", chat_id=chat, approved=True,
+                   review_id=snapshot["review_id"], item=item)
+
+
 def install(ws, chat, request, **options):
-    receipt = command(ws, "package", request, chat_id=chat, **options)
+    receipt = reviewed(ws, chat, "package", request, **options)
     assert receipt["scope"]["chat_id"] == chat and receipt["kind"] == JOB
     assert receipt["max_attempts"] == 1 and receipt["idempotency_key"] == request
     assert receipt["owner"] == {"kind": "extension", "id": options.get("package_id", chat)}
@@ -105,7 +117,7 @@ def test_native_extension_catalog_controls_isolate_detached_windows(tmp_path):
             assert command(ws, "rescan", reject=True)["error"] == "request_id is required"
             assert command(ws, "rescan", "bad", chat_id="other", reject=True)["reason_code"] == "PermissionError"
             assert command(ws, "list", "x" * 600) == []
-            scan = command(ws, "rescan", "scan", chat_id=chat)
+            scan = reviewed(ws, chat, "rescan", "scan")
             assert scan["scan"]["installed"] == 1
             assert command(ws, "list", query="demo", limit=1) == scan["plugins"]
             assert command(ws, "list", query="unknown") == []
@@ -117,12 +129,12 @@ def test_native_extension_catalog_controls_isolate_detached_windows(tmp_path):
             assert resources[0]["text"].endswith("Ω 1.0.0") and resources[1]["binary"]
             command(ws, "resource", package_id=PACKAGE, contribution_id="demo",
                     resource="../../variant1.plugin.json", reject=True)
-            assert not command(ws, "set-enabled", "off", package_id=PACKAGE, enabled=False)["active"]
-            assert command(ws, "rescan", "unchanged")["scan"]["unchanged"] == 1
+            assert not reviewed(ws, chat, "set-enabled", "off", package_id=PACKAGE, enabled=False)["active"]
+            assert reviewed(ws, chat, "rescan", "unchanged")["scan"]["unchanged"] == 1
             assert not command(ws, "list")[0]["active"]
-            command(ws, "set-enabled", "illtyped", package_id=PACKAGE, enabled="false", reject=True)
+            command(ws, "set-enabled", "illtyped", chat_id=chat, preview=True, package_id=PACKAGE, enabled="false", reject=True)
             assert not command(ws, "list")[0]["active"]
-            assert command(ws, "set-enabled", "on", package_id=PACKAGE)["active"]
+            assert reviewed(ws, chat, "set-enabled", "on", package_id=PACKAGE, enabled=True)["active"]
             with host.ws(f"&view_role=detached_chat&view_chat_id={chat}") as detached:
                 frame(detached, "hello", view_chat_id=chat)
                 assert command(detached, "get", package_id=PACKAGE)["active"]
@@ -147,16 +159,16 @@ def test_native_package_jobs_pin_update_rollback_and_reboot(tmp_path):
                             {"action": "install", "source": source, "package_digest": "wrong"},
                             {"action": "install", "source": "relative"},
                             {"action": "other"}):
-                command(ws, "package", "reject", reject=True, **invalid)
+                command(ws, "package", "reject", chat_id=chat, preview=True, reject=True, **invalid)
             assert jobs(ws) == []
             first = install(ws, chat, "first", source=source, action="install")
             first_digest = first["input_manifest"]["source_identity"]["package_digest"]
-            assert command(ws, "pin", "pin", package_id=PACKAGE)["package_digest"] == first_digest
+            assert reviewed(ws, chat, "pin", "pin", package_id=PACKAGE)["package_digest"] == first_digest
             update = install(ws, chat, "next", source=second, action="update", package_id=PACKAGE)
             assert command(ws, "get", package_id=PACKAGE)["version"] == "2.0.0"
             assert command(ws, "resource", package_id=PACKAGE, contribution_id="demo",
                            resource="SKILL.md")["package_digest"] == first_digest
-            command(ws, "package", "next", source=source, action="update", package_id=PACKAGE, reject=True)
+            command(ws, "package", "next", chat_id=chat, preview=True, source=source, action="update", package_id=PACKAGE, reject=True)
             install(ws, chat, "undo", action="rollback", package_id=PACKAGE, version="1.0.0")
             assert command(ws, "get", package_id=PACKAGE)["package_digest"] == first_digest
             ws.send('{"type":"work:get","request_id":"snapshot"}')
@@ -184,7 +196,7 @@ def test_native_dev_mount_scope_snapshot_and_promotion(tmp_path):
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             chat = native_session(ws)
-            mounted = command(ws, "dev-mount", "mount", path=str(source))
+            mounted = reviewed(ws, chat, "dev-mount", "mount", path=str(source))
             assert mounted["chat_id"] == chat and mounted["chat_local"]
             resource = {"package_id": PACKAGE, "contribution_id": "demo", "resource": "SKILL.md"}
             assert command(ws, "resource", **resource)["package_digest"] == "dev:" + mounted["source_digest"]
@@ -198,7 +210,7 @@ def test_native_dev_mount_scope_snapshot_and_promotion(tmp_path):
             path = source / "skills/demo/SKILL.md"
             saved = path.read_bytes()
             path.write_bytes(saved + b"unconfirmed")
-            command(ws, "package", "changed", reject=True, action="promote_dev_mount", package_id=PACKAGE)
+            command(ws, "package", "changed", chat_id=chat, preview=True, reject=True, action="promote_dev_mount", package_id=PACKAGE)
             assert not jobs(ws)
             path.write_bytes(saved)
             args = {"action": "promote_dev_mount", "package_id": PACKAGE}
@@ -281,3 +293,76 @@ def test_native_plugin_scoped_context_cancellation_and_durable_effect_receipt(tm
             assert stranded["operation_id"] == target
             assert counter.read_text() == "1" and operation(ws, first, "succeeded")["attempt_count"] == 1
         host.shutdown()
+
+
+def test_operator_changes_require_the_original_workspace_owner_and_exact_decision(tmp_path):
+    from tests.tools.test_project_rebind import choose
+
+    source = skill(tmp_path / "fixture")
+    content = tmp_path / "fixture/skills/demo/SKILL.md"
+    options = {"action": "install", "source": source, "package_id": PACKAGE}
+    with running(tmp_path, mode="native") as host, host.ws() as ws, host.ws() as other:
+        chat = native_session(ws)
+        assert native_session(other) == chat
+
+        def preview(key):
+            return command(ws, "package", key, chat_id=chat, preview=True, **options)
+
+        def refuse(proof, *, item=None, owner=ws):
+            command(owner, "package", "confirm", chat_id=chat, reject=True,
+                    review_id=proof["review_id"], item=item or proof["item"], approved=True)
+            assert not jobs(ws) and not command(ws, "list")
+
+        for op, params in (("package", options), ("dev-mount", {"path": source}),
+                           ("rescan", {}), ("pin", {"package_id": PACKAGE}),
+                           ("set-enabled", {"enabled": True, "package_id": PACKAGE})):
+            command(ws, op, "bare", chat_id=chat, reject=True, **params)
+        for name, value in (("package_id", "other.demo"), ("version", "2.0.0"), ("package_digest", "0" * 64)):
+            proof = preview("review-" + name)
+            item = proof["item"]
+            assert item["identity"]["version"] == "1.0.0"
+            refuse(proof, item={**item, "identity": {**item["identity"], name: value}})
+            refuse(proof)
+        proof = preview("window")
+        refuse(proof, owner=other)
+        assert choose(other, chat, tmp_path)["ok"]
+        refuse(proof)
+        proof = preview("changed")
+        content.write_bytes(content.read_bytes() + b" different")
+        refuse(proof)
+        proof = preview("decline")
+        answer = command(ws, "package", "no", chat_id=chat, approved=False,
+                         item=proof["item"], review_id=proof["review_id"])
+        assert not answer["changed"]
+        refuse(proof)
+        assert not (tmp_path / "data/extensions/packages").exists()
+
+
+def test_dev_mount_update_and_rollback_recheck_the_selected_revision_before_enqueue(tmp_path):
+    first = skill(tmp_path / "first")
+    next_version = skill(tmp_path / "next", "2.0.0")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        chat = native_session(ws)
+
+        def reject_changed(op, key, target, **options):
+            before = jobs(ws)
+            view = command(ws, op, key, chat_id=chat, preview=True, **options)
+            contents = target.read_bytes()
+            try:
+                target.write_bytes(contents + b"changed")
+                command(ws, op, "confirm-" + key, chat_id=chat, reject=True, approved=True,
+                        item=view["item"], review_id=view["review_id"])
+            finally:
+                target.write_bytes(contents)
+            assert jobs(ws) == before
+
+        reject_changed("dev-mount", "dev", Path(first) / "skills/demo/opaque.bin", path=first)
+        old = install(ws, chat, "initial", source=first, action="install")
+        digest = old["input_manifest"]["source_identity"]["package_digest"]
+        reject_changed("package", "update", Path(next_version) / "skills/demo/opaque.bin",
+                       source=next_version, action="update", package_id=PACKAGE)
+        install(ws, chat, "actual-update", source=next_version, action="update", package_id=PACKAGE)
+        previous = tmp_path / "data/extensions/packages" / digest / "source/skills/demo/opaque.bin"
+        reject_changed("package", "rollback", previous, action="rollback", package_id=PACKAGE)
+        assert command(ws, "get", package_id=PACKAGE)["version"] == "2.0.0"
+        assert len(jobs(ws)) == 2

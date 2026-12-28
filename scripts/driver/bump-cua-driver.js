@@ -5,16 +5,7 @@ const path = require('path');
 const {execFileSync} = require('child_process');
 
 const REPO = 'trycua/cua';
-const PREFIX = 'cua-driver-rs-v';
-const installer = path.join(__dirname, 'install-cua-driver.js');
-const PLATFORM_ASSETS = {
-  'win32-x64': 'windows-x86_64-binary.zip',
-  'win32-arm64': 'windows-arm64-binary.zip',
-  'linux-x64': 'linux-x86_64-binary.tar.gz',
-  'linux-arm64': 'linux-arm64-binary.tar.gz',
-  'darwin-x64': 'darwin-universal.tar.gz',
-  'darwin-arm64': 'darwin-universal.tar.gz',
-};
+const {PREFIX, assetNames, versionAt} = require('./cua-pins');
 
 function gh(args) {
   return JSON.parse(execFileSync('gh', ['api', ...args], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024}));
@@ -30,10 +21,11 @@ function newer(a, b) {
   return false;
 }
 
-function newestVersion() {
+function newestVersion(api = gh) {
   let best = null;
   for (const page of [1, 2, 3]) {
-    const rows = gh([`repos/${REPO}/releases?per_page=100&page=${page}`]);
+    const rows = api([`repos/${REPO}/releases?per_page=100&page=${page}`,
+      '--jq', '[.[] | {tag_name, draft}]']);
     for (const row of rows) {
       if (row.draft || !String(row.tag_name).startsWith(PREFIX)) continue;
       const version = String(row.tag_name).slice(PREFIX.length);
@@ -46,54 +38,45 @@ function newestVersion() {
   return best.version;
 }
 
-function pinsFor(version) {
-  const release = gh([`repos/${REPO}/releases/tags/${PREFIX}${version}`]);
-  const digests = new Map(release.assets.map(asset => [asset.name, String(asset.digest || '')]));
+function pinsFor(version, release) {
+  if (release.draft || release.tag_name !== PREFIX + version) {
+    throw new Error(`expected published release ${PREFIX}${version}`);
+  }
   const pins = {};
-  for (const [key, suffix] of Object.entries(PLATFORM_ASSETS)) {
-    const name = `cua-driver-rs-${version}-${suffix}`;
-    const digest = digests.get(name) || '';
-    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`${name} has no published sha256 digest`);
-    pins[key] = {name, sha256: digest.slice('sha256:'.length)};
+  for (const name of new Set(assetNames(version).map(([, asset]) => asset))) {
+    const matches = release.assets.filter(asset => asset.name === name);
+    if (matches.length !== 1 || matches[0].state !== 'uploaded' ||
+        !/^sha256:[0-9a-f]{64}$/.test(matches[0].digest)) {
+      throw new Error(`expected one uploaded ${name} with a published sha256 digest`);
+    }
+    pins[name] = matches[0].digest.slice('sha256:'.length);
   }
   return pins;
 }
 
-function rewrite(source, version, pins) {
-  let text = source
-    .replace(/^const VERSION = '[^']+';$/m, `const VERSION = '${version}';`)
-    .replace(/^const TAG = '[^']+';$/m, `const TAG = '${PREFIX}${version}';`);
-  for (const [key, pin] of Object.entries(pins)) {
-    const block = new RegExp(`('${key}': \\{\\n\\s+name: )'[^']+',(\\n\\s+sha256: )'[0-9a-f]{64}',`);
-    if (!block.test(text)) throw new Error(`could not find the ${key} pin`);
-    text = text.replace(block, `$1'${pin.name}',$2'${pin.sha256}',`);
-  }
-  return text;
-}
-
-function main() {
-  const source = fs.readFileSync(installer, 'utf8').replace(/\r\n/g, '\n');
-  const current = /^const VERSION = '([^']+)';$/m.exec(source)[1];
-  const requested = process.argv[2] || '';
-  const version = requested || newestVersion();
+function update(directory, requested, api = gh) {
+  const current = versionAt(directory);
+  const version = requested || newestVersion(api);
   if (!semver(version)) throw new Error(`not a release version: ${version}`);
   if (version === current || (!requested && !newer(semver(version), semver(current)))) {
-    console.log(`version=${version}`);
-    console.log('changed=false');
-    return;
+    return {version: current, changed: false};
   }
-  fs.writeFileSync(installer, rewrite(source, version, pinsFor(version)));
-  console.log(`version=${version}`);
-  console.log('changed=true');
+  const release = api([`repos/${REPO}/releases/tags/${PREFIX}${version}`]);
+  const pins = pinsFor(version, release);
+  fs.writeFileSync(path.join(directory, 'cua-driver-sha256.json'), JSON.stringify(pins, null, 2) + '\n');
+  fs.writeFileSync(path.join(directory, 'cua-driver.version'), version + '\n');
+  return {version, changed: true};
 }
 
-module.exports = {PLATFORM_ASSETS, newer, rewrite, semver};
+module.exports = {newestVersion, pinsFor, update};
 
 if (require.main === module) {
   try {
-    main();
+    const {version, changed} = update(__dirname, process.argv[2]);
+    console.log(`version=${version}`);
+    console.log(`changed=${changed}`);
   } catch (error) {
     console.error(error.message || error);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

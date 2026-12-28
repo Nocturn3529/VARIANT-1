@@ -2648,6 +2648,7 @@ dependencies = [
  "objc2-io-kit",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

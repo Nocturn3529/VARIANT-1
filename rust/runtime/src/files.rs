@@ -204,8 +204,7 @@ fn expanded(path: &str) -> PathBuf {
                     .skip(1)
                     .flatten()
                     .next()
-                    .filter(|key| variant1_execution_hosts::child_variable(key.as_str()))
-                    .and_then(|key| std::env::var(key.as_str()).ok())
+                    .and_then(|key| variant1_execution_hosts::directory_variable(key.as_str()))
                     .unwrap_or_else(|| caps[0].to_owned())
             })
             .as_ref(),
@@ -227,22 +226,24 @@ pub struct Files {
     journal_root: Option<PathBuf>,
 }
 
-fn inside_journal(path: &Path, journal: &Path) -> bool {
+fn path_within(path: &Path, root: &Path) -> bool {
     #[cfg(any(windows, target_os = "macos"))]
     {
         let mut candidate = path.components();
-        journal.components().all(|component| {
+        use unicode_casefold::UnicodeCaseFold;
+        root.components().all(|component| {
             candidate.next().is_some_and(|next| {
                 component == next
                     || component
                         .as_os_str()
                         .to_string_lossy()
-                        .eq_ignore_ascii_case(&next.as_os_str().to_string_lossy())
+                        .case_fold()
+                        .eq(next.as_os_str().to_string_lossy().case_fold())
             })
         })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
-    path.starts_with(journal)
+    path.starts_with(root)
 }
 
 impl Files {
@@ -329,7 +330,7 @@ impl Files {
             !self
                 .journal_root
                 .as_ref()
-                .is_some_and(|root| inside_journal(&resolved, root)),
+                .is_some_and(|root| path_within(&resolved, root)),
             "cannot target a patch journal"
         );
         Ok(resolved)

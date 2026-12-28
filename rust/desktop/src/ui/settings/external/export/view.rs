@@ -3,6 +3,10 @@ use crate::ui::settings::external::view::code;
 
 fn choose(ui: &mut Ui, choice: &mut Choice, editor: Uuid) -> Option<Decision> {
     ui.strong("Export saved view");
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if choice.pick_folder(ui) {
+        return None;
+    }
     ui.label("File format");
     ui.horizontal_wrapped(|ui| {
         for option in [Format::Markdown, Format::JsonLines] {
@@ -20,6 +24,11 @@ fn choose(ui: &mut Ui, choice: &mut Choice, editor: Uuid) -> Option<Decision> {
     } else {
         "jsonl"
     };
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if ui.small_button("Choose destination folder…").clicked() {
+        choice.picker = Some(folder::Picker::new(ui));
+        return None;
+    }
     ui.add(
         TextEdit::multiline(&mut *choice.path)
             .id_salt(("context export", editor))

@@ -14,7 +14,7 @@ impl Strip {
     fn new(r: Rect, speech: bool) -> Self {
         let width = r.width() - if speech { 104. } else { 0. };
         Self {
-            compact: width < 608.,
+            compact: r.width() <= 1180.,
             short_version: width < 500.,
             speech,
             left: r.left() + 8.,
@@ -25,9 +25,9 @@ impl Strip {
     }
 
     fn nav(&mut self, w: f32) -> Rect {
-        let width = if self.compact { 29. } else { w };
+        let width = if self.compact { 32. } else { w };
         let rect = Rect::from_min_size(pos2(self.left, self.top), vec2(width, self.height));
-        self.left += width + 4.;
+        self.left += width + if self.compact { 0. } else { 4. };
         rect
     }
 
@@ -82,11 +82,7 @@ impl Desktop {
                     .on_hover_text("Open Log monitor in a separate window");
                 self.manager.watch("Log monitor", &log);
                 if log.clicked() {
-                    if ui.ctx().embed_viewports() {
-                        self.footer_ui.open(Dialog::Logs);
-                    } else {
-                        self.footer_ui.monitor.show();
-                    }
+                    self.footer_ui.logs(ui.ctx());
                     ui.ctx().request_repaint();
                 }
             }
@@ -94,7 +90,7 @@ impl Desktop {
                 .on_hover_text("Overview · Inference, System, Cloud and Models");
             self.manager.watch("Overview", &overview);
             if overview.clicked() {
-                self.footer_ui.open(Dialog::Overview);
+                self.footer_ui.overview();
                 self.menu = false;
                 ui.ctx().request_repaint();
             }
@@ -172,7 +168,7 @@ impl Desktop {
         hit.widget_info(|| WidgetInfo::labeled(Role::Button, hit.enabled(), "Open updates"));
         self.manager.watch("Open updates", &hit);
         if hit
-            .on_hover_text(format!("Open updates · {title}"))
+            .on_hover_text(format!("Manual updates · {title}"))
             .clicked()
         {
             self.footer_ui.open(Dialog::Updates);
@@ -319,6 +315,20 @@ mod tests {
         assert_eq!(style.text_styles[&TextStyle::Body].size, 13.);
         assert_eq!(style.text_styles[&TextStyle::Button].size, 12.);
         assert_eq!(style.spacing.button_padding, vec2(7., 3.));
+    }
+
+    #[test]
+    fn footer_keeps_both_actions_when_labels_collapse() {
+        for width in [760., 830., 980., 1160., 1180., 1181., 1470.] {
+            let r = Rect::from_min_size(Pos2::ZERO, vec2(width, 25.));
+            let mut bar = Strip::new(r, false);
+            let log = bar.nav(95.);
+            let overview = bar.nav(78.);
+            assert_eq!(log.width(), if width <= 1180. { 32. } else { 95. });
+            assert_eq!(overview.width(), if width <= 1180. { 32. } else { 78. });
+            assert!(log.right() <= overview.left());
+            assert!(!bar.short_version);
+        }
     }
 
     #[test]

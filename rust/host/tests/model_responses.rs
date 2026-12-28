@@ -79,9 +79,12 @@ fn transport_and_cache_identity_do_not_alias_chat_completions() {
     assert_eq!(profile.api_style(), "openai");
     assert_eq!(
         profile.wire_identity("opencode-go", ""),
-        "588e02c5e4acd341300e134c89f8a89700521cf61ecc7772437505d20b90dd56"
+        "9dd106c0fe7195becf12b7ec545ed5a14b938629f5260c6e678bf512b935e834"
     );
-    assert_eq!(profile.url(), "https://opencode.ai/zen/go/v1/responses");
+    assert_eq!(
+        profile.url(),
+        "https://opencode.ai/inference/go/openai/v1/responses"
+    );
     assert_eq!(
         ChatProfile::builtin("openai", "gpt-5.6-luna")
             .unwrap()

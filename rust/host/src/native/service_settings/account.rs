@@ -74,6 +74,54 @@ fn listing_owner(settings: &Value, provider: &str) -> Option<String> {
     subscription::principal(provider, row)
 }
 
+// A list request can disclose a workspace key. Bind it to the exact pool
+// and destination the user just reviewed, including changes across restarts.
+fn reviewed_go_listing(
+    settings: &Value,
+    selector: &std::path::Path,
+    revision: Option<u64>,
+    guard: Option<&str>,
+) -> Result<()> {
+    let (base, view) = credentials::account(settings, "opencode-go")?;
+    if revision.is_none() && guard.is_none() {
+        // An existing local fixture can list from its exact loopback
+        // destination. Production Go always requires a fresh key review.
+        ensure!(
+            ChatProfile::builtin_loopback("opencode-go", "models", &base).is_ok(),
+            FAILED
+        );
+        return Ok(());
+    }
+    let offer = credentials::review::offer(settings, "opencode-go", selector, &view)?;
+    ensure!(
+        offer["base_url"] == base
+            && offer["count"].as_u64().is_some_and(|n| n > 0)
+            && offer["revision"] == revision.context(FAILED)?
+            && offer["guard"] == guard.context(FAILED)?,
+        FAILED
+    );
+    Ok(())
+}
+
+#[test]
+fn go_listing_checks_the_entire_pool_before_using_any_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let selector = dir.path().join("fixture");
+    let id = "opencode-go";
+    let base = "https://opencode.ai/inference/go";
+    let mut settings = json!({"cloud":{"credential_revisions":{(id):4},
+        "credential_pools":{(id):[{"id":"one","secret":"synthetic","base_url":base}]}}});
+    let (_, view) = credentials::account(&settings, id)?;
+    let offer = credentials::review::offer(&settings, id, &selector, &view)?;
+    let guard = offer["guard"].as_str();
+    assert!(reviewed_go_listing(&settings, &selector, None, None).is_err());
+    assert!(reviewed_go_listing(&settings, &selector, Some(3), guard).is_err());
+    reviewed_go_listing(&settings, &selector, Some(4), guard)?;
+    settings["cloud"]["credential_pools"][id][0]["secret"] = "different".into();
+    assert!(reviewed_go_listing(&settings, &selector, Some(4), guard).is_err());
+    Ok(())
+}
+
 impl Native {
     fn prepare_account_check(
         &self,
@@ -147,9 +195,11 @@ impl Native {
         self: &Arc<Self>,
         provider: String,
         revision: Option<u64>,
+        guard: Option<String>,
         out: tokio::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
         let helper = DesktopProvider::named(&provider);
+        let go = provider == "opencode-go";
         let epoch = self.catalog.model_generation();
         let selected = self.catalog.inspect_cloud(|settings| {
             if provider == subscription::google::PROVIDER {
@@ -157,6 +207,18 @@ impl Native {
                     revision.is_some()
                         && revision == subscription::revision(&settings["cloud"], &provider)
                         && self.catalog.google().is_some(),
+                    FAILED
+                );
+            }
+            if go {
+                ensure!(
+                    !subscription::available(&settings["cloud"], &provider),
+                    FAILED
+                );
+            } else if helper.is_none() && revision.is_some() {
+                ensure!(
+                    revision == subscription::revision(&settings["cloud"], &provider)
+                        && subscription::available(&settings["cloud"], &provider),
                     FAILED
                 );
             }
@@ -174,10 +236,20 @@ impl Native {
         let host = self.clone();
         let (request, mut check) = tokio::task::spawn_blocking(move || {
             host.catalog.inspect_cloud(|settings| {
+                if go {
+                    reviewed_go_listing(
+                        settings,
+                        host.catalog.credential_path().context(FAILED)?,
+                        revision,
+                        guard.as_deref(),
+                    )?;
+                }
                 ensure!(
                     subscription::available(&settings["cloud"], &provider) == owner.is_some()
                         && (owner.is_none() || listing_owner(settings, &provider) == owner)
-                        && (provider != subscription::google::PROVIDER
+                        && (helper.is_some()
+                            || go
+                            || revision.is_none()
                             || revision == subscription::revision(&settings["cloud"], &provider)),
                     FAILED
                 );
@@ -193,7 +265,12 @@ impl Native {
         check.lmstudio = session;
         let definitive = response.models.is_some() || matches!(response.status, 401 | 403 | 404);
         let status = if response.models.is_some_and(|names| !names.is_empty()) {
-            if helper.is_some() {
+            if go {
+                connection(
+                    "ready",
+                    "Go models listed. Plan coverage, balance and inference have not been checked.",
+                )
+            } else if helper.is_some() {
                 connection("service_ready","Desktop helper and model listing checked. Individual model inference has not been tested.")
             } else {
                 connection("ready","Service and model listing checked. Individual model inference has not been tested.")
@@ -229,11 +306,18 @@ impl Native {
         let mut reply = json!({"type":"cloud:provider:checked","provider":provider,"request_id":id,"connection":unchecked()});
         let helper = DesktopProvider::named(&provider);
         let revision = msg.get("expected_revision").and_then(Value::as_u64);
+        let guard = msg.get("expected_guard").and_then(Value::as_str);
         if peer.pinned.is_some()
             || id.is_empty()
             || provider.is_empty()
             || !msg.as_object().is_some_and(|value| {
-                if provider == subscription::google::PROVIDER {
+                if provider == "opencode-go" {
+                    msg["provider"] == provider
+                        && (value.len() == 3
+                            || (value.len() == 5
+                                && revision.is_some()
+                                && guard.is_some_and(|s| s.len() == 64)))
+                } else if provider == subscription::google::PROVIDER {
                     value.len() == 5
                         && msg["provider"] == provider
                         && revision.is_some()
@@ -251,6 +335,11 @@ impl Native {
                                 && revision.is_some()))
                 } else {
                     value.len() == 3
+                        || (value.len() == 4
+                            && revision.is_some()
+                            && msg["provider"] == provider
+                            && (provider == "xai"
+                                || ChatProfile::subscription_base(&provider).is_some()))
                 }
             })
         {
@@ -268,6 +357,7 @@ impl Native {
             return send(&peer.out, reply).await;
         };
         let host = self.clone();
+        let guard = guard.map(str::to_owned);
         let out = peer.out.clone();
         let mut stop = self.stopping.subscribe();
         tokio::spawn(async move {
@@ -276,7 +366,7 @@ impl Native {
                 biased;
                 _=stop.wait_for(|v|*v)=>return,
                 _=out.closed()=>return,
-                result=host.account_check(provider,revision,out.clone())=>result,
+                result=host.account_check(provider,revision,guard,out.clone())=>result,
             };
             reply["connection"] = result.unwrap_or_else(|_| unavailable());
             let _ = send(&out, reply).await;

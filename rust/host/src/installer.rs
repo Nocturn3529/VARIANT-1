@@ -71,9 +71,13 @@ impl Progress {
             "Publishing runtime" => 97,
             _ => (done * 80 / self.total.max(1)).max(1),
         };
-        self.sender.send_replace(
-            json!({"step":step,"done_bytes":done,"total_bytes":self.total,"progress":progress}),
-        );
+        self.sender.send_modify(|state|{
+            let mut logs=state.get_mut("logs").map(Value::take).unwrap_or_else(||json!([]));
+            if let Some(lines)=logs.as_array_mut() {
+                if lines.len()<24 && lines.last().is_none_or(|v|v!=step) {lines.push(step.into());}
+            }
+            *state=json!({"step":step,"done_bytes":done,"total_bytes":self.total,"progress":progress,"logs":logs});
+        });
         Ok(())
     }
 }

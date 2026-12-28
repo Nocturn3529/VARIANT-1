@@ -173,12 +173,18 @@ impl SearchMatch {
 }
 
 #[derive(Default)]
+struct Results {
+    hits: Vec<(SearchMatch, String)>,
+    cursor: usize,
+}
+
+#[derive(Default)]
 pub struct Library {
     pub edit: Option<Edit>,
     pub query: String,
     pub archived_open: bool,
     pub snippets: HashMap<String, String>,
-    matches: HashMap<String, SearchMatch>,
+    matches: HashMap<String, Results>,
     pub search_error: bool,
     term: String,
     changed: Option<Instant>,
@@ -203,7 +209,29 @@ impl Library {
         {
             return None;
         }
-        Some((self.matches.get(chat)?, &self.term))
+        let rows = self.matches.get(chat)?;
+        Some((&rows.hits.get(rows.cursor)?.0, &self.term))
+    }
+
+    pub(crate) fn match_position(&self, chat: &str) -> Option<(usize, usize)> {
+        self.message_match(chat)?;
+        let rows = self.matches.get(chat)?;
+        Some((rows.cursor, rows.hits.len()))
+    }
+
+    pub(crate) fn step_match(&mut self, chat: &str, forward: bool) -> bool {
+        let Some((cursor, count)) = self.match_position(chat).filter(|&(_, n)| n > 1) else {
+            return false;
+        };
+        let rows = self.matches.get_mut(chat).unwrap();
+        rows.cursor = if forward {
+            (cursor + 1) % count
+        } else {
+            (cursor + count - 1) % count
+        };
+        self.snippets
+            .insert(chat.to_owned(), rows.hits[rows.cursor].1.clone());
+        true
     }
 
     pub fn offline(&mut self) {
@@ -339,22 +367,32 @@ impl Library {
             self.searching = None;
             self.snippets.clear();
             self.matches.clear();
-            for hit in msg["items"].as_array().into_iter().flatten() {
+            for hit in msg["items"].as_array().into_iter().flatten().take(30) {
                 if let (Some(id), Some(body)) =
                     (hit["session_id"].as_str(), hit["snippet"].as_str())
                     && !id.is_empty()
                     && !body.trim().is_empty()
                     && hit["kind"] != "title"
-                    && !self.snippets.contains_key(id)
                 {
-                    self.snippets.insert(
-                        id.into(),
-                        body.split_whitespace().collect::<Vec<_>>().join(" "),
-                    );
+                    let snippet = body.split_whitespace().collect::<Vec<_>>().join(" ");
+                    self.snippets
+                        .entry(id.into())
+                        .or_insert_with(|| snippet.clone());
                     if let Some(key) = &request
                         && let Some(target) = SearchMatch::read(hit, key)
                     {
-                        self.matches.insert(id.into(), target);
+                        let rows = self.matches.entry(id.to_owned()).or_default();
+                        if !rows
+                            .hits
+                            .iter()
+                            .any(|(h, _)| h.branch == target.branch && h.node == target.node)
+                        {
+                            // The displayed snippet and the inspected node must always agree.
+                            if rows.hits.is_empty() {
+                                self.snippets.insert(id.into(), snippet.clone());
+                            }
+                            rows.hits.push((target, snippet));
+                        }
                     }
                 }
             }

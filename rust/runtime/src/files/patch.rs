@@ -56,7 +56,13 @@ impl PatchAuthorization {
             "chat_id":chat_id, "run_id":run_id, "outer_tool_call_id":outer_tool_call_id,
             "nested_call_id":nested_call_id, "idempotency_key":idempotency_key,
         });
-        let id = hash(&canonical(operation.clone())?);
+        // Transport call IDs may change on a keyed retry. Retain the original
+        // nested ID in the receipt, but key the dispatch by the explicit key.
+        let mut identity = operation.clone();
+        if !idempotency_key.is_empty() {
+            identity["nested_call_id"] = Value::Null;
+        }
+        let id = hash(&canonical(identity)?);
         operation["operation_id"] = format!("capop_{id}").into();
         operation["request_fingerprint"] = fingerprint(args)?.into();
         Ok(Self {
@@ -275,6 +281,7 @@ impl Files {
                 .unwrap_or_default()
                 .trim()
                 .to_lowercase();
+            let create_only = action == "create";
             let action = match action.as_str() {
                 "write" | "create" => "write",
                 "replace" => "replace",
@@ -293,9 +300,10 @@ impl Files {
                     .context("apply_patch change needs a path")?,
             )?;
             ensure!(
-                !super::inside_journal(&path, &journal.root.path),
+                !super::path_within(&path, &journal.root.path),
                 "cannot target a patch journal"
             );
+            journal.check_path(&path)?;
             let pos = match targets.iter().position(|t| t.path == path) {
                 Some(i) => i,
                 None => {
@@ -337,6 +345,12 @@ impl Files {
                 }
             };
             let target = &mut targets[pos];
+            if create_only && target.exists {
+                return Err(error(
+                    "file_already_exists",
+                    format!("Cannot create an existing file: {}", target.path.display()),
+                ));
+            }
             if let Some(guard) = &mut target.guard {
                 let op = if action == "write" && !target.exists {
                     "create"
@@ -409,7 +423,7 @@ impl Files {
                 "patch approval does not match this invocation",
             ));
         }
-        let journal = Journal::open(&auth.root, cancelled)?;
+        let mut journal = Journal::open(&auth.root, cancelled)?;
         journal.recover()?;
         if let Some(reply) = journal.previous(&auth.operation, &self.cwd)? {
             return Ok(reply);

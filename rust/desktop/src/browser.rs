@@ -1,16 +1,24 @@
 use crate::{art::*, widgets::*};
+mod address;
 mod bridge;
 mod chrome;
 #[cfg(test)]
 mod chrome_tests;
+mod diagnostics;
 mod downloads;
 mod find;
 pub(crate) mod manual;
+mod metrics;
+mod navigation;
+mod outline;
+mod popout;
 mod popup;
 pub(crate) mod preferences;
+mod report;
 mod store;
 mod tabs;
 mod viewport;
+mod window;
 use self::store::Saved;
 use eframe::egui::*;
 use objc2::{MainThreadMarker, rc::Retained};
@@ -57,29 +65,27 @@ fn permitted(url: &str) -> bool {
     })
 }
 
-fn target(address: &str) -> Option<String> {
-    let input = address.trim();
-    if input.is_empty() {
-        return None;
-    }
-    let value = if input.contains("://") {
-        input.to_owned()
-    } else {
-        format!("https://{input}")
-    };
-    permitted(&value).then_some(value)
+// The embedded browser has no user review flow for device permissions.
+// Keep Wry closed even if the optional pop-up delegate cannot be installed.
+fn permission(_: wry::PermissionKind) -> wry::PermissionResponse {
+    wry::PermissionResponse::Deny
 }
 
 #[derive(Default)]
 struct Tab {
     meta: bridge::Meta,
+    mount: Option<window::Mount>,
+    diagnostics: diagnostics::Diagnostics,
     downloads: downloads::Local,
     popup: popup::Local,
     find: Option<find::Find>,
+    outline: Option<outline::Outline>,
     viewport: viewport::Viewport,
+    tracker: navigation::Tracker,
     loading: Rc<Cell<bool>>,
     document: Rc<Cell<u64>>,
     previous_document: Rc<Cell<u64>>,
+    failure: Option<address::Failure>,
     address: String,
     title: Rc<RefCell<String>>,
     loaded: String,
@@ -90,6 +96,15 @@ struct Tab {
 
 impl Tab {
     fn record_commit(&mut self, url: String, editing: bool) -> bool {
+        if url == "about:blank" {
+            let dirty = !self.loaded.is_empty();
+            if self.address == self.loaded || (dirty && !editing) {
+                self.address.clear();
+            }
+            self.loaded.clear();
+            self.title.borrow_mut().clear();
+            return dirty;
+        }
         if url == self.loaded || !permitted(&url) {
             return false;
         }
@@ -102,6 +117,8 @@ impl Tab {
 
     fn show(&mut self, bounds: Option<wry::Rect>) {
         if bounds.is_none() {
+            self.dock();
+            self.retire_tools();
             self.popup.close();
             self.find = None;
             self.viewport.dismiss();
@@ -125,7 +142,7 @@ impl Tab {
         if self.visible != visible && view.set_visible(visible).is_ok() {
             self.visible = visible;
             if !visible {
-                let _ = view.focus_parent();
+                window::focus_controls(view);
             }
         }
         if visible {
@@ -140,7 +157,7 @@ impl Tab {
         bounds: wry::Rect,
         storage: &Storage,
         url: &str,
-    ) -> wry::Result<()> {
+    ) -> Result<(), ()> {
         let main = MainThreadMarker::new().expect("WebKit views run on the app thread");
         let config = unsafe {
             let config = WKWebViewConfiguration::new(main);
@@ -167,6 +184,7 @@ impl Tab {
             .with_autoplay(false)
             .with_background_color((10, 11, 11, 255))
             .with_navigation_handler(|value| value == "about:blank" || permitted(&value))
+            .with_permission_handler(permission)
             .with_download_started_handler(|_, _| false)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_document_title_changed_handler(move |text| {
@@ -183,11 +201,12 @@ impl Tab {
                 }
                 refresh.request_repaint()
             })
-            .build_as_child(frame)?;
+            .build_as_child(frame)
+            .map_err(|_| ())?;
         self.downloads
-            .install(&view, self.document.clone(), ctx, main);
+            .install(&view, navigation::Observer::new(self), ctx, main);
         self.popup.install(&view, self.document.clone(), ctx, main);
-        view.load_url(url)?;
+        self.load(&view, url)?;
         self.view = Some(view);
         Ok(())
     }
@@ -256,11 +275,20 @@ impl Group {
 #[derive(Default)]
 pub struct Browser {
     bridge: bridge::Bridge,
+    local_owner: Option<(String, u64)>,
     pub preferences: preferences::Preferences,
     groups: HashMap<String, Group>,
     profile: PathBuf,
     pub open: bool,
     pub(crate) capture_available: bool,
+    expanded: bool,
+    expand_request: bool,
+    minimize_request: bool,
+    detach_request: bool,
+    #[cfg(feature = "smoke")]
+    pub(crate) detach_target: Option<Pos2>,
+    #[cfg(feature = "smoke")]
+    pub(crate) outline_target: Option<Pos2>,
     capture_request: Option<(String, manual::Page)>,
     #[cfg(feature = "smoke")]
     pending: Option<(String, String)>,
@@ -289,7 +317,11 @@ impl Browser {
         let Some(tab) = group.tabs.get_mut(group.current) else {
             return false;
         };
-        if tab.viewport.dismiss() {
+        if tab.downloads.dismiss_link()
+            || tab.outline.take().is_some()
+            || tab.dismiss_tools()
+            || tab.viewport.dismiss()
+        {
             ctx.request_repaint();
         } else if tab.find.is_some() {
             tab.toggle_find(ctx);
@@ -299,13 +331,33 @@ impl Browser {
         true
     }
 
-    pub fn hide(&mut self) {
-        self.capture_available = false;
+    fn clear_actions(&mut self) {
         self.capture_request = None;
+        self.detach_request = false;
+        self.expand_request = false;
+        self.minimize_request = false;
+        #[cfg(feature = "smoke")]
+        {
+            self.go_button = None;
+            self.detach_target = None;
+            self.outline_target = None;
+        }
+    }
+
+    pub fn hide(&mut self) {
+        self.clear_actions();
+        self.capture_available = false;
+        self.local_owner = None;
         for group in self.groups.values_mut() {
             for tab in &mut group.tabs {
                 tab.meta.presented = false;
-                if tab.visible {
+                tab.viewport.dismiss();
+                if tab.visible
+                    || tab.mount.is_some()
+                    || tab.diagnostics.open
+                    || tab.find.is_some()
+                    || tab.outline.is_some()
+                {
                     tab.show(None);
                 }
             }
@@ -388,12 +440,19 @@ impl Browser {
         owner: &str,
         covered: bool,
     ) {
+        self.draw_panel(ui, frame, area, owner, covered, None);
+    }
+    fn draw_panel(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        area: Rect,
+        owner: &str,
+        covered: bool,
+        parent: Option<&objc2_app_kit::NSView>,
+    ) -> bool {
+        self.clear_actions();
         let area = area.intersect(ui.clip_rect());
-        self.capture_request = None;
-        #[cfg(feature = "smoke")]
-        {
-            self.go_button = None;
-        }
         if area.is_positive() {
             ui.painter().rect_filled(area, 0., INK);
         }
@@ -401,15 +460,20 @@ impl Browser {
             || !ui.is_enabled()
             || owner.is_empty()
             || area.width() < 260.
-            || area.height() < 95.
+            || area.height() < chrome::TABS + chrome::height(area.width()) + 20.
             || !self.open
         {
             self.hide();
-            return;
+            return self.open && !owner.is_empty();
         }
         let mut panel = sub(ui, area, ("browser-pane", owner));
         let ui = &mut panel;
         let idle = !self.has_work(owner);
+        let local = idle && self.local_owner.as_ref().is_some_and(|(id, _)| id == owner);
+        if parent.is_some() && !local {
+            self.hide();
+            return idle;
+        }
         let capture = std::mem::take(&mut self.capture_available);
         let page = if idle { self.visible_page(owner) } else { None };
         let p = ui.painter().with_clip_rect(area);
@@ -422,7 +486,8 @@ impl Browser {
             group.add();
         }
         let previous = group.tabs[group.current].meta.id.clone();
-        group.strip(ui, header, owner);
+        let tools = if parent.is_some() { 0. } else { 56. };
+        group.strip(ui, header.with_max_x(header.right() - tools), owner);
         let mut navigate = false;
         #[cfg(feature = "smoke")]
         if let Some((id, url)) = self.pending.take() {
@@ -434,53 +499,170 @@ impl Browser {
             group.focus = false;
             navigate = true;
         }
+        let room = group.tabs.len() < store::LIMIT;
         let tab = &mut group.tabs[group.current];
         if let Some(url) = tab.committed_url() {
             let editor = tab.address_id(ui);
             group.dirty |= tab.record_commit(url, ui.memory(|m| m.has_focus(editor)));
         }
+        let eligible = local && group.error.is_empty() && tab.meta.id == previous && !navigate;
+        let allow_tools = eligible
+            && tab.local_tab()
+            && area.height() >= chrome::TABS + chrome::height(area.width()) + 92.;
+        if parent.is_none() {
+            let detach =
+                Rect::from_min_size(header.right_top() - vec2(56., 0.), vec2(28., chrome::TABS));
+            let collapse = detach.translate(vec2(28., 0.));
+            let allowed = eligible && tab.detachable();
+            self.detach_request = chrome::button(
+                ui,
+                detach,
+                if allowed {
+                    "Pop out browser"
+                } else {
+                    "Use a personal tab and finish pending browser actions before detaching."
+                },
+                Icon::Detach,
+                allowed,
+                false,
+            );
+            self.minimize_request = chrome::button(
+                ui,
+                collapse,
+                "Minimize browser",
+                Icon::ChevronDown,
+                true,
+                false,
+            );
+            #[cfg(feature = "smoke")]
+            {
+                self.detach_target = allowed.then_some(detach.center());
+            }
+        }
         let ready = page.is_some()
             && tab.meta.id == previous
             && !navigate
+            && tab.valid_host()
+            && !tab.diagnostics.open
             && !tab.downloads.controls_active()
             && !tab.downloads.converted();
-        let address = Rect::from_min_size(header.left_bottom(), vec2(area.width(), chrome::NAV));
-        let request = tab.bar(ui, address, &mut group.focus, capture, ready);
+        let address = Rect::from_min_size(
+            header.left_bottom(),
+            vec2(area.width(), chrome::height(area.width())),
+        );
+        let mut guest = Rect::from_min_max(address.left_bottom() + vec2(1., 0.), area.max);
+        let link = tab.link_menu(
+            ui,
+            Rect::from_min_max(address.min, area.max),
+            owner,
+            ready,
+            room,
+        );
+        let showing_link = link.is_some();
+        let request = if let Some((height, next)) = link {
+            guest.min.y = address.top() + height;
+            if let Some(url) = next
+                && room
+            {
+                group.add();
+                group.tabs[group.current].address = url;
+                group.focus = false;
+                navigate = true;
+            }
+            chrome::Request::default()
+        } else {
+            tab.bar(
+                ui,
+                address,
+                &mut group.focus,
+                chrome::Controls {
+                    capture,
+                    ready,
+                    add: room,
+                    tools: allow_tools,
+                    idle: eligible,
+                },
+            )
+        };
+        if request.add && room {
+            group.add();
+            ui.ctx().request_repaint();
+        }
+        let tab = &mut group.tabs[group.current];
+        tab.local_tools(
+            ui,
+            &request,
+            eligible && !navigate && !request.add,
+            allow_tools,
+        );
         #[cfg(feature = "smoke")]
         {
             self.go_button = request.go;
+            self.outline_target = request.outline_target;
         }
         navigate |= request.navigate;
+        let choice = if showing_link {
+            None
+        } else {
+            tab.address_notice(ui, &mut guest, idle)
+        };
+        navigate |= choice.is_some();
         if request.capture
+            && !navigate
             && let Some(page) = page
         {
             self.capture_request = Some((owner.into(), page));
         }
         if navigate {
+            tab.outline = None;
+            tab.stop_inspection();
             group.error.clear();
-            if let Some(url) = target(&tab.address) {
+            if let Some(url) = choice.or_else(|| address::target(&tab.address)) {
                 let outcome = tab.navigate(&url, &group.storage, ui.ctx(), frame);
                 if outcome.is_err() {
-                    group.error = "Could not open this page.".into()
+                    tab.address_failure("Could not open this page.", Some(url));
                 } else {
+                    tab.tracker.borrow_mut().manual = true;
                     tab.meta.internal = false;
                     group.dirty = true;
                 }
             } else {
-                group.error = "Enter an HTTP or HTTPS address.".into()
+                tab.address_failure("Enter an HTTP or HTTPS address.", None);
             }
+            ui.ctx().request_repaint();
         }
-        let mut guest = Rect::from_min_max(address.left_bottom() + vec2(1., 0.), area.max);
-        let search = tab.search(ui, guest, ready && !navigate && guest.height() >= 64.);
+        let blank =
+            eligible && tab.view.is_none() && tab.address.is_empty() && tab.loaded.is_empty();
+        let search = tab.search(
+            ui,
+            guest,
+            (ready || blank) && !navigate && guest.height() >= 64.,
+        );
         guest.min.y += search;
-        let bounds = tab.viewport.show(
+        if !tab.popup.active() {
+            guest.min.y += tab.downloads.history(ui, guest, owner, &tab.meta.id);
+        }
+        guest.min.y += tab.diagnostics_panel(ui, guest, owner, eligible && !navigate);
+        guest.min.y += tab.outline_panel(ui, guest, eligible && !navigate);
+        if !tab.present_in(parent) {
+            self.hide();
+            return false;
+        }
+        let (bounds, expand) = tab.viewport.show(
             ui,
             guest,
             &tab.meta.id,
-            idle && !tab.popup.active() && !tab.loading.get() && !tab.downloads.controls_active(),
+            idle && !showing_link
+                && !tab.diagnostics.open
+                && tab.outline.is_none()
+                && !tab.popup.active()
+                && !tab.loading.get()
+                && !tab.downloads.controls_active(),
             tab.view.as_ref(),
+            self.expanded,
         );
-        if tab.view.is_none() || !group.error.is_empty() {
+        self.expand_request = expand;
+        if (tab.view.is_none() && tab.failure.is_none()) || !group.error.is_empty() {
             let empty = if !group.error.is_empty() {
                 group.error.as_str()
             } else if !tab.loaded.is_empty() {
@@ -500,16 +682,24 @@ impl Browser {
             );
         }
         if tab.loading.get() {
-            let time = ui.input(|i| i.time) as f32;
-            let offset = (time * 3.).sin() * area.width() * 0.32;
-            let center = address.center_bottom() + vec2(offset, -1.);
-            p.rect_filled(
-                Rect::from_center_size(center, vec2(area.width() * 0.35, 2.)),
-                0.,
-                PAPER,
-            );
+            use wry::WebViewExtMacOS;
+            let progress = tab
+                .view
+                .as_ref()
+                .map_or(0., |v| unsafe { v.webview().estimatedProgress() })
+                as f32;
+            if progress.is_finite() && progress > 0. {
+                p.rect_filled(
+                    Rect::from_min_size(
+                        address.left_bottom() - vec2(0., 2.),
+                        vec2(area.width() * progress.min(1.), 2.),
+                    ),
+                    0.,
+                    PAPER,
+                );
+            }
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(40));
+                .request_repaint_after(std::time::Duration::from_millis(100));
         }
         for (chat, group) in &mut self.groups {
             for (index, tab) in group.tabs.iter_mut().enumerate() {
@@ -527,6 +717,10 @@ impl Browser {
                 }
             }
         }
+        if self.detach_request || self.minimize_request || self.expand_request {
+            ui.ctx().request_repaint();
+        }
+        true
     }
 }
 
@@ -587,7 +781,10 @@ mod tests {
         ] {
             assert!(!permitted(url));
         }
-        assert_eq!(target("localhost:8100").unwrap(), "https://localhost:8100");
+        assert_eq!(
+            address::target("localhost:8100").unwrap(),
+            "http://localhost:8100/"
+        );
         assert!(permitted("http://127.0.0.1:8080/"));
     }
 }

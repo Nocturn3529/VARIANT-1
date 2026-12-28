@@ -32,6 +32,7 @@ impl Session {
         _: &Value,
         _: &Shared,
         _: &dyn Fn() -> bool,
+        _: &mut bool,
     ) -> Result<Value> {
         anyhow::bail!("Desktop actions are unavailable on this platform.")
     }
@@ -106,6 +107,7 @@ impl Session {
         args: &Value,
         shared: &Shared,
         cancelled: &dyn Fn() -> bool,
+        queued: &mut bool,
     ) -> Result<Value> {
         let result = (|| {
             ensure!(
@@ -125,7 +127,7 @@ impl Session {
                 .context("Desktop session has ended.")?;
             recheck(proxy, daemon.installation()?, shared, cancelled)?;
             admitted(daemon.installation()?, shared, cancelled)?;
-            proxy.call(name, args, shared, cancelled)
+            proxy.call(name, args, shared, cancelled, queued)
         })();
         if result.is_err() {
             self.connection.take();

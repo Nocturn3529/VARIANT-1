@@ -1,7 +1,25 @@
 use super::dispatch::Invocation;
 use super::pool::{Endpoint, Intent};
 use super::*;
-use crate::mcp_registry::spec_digest;
+use crate::mcp_registry::{spec_digest, RegistrationStamp};
+
+fn operator(chat: &str) -> Value {
+    json!({"chat_id":chat,"surface":"websocket"})
+}
+
+fn invocation_input(msg: &Value) -> Result<(&str, Value)> {
+    let request = optional(msg, "mcp_request_id")?;
+    let request = if request.is_empty() {
+        required(msg, "request_id")?
+    } else {
+        request
+    };
+    let mut args = json!({"operation":msg.get("operation").cloned().unwrap_or(json!("call"))});
+    if let Some(input) = msg.get("arguments") {
+        args["arguments"] = input.clone();
+    }
+    Ok((request, args))
+}
 
 fn live_status(slot: Option<Slot>, id: &str) -> Value {
     let fallback = json!({"server_id":id,"status":"disconnected"});
@@ -182,6 +200,7 @@ impl Connectors {
         target: &Endpoint<'_>,
         msg: &Value,
         cancel: &Cancellation,
+        reviewed: Option<&RegistrationStamp>,
         registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         let id = required(msg, "server_id")?.to_owned();
@@ -214,7 +233,14 @@ impl Connectors {
         let verify = registry.clone();
         let expected_verify = expected.clone();
         let new_spec = spec.clone();
+        let checked = reviewed.cloned();
         let verification = spawn_blocking(move || {
+            if let Some(stamp) = checked {
+                ensure!(
+                    verify.registration_stamp(&key)? == stamp,
+                    "MCP registration changed"
+                );
+            }
             ensure!(
                 !resolve(&owner)?.iter().any(|row| row["id"] == key),
                 "duplicate MCP server identifier"
@@ -241,17 +267,19 @@ impl Connectors {
         }
         let key = id.clone();
         let registry_copy = registry.clone();
+        let stamp = reviewed.cloned();
         let scope = self.clone();
         let token = cancel.clone();
         let row = spawn_blocking(move || {
             if scope.detached() || token.is_cancelled() {
                 return Err(cancelled());
             }
-            if reconnect {
-                registry_copy.reconnect_checked(&key, &expected)
-            } else {
-                registry_copy.connect(&key, &spec)
-            }
+            registry_copy.reserve(
+                &key,
+                (!reconnect).then_some(&spec),
+                Some(&expected),
+                stamp.as_ref(),
+            )
         })
         .await??;
         let generation = row["registry_generation"]
@@ -278,6 +306,7 @@ impl Connectors {
         target: &Endpoint<'_>,
         msg: &Value,
         cancel: &Cancellation,
+        reviewed: Option<&RegistrationStamp>,
         registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         let action = required(msg, "action")?;
@@ -292,7 +321,8 @@ impl Connectors {
         match action {
             "status" => self.status(target.chat, id),
             "connect" | "reconnect" | "disconnect" | "remove" => {
-                self.change_server(target, msg, cancel, registered).await
+                self.change_server(target, msg, cancel, reviewed, registered)
+                    .await
             }
             "refresh" | "ping" => {
                 let config = self
@@ -320,6 +350,70 @@ impl Connectors {
         }
     }
 
+    /// Check the exact current lease without making a server request or
+    /// creating a receipt. A consumed approval may only read an existing result.
+    pub fn review_invocation(
+        &self,
+        chat: &str,
+        cwd: &Path,
+        msg: &Value,
+        receipt_only: bool,
+    ) -> Result<Option<Value>> {
+        ensure!(
+            msg["chat_id"] == chat && !chat.is_empty() && cwd.is_absolute(),
+            "invalid MCP review scope"
+        );
+        self.inner.ledger.open_chat(chat)?;
+        let lease = &msg["lease"];
+        let id = required(lease, "server_id")?;
+        let config = self.inventory(chat)?.remove(id).ok_or_else(stale)?;
+        let slot = self
+            .pool()?
+            .get(&(chat.into(), id.into()))
+            .cloned()
+            .ok_or_else(stale)?;
+        ensure!(
+            slot.direct
+                && !slot.revoked.is_cancelled()
+                && slot.registration == digest(config.clone())?,
+            stale()
+        );
+        let guard = slot.session.try_lock().map_err(|_| stale())?;
+        let session = guard.as_ref().filter(|s| s.live()).ok_or_else(stale)?;
+        let kind = required(lease, "kind")?;
+        let name = required(lease, "name")?;
+        let row = session
+            .find(kind, name)
+            .filter(|r| r["lease"] == *lease)
+            .ok_or_else(stale)?;
+        let (request, args) = invocation_input(msg)?;
+        let (rpc, params) = protocol::invocation(&row, &args)?;
+        if matches!(kind, "resource" | "resource_template") {
+            crate::mcp_registry::validate_resource(name)?;
+        }
+        let call = super::direct::DirectCall::new(
+            self.registry()?,
+            &Invocation {
+                endpoint: Endpoint {
+                    chat,
+                    cwd,
+                    scope: None,
+                },
+                config: &config,
+                lease,
+                request,
+                owner: operator(chat),
+                args: &args,
+            },
+            rpc,
+            &params,
+        )?;
+        if receipt_only {
+            return call.receipt().map(Some);
+        }
+        Ok(None)
+    }
+
     async fn invoke_control(
         &self,
         target: Endpoint<'_>,
@@ -337,20 +431,11 @@ impl Connectors {
             config.get("registry_generation").is_some(),
             "direct MCP server required"
         );
-        let request = optional(msg, "mcp_request_id")?;
-        let request = if request.is_empty() {
-            required(msg, "request_id")?
-        } else {
-            request
-        };
-        let mut args = json!({"operation":msg.get("operation").cloned().unwrap_or(json!("call"))});
-        if let Some(input) = msg.get("arguments") {
-            args["arguments"] = input.clone();
-        }
+        let (request, args) = invocation_input(msg)?;
         let mut guard = self
             .acquire(&target, &config, cancel, Intent::Invoke)
             .await?;
-        let owner = json!({"chat_id":target.chat,"surface":"websocket"});
+        let owner = operator(target.chat);
         self.invoke_once(
             &mut guard,
             Invocation {
@@ -373,7 +458,7 @@ impl Connectors {
         msg: &Value,
         cancel: &Cancellation,
     ) -> Result<Value> {
-        self.control_with_registration(chat, cwd, msg, cancel, |_| Ok(()))
+        self.control_with_registration(chat, cwd, msg, cancel, None, |_| Ok(()))
             .await
     }
 
@@ -383,6 +468,7 @@ impl Connectors {
         cwd: &Path,
         msg: &Value,
         cancel: &Cancellation,
+        reviewed: Option<&RegistrationStamp>,
         registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         ensure!(
@@ -402,7 +488,7 @@ impl Connectors {
             scope: None,
         };
         self.scoped(chat)?
-            .control_scoped(target, msg, cancel, registered)
+            .control_scoped(target, msg, cancel, reviewed, registered)
             .await
     }
 
@@ -411,12 +497,13 @@ impl Connectors {
         target: Endpoint<'_>,
         msg: &Value,
         cancel: &Cancellation,
+        reviewed: Option<&RegistrationStamp>,
         registered: impl FnOnce(&Value) -> Result<()> + Send,
     ) -> Result<Value> {
         let chat = target.chat;
         let result = match required(msg, "type")? {
             "mcp-v2:server" => {
-                self.server_control(&target, msg, cancel, registered)
+                self.server_control(&target, msg, cancel, reviewed, registered)
                     .await?
             }
             "mcp-v2:catalog" => {

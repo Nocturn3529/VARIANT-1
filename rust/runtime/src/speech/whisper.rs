@@ -29,6 +29,7 @@ impl Phase {
 }
 
 struct Generation {
+    model: std::path::PathBuf,
     phase: watch::Receiver<Phase>,
     stop: watch::Sender<bool>,
     owner: JoinHandle<Result<()>>,
@@ -55,20 +56,47 @@ impl Whisper {
         }
     }
 
-    pub fn files(&self) -> WhisperFiles {
-        self.assets.whisper(&self.config)
+    pub fn files(&self, cfg: &Value) -> WhisperFiles {
+        let mut files = self.assets.whisper(&self.config);
+        let selected = field(&cfg["stt"]["local"], "model_file");
+        if !selected.is_empty() {
+            // Explicit selection is confined to the managed folder. A
+            // missing/renamed model must never fall back to another file.
+            let candidate = files.drop_dir.join(selected);
+            files.model = if selected.ends_with(".bin")
+                && !selected.starts_with('.')
+                && selected.len() <= 255
+                && selected
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+                && self.config["autostart"] != false
+                && candidate
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_file())
+                && candidate.canonicalize().ok().is_some_and(|p| {
+                    self.assets
+                        .root
+                        .canonicalize()
+                        .is_ok_and(|root| p == root.join("models/speech/whisper").join(selected))
+                }) {
+                candidate
+            } else {
+                std::path::PathBuf::new()
+            };
+        }
+        files
     }
 
     pub fn language(&self) -> &str {
         fallback(field(&self.config, "language"), "auto")
     }
 
-    pub fn ready(&self) -> bool {
+    pub fn ready(&self, files: &WhisperFiles) -> bool {
         self.server.lock().is_ok_and(|state| {
             state
                 .generation
                 .as_ref()
-                .is_some_and(|g| g.phase.borrow().live())
+                .is_some_and(|g| g.model == files.model && g.phase.borrow().live())
         })
     }
 
@@ -88,10 +116,10 @@ impl Whisper {
         Ok(())
     }
 
-    fn start(&self, previous: Option<Generation>) -> Generation {
+    fn start(&self, previous: Option<Generation>, files: WhisperFiles) -> Generation {
         let (tx, phase) = watch::channel(Phase::Starting);
         let (stop, shutdown) = watch::channel(false);
-        let files = self.files();
+        let model = files.model.clone();
         let config = self.config.clone();
         let owner = tokio::task::spawn(async move {
             if let Some(previous) = previous {
@@ -112,10 +140,20 @@ impl Whisper {
             })
             .await?
         });
-        Generation { phase, stop, owner }
+        Generation {
+            phase,
+            stop,
+            owner,
+            model,
+        }
     }
 
-    pub async fn ensure(&self) -> Result<String> {
+    pub async fn ensure(&self, cfg: &Value) -> Result<String> {
+        let files = self.files(cfg);
+        ensure!(
+            !files.model.as_os_str().is_empty(),
+            "Selected Whisper model is unavailable."
+        );
         let mut phase = {
             let mut server = self
                 .server
@@ -124,12 +162,13 @@ impl Whisper {
             ensure!(!server.stopped, "Whisper shut down.");
             let replace = server.generation.as_ref().is_none_or(|generation| {
                 let phase = generation.phase.borrow();
-                generation.owner.is_finished()
+                generation.model != files.model
+                    || generation.owner.is_finished()
                     || !(matches!(*phase, Phase::Starting) || phase.live())
             });
             if replace {
                 let previous = server.generation.take();
-                server.generation = Some(self.start(previous));
+                server.generation = Some(self.start(previous, files));
             }
             server.generation.as_ref().unwrap().phase.clone()
         };
@@ -289,4 +328,43 @@ fn serve(
         proc.terminate(true)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn explicit_model_never_silently_falls_back_to_discovery() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let folder = root.join("models/speech/whisper");
+        std::fs::create_dir_all(&folder)?;
+        for name in ["a.bin", "b.bin"] {
+            std::fs::write(folder.join(name), b"synthetic")?;
+        }
+        let whisper = Whisper::new(
+            Assets {
+                app: root.into(),
+                root: root.into(),
+            },
+            json!({}),
+        );
+        let chosen = |model: &str| {
+            whisper
+                .files(&json!({"stt":{"local":{"model_file":model}}}))
+                .model
+        };
+        assert_eq!(chosen(""), folder.join("a.bin").canonicalize()?);
+        assert_eq!(chosen("b.bin"), folder.join("b.bin"));
+        for name in ["missing.bin", "../a.bin", "a.bin/../b.bin"] {
+            assert!(chosen(name).as_os_str().is_empty());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(folder.join("b.bin"), folder.join("link.bin"))?;
+            assert!(chosen("link.bin").as_os_str().is_empty());
+        }
+        Ok(())
+    }
 }

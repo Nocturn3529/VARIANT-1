@@ -192,6 +192,7 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
     const CHILD: &str = "VARIANT1_TEST_PATH_EXPANSION";
     if env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir()?;
+        fs::write(root.path().join("visible"), b"readable")?;
         let mut child = Command::new(env::current_exe()?);
         child
             .args([
@@ -204,7 +205,10 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
             .env("TMPDIR", root.path())
             .env("TEMP", root.path())
             .env("TMP", root.path())
-            .env(CHILD, "visible")
+            .env(CHILD, "private-marker")
+            .env("DATABASE_URL", "private-marker")
+            .env("PYTHONSTARTUP", "private-marker")
+            .env("XDG_CACHE_HOME", root.path().join("visible"))
             .env("VARIANT1_SECRETSTORE_KEY", "private-marker")
             .env("variant1_Rust_sample", "private-marker");
         #[cfg(windows)]
@@ -215,16 +219,25 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
     let host = Host::open()?;
     let artifacts = Arc::new(ArtifactStore::open(host.root.path().join("files"))?);
     let files = Files::new(host.project(), artifacts, "a")?;
+    let visible = env::var("XDG_CACHE_HOME")?;
     let cases = [
         ("$VARIANT1_SECRETSTORE_KEY", "$VARIANT1_SECRETSTORE_KEY"),
         ("${variant1_Rust_sample}", "${variant1_Rust_sample}"),
         #[cfg(windows)]
         ("%VARIANT1_SECRETSTORE_KEY%", "%VARIANT1_SECRETSTORE_KEY%"),
-        ("$VARIANT1_TEST_PATH_EXPANSION", "visible"),
+        (
+            "$VARIANT1_TEST_PATH_EXPANSION",
+            "$VARIANT1_TEST_PATH_EXPANSION",
+        ),
+        ("${DATABASE_URL}", "${DATABASE_URL}"),
+        ("$PYTHONSTARTUP", "$PYTHONSTARTUP"),
+        ("$XDG_CACHE_HOME", visible.as_str()),
     ];
     fs::write(host.project().join("private-marker"), b"private-marker")?;
     for (expression, expected) in cases {
-        fs::write(host.project().join(expected), b"readable")?;
+        if expression != "$XDG_CACHE_HOME" {
+            fs::write(host.project().join(expected), b"readable")?;
+        }
         let reply = files.read_file(&json!({"path":expression}))?;
         assert_eq!(reply["result"], "readable");
         assert!(!reply.to_string().contains("private-marker"));
@@ -240,27 +253,36 @@ fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
 #[test]
 fn shell_runs_from_project_relative_or_explicit_outside_directory() -> Result<()> {
     let host = Host::open()?;
-    fs::create_dir(host.project().join("out"))?;
-    let script = if cfg!(windows) {
-        "Write-Output 'shell-test'"
+    let inside = host.project().join("out");
+    fs::create_dir(&inside)?;
+    // A cold Windows PowerShell can exceed five seconds on hosted runners.
+    // Read its location directly without loading a utility cmdlet.
+    let (script, timeout) = if cfg!(windows) {
+        ("[Console]::WriteLine($PWD.Path)", "30")
     } else {
-        "printf shell-test"
+        ("pwd -P", "5")
     };
-    let args = json!({"command":script,"cwd":"./project/out","timeout":"5"});
-    let result = host.run(&args)?;
-    assert_eq!(result["ok"], true);
-    assert_eq!(result["stdout"].as_str().unwrap().trim(), "shell-test");
+    let run = |cwd: &str| host.run(&json!({"command":script,"cwd":cwd,"timeout":timeout}));
+    let observed = |result: &Value| {
+        assert_eq!(result["ok"], true);
+        let path = result["stdout"]
+            .as_str()
+            .context("missing shell output")?
+            .trim();
+        fs::canonicalize(path).with_context(|| format!("unexpected shell directory {path:?}"))
+    };
+    let result = run("./project/out")?;
+    assert_eq!(observed(&result)?, inside.canonicalize()?);
     assert_eq!(result["cwd_within_project"], true);
     assert!(Path::new(result["cwd"].as_str().unwrap()).ends_with("project/out"));
-    let result = host.run(&json!({"command":script,"cwd":".."}))?;
+    let result = run("..")?;
+    assert_eq!(observed(&result)?, host.root.path().canonicalize()?);
     assert_eq!(result["cwd_within_project"], false);
     assert!(result["text"]
         .as_str()
         .unwrap()
         .contains("outside active project"));
-    assert!(host
-        .run(&json!({"command":script,"cwd":"missing"}))
-        .is_err());
+    assert!(run("missing").is_err());
     Ok(())
 }
 

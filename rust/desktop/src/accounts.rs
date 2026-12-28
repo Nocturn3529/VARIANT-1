@@ -1,12 +1,13 @@
 pub(crate) mod access;
 #[cfg(test)]
 mod access_tests;
+mod chatgpt;
 pub(crate) mod endpoints;
+#[cfg(any(test, feature = "smoke"))]
+pub(crate) mod fixture;
 pub(crate) mod foundry;
 #[cfg(test)]
 mod foundry_tests;
-#[cfg(all(unix, not(feature = "bundled")))]
-pub(crate) mod google;
 mod helper;
 #[cfg(test)]
 mod helper_tests;
@@ -15,14 +16,7 @@ mod key_catalog;
 mod key_tests;
 pub(crate) mod keys;
 pub(crate) use helper::{Connection, Helper};
-#[cfg(not(feature = "bundled"))]
-mod personal;
-#[cfg(all(not(feature = "bundled"), any(test, feature = "smoke")))]
-pub(crate) mod personal_fixture;
-#[cfg(all(test, not(feature = "bundled")))]
-mod personal_tests;
 mod wire;
-pub(crate) mod workspace;
 pub(crate) use wire::{Reply, intercept, parse};
 
 use serde_json::{Value, json};
@@ -32,6 +26,8 @@ use zeroize::Zeroizing;
 
 const PREFIX: &str = "native-accounts-";
 const CHECK: Duration = Duration::from_secs(15);
+pub(crate) const MAX_REGISTRATIONS: usize = 32;
+pub(crate) const PLAN_REQUIRED: &str = "ChatGPT plan access wasn’t granted. Review VARIANT-1 access and available credits in ChatGPT settings.";
 
 fn nonce() -> String {
     format!("{PREFIX}{}", Uuid::new_v4())
@@ -39,102 +35,96 @@ fn nonce() -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Provider {
+    ChatGpt,
     MiniMaxGlobal,
     MiniMaxChina,
     Codex,
     Workspace,
-    #[cfg(not(feature = "bundled"))]
     Xai,
-    #[cfg(all(unix, not(feature = "bundled")))]
     Google,
 }
 
 impl Provider {
-    pub const ALL: [Self;
-        4 + cfg!(not(feature = "bundled")) as usize
-            + cfg!(all(unix, not(feature = "bundled"))) as usize] = [
+    pub const ALL: [Self; 7] = [
+        Self::ChatGpt,
         Self::MiniMaxGlobal,
         Self::MiniMaxChina,
         Self::Codex,
         Self::Workspace,
-        #[cfg(not(feature = "bundled"))]
         Self::Xai,
-        #[cfg(all(unix, not(feature = "bundled")))]
         Self::Google,
     ];
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
+            Self::ChatGpt => "chatgpt",
             Self::MiniMaxGlobal => "minimax-oauth",
             Self::MiniMaxChina => "minimax-oauth-cn",
             Self::Codex => "openai-codex",
-            Self::Workspace => workspace::ID,
-            #[cfg(all(unix, not(feature = "bundled")))]
-            Self::Google => google::ID,
-            #[cfg(not(feature = "bundled"))]
+            Self::Workspace => "opencode-go-workspace",
+            Self::Google => "google-antigravity-native",
             Self::Xai => "xai",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::ChatGpt => "ChatGPT",
             Self::MiniMaxGlobal => "MiniMax Global",
             Self::MiniMaxChina => "MiniMax China",
             Self::Codex => "OpenAI Codex",
             Self::Workspace => "OpenCode Go Workspace",
-            #[cfg(all(unix, not(feature = "bundled")))]
-            Self::Google => "Google AI (Antigravity)",
-            #[cfg(not(feature = "bundled"))]
+            Self::Google => "Google Antigravity",
             Self::Xai => "xAI",
-        }
-    }
-
-    pub fn domain(self) -> &'static str {
-        match self {
-            Self::MiniMaxGlobal => "api.minimax.io",
-            Self::MiniMaxChina => "api.minimaxi.com",
-            Self::Codex => "auth.openai.com",
-            Self::Workspace => "opencode.ai",
-            #[cfg(all(unix, not(feature = "bundled")))]
-            Self::Google => "accounts.google.com",
-            #[cfg(not(feature = "bundled"))]
-            Self::Xai => "auth.x.ai · accounts.x.ai",
         }
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Registration {
+    pub id: String,
+    pub active: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Status {
-    #[cfg(all(unix, not(feature = "bundled")))]
-    pub google_client: Option<String>,
-    #[cfg(not(feature = "bundled"))]
-    pub personal: Option<personal::Personal>,
+    pub registrations: Vec<Registration>,
     revision: u64,
     pub available: bool,
+    pub local_removal_only: bool,
     pub stored: bool,
     pub connected: bool,
     pub usable: bool,
     pub needs_refresh: bool,
 }
 
+impl Status {
+    fn permits(&self, provider: Provider, action: Action) -> bool {
+        self.available
+            && match action {
+                Action::Connect => provider == Provider::ChatGpt && !self.stored,
+                Action::Check => provider == Provider::ChatGpt && self.stored && self.connected,
+                Action::Disconnect => self.stored,
+            }
+    }
+}
+
 pub(crate) struct Verification {
-    pub code: Option<Zeroizing<String>>,
     pub address: Zeroizing<String>,
     pub expires: Instant,
+    new_registration: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
-    #[cfg(all(unix, not(feature = "bundled")))]
-    CheckGoogle,
+    Check,
     Connect,
     Disconnect,
 }
 
 #[derive(Clone)]
 pub(crate) struct Review {
-    #[cfg(all(unix, not(feature = "bundled")))]
-    pub allow_free_enrollment: bool,
+    pub registration_id: String,
     pub provider: Provider,
     pub action: Action,
     pub status: Status,
@@ -171,11 +161,20 @@ pub(crate) enum Stage {
     Endpoints(Box<endpoints::Panel>),
     Keys(String),
     ManageKeys(&'static str),
+    ReviewGo {
+        original: Box<keys::Profile>,
+        expires: Instant,
+    },
+    ListingGo {
+        id: String,
+        deadline: Instant,
+    },
     ReviewKey(Box<keys::Review>),
     SavingKey {
         id: String,
         provider: &'static str,
         operation: keys::Operation,
+        expected: Option<serde_json::Value>,
         revision: u64,
         deadline: Instant,
     },
@@ -213,6 +212,7 @@ pub(crate) struct Accounts {
     pub foundry: Option<foundry::Foundry>,
     helpers: [Option<helper::Service>; Helper::ALL.len()],
     refresh_models: bool,
+    pub welcome: bool,
     rows: [Option<Status>; Provider::ALL.len()],
     pub notice: Option<&'static str>,
 }
@@ -228,6 +228,7 @@ impl Accounts {
                 foundry: None,
                 helpers: [None; Helper::ALL.len()],
                 refresh_models: false,
+                welcome: false,
                 stage: Stage::Checking {
                     id,
                     deadline: now + CHECK,
@@ -258,22 +259,15 @@ impl Accounts {
         let Some(status) = self.status(provider).cloned() else {
             return;
         };
-        if !matches!(self.stage, Stage::Ready)
-            || !status.available
-            || (action == Action::Disconnect && !status.stored)
-        {
-            return;
-        }
-        #[cfg(all(unix, not(feature = "bundled")))]
-        if action == Action::CheckGoogle
-            && (provider != Provider::Google || !status.stored || !status.connected)
-        {
+        if !matches!(self.stage, Stage::Ready) || !status.permits(provider, action) {
             return;
         }
         self.notice = None;
         self.stage = Stage::Review(Review {
-            #[cfg(all(unix, not(feature = "bundled")))]
-            allow_free_enrollment: false,
+            registration_id: status
+                .registrations
+                .first()
+                .map_or_else(String::new, |r| r.id.clone()),
             provider,
             action,
             status,
@@ -285,7 +279,20 @@ impl Accounts {
         let Stage::Review(review) = &self.stage else {
             return None;
         };
-        if review.expires <= now || self.status(review.provider) != Some(&review.status) {
+        if review.expires <= now
+            || self.status(review.provider) != Some(&review.status)
+            || !review.status.permits(review.provider, review.action)
+            || (review.action == Action::Connect
+                && review.registration_id.is_empty()
+                && review.status.registrations.len() >= MAX_REGISTRATIONS)
+            || (review.action == Action::Connect
+                && !review.registration_id.is_empty()
+                && !review
+                    .status
+                    .registrations
+                    .iter()
+                    .any(|r| r.id == review.registration_id))
+        {
             return Some(self.refresh(
                 now,
                 Some("Review expired. Check the current account first."),
@@ -294,28 +301,17 @@ impl Accounts {
         let id = nonce();
         let mut command = json!({"provider":review.provider.id(),"request_id":id,"expected_revision":review.status.revision});
         match review.action {
-            #[cfg(all(unix, not(feature = "bundled")))]
-            Action::CheckGoogle => command["type"] = "cloud:provider:check".into(),
+            Action::Check => command["type"] = "cloud:provider:check".into(),
             Action::Connect => {
                 command["type"] = "cloud:oauth:start".into();
                 command["open_browser"] = false.into();
+                command["registration_id"] = review.registration_id.clone().into();
             }
-            Action::Disconnect => command["type"] = "cloud:oauth:disconnect".into(),
-        }
-        #[cfg(not(feature = "bundled"))]
-        if review.provider == Provider::Xai {
-            let personal = review.status.personal?;
-            command["personal_use_confirmed"] = true.into();
-            command["expected_policy"] = personal.policy.into();
-            if review.action == Action::Disconnect {
-                command["accept_key_fallback"] = personal.key_after_disconnect.into();
-            }
-        }
-        #[cfg(all(unix, not(feature = "bundled")))]
-        if review.provider == Provider::Google {
-            command["expected_client_id"] = json!(review.status.google_client.as_deref()?);
-            if review.action == Action::Connect {
-                command["allow_free_enrollment"] = review.allow_free_enrollment.into();
+            Action::Disconnect => {
+                command["type"] = "cloud:oauth:disconnect".into();
+                if review.status.local_removal_only {
+                    command["local_removal_only"] = true.into();
+                }
             }
         }
         self.stage = Stage::Waiting {
@@ -329,6 +325,7 @@ impl Accounts {
 
     pub fn cancel(&mut self, now: Instant) -> Option<Value> {
         match &self.stage {
+            Stage::ReviewGo { original, .. } => self.stage = Stage::ManageKeys(original.id),
             Stage::ReviewKey(review) => self.stage = Stage::ManageKeys(review.original.id),
             Stage::ManageKeys(_) => self.stage = Stage::Keys(String::new()),
             Stage::Keys(_)
@@ -367,6 +364,7 @@ impl Accounts {
         self.foundry = None;
         self.helpers = [None; Helper::ALL.len()];
         self.refresh_models = false;
+        self.welcome = false;
         self.rows = [const { None }; Provider::ALL.len()];
         self.stage = Stage::Uncertain;
         self.notice = Some("Account status is unconfirmed. Refresh before making another change.");
@@ -391,6 +389,7 @@ impl Accounts {
             Stage::Checking { id, .. }
             | Stage::ReadingAccess { id, .. }
             | Stage::SavingAccess { id, .. }
+            | Stage::ListingGo { id, .. }
             | Stage::SavingKey { id, .. }
             | Stage::SavingFoundry { id, .. }
             | Stage::CheckingHelper { id, .. }
@@ -411,6 +410,9 @@ impl Accounts {
                     None,
                     Some("Review expired. Check your choices again."),
                 ));
+            }
+            Stage::ReviewGo { expires, .. } if now >= *expires => {
+                return Some(self.refresh(now, Some("Review expired. Check your Go keys again.")));
             }
             Stage::ReviewKey(review) if now >= review.expires => {
                 return Some(self.refresh(
@@ -435,6 +437,7 @@ impl Accounts {
             Stage::Waiting { deadline, .. }
             | Stage::ReadingAccess { deadline, .. }
             | Stage::SavingAccess { deadline, .. }
+            | Stage::ListingGo { deadline, .. }
             | Stage::SavingKey { deadline, .. }
             | Stage::SavingFoundry { deadline, .. }
             | Stage::Checking { deadline, .. }
@@ -470,6 +473,12 @@ impl Accounts {
                     self.foundry = snapshot.foundry;
                     self.helpers = snapshot.helpers;
                     self.rows = snapshot.rows;
+                    self.welcome &= self
+                        .status(Provider::ChatGpt)
+                        .is_some_and(|s| s.available && s.connected && s.usable);
+                    if self.welcome {
+                        self.notice = None;
+                    }
                     self.keys = snapshot.keys;
                     self.stage = self
                         .key_return
@@ -514,6 +523,18 @@ impl Accounts {
                 }
                 None
             }
+            Stage::ListingGo { .. } => {
+                if let Body::GoListed(listed) = reply.body {
+                    self.stage = Stage::ManageKeys(keys::GO);
+                    self.refresh_models = listed;
+                    self.notice = Some(if listed {
+                        "Go models listed. This doesn’t verify your key, remaining quota or billing. Choose a model in the picker."
+                    } else {
+                        "Couldn’t list Go models. Check your key and workspace in OpenCode Console."
+                    });
+                }
+                None
+            }
             Stage::SavingKey { .. } => {
                 if let Body::Key(receipt) = reply.body {
                     return self.key_reply(receipt, now);
@@ -546,46 +567,46 @@ impl Accounts {
                 verification,
                 ..
             } if reply.provider == Some(review.provider) => {
+                let refresh_models = matches!(
+                    (&review.action, &reply.body),
+                    (Action::Check, Body::AccountChecked(_))
+                        | (Action::Connect, Body::Complete)
+                        | (
+                            Action::Disconnect,
+                            Body::Disconnected | Body::RevocationUnconfirmed
+                        )
+                );
+                let mut welcome = false;
                 let notice = match (review.action, reply.body) {
-                    #[cfg(all(unix, not(feature = "bundled")))]
-                    (Action::CheckGoogle, Body::GoogleChecked(available)) => {
-                        self.refresh_models = true;
+                    (Action::Check, Body::AccountChecked(available)) => {
                         if available {
-                            "Google AI returned a model list. Individual models have not been tested."
+                            "The provider returned a model list. Individual models have not been tested."
                         } else {
-                            "Google AI access could not be confirmed. Check the sign-in before trying again."
+                            "Account access could not be confirmed. Check the sign-in before trying again."
                         }
                     }
-                    #[cfg(all(unix, not(feature = "bundled")))]
-                    (Action::Connect, Body::Error) if review.allow_free_enrollment => {
-                        "Sign-in could not be confirmed. Check your Google AI account before requesting enrollment again."
-                    }
-                    #[cfg(all(unix, not(feature = "bundled")))]
-                    (Action::Connect, Body::EnrollmentUnconfirmed) => google::UNCERTAIN,
                     (Action::Connect, Body::Challenge(challenge))
-                        if verification.is_none() && challenge.expires > now =>
+                        if verification.is_none()
+                            && challenge.expires > now
+                            && challenge.new_registration == review.registration_id.is_empty() =>
                     {
-                        #[cfg(all(unix, not(feature = "bundled")))]
-                        if review.provider == Provider::Google
-                            && !review
-                                .status
-                                .google_client
-                                .as_deref()
-                                .is_some_and(|client| {
-                                    google::valid_address(&challenge.address, client)
-                                })
-                        {
-                            self.notice = Some(
-                                "The Google sign-in details did not match the reviewed client. Canceling sign-in.",
-                            );
-                            return self.cancel(now);
-                        }
                         *deadline = challenge.expires;
                         *verification = Some(challenge);
                         return None;
                     }
-                    (Action::Connect, Body::Complete) => {
+                    (Action::Connect, Body::Complete) if verification.is_some() => {
+                        welcome = review.status.registrations.is_empty();
                         "Sign-in finished. Check the account status below."
+                    }
+                    (Action::Disconnect, Body::Disconnected | Body::RevocationUnconfirmed)
+                        if review.status.local_removal_only =>
+                    {
+                        "Removed from this profile only. Review remaining app access in ChatGPT settings."
+                    }
+                    (Action::Disconnect, Body::RevocationUnconfirmed)
+                        if review.provider == Provider::ChatGpt =>
+                    {
+                        "ChatGPT was disconnected locally. Remote revocation is unconfirmed. Review app access in ChatGPT settings."
                     }
                     (Action::Disconnect, Body::RevocationUnconfirmed)
                         if review.provider == Provider::Workspace =>
@@ -595,22 +616,24 @@ impl Accounts {
                     (Action::Disconnect, Body::Disconnected) => {
                         "Account removed from this profile."
                     }
-                    (Action::Connect, Body::Invalid) => {
+                    (Action::Connect, Body::Invalid | Body::Challenge(_) | Body::Complete) => {
                         self.notice =
                             Some("The verification details were invalid. Canceling sign-in.");
                         return self.cancel(now);
                     }
+                    (Action::Connect, Body::PlanRequired) => PLAN_REQUIRED,
                     (_, Body::Busy) => "An account change is already in progress.",
                     (_, Body::Error) => "The host couldn’t confirm this account change.",
                     (Action::Connect, Body::Canceled(true)) => "Sign-in canceled.",
                     _ => return None,
                 };
-                Some(self.refresh(now, Some(notice)))
+                let get = self.refresh(now, Some(notice));
+                self.welcome = welcome;
+                self.refresh_models = refresh_models;
+                Some(get)
             }
             Stage::Canceling { provider, .. } if reply.provider == Some(*provider) => {
                 let notice = match reply.body {
-                    #[cfg(all(unix, not(feature = "bundled")))]
-                    Body::EnrollmentUnconfirmed => google::UNCERTAIN,
                     Body::Canceled(true) => "Sign-in canceled.",
                     Body::Canceled(false) | Body::Complete | Body::Error => {
                         "Cancellation wasn’t confirmed. Check the account status below."

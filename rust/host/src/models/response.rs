@@ -1,5 +1,6 @@
 pub(super) mod failure;
 pub(super) mod receipt;
+mod tagged;
 
 use super::{ChatEvent, ChatStream, Disposition, StreamError, ToolCall};
 use serde::Serialize;
@@ -168,10 +169,29 @@ struct Attempt {
     google: bool,
     sender: Sender<ModelEvent>,
     turn: AssistantTurn,
+    tagged: tagged::Tagged,
     receipt: receipt::Receipt,
 }
 
 impl Attempt {
+    async fn content(&mut self, token: String, end: bool) -> Result<(), ResponseError> {
+        let token = if self.endpoint.chat_completions() {
+            let (thought, answer) = self.tagged.split(token, end);
+            if !thought.is_empty() {
+                self.turn.thinking.push_str(&thought);
+                self.publish(ModelEvent::Reasoning(thought)).await?;
+            }
+            answer
+        } else {
+            token
+        };
+        if !token.is_empty() {
+            self.turn.text.push_str(&token);
+            self.publish(ModelEvent::Text(token)).await?;
+        }
+        Ok(())
+    }
+
     async fn publish(&self, event: ModelEvent) -> Result<(), ResponseError> {
         self.sender
             .send(event)
@@ -211,6 +231,10 @@ impl Attempt {
         }
         if let Some(details) = delta.reasoning_details.as_array() {
             for part in details {
+                if part["redacted"] == true || part["encrypted"] == true || part["private"] == true
+                {
+                    continue;
+                }
                 match part.get("type").and_then(Value::as_str) {
                     Some("reasoning.text") if !direct => {
                         if let Some(text) = part.get("text").and_then(Value::as_str) {
@@ -232,8 +256,7 @@ impl Attempt {
             delta.content
         };
         if !token.is_empty() {
-            self.turn.text.push_str(&token);
-            self.publish(ModelEvent::Text(token)).await?;
+            self.content(token, false).await?;
         }
         let activity = delta.tool_calls.as_array().map_or(delta.activity, Vec::len);
         if activity > 0 {
@@ -302,6 +325,7 @@ impl Attempt {
             self.receive(event).await?;
         }
         let completion = result.map_err(ResponseError::Stream)?;
+        self.content(String::new(), true).await?;
         self.turn.disposition = completion.disposition;
         self.turn.tool_calls = completion.calls;
         if self.google {
@@ -385,6 +409,7 @@ async fn read_stream(
 ) -> Result<AssistantTurn, ResponseError> {
     let attempt = Attempt {
         google,
+        tagged: tagged::Tagged::default(),
         receipt,
         endpoint,
         sender: sender.clone(),

@@ -17,6 +17,10 @@ def greeting(ws, record, *, trial=False, detached=None):
     assert hello["version"] == record["version"]
     assert hello["host_runtime"] == "rust" and hello["service_runtime"] == "native"
     assert hello["trial_profile"] is trial
+    if trial or detached is not None:
+        assert "project_search_version" not in hello
+    else:
+        assert hello["project_search_version"] == 1
     assert hello["view_role"] == ("main" if detached is None else "detached_chat")
     assert hello["view_handoff"] is (detached is not None)
     assert isinstance(hello["view_chat_id"], str) and hello["view_chat_id"].strip()

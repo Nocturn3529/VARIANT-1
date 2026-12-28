@@ -30,7 +30,7 @@ fn finish(deck: &mut Deck, status: &str) {
 }
 
 #[test]
-fn summaries_must_be_public_cloud_and_match_every_owner_id() {
+fn reasoning_must_have_a_valid_source_and_match_every_owner_id() {
     let (mut d, event) = run();
     for (key, value) in [
         ("session_id", json!("b")),
@@ -54,9 +54,65 @@ fn summaries_must_be_public_cloud_and_match_every_owner_id() {
             assert!(pending(&d).is_empty(), "{key}");
         }
     }
-    d.chats.get_mut("a").unwrap().route["mode"] = json!("local");
+    d.chats.get_mut("a").unwrap().route["mode"] = json!("unknown");
     d.ingest(event);
     assert!(pending(&d).is_empty());
+}
+
+#[test]
+fn missing_live_pages_can_arrive_on_settlement_and_keep_their_order() {
+    let (mut d, mut first) = run();
+    let mut last = first.clone();
+    last["summary_id"] = json!("summary_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    last["text"] = json!("ending");
+    last["summary_page"] = json!(2);
+    last["status"] = json!("done");
+    d.ingest(last);
+    for invalid in [json!(0), json!(201), json!("1")] {
+        first["summary_page"] = invalid;
+        d.ingest(first.clone());
+        assert_eq!(pending(&d).len(), 1);
+    }
+    first["summary_page"] = json!(1);
+    first["status"] = json!("done");
+    d.ingest(first);
+    finish(&mut d, "ok");
+    let steps = &d.chats["a"].lines[1].steps;
+    assert_eq!(summary(&steps[..1]).text, "Public outline");
+    assert_eq!(summary(&steps[1..]).text, "ending");
+}
+
+#[test]
+fn local_reasoning_requires_a_bound_identity_and_successful_completion() {
+    for outcome in ["ok", "cancelled"] {
+        let (mut d, mut event) = run();
+        d.chats.get_mut("a").unwrap().route["mode"] = json!("local");
+        event["summary_id"] = json!("thought_0123456789abcdef0123456789abcdef");
+        d.ingest(event.clone());
+        assert!(pending(&d).is_empty());
+        event["summary_source"] = json!("provider_reasoning");
+        let mut other = event.clone();
+        other["run_id"] = json!("b");
+        d.ingest(other);
+        assert!(pending(&d).is_empty());
+        d.ingest(event.clone());
+        assert_eq!(
+            summary(pending(&d)).source,
+            crate::deck::ReasoningSource::Text
+        );
+        event["status"] = json!("done");
+        event["text"] = json!("Local detail");
+        event["summary_revision"] = json!(2);
+        d.ingest(event);
+        finish(&mut d, outcome);
+        let saved = &d.chats["a"].lines[1];
+        if outcome == "ok" {
+            assert_eq!(summary(&saved.steps).text, "Local detail");
+            assert_eq!(saved.text, "reply");
+        } else {
+            assert!(saved.steps.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -149,10 +205,10 @@ fn restore_only_completed_public_assistant_summaries_and_merge_echoes() {
     ]);
     d.ingest(stored);
     let lines = &d.chats["a"].lines;
-    for i in [0, 2, 3] {
+    for i in [0, 2] {
         assert!(lines[i].steps.is_empty());
     }
-    for i in [1, 4] {
+    for i in [1, 3, 4] {
         assert_eq!(summary(&lines[i].steps).text, "Public summary");
     }
 }

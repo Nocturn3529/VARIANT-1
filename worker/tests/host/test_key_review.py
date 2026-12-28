@@ -204,3 +204,46 @@ def test_simultaneous_review_commits_once_and_keeps_a_legacy_primary(tmp_path, s
         apply(a, "drop-legacy", draft(fresh, "remove", credential_id="legacy-primary"))
         final = json.loads(path.read_bytes())["cloud"]
         assert "openai" not in final["keys"] and final["credential_pools"]["openai"] == [backup]
+
+
+def test_guarded_key_selection_only_changes_reviewed_metadata(tmp_path, selected):
+    path = tmp_path / "config/llm_config.json"
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        initial = offer(config(ws))
+        assert initial["pool_controls"] is True
+        first = apply(ws, "a", draft(initial, key=FIRST, local_label="Personal"))
+        both = apply(ws, "b", draft(offer(first), "add", key=SECOND, local_label="Backup"))
+        rows = both["credentials_by_provider"]["openai"]
+        assert [item["local_label"] for item in rows] == ["Personal", "Backup"]
+        before = json.loads(path.read_bytes())["cloud"]["credential_pools"]["openai"]
+        backup_id = rows[1]["id"]
+        disable = draft(offer(both), "enable", credential_id=backup_id, enabled=False)
+        with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as child:
+            frame(child, "hello")
+            apply(child, "child", disable, reject=True)
+        apply(ws, "extra", dict(disable, key=FIRST), reject=True)
+        disabled = apply(ws, "disable", disable)
+        apply(ws, "stale", disable, reject=True)
+        assert disabled["credentials_by_provider"]["openai"][1]["enabled"] is False
+        moved = apply(ws, "priority", draft(offer(disabled), "priority", credential_id=backup_id, priority=-4))
+        rotated = apply(ws, "rotate", draft(offer(moved), "strategy", strategy="round_robin"))
+        assert rotated["credential_strategy_by_provider"]["openai"] == "round_robin"
+        after = json.loads(path.read_bytes())["cloud"]["credential_pools"]["openai"]
+        assert after == [before[0], dict(before[1], enabled=False, priority=-4)]
+
+
+def test_custom_key_nickname_is_separate_from_legacy_labels(tmp_path, selected):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        initial = offer(config(ws))
+        assert initial["custom_nickname"] is True
+        for label in [FIRST, "sk-example", "invalid\nlabel", "A" * 81]:
+            apply(ws, "denied", draft(initial, key=FIRST, nickname=label), reject=True)
+        updated = apply(ws, "ok", draft(initial, key=FIRST, nickname="Design team 2"))
+        row, = updated["credentials_by_provider"]["openai"]
+        assert row["reviewed_nickname"] == "Design team 2"
+        assert "local_label" not in row
+        assert offer(updated)["single_key_strategy"] is True
+        changed = apply(ws, "preset", draft(offer(updated), "strategy", strategy="round_robin", single_key=True))
+        assert changed["credential_strategy_by_provider"]["openai"] == "round_robin"

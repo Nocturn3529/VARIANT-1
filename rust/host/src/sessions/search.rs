@@ -1,6 +1,6 @@
 use super::projection::{excerpt, expression, fold, terms, DISPLAY};
-use super::{Snapshot, ANCESTRY};
-use anyhow::Result;
+use super::{project, store, trimmed, SessionReader, Snapshot, ANCESTRY};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, Error, ErrorCode, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,15 +26,29 @@ impl Paths {
         row: &Row<'_>,
         cid: &str,
         node: &str,
+        root: Option<&str>,
     ) -> Result<Option<(String, String)>> {
         let turn: Option<String> = row.get("branch_id")?;
         let default: String = row.get("default_branch_id")?;
-        let mut stmt = db.prepare_cached(
-            "SELECT branch_id,runtime_chat_id,head_node_id FROM conversation_branch
-             WHERE conversation_id=? AND tombstoned_at IS NULL
-             ORDER BY branch_id=coalesce(?,'') DESC,branch_id=? DESC,branch_id",
-        )?;
-        let mut rows = stmt.query(params![cid, turn, default])?;
+        // Older snapshots support ordinary search without a session-state table.
+        // Only the explicitly scoped request may depend on project bindings.
+        let scope = if root.is_some() {
+            "AND EXISTS (
+                SELECT 1 FROM conversation_session_state s
+                WHERE s.branch_id=b.branch_id AND s.runtime_chat_id=b.runtime_chat_id
+                AND CASE WHEN json_valid(s.state_json) THEN s.state_json ->> '$.project.root' END = ?4)"
+        } else {
+            ""
+        };
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT branch_id,runtime_chat_id,head_node_id FROM conversation_branch b
+             WHERE conversation_id=?1 AND tombstoned_at IS NULL {scope}
+             ORDER BY branch_id=coalesce(?2,'') DESC,branch_id=?3 DESC,branch_id"
+        ))?;
+        let mut rows = match root {
+            Some(root) => stmt.query(params![cid, turn, default, root])?,
+            None => stmt.query(params![cid, turn, default])?,
+        };
         while let Some(branch) = rows.next()? {
             let head: String = branch.get(2)?;
             if node != head {
@@ -86,27 +100,8 @@ impl Snapshot<'_> {
                 row
             }
         };
-        let pattern = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let words = terms(query);
-        let matches = if self.fts && !words.is_empty() {
-            match self.messages(query, &pattern, &words, cap, owner.as_ref()) {
-                Err(err)
-                    if matches!(err.downcast_ref::<Error>(),
-                    Some(Error::SqliteFailure(e, _)) if e.code == ErrorCode::Unknown) =>
-                {
-                    self.messages(query, &pattern, &[], cap, owner.as_ref())?
-                }
-                result => result?,
-            }
-        } else {
-            self.messages(query, &pattern, &[], cap, owner.as_ref())?
-        };
+        let matches = self.matching_messages(query, cap, owner.as_ref(), None)?;
+        let pattern = literal_pattern(query);
         let mut stmt = self.db.prepare(&format!(
             "SELECT c.conversation_id,c.title,c.updated_at,b.branch_id,b.runtime_chat_id FROM conversation c
              JOIN conversation_branch b ON b.branch_id=coalesce(?,c.default_branch_id)
@@ -136,6 +131,26 @@ impl Snapshot<'_> {
         Ok(items)
     }
 
+    fn matching_messages(
+        &self,
+        query: &str,
+        cap: usize,
+        owner: Option<&Owner>,
+        root: Option<&str>,
+    ) -> Result<Vec<(String, Value)>> {
+        let pattern = literal_pattern(query);
+        let words = terms(query);
+        if self.fts && !words.is_empty() {
+            match self.messages(query, &pattern, &words, cap, owner, root) {
+                Err(err)
+                    if matches!(err.downcast_ref::<Error>(),
+                    Some(Error::SqliteFailure(e, _)) if e.code == ErrorCode::Unknown) => {}
+                result => return result,
+            }
+        }
+        self.messages(query, &pattern, &[], cap, owner, root)
+    }
+
     fn messages(
         &self,
         query: &str,
@@ -143,6 +158,7 @@ impl Snapshot<'_> {
         words: &[&str],
         cap: usize,
         owner: Option<&Owner>,
+        root: Option<&str>,
     ) -> Result<Vec<(String, Value)>> {
         let select = format!(
             "SELECT n.conversation_id,n.node_id,n.role,n.created_at,c.title,
@@ -166,8 +182,20 @@ impl Snapshot<'_> {
             ]);
             rank = "0.0";
         }
+        if let Some(root) = root {
+            // Restrict by the turn's branch before exposing any snippet. Paths::resolve
+            // separately verifies that a live branch in this project can see the node.
+            filter.push_str(" AND EXISTS (
+                SELECT 1 FROM conversation_branch b JOIN conversation_session_state s
+                ON s.branch_id=b.branch_id AND s.runtime_chat_id=b.runtime_chat_id
+                WHERE b.conversation_id=c.conversation_id AND b.tombstoned_at IS NULL
+                AND b.branch_id=coalesce(t.branch_id,c.default_branch_id)
+                AND CASE WHEN json_valid(s.state_json) THEN s.state_json ->> '$.project.root' END = ?)");
+            args.push(root);
+            rank = "0.0";
+        }
         let sql = if !words.is_empty() {
-            if owner.is_some() {
+            if owner.is_some() || root.is_some() {
                 filter.push_str(
                     " AND f.conversation_id=n.conversation_id AND f.role=n.role
                       AND f.content=n.content_text AND f.preview=n.preview",
@@ -212,7 +240,7 @@ impl Snapshot<'_> {
             let node: String = row.get("node_id")?;
             let destination = match owner {
                 Some(owner) => Some((owner.branch.clone(), owner.chat.clone())),
-                None => paths.resolve(self.db, row, &cid, &node)?,
+                None => paths.resolve(self.db, row, &cid, &node, root)?,
             };
             if let Some((branch, sid)) = destination {
                 found.push((cid, json!({"session_id":sid,"branch_id":branch,"node_id":node,
@@ -224,5 +252,90 @@ impl Snapshot<'_> {
             }
         }
         Ok(found)
+    }
+}
+
+fn literal_pattern(query: &str) -> String {
+    format!(
+        "%{}%",
+        query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
+// Separate method and exact version so an older host cannot treat a scoped
+// read as ordinary, unfiltered chat:search.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectSearch {
+    #[serde(rename = "type")]
+    kind: String,
+    version: u8,
+    request_id: String,
+    session_id: String,
+    expected_branch_id: String,
+    project_revision: i64,
+    query: String,
+    limit: usize,
+    #[serde(default)]
+    offset: usize,
+}
+
+impl SessionReader {
+    pub async fn project_search(&self, msg: &Value, viewed: &str) -> Result<Value> {
+        let req: ProjectSearch = serde_json::from_value(msg.clone())?;
+        let term = trimmed(&req.query);
+        ensure!(
+            req.kind == "chat:search:project"
+                && req.version == 1
+                && !viewed.is_empty()
+                && req.session_id == viewed
+                && !trimmed(&req.request_id).is_empty()
+                && req.request_id.len() <= 512
+                && !term.is_empty()
+                && !term.contains('\0')
+                && term.chars().count() <= 1000
+                && (1..=30).contains(&req.limit)
+                && req.offset < 500,
+            "invalid project search"
+        );
+        let reader = self.clone();
+        tokio::task::spawn_blocking(move || reader.read(|db| db.project_page(&req))).await?
+    }
+}
+
+impl Snapshot<'_> {
+    fn project_page(&self, req: &ProjectSearch) -> Result<Value> {
+        let head = store::resolve(self.db, &req.session_id)?;
+        let (binding, revision) = project::state(self.db, &head)?;
+        ensure!(
+            head.branch_id == req.expected_branch_id
+                && revision == req.project_revision
+                && !super::SessionStore::foreign_project_binding(&binding),
+            "stale project"
+        );
+        let visible: bool = self.db.query_row(
+            &format!("SELECT {VISIBLE} FROM conversation c WHERE c.conversation_id=?"),
+            [&head.conversation_id],
+            |row| row.get(0),
+        )?;
+        ensure!(visible, "archived chat");
+        let project = project::stored(&binding);
+        let root = project["root"].as_str().context("project required")?;
+        let end = (req.offset + req.limit).min(500);
+        let hits = self.matching_messages(trimmed(&req.query), end + 1, None, Some(root))?;
+        let next = (end < 500 && hits.len() > end).then_some(end);
+        let items = hits
+            .into_iter()
+            .take(end)
+            .skip(req.offset)
+            .map(|(_, item)| item)
+            .collect::<Vec<_>>();
+        Ok(json!({"type":"chat:search:project:results","version":1,
+            "session_id":head.session_id,"branch_id":head.branch_id,
+            "project_revision":revision, "request_id":req.request_id,"items":items,
+            "next_offset":next}))
     }
 }

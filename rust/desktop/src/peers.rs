@@ -1,13 +1,17 @@
+mod compose;
 mod controller;
 mod data;
 mod launch;
+mod lookups;
 mod permission;
 mod sessions;
 mod setup;
 use crate::deck::Deck;
+pub use compose::{Composer, Kind, LIMIT, Stage};
 pub use controller::Controller;
 pub use data::{Connection, Data};
 pub use launch::Launch;
+pub use lookups::Lookups;
 pub use permission::Permission;
 use serde_json::{Value, json};
 pub use sessions::{Sessions, Source};
@@ -53,6 +57,7 @@ pub fn clear_private_fields(message: &mut Value) {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Query {
     Inbox { before: u64 },
+    Sent { before: u64 },
     Directory { offset: u64, search: String },
     History { peer: String, after: u64 },
     Bridge,
@@ -77,7 +82,7 @@ impl Query {
 
     fn operation(&self) -> &'static str {
         match self {
-            Self::Inbox { .. } => "inbox",
+            Self::Inbox { .. } | Self::Sent { .. } => "inbox",
             Self::Directory { .. } => "list",
             Self::History { .. } => "history",
             Self::Bridge => "grok:status",
@@ -88,6 +93,9 @@ impl Query {
         let mut msg = match self {
             Self::Inbox { before } => {
                 json!({"direction":"incoming","newest":true,"limit":PAGE,"before":before})
+            }
+            Self::Sent { before } => {
+                json!({"direction":"outgoing","newest":true,"limit":PAGE,"before":before})
             }
             Self::Directory { offset, search } => {
                 json!({"limit":PAGE,"offset":offset,"query":search})
@@ -105,6 +113,14 @@ impl Query {
 }
 
 pub enum Action {
+    Compose(usize),
+    ReplyTo(usize),
+    ReviewMessage,
+    EditMessage,
+    SendMessage,
+    InspectReceipt,
+    ReopenLookup(String),
+    ForgetLookup,
     Show(Query),
     Refresh,
     Back,
@@ -195,6 +211,9 @@ pub struct Panel {
     review: Option<(usize, Instant)>,
     bridge_until: Option<Instant>,
     source_controls: bool,
+    pub messaging: bool,
+    pub composer: Option<Composer>,
+    pub lookups: Lookups,
     setup: Option<Setup>,
     pub sessions: Option<Box<Sessions>>,
     pub launch: Option<Box<Launch>>,
@@ -223,6 +242,9 @@ impl Panel {
             review: None,
             bridge_until: None,
             source_controls: !cfg!(feature = "bundled") && !trial,
+            messaging: !trial,
+            composer: None,
+            lookups: Lookups::default(),
             setup: None,
             sessions: None,
             launch: None,
@@ -254,20 +276,21 @@ impl Panel {
     }
 
     pub fn waiting(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.composer.as_ref().is_some_and(Composer::waiting)
     }
 
     pub fn saving(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| {
-            matches!(
-                p.request,
-                Request::Delivery(_)
-                    | Request::ApplySetup(_)
-                    | Request::ApplyLaunch { .. }
-                    | Request::ApplyController { .. }
-                    | Request::AnswerPermission(_)
-            )
-        })
+        self.composer.as_ref().is_some_and(Composer::sending)
+            || self.pending.as_ref().is_some_and(|p| {
+                matches!(
+                    p.request,
+                    Request::Delivery(_)
+                        | Request::ApplySetup(_)
+                        | Request::ApplyLaunch { .. }
+                        | Request::ApplyController { .. }
+                        | Request::AnswerPermission(_)
+                )
+            })
     }
 
     pub fn waiting_label(&self) -> &'static str {
@@ -292,6 +315,7 @@ impl Panel {
     }
 
     fn reset(&mut self, notice: &'static str) {
+        self.composer = None;
         self.pending = None;
         self.review = None;
         self.setup = None;
@@ -335,6 +359,8 @@ impl Panel {
             self.back.clear();
             self.search.clear();
             self.epoch = 0;
+        } else if let Some(draft) = &mut self.composer {
+            draft.tick(now);
         } else if let Some(p) = &self.pending
             && now >= p.until
         {
@@ -372,6 +398,9 @@ impl Panel {
         self.tick(deck, now);
         if !self.active(deck) || self.waiting() {
             return None;
+        }
+        if self.composer.is_some() {
+            return self.message_action(action, now);
         }
         if self.sessions.is_some() {
             return self.session_action(action, now);
@@ -420,6 +449,19 @@ impl Panel {
             }
         }
         match action {
+            Action::ReopenLookup(id) => {
+                self.reopen_lookup(&id);
+                return None;
+            }
+            Action::ForgetLookup => return None,
+            Action::Compose(_) | Action::ReplyTo(_) => {
+                self.start_message(action);
+                return None;
+            }
+            Action::ReviewMessage
+            | Action::EditMessage
+            | Action::SendMessage
+            | Action::InspectReceipt => return None,
             Action::Review(index) => {
                 let Data::Bridge(bridge) = self.data.as_ref()? else {
                     return None;
@@ -446,7 +488,7 @@ impl Panel {
                     let listed = match self.data.as_ref()? {
                         Data::Directory(entries) => entries.iter().any(|e| e.peer == *peer),
                         Data::Messages(entries) => {
-                            matches!(self.page, Query::Inbox { .. })
+                            matches!(self.page, Query::Inbox { .. } | Query::Sent { .. })
                                 && entries.iter().any(|e| e.peer == *peer)
                         }
                         Data::Bridge(_) => false,
@@ -477,6 +519,9 @@ impl Panel {
     }
 
     pub fn failed(&mut self, message: &Value) -> bool {
+        if let Some(draft) = &mut self.composer {
+            return draft.failed(message);
+        }
         if !self.matches(message) {
             return false;
         }
@@ -494,6 +539,12 @@ impl Panel {
                 && message["peer_id"] == format!("chat:{}", self.chat)
                 && !matches!(self.page, Query::Bridge)
             {
+                self.changed = true;
+            }
+            return None;
+        }
+        if let Some(draft) = &mut self.composer {
+            if draft.receive(&self.chat, message, &self.lookups) {
                 self.changed = true;
             }
             return None;

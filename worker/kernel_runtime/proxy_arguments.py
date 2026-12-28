@@ -126,7 +126,9 @@ def normalize_call_arguments(
 
     Keeps the conveniences models rely on: an argv list for ``run_command``,
     a provider-style argument dictionary, a one-item array for a single object,
-    and selection/tool-name shorthands. ``None`` values are omitted.
+    and selection/tool-name shorthands. For an unconstrained ``any`` parameter
+    explicit ``None`` is JSON null. Other optional parameters use ``None``
+    as the existing omission shorthand.
     """
 
     ordered_names = list(signature.parameters)
@@ -196,7 +198,7 @@ def normalize_call_arguments(
     return {
         key: value
         for key, value in bound.arguments.items()
-        if value is not None
+        if value is not None or param_specs.get(key, {}).get("type") == "any"
     }
 
 

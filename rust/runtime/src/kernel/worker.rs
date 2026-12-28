@@ -41,48 +41,14 @@ impl InvokeHandler for Dispatch {
     }
 }
 
-fn inherited() -> BTreeMap<String, String> {
-    std::env::vars_os()
-        .filter_map(|(key, value)| {
-            let key = key.into_string().ok()?;
-            let upper = key.to_ascii_uppercase();
-            let hidden = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
-                .iter()
-                .any(|s| upper.contains(s))
-                || [
-                    "VARIANT1_RUST_",
-                    "VARIANT1_KERNEL_",
-                    "GIT_CONFIG_VALUE_",
-                    "GIT_CONFIG_KEY_",
-                ]
-                .iter()
-                .any(|s| upper.starts_with(s))
-                || matches!(
-                    upper.as_str(),
-                    "GIT_CONFIG_COUNT"
-                        | "PYTHONHOME"
-                        | "PYTHONPATH"
-                        | "VIRTUAL_ENV"
-                        | "CONDA_PREFIX"
-                        | "CONDA_DEFAULT_ENV"
-                );
-            if hidden {
-                None
-            } else {
-                Some((key, value.into_string().ok()?))
-            }
-        })
-        .collect()
-}
-
 #[cfg(unix)]
 fn packaged_paths(base: &Path, inherited: Option<&str>) -> Vec<std::path::PathBuf> {
     let mut paths = Vec::new();
-    if !base.as_os_str().as_encoded_bytes().contains(&b':') {
+    if base.is_absolute() && !base.as_os_str().as_encoded_bytes().contains(&b':') {
         paths.push(base.to_owned());
     }
     if let Some(path) = inherited {
-        paths.extend(std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty()));
+        paths.extend(std::env::split_paths(path).filter(|p| p.is_absolute()));
     }
     if paths.is_empty() {
         paths.extend(std::env::split_paths("/usr/bin:/bin"));
@@ -90,8 +56,11 @@ fn packaged_paths(base: &Path, inherited: Option<&str>) -> Vec<std::path::PathBu
     paths
 }
 
-fn worker_environment(config: &KernelConfig) -> Result<BTreeMap<String, String>> {
-    let mut env = inherited();
+fn worker_environment(
+    config: &KernelConfig,
+    variables: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Result<BTreeMap<String, String>> {
+    let mut env: BTreeMap<_, _> = variant1_execution_hosts::filter_environment(variables).collect();
     if let [worker] = config.command.as_slice() {
         let base = Path::new(worker)
             .parent()
@@ -114,12 +83,6 @@ fn worker_environment(config: &KernelConfig) -> Result<BTreeMap<String, String>>
             .map_err(|_| anyhow::anyhow!("invalid worker PATH"))?;
         env.insert("PATH".into(), value);
         env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
-    } else if let [python, main] = config.command.as_slice() {
-        crate::worker_gate::isolate_checkout_python(
-            &mut env,
-            Path::new(python),
-            Some(Path::new(main)),
-        );
     }
     Ok(env)
 }
@@ -288,7 +251,7 @@ impl Worker {
         let descriptors = directory.path().join("capabilities.json");
         let gate = directory.path().join("parent-owned.gate");
         directory.publish("capabilities.json", &serde_json::to_vec(&document)?)?;
-        let mut env = worker_environment(config)?;
+        let mut env = worker_environment(config, std::env::vars_os())?;
         for (key, value) in [
             (
                 "VARIANT1_KERNEL_GATE_FILE",
@@ -631,9 +594,62 @@ fn packaged_path_omits_unrepresentable_directories_and_empty_components() {
     let safe = "/App 東京/bin";
     let moved = "/App: 東京/bin";
     assert_eq!(path(safe, None), safe);
-    assert_eq!(path(safe, Some(":/a::/b:")), "/App 東京/bin:/a:/b");
-    assert_eq!(path(moved, Some(":/a::/b:")), "/a:/b");
+    assert_eq!(
+        path(safe, Some(":/a:.:relative::/b:")),
+        "/App 東京/bin:/a:/b"
+    );
+    assert_eq!(path(moved, Some(":/a:.:relative::/b:")), "/a:/b");
     for empty in [None, Some(""), Some("::")] {
         assert_eq!(path(moved, empty), "/usr/bin:/bin");
     }
+}
+
+#[test]
+fn source_cli_and_bundled_kernel_share_the_same_ambient_boundary() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = root.path();
+    let python = app.join(if cfg!(windows) {
+        "worker/.venv/Scripts/python.exe"
+    } else {
+        "worker/.venv/bin/python"
+    });
+    let main = app.join("worker/kernel_runtime/worker_main.py");
+    for path in [&python, &main] {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, "fixture")?;
+    }
+    let source = KernelConfig::source(app, app, "fixture")?;
+    let mut custom = source.clone();
+    custom.command = vec![python.display().to_string(), "-c".into(), "pass".into()];
+    let bundled = KernelConfig::packaged(&std::env::current_exe()?, app, "fixture")?;
+    for config in [source, custom, bundled] {
+        let vars = [
+            ("LANG".into(), "C".into()),
+            ("HOME".into(), app.as_os_str().to_owned()),
+            ("PATH".into(), std::env::join_paths([Path::new("."), app])?),
+            ("PYTHONHOME".into(), "private-marker".into()),
+            ("PYTHONEXECUTABLE".into(), "private-marker".into()),
+            ("PYTHONSTARTUP".into(), "private-marker".into()),
+            ("__PYVENV_LAUNCHER__".into(), "private-marker".into()),
+            ("DATABASE_URL".into(), "private-marker".into()),
+            ("LD_PRELOAD".into(), "private-marker".into()),
+            ("DYLD_INSERT_LIBRARIES".into(), "private-marker".into()),
+            ("_PYI_APPLICATION_HOME_DIR".into(), "private-marker".into()),
+            (
+                "VARIANT1_KERNEL_BRIDGE_SECRET".into(),
+                "private-marker".into(),
+            ),
+            ("OTHER".into(), "private-marker".into()),
+        ];
+        let env = worker_environment(&config, vars)?;
+        assert!(!env.values().any(|value| value.contains("private-marker")));
+        assert_eq!(env["LANG"], "C");
+        assert_eq!(Path::new(&env["HOME"]), app);
+        assert!(std::env::split_paths(&env["PATH"]).all(|path| path.is_absolute()));
+        assert_eq!(
+            env.contains_key("PYINSTALLER_RESET_ENVIRONMENT"),
+            config.command.len() == 1
+        );
+    }
+    Ok(())
 }

@@ -1,6 +1,7 @@
 use super::*;
 mod data;
 mod export;
+mod owners;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -73,6 +74,7 @@ struct Expansion {
 }
 
 enum Read {
+    Children,
     Views { older: bool },
     Status(String),
     Save,
@@ -83,6 +85,7 @@ enum Read {
 impl Read {
     fn operation(&self, refresh: bool) -> &'static str {
         match self {
+            Self::Children => "children",
             Self::Views { .. } => "views",
             Self::Status(_) => "status",
             Self::Save if refresh => "refresh",
@@ -102,6 +105,9 @@ struct Pending {
 }
 
 enum Action {
+    Children,
+    Source(Option<usize>),
+    EnterChild,
     List,
     Older,
     Open(usize),
@@ -110,18 +116,24 @@ enum Action {
     Save,
     Back,
     Page(bool),
+    Previous,
     Next,
     Expand(usize, &'static str),
+    PreviousText,
     Continue,
     Export,
 }
 
 pub(super) struct Panel {
     owner: String,
+    roster: Option<owners::Roster>,
+    child: Option<owners::Child>,
+    child_id: String,
     epoch: u64,
     views: Option<Views>,
     selected: Option<Status>,
     records: Option<Records>,
+    previous: Vec<u64>,
     detail: Option<Detail>,
     export: Option<export::Export>,
     kind: &'static str,
@@ -136,10 +148,14 @@ impl Panel {
     pub(super) fn open(deck: &Deck, now: Instant) -> Option<(Self, Value)> {
         let mut panel = Self {
             owner: deck.active.clone(),
+            roster: None,
+            child: None,
+            child_id: String::new(),
             epoch: deck.epoch,
             views: None,
             selected: None,
             records: None,
+            previous: Vec::new(),
             detail: None,
             export: None,
             kind: "",
@@ -158,6 +174,7 @@ impl Panel {
             && !self.owner.is_empty()
             && deck.ready()
             && deck.active == self.owner
+            && self.selected.as_ref().is_none_or(|s| s.child == self.child)
             && deck.current().is_some_and(|c| !c.history_unavailable)
             && self
                 .export
@@ -168,6 +185,7 @@ impl Panel {
     fn clear_page(&mut self) {
         self.detail = None;
         self.records = None;
+        self.previous.clear();
         self.query.clear();
         self.kind = "";
     }
@@ -224,6 +242,38 @@ impl Panel {
             return None;
         }
         let read = match action {
+            Action::Children if self.selected.is_none() && self.child.is_none() => {
+                self.roster = None;
+                Read::Children
+            }
+            Action::Source(index) if self.selected.is_none() => {
+                self.child = match index {
+                    Some(i) => Some(self.roster.as_ref()?.items.get(i)?.clone()),
+                    None => None,
+                };
+                self.clear_view();
+                self.child_id.clear();
+                self.views = None;
+                Read::Views { older: false }
+            }
+            Action::EnterChild if self.selected.is_none() && self.child.is_none() => {
+                let id = self.child_id.trim();
+                data::identifier(&json!(id), 512)?;
+                self.child = Some(
+                    self.roster
+                        .as_ref()
+                        .and_then(|r| r.items.iter().find(|c| c.id == id))
+                        .cloned()
+                        .unwrap_or_else(|| owners::Child {
+                            id: id.into(),
+                            name: "Agent".into(),
+                        }),
+                );
+                self.clear_view();
+                self.child_id.clear();
+                self.views = None;
+                Read::Views { older: false }
+            }
             Action::Export if deck.context_export && self.detail.is_none() => {
                 self.export = Some(export::Export::new(self.selected.as_ref()?));
                 self.notice = "";
@@ -274,6 +324,10 @@ impl Panel {
                     0,
                 )
             }
+            Action::Previous if self.detail.is_none() => Read::Page(
+                self.records.as_ref()?.filter.clone(),
+                *self.previous.last()?,
+            ),
             Action::Next if self.detail.is_none() => {
                 let page = self.records.as_ref()?;
                 Read::Page(page.filter.clone(), page.cursor?)
@@ -284,12 +338,16 @@ impl Panel {
                 offset: 0,
                 total: None,
             }),
-            Action::Continue => {
+            Action::PreviousText | Action::Continue => {
                 let d = self.detail.as_ref()?;
                 Read::Expand(Expansion {
                     row: d.row,
                     part: d.part,
-                    offset: d.next?,
+                    offset: if matches!(action, Action::Continue) {
+                        d.next?
+                    } else {
+                        d.offset.checked_sub(CHUNK)?
+                    },
                     total: Some(d.total),
                 })
             }
@@ -298,7 +356,11 @@ impl Panel {
         let operation = read.operation(self.selected.is_some());
         let key = Uuid::new_v4().to_string();
         let mut cmd = json!({"type":"external-context:request","operation":operation,"request_id":key,"chat_id":self.owner});
+        if let Some(child) = &self.child {
+            cmd["child_id"] = json!(child.id);
+        }
         match &read {
+            Read::Children => (),
             Read::Views { older } => {
                 cmd["limit"] = json!(LIMIT);
                 if *older {
@@ -381,18 +443,19 @@ impl Panel {
 
     fn apply(&mut self, request: Read, v: &Value) -> Option<()> {
         match request {
+            Read::Children => self.roster = Some(owners::Roster::parse(v)?),
             Read::Views { older } => {
                 let prior = if older {
                     Some(self.views.as_ref()?)
                 } else {
                     None
                 };
-                let views = Views::parse(v, &self.owner, prior)?;
+                let views = Views::parse(v, &self.owner, self.child.as_ref(), prior)?;
                 self.clear_view();
                 self.views = Some(views);
             }
             Read::Status(id) => {
-                self.selected = Some(Status::parse(v, &id)?);
+                self.selected = Some(self.parse_status(v, &id)?);
                 self.clear_page();
             }
             Read::Save => {
@@ -405,29 +468,36 @@ impl Panel {
                 {
                     return None;
                 }
-                self.selected = Some(Status::parse(&v["status"], id)?);
+                self.selected = Some(self.parse_status(&v["status"], id)?);
                 self.clear_page();
                 self.notice = "New view saved. Reload the list to see the latest entries.";
             }
             Read::Page(filter, after) => {
-                self.records = Some(Records::parse(
-                    v,
-                    &self.owner,
-                    self.selected.as_ref()?,
-                    filter,
-                    after,
-                )?);
+                let view = self.selected.as_ref()?;
+                let page = Records::parse(v, &view.source, view, filter, after)?;
+                // Remember only validated page boundaries. A failed read keeps the current page.
+                if let Some(old) = &self.records
+                    && old.filter == page.filter
+                    && old.cursor == Some(after)
+                {
+                    self.previous.push(old.start);
+                } else if self.previous.last() == Some(&after)
+                    && self
+                        .records
+                        .as_ref()
+                        .is_some_and(|old| old.filter == page.filter)
+                {
+                    self.previous.pop();
+                } else {
+                    self.previous.clear();
+                }
+                self.records = Some(page);
                 self.detail = None;
             }
             Read::Expand(request) => {
                 let record = self.records.as_ref()?.records.get(request.row)?;
-                self.detail = Some(Detail::parse(
-                    v,
-                    &self.owner,
-                    self.selected.as_ref()?,
-                    record,
-                    request,
-                )?);
+                let view = self.selected.as_ref()?;
+                self.detail = Some(Detail::parse(v, &view.source, view, record, request)?);
             }
         }
         Some(())

@@ -1,5 +1,6 @@
 """Exercise explicit catalog changes with a private host, real workers and a loopback provider."""
 
+from contextlib import closing
 from hashlib import sha256
 import json
 import secrets
@@ -7,6 +8,8 @@ import sqlite3
 
 import pytest
 
+from tests.chat.test_input import fence, queue, send
+from tests.host.test_windows import moved, open_window, pinned
 from tests.host.test_host import (
     BINARY, finish, frame, native_session, provider, running, runtime_status, submit,
     toggle_mutation, worker_reply,
@@ -120,6 +123,144 @@ def test_catalog_changes_cannot_overtake_a_running_turn(tmp_path, provider):
             provider.release.set()
         frame(ws, "run:settled", session_id=sid)
         assert runtime_status(ws, sid)["kernel"]["state"] == "absent"
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_catalog_update_keeps_parked_tickets_and_never_continues_them(tmp_path, provider, repair):
+    provider.tool = {"category": "build", "code": "print('mounted')"}
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        if repair:
+            toggle_mutation(ws, sid, True, 0, "done")
+        submit(ws, sid, "mount", "bind")
+        finish(ws, sid, "mount")
+        assert worker_reply(provider)["status"] == "ok"
+        provider.tool = None
+        submit(ws, sid, "root", "hold")
+        start = frame(ws, "start", ticket_id="root")
+        try:
+            assert provider.hold.wait(4)
+            queue(ws, sid, start, "discard", "steer")
+            queue(ws, sid, start, "later", "follow_up")
+            send(ws, sid, "cancel", "stop", **fence(start))
+            frame(ws, "cancelling", accepted=True)
+            frame(ws, "run:settled", status="cancelled")
+        finally:
+            provider.release.set()
+        state = catalog(ws)
+        host.shutdown()
+    calls = len(provider.calls)
+    if repair:
+        with closing(sqlite3.connect(tmp_path / "data/astb/astb.sqlite3")) as db, db:
+            assert db.execute("UPDATE astb_chat_runtime SET mutation_authority_revision=2,"
+                              "mutation_write_enabled=0 WHERE chat_id=?", (sid,)).rowcount == 1
+    else:
+        previous_layout(tmp_path, sid, state["catalog_release_id"])
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        stale = catalog(ws)
+        reason = stale["rebase_hint"]["reason"]
+        assert reason == ("legacy_catalog_changed" if repair else "stale_catalog_release")
+
+        def snapshot():
+            send(ws, sid, "chat:queue:get", "check")
+            return frame(ws, "chat:queue_snapshot", request_id="check")
+
+        def review(parked, **overrides):
+            expected = {"revision": parked["revision"],
+                        "tickets": [row["ticket_id"] for row in parked["items"]], **overrides}
+            request = secrets.token_hex(8)
+            ws.send(json.dumps({"type": "tools:get", "chat_id": sid,
+                                "request_id": request, "parked_queue": expected}))
+            result = frame(ws, "tools", request_id=request)
+            proof = result.get("parked_review")
+            if proof:
+                assert proof["queue"] == expected and proof["review_id"]
+            return proof
+
+        def change(proof, *, ok=False, sock=ws):
+            return control(sock, sid, stale, "rebase", ok=ok, parked_review=proof,
+                           expected_rebase_reason=reason)
+
+        parked = snapshot()
+        assert [row["state"] for row in parked["items"]] == ["parked", "parked"]
+        send(ws, sid, "chat:queue:continue", "blocked", expected_revision=parked["revision"],
+             ticket_id="later")
+        frame(ws, "chat:queue_result", accepted=False,
+              error="catalog_repair_required" if repair else "catalog_update_required")
+        assert snapshot() == parked
+        assert control(ws, sid, stale, "rebase", expected_rebase_reason=reason) == "stale_queue_revision"
+        assert review(parked, tickets=["later"]) is None
+        assert review(parked, revision=parked["revision"] + 1) is None
+        proof = review(parked)
+        assert proof is not None and "discard" in proof["queue"]["tickets"]
+        with host.ws() as other:
+            assert native_session(other) == sid
+            assert change(proof, sock=other) == "stale_catalog"
+            send(other, sid, "chat:queue:remove", "remove", ticket_id="discard",
+                 expected_revision=parked["revision"])
+            frame(other, "chat:queue_result", accepted=True)
+        assert change(proof) == "stale_queue_revision"
+        retained = snapshot()
+        assert retained["items"] == [parked["items"][1]]
+        proof = review(retained)
+        with host.ws(pinned(sid, view_handoff=1)) as child:
+            key = open_window(child, sid)
+            moved(ws, child, sid, key)
+            moved(child, ws, sid, key, "return", "back")
+        assert change(proof) == "stale_catalog"
+        proof = review(retained)
+        assert change(dict(proof, mutation_revision=9999)) == "stale_catalog"
+        assert change(proof) == "stale_catalog"
+        proof = review(retained)
+        with closing(sqlite3.connect(tmp_path / "data/work/work.sqlite3")) as work, work:
+            work.execute("INSERT INTO chat_goal(goal_id,chat_id,status,objective,created_at,updated_at) "
+                         "VALUES('demo',?,'paused','hold',1,1)", (sid,))
+        assert change(proof) == "stale_catalog"
+        proof = review(retained)
+        with closing(sqlite3.connect(tmp_path / "data/work/work.sqlite3")) as work, work:
+            work.execute("UPDATE chat_goal SET version=version+1 WHERE chat_id=?", (sid,))
+        assert change(proof) == "stale_catalog"
+        assert control(ws, sid, stale, "rebase", confirmed=False,
+                       parked_review=review(retained), expected_rebase_reason=reason) == "invalid_catalog_request"
+        assert catalog(ws) == stale
+        proof = review(retained)
+        receipt = change(proof, ok=True)
+        assert receipt["parked_review"] == proof and receipt["changed"] is True
+        if repair:
+            assert receipt["mutation_evidence_preserved"] and not receipt["mutation_state_discarded"]
+        assert change(proof) == "stale_catalog"
+        updated = catalog(ws)
+        assert not updated["rebase_required"]
+        assert control(ws, sid, updated, "reset") == "stale_queue_revision"
+        assert snapshot() == retained and len(provider.calls) == calls
+        send(ws, sid, "chat:queue:continue", "resume", expected_revision=retained["revision"],
+             ticket_id="later")
+        frame(ws, "chat:queue_result", accepted=True)
+        finish(ws, sid, "later")
+        assert not snapshot()["items"] and len(provider.calls) == calls + 1
+        host.shutdown()
+
+
+def test_catalog_refuses_goal_or_mixed_queue_even_without_a_turn(tmp_path, provider):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        submit(ws, sid, "root", "bind")
+        finish(ws, sid, "root")
+        state = catalog(ws)
+        with closing(sqlite3.connect(tmp_path / "data/work/work.sqlite3")) as work, work:
+            work.execute("INSERT INTO chat_goal(goal_id,chat_id,status,objective,created_at,updated_at) "
+                         "VALUES('example',?,'active','hold',1,1)", (sid,))
+        assert control(ws, sid, state, "reset") == "session_busy"
+        with closing(sqlite3.connect(tmp_path / "data/work/work.sqlite3")) as work, work:
+            work.execute("UPDATE chat_goal SET status='paused',version=version+1 WHERE chat_id=?", (sid,))
+        with closing(sqlite3.connect(tmp_path / "data/astb/astb.sqlite3")) as db, db:
+            for token, status in [("saved", "parked"), ("waiting", "queued")]:
+                db.execute("INSERT INTO astb_input_ticket(ticket_id,chat_id,delivery,text,state,created_at,updated_at) "
+                           "VALUES(?,?,'follow_up','hold',?,1,1)", (token, sid, status))
+        assert control(ws, sid, state, "reset") == "session_busy"
+        assert catalog(ws) == state
+        host.shutdown()
 
 
 @pytest.mark.parametrize("writable", [True, False])

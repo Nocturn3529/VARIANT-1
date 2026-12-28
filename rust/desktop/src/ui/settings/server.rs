@@ -1,14 +1,6 @@
 use super::*;
 use crate::local_server::{Action, Panel, Review, Stage};
-
-fn value(ui: &mut Ui, title: &str, text: &str) {
-    ui.weak(title);
-    ui.add(
-        Label::new(RichText::new(text).monospace())
-            .wrap()
-            .selectable(true),
-    );
-}
+use crate::ui::local_models::rows as model_rows;
 
 fn details(ui: &mut Ui, review: &Review) {
     let runtime = match review.runtime_id.as_str() {
@@ -17,14 +9,16 @@ fn details(ui: &mut Ui, review: &Review) {
         "sglang" => "SGLang",
         _ => "OpenAI compatible",
     };
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(runtime);
-        ui.weak(format!("{} token context", review.context_size));
+    model_rows::inset(ui, |ui| {
+        model_rows::value(ui, "Runtime", runtime);
+        model_rows::value(
+            ui,
+            "Context window",
+            &format!("{} tokens", review.context_size),
+        );
+        model_rows::value(ui, "Server", &review.endpoint);
+        model_rows::value(ui, "Model", &review.model);
     });
-    value(ui, "Server", &review.endpoint);
-    value(ui, "Model", &review.model);
-    ui.separator();
 }
 
 fn control(ui: &mut Ui, manager: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
@@ -42,9 +36,10 @@ pub(super) fn draw(
     let now = Instant::now();
     panel.tick(deck, now);
     let mut action = None;
-    ui.strong("Existing server");
-    ui.add(Label::new(deck.title()).truncate());
-    ui.add_space(5.);
+    forms::section(ui, "Current chat");
+    ui.add(Label::new(deck.title()).wrap().selectable(true));
+    ui.add_space(4.);
+    ui.separator();
     let mut refresh = true;
     match &panel.stage {
         Stage::Reading => {
@@ -71,11 +66,15 @@ pub(super) fn draw(
                     "Switch this chat to the local model?"
                 });
             } else {
-                ui.label(if *attached {
-                    "Connected for this chat"
-                } else {
-                    "Disconnected"
-                });
+                model_rows::status(
+                    ui,
+                    if *attached {
+                        "Connected for this chat"
+                    } else {
+                        "Disconnected"
+                    },
+                    *attached,
+                );
             }
             details(ui, review);
             if *attached {
@@ -91,7 +90,7 @@ pub(super) fn draw(
                 .saturating_duration_since(now)
                 .as_millis()
                 .div_ceil(1000);
-            ui.weak(format!("Review expires in {seconds} s"));
+            model_rows::meta(ui, format!("Review expires in {seconds} s"));
             if !ready {
                 ui.weak("Finish the active work in this chat before changing servers.");
             }
@@ -137,6 +136,10 @@ pub(super) fn draw(
             };
             ui.label(message);
         }
+    }
+    if refresh {
+        ui.add_space(8.);
+        ui.separator();
     }
     if refresh && control(ui, manager, "Refresh server settings", true) {
         action = Some(Action::Refresh);

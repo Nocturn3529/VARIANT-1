@@ -22,6 +22,7 @@ pub mod kernel;
 pub mod mcp_registry;
 pub mod mutation;
 pub mod mutation_worker;
+mod network;
 pub mod output;
 pub mod skills;
 pub mod speech;

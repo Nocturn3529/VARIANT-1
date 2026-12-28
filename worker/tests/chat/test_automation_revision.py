@@ -160,3 +160,26 @@ def test_checked_task_actions_are_regular_main_only(tmp_path, provider):
             key = _send(ws, f"checked:{action}", **choice)
             assert frame(ws, "automation:error", request_id=key)["error"] == "trial_profile"
         assert not provider.calls and not _jobs(tmp_path)
+
+
+def test_checked_event_text_edit_keeps_trigger_and_never_executes(tmp_path, provider):
+    path = tmp_path / "config/automations.json"
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        key = _send(ws, "add", name="Original", prompt="First", enabled=False,
+                    trigger={"type": "webhook"}, create_request_id=str(uuid4()))
+        frame(ws, "automation:accepted", action="add", request_id=key)
+        [row] = frame(ws, "automations")["items"]
+        assert row["webhook_text_editable"] is True and row["webhook_token"]
+        original = json.loads(path.read_bytes())
+        for fields in ({"enabled": True}, {"misfire_policy": "skip"},
+                       {"trigger": {"type": "interval", "seconds": 1800}}):
+            _checked(ws, row, "update", error="automation_confirmation_invalid", **fields)
+        assert json.loads(path.read_bytes()) == original
+        _checked(ws, row, "update", name="Edited", prompt="Updated instructions")
+        [edited] = frame(ws, "automations")["items"]
+        assert edited["webhook_token"] == row["webhook_token"]
+        assert edited["enabled"] is False and edited["prompt"] == "Updated instructions"
+        assert edited["definition_revision"] != row["definition_revision"]
+        _checked(ws, row, "update", prompt="Stale", error="automation_definition_changed")
+        assert not provider.calls and not _jobs(tmp_path)

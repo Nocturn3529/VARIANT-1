@@ -250,8 +250,7 @@ impl Desktop {
             .deck
             .current()
             .is_some_and(|c| filename(&c.files).is_some());
-        let button = ui
-            .add_enabled(available, Button::new("Capture visible tab…"))
+        let button = attachments::tool_row(ui, Icon::Camera, "Capture visible tab", available)
             .on_hover_text(&page.origin)
             .on_disabled_hover_text("Remove an attachment to make room.");
         self.manager.watch("Capture visible tab", &button);

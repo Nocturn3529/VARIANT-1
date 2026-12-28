@@ -3,7 +3,7 @@ use std::env;
 use std::process::Command;
 use variant1_execution_hosts::{
     bounded::{run_bounded, Limits},
-    inherited_environment, SpawnSpec, Transport,
+    filter_environment, inherited_environment, SpawnSpec, Transport,
 };
 
 const HIDDEN: &[&str] = &[
@@ -24,6 +24,7 @@ const PRESERVED: &[&str] = &[
     "VARIANT1_SECRETSTORE_KEY_SUFFIX",
     "APP_VARIANT1_RUST_TEST",
     "VARIANT1_RUST",
+    "PROJECT_SETTING",
 ];
 
 fn fixture_env() -> BTreeMap<String, String> {
@@ -32,13 +33,15 @@ fn fixture_env() -> BTreeMap<String, String> {
         .chain(PRESERVED)
         .map(|&key| (key.into(), "synthetic".into()))
         .collect();
+    vars.insert("LANG".into(), "C".into());
     if let Ok(root) = env::var("SystemRoot") {
         vars.insert("SystemRoot".into(), root);
     }
     vars
 }
 
-fn check(vars: &BTreeMap<String, String>) {
+fn check(vars: &BTreeMap<String, String>, explicit: bool) {
+    assert_eq!(vars["LANG"], "C");
     for key in HIDDEN {
         assert!(
             !vars.keys().any(|name| name.eq_ignore_ascii_case(key)),
@@ -48,7 +51,7 @@ fn check(vars: &BTreeMap<String, String>) {
     for key in PRESERVED {
         assert_eq!(
             vars.get(*key).map(String::as_str),
-            Some("synthetic"),
+            explicit.then_some("synthetic"),
             "{key}"
         );
     }
@@ -61,14 +64,14 @@ fn verify_environment() {
         for key in HIDDEN {
             assert_eq!(env::var(key).as_deref(), Ok("synthetic"));
         }
-        check(&inherited_environment().collect());
+        check(&inherited_environment().collect(), false);
     } else {
-        check(&env::vars().collect());
+        check(&env::vars().collect(), true);
     }
 }
 
 #[test]
-fn inherited_and_explicit_environments_keep_gate_and_owner_bindings() {
+fn only_explicit_environments_keep_gate_and_owner_bindings() {
     let exe = env::current_exe().unwrap();
     let args = ["--ignored", "--exact", "verify_environment", "--nocapture"];
     let inherited = Command::new(&exe)
@@ -101,5 +104,61 @@ fn inherited_and_explicit_environments_keep_gate_and_owner_bindings() {
         0,
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn ambient_launch_keeps_absolute_paths_and_no_loader_or_startup_overrides() {
+    let root = env::current_dir().unwrap();
+    let path = env::join_paths([
+        std::path::Path::new(""),
+        std::path::Path::new("relative"),
+        root.as_path(),
+        std::path::Path::new("."),
+    ])
+    .unwrap();
+    let vars = [
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_FRAMEWORK_PATH",
+        "PYTHONINSPECT",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "pYtHoNeXeCuTaBlE",
+        "_PYI_APPLICATION_HOME_DIR",
+        "__PYVENV_LAUNCHER__",
+        "VIRTUAL_ENV",
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "NODE_OPTIONS",
+        "PIP_CONFIG_FILE",
+        "SSH_AUTH_SOCK",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_COUNT",
+        "HTTP_PROXY",
+        "DATABASE_URL",
+        "SESSION_ID",
+        "LC_PRIVATE",
+        "CUSTOM",
+        "TEMP",
+        "SHELL",
+    ]
+    .into_iter()
+    .map(|key| (key.into(), "private-marker".into()))
+    .chain([
+        ("LANG".into(), "C".into()),
+        ("PATH".into(), path),
+        ("HOME".into(), root.as_os_str().to_owned()),
+    ]);
+    let filtered: BTreeMap<_, _> = filter_environment(vars).collect();
+    assert_eq!(filtered.len(), 3);
+    assert_eq!(filtered["LANG"], "C");
+    assert_eq!(std::path::Path::new(&filtered["HOME"]), root);
+    assert_eq!(
+        env::split_paths(&filtered["PATH"]).collect::<Vec<_>>(),
+        [root]
     );
 }

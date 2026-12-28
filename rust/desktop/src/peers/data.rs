@@ -38,6 +38,8 @@ pub struct Entry {
 }
 
 pub struct Message {
+    pub id: String,
+    pub request: Option<String>,
     pub peer: String,
     pub sent: bool,
     pub kind: &'static str,
@@ -99,7 +101,9 @@ impl Data {
                 };
                 Some((Self::Directory(entries), next))
             }
-            Query::Inbox { .. } | Query::History { .. } => messages(chat, query, raw),
+            Query::Inbox { .. } | Query::Sent { .. } | Query::History { .. } => {
+                messages(chat, query, raw)
+            }
         }
     }
 }
@@ -112,6 +116,11 @@ fn messages(chat: &str, query: &Query, raw: &Value) -> Option<(Data, Option<Quer
     let (other, mut edge) = match query {
         Query::Inbox { before }
             if raw["direction"] == "incoming" && raw["other_peer_id"].is_null() =>
+        {
+            (None, *before)
+        }
+        Query::Sent { before }
+            if raw["direction"] == "outgoing" && raw["other_peer_id"].is_null() =>
         {
             (None, *before)
         }
@@ -132,12 +141,14 @@ fn messages(chat: &str, query: &Query, raw: &Value) -> Option<(Data, Option<Quer
         let target = id(&row["target_peer_id"])?;
         let sent = sender == owner;
         let peer = if sent { target } else { sender };
-        if !seen.insert(id(&row["message_id"])?)
+        let message_id = id(&row["message_id"])?;
+        if !seen.insert(message_id)
             || peer == owner
+            || (!sent && target != owner)
             || if let Some(peer_id) = other {
-                peer != peer_id || (!sent && target != owner) || sequence <= edge
+                peer != peer_id || sequence <= edge
             } else {
-                sent || target != owner || (edge != 0 && sequence >= edge)
+                sent != matches!(query, Query::Sent { .. }) || (edge != 0 && sequence >= edge)
             }
         {
             return None;
@@ -150,6 +161,12 @@ fn messages(chat: &str, query: &Query, raw: &Value) -> Option<(Data, Option<Quer
             _ => return None,
         };
         messages.push(Message {
+            id: message_id.into(),
+            request: if sent {
+                id(&row["request_id"]).map(str::to_owned)
+            } else {
+                None
+            },
             peer: peer.to_owned(),
             sent,
             kind,
@@ -178,7 +195,11 @@ fn messages(chat: &str, query: &Query, raw: &Value) -> Option<(Data, Option<Quer
             if messages.len() != PAGE || raw["next_before"].as_u64()? != edge {
                 return None;
             }
-            Some(Query::Inbox { before: edge })
+            Some(if matches!(query, Query::Sent { .. }) {
+                Query::Sent { before: edge }
+            } else {
+                Query::Inbox { before: edge }
+            })
         } else {
             None
         }

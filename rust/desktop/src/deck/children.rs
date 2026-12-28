@@ -158,6 +158,14 @@ pub(crate) fn pinned_read(owner: &str, cmd: &Value) -> bool {
 }
 
 impl Deck {
+    pub(crate) fn agent_count(&self) -> Option<u64> {
+        let state = self.agents.state()?;
+        if state.owner != self.active || self.epoch == 0 || state.epoch != self.epoch {
+            return None;
+        }
+        Some(state.snapshot.as_ref()?.active)
+    }
+
     pub fn read_agents(&mut self, index: Option<usize>) -> Option<Value> {
         if !self.ready() || !self.recovery.native || self.active.is_empty() || self.agents.waiting()
         {

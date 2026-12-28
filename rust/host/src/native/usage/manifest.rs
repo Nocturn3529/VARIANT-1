@@ -149,7 +149,7 @@ pub(super) fn build(input: &Request<'_>, local_model: Option<&str>) -> Value {
     let route = json!({"requested":mode,"selected_mode":mode,"physical_mode":mode,"provider":provider,
         "model":model,"api_style":input.profile.api_style(),"transport":transport,"adapter":input.profile.adapter(),
         "provider_returned_model_id":"revision_unavailable","model_revision":"revision_unavailable",
-        "system_fingerprint":"revision_unavailable","endpoint_path":"","retry_kind":"initial"});
+        "system_fingerprint":"revision_unavailable","endpoint_path":"","retry_kind":if input.correction {"correction"} else {"initial"}});
     let compact = input.source == "compaction";
     let manifest_id = if compact {
         format!(

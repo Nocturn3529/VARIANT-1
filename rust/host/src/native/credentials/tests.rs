@@ -180,3 +180,156 @@ fn displayed_validity_agrees_with_the_model_pool_at_whole_second_boundaries() ->
     );
     Ok(())
 }
+
+impl Harness {
+    fn proposal(&self, operation: &str, fields: Value) -> Result<Value> {
+        let view = pool::snapshot(&self.document, "openai", "request")?;
+        let offered = review::offer(
+            &self.document,
+            "openai",
+            &self._tmp.path().join("key"),
+            &view,
+        )?;
+        let mut command = json!({"type":"cloud:credential:apply","provider":"openai","request_id":"decision",
+            "approved":true,"operation":operation,"base_url":DEST,"expected_guard":offered["guard"],
+            "expected_revision":offered["revision"]});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        Ok(command)
+    }
+
+    fn apply(&mut self, msg: &Value) -> Result<Value> {
+        let req = Request::new(msg);
+        let review = review::Review::read(msg, &req)?.context("expected guarded request")?;
+        let change = req.change(msg)?;
+        review.verify(&self.document, &self._tmp.path().join("key"), &req, &change)?;
+        let mut next = self.document.clone();
+        let (ack, view) = pool::edit(&mut next, &req, &change, &self.store)?;
+        assert_eq!(
+            ack["revision"],
+            msg["expected_revision"].as_u64().unwrap() + 1
+        );
+        assert_eq!(view["revision"], ack["revision"]);
+        assert!(!ack.to_string().contains(SECRET) && !view.to_string().contains(SECRET));
+        self.document = next;
+        Ok(view)
+    }
+}
+
+#[test]
+fn migrated_go_destination_requires_reviewed_key_replacement() -> Result<()> {
+    let mut h = Harness::new()?;
+    let id = "opencode-go";
+    let base = "https://opencode.ai/inference/go";
+    let old = "https://opencode.ai/zen/go/v1";
+    let key = h._tmp.path().join("key");
+    h.document["cloud"]["provider_options"][id] = json!({"base_url":old});
+    h.document["cloud"]["credential_pools"][id] = json!([{
+        "id":"historical","base_url":old,"secret":h.store.seal("old-value")?.encoded()
+    }]);
+    let view = pool::snapshot(&h.document, id, "before")?;
+    assert_eq!(view["items"][0]["status"], "invalid");
+    let review = review::offer(&h.document, id, &key, &view)?;
+    assert_eq!(review["base_url"], base);
+    let mut msg = json!({"type":"cloud:credential:apply","provider":id,"request_id":"decision",
+        "approved":true,"operation":"add","base_url":base,"key":SECRET,
+        "expected_guard":review["guard"],"expected_revision":review["revision"]});
+    assert!(h.apply(&msg).is_err());
+    assert_eq!(h.document["cloud"]["provider_options"][id]["base_url"], old);
+    msg["operation"] = "set".into();
+    let after = h.apply(&msg)?;
+    assert_eq!(after["items"][0]["status"], "ready");
+    assert_eq!(after["items"][0]["base_url"], base);
+    assert_eq!(
+        h.document["cloud"]["provider_options"][id]["base_url"],
+        base
+    );
+    assert!(h.apply(&msg).is_err());
+    Ok(())
+}
+
+#[test]
+fn reviewed_pool_controls_bind_one_revision_and_keep_the_sealed_keys() -> Result<()> {
+    let mut h = Harness::new()?;
+    let setup = h.proposal("set", json!({"key":SECRET,"local_label":"Work"}))?;
+    let initial = h.apply(&setup)?;
+    assert_eq!(initial["items"][0]["local_label"], "Work");
+    let strategy = h.proposal("strategy", json!({"strategy":"round_robin"}))?;
+    assert!(h.apply(&strategy).is_err());
+    let add = h.proposal(
+        "add",
+        json!({"key":"second-fixture","local_label":"Backup"}),
+    )?;
+    let both = h.apply(&add)?;
+    let backup = &both["items"][1];
+    assert_eq!(backup["local_label"], "Backup");
+    let keys = h.document["cloud"]["credential_pools"]["openai"].clone();
+    let id = &backup["id"];
+    let priority = h.proposal("priority", json!({"credential_id":id,"priority":-20}))?;
+    let disable = h.proposal("enable", json!({"credential_id":id,"enabled":false}))?;
+    let view = h.apply(&disable)?;
+    assert_eq!(view["items"][1]["enabled"], false);
+    assert!(h.apply(&disable).is_err() && h.apply(&priority).is_err());
+    let priority = h.proposal("priority", json!({"credential_id":id,"priority":-20}))?;
+    assert_eq!(h.apply(&priority)?["items"][1]["priority"], -20);
+    let enable = h.proposal("enable", json!({"credential_id":id,"enabled":true}))?;
+    assert_eq!(h.apply(&enable)?["items"][1]["enabled"], true);
+    let strategy = h.proposal("strategy", json!({"strategy":"round_robin"}))?;
+    let final_view = h.apply(&strategy)?;
+    assert_eq!(final_view["strategy"], "round_robin");
+    let stored = &h.document["cloud"]["credential_pools"]["openai"];
+    assert_eq!(stored[0], keys[0]);
+    assert_eq!(stored[1]["secret"], keys[1]["secret"]);
+    assert_eq!(stored[1]["local_label"], "Backup");
+    Ok(())
+}
+
+#[test]
+fn reviewed_controls_reject_mixed_shapes_invalid_labels_and_unconfirmed_or_stale_changes(
+) -> Result<()> {
+    let mut h = Harness::new()?;
+    let (ack, _) = h.change("set", json!({"key":SECRET}))?;
+    assert_eq!(ack["revision"], 1);
+    let before = h.document.clone();
+    let id = &before["cloud"]["credential_pools"]["openai"][0]["id"];
+    for (op, fields) in [
+        (
+            "enable",
+            json!({"credential_id":id,"enabled":false,"approved":false}),
+        ),
+        ("enable", json!({"credential_id":id,"enabled":0})),
+        ("enable", json!({"credential_id":id,"enabled":true})),
+        (
+            "enable",
+            json!({"credential_id":id,"enabled":false,"priority":2}),
+        ),
+        ("enable", json!({"credential_id":"missing","enabled":false})),
+        ("priority", json!({"credential_id":id,"priority":0})),
+        ("priority", json!({"credential_id":id,"priority":10001})),
+        ("priority", json!({"credential_id":id,"priority":-10001})),
+        ("priority", json!({"credential_id":id,"priority":1.5})),
+        ("strategy", json!({"strategy":"other"})),
+        ("strategy", json!({"strategy":"priority","key":SECRET})),
+        ("set", json!({"key":SECRET,"local_label":SECRET})),
+        ("set", json!({"key":SECRET,"label":"Work"})),
+        ("add", json!({"key":SECRET,"local_label":"Work "})),
+        ("add", json!({"key":"Work","local_label":"Work"})),
+        ("add", json!({"key":SECRET,"local_label":null})),
+    ] {
+        let cmd = h.proposal(op, fields)?;
+        assert!(h.apply(&cmd).is_err());
+    }
+    assert_eq!(h.document, before);
+    let command = h.proposal("enable", json!({"credential_id":id,"enabled":false}))?;
+    h.document["cloud"]["credential_pools"]["openai"][0]["local_label"] = SECRET.into();
+    assert!(h.apply(&command).is_err());
+    let view = pool::snapshot(&h.document, "openai", "list")?;
+    assert!(view["items"][0].get("local_label").is_none());
+    assert!(!view.to_string().contains(SECRET));
+    h.document["cloud"]["credential_pools"]["openai"][0]["enabled"] = 0.into();
+    let malformed = h.proposal("priority", json!({"credential_id":id,"priority":-2}))?;
+    assert!(h.apply(&malformed).is_err());
+    Ok(())
+}

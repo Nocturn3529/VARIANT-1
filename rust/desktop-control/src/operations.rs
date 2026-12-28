@@ -113,23 +113,26 @@ impl DesktopControl {
     }
 
     pub fn execute(&self, request: &Value, cancelled: &dyn Fn() -> bool) -> Result<Value> {
-        let mut access = self
-            .access
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!(INVALID))?;
+        let Ok(mut access) = self.access.try_lock() else {
+            return Ok(failure(request, "stale"));
+        };
         let scope = access.reserve(request)?;
-        let birth = self.birth.context(INVALID)?;
+        let Some(birth) = self.birth else {
+            return Ok(failure(request, "denied"));
+        };
         let list = request["action"] == "list_windows";
         if self.shared.closed() || cancelled() || !cfg!(target_os = "macos") {
             return Ok(failure(request, "denied"));
         }
         if list {
             access.live.take();
-            let driver = self
-                .config
-                .resolve()
-                .map_err(|_| anyhow::anyhow!(INVALID))?;
-            let session = driver::Session::open(&self.config, &driver, &self.shared, cancelled)?;
+            let Ok(driver) = self.config.resolve() else {
+                return Ok(failure(request, "denied"));
+            };
+            let Ok(session) = driver::Session::open(&self.config, &driver, &self.shared, cancelled)
+            else {
+                return Ok(failure(request, "denied"));
+            };
             access.live = Some(Live {
                 scope,
                 session,
@@ -140,10 +143,17 @@ impl DesktopControl {
         }
         let live = access.live.as_mut().context(INVALID)?;
         let mut issued = false;
-        let result = perform(request, birth, &mut live.last, &mut issued, |name, args| {
-            ensure!(!self.shared.closed() && !cancelled(), STALE);
-            live.session.call(name, args, &self.shared, cancelled)
-        });
+        let result = perform(
+            request,
+            birth,
+            &mut live.last,
+            &mut issued,
+            |name, args, queued| {
+                ensure!(!self.shared.closed() && !cancelled(), STALE);
+                live.session
+                    .call(name, args, &self.shared, cancelled, queued)
+            },
+        );
         match result {
             Ok(value) if !self.shared.closed() && !cancelled() => Ok(value),
             _ => {
@@ -157,7 +167,7 @@ impl DesktopControl {
     }
 }
 
-type Call<'a> = dyn FnMut(&str, &Value) -> Result<Value> + 'a;
+type Call<'a> = dyn FnMut(&str, &Value, &mut bool) -> Result<Value> + 'a;
 
 fn current(request: &Value, birth: Birth, call: &mut Call<'_>, before: bool) -> Result<Value> {
     let expected = &request["binding"]["window"];
@@ -176,7 +186,7 @@ fn current(request: &Value, birth: Birth, call: &mut Call<'_>, before: bool) -> 
             && details["app"] == expected["executable"],
         STALE
     );
-    let raw = call("list_windows", &json!({"pid":pid}))?;
+    let raw = call("list_windows", &json!({"pid":pid}), &mut false)?;
     let mut windows = projection::windows(&raw, &birth)?
         .into_iter()
         .filter(|w| w["window_id"] == expected["window_id"]);
@@ -192,10 +202,14 @@ fn current(request: &Value, birth: Birth, call: &mut Call<'_>, before: bool) -> 
                     .all(|k| window[k] == expected[k])),
         STALE
     );
+    if request["action"] == "focus" && window["foreground"] == true {
+        ensure!(projection::unique_foreground(&raw, &window)?, STALE);
+    }
     Ok(window)
 }
 
-fn observe(window: &Value, details: &Value, call: &mut Call<'_>) -> Result<Value> {
+fn observe(window: &Value, request: &Value, call: &mut Call<'_>) -> Result<Value> {
+    let details = &request["details"];
     let capture = details["include_screenshot"] == true;
     let text = details["include_text"] == true;
     let mut options = json!({"pid":window["pid"],"window_id":window["hwnd"],
@@ -203,7 +217,15 @@ fn observe(window: &Value, details: &Value, call: &mut Call<'_>) -> Result<Value
     if capture {
         options["max_image_dimension"] = 0.into();
     }
-    let state = call("get_window_state", &options)?;
+    let state = call("get_window_state", &options, &mut false)?;
+    if request["action"] == "focus" {
+        ensure!(
+            ["focused", "foreground"]
+                .iter()
+                .all(|key| state.get(*key).is_none_or(|v| v == true)),
+            STALE
+        );
+    }
     projection::view(window, &state, text, capture)
 }
 
@@ -212,7 +234,7 @@ fn perform(
     birth: Birth,
     last: &mut Option<Snapshot>,
     issued: &mut bool,
-    mut call: impl FnMut(&str, &Value) -> Result<Value>,
+    mut call: impl FnMut(&str, &Value, &mut bool) -> Result<Value>,
 ) -> Result<Value> {
     let previous = last.take();
     let action = text(request, "action");
@@ -227,22 +249,37 @@ fn perform(
                 && details["view_id"].is_null(),
             INVALID
         );
-        let raw = call("list_windows", &json!({}))?;
+        let raw = call("list_windows", &json!({}), &mut false)?;
         let mut windows = projection::windows(&raw, &birth)?;
         windows.retain(|w| w["pid"] != std::process::id());
         reply["windows"] = Value::Array(windows);
         return Ok(reply);
     }
     let mut window = current(request, birth, &mut call, true)?;
-    if !matches!(action, "observe" | "focus") {
+    if action == "focus" {
+        // We can confirm existing focus, never silently switch applications.
+        if window["foreground"] != true {
+            return Ok(failure(request, "denied"));
+        }
+        ensure!(
+            details["include_screenshot"] == false
+                && details["include_text"] == true
+                && details["target"].is_null()
+                && details["view_id"].is_null()
+                && details["input"]
+                    .as_object()
+                    .is_some_and(|input| input.is_empty()),
+            INVALID
+        );
+    } else if action != "observe" {
         let snapshot = previous.context(STALE)?;
         ensure!(
             snapshot.window == window && snapshot.at.elapsed() <= Duration::from_secs(300),
             STALE
         );
         let (method, args) = input::prepare(request, &snapshot.view)?;
-        *issued = true;
-        let receipt = call(method, &args)?;
+        let receipt = call(method, &args, issued)?;
+        ensure!(*issued, STALE);
         if matches!(text(&receipt, "effect"), "refused" | "none") {
             ensure!(
                 receipt.get("input_sent").is_none_or(|v| v == false)
@@ -267,7 +304,7 @@ fn perform(
         reply["input_sent"] = true.into();
         window = current(request, birth, &mut call, false)?;
     }
-    let mut view = observe(&window, details, &mut call)?;
+    let mut view = observe(&window, request, &mut call)?;
     ensure!(window == current(request, birth, &mut call, false)?, STALE);
     if let Some(data) = view.as_object_mut().context(STALE)?.remove("data_b64") {
         ensure!(details["include_screenshot"] == true, STALE);

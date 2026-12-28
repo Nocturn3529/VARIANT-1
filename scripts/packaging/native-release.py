@@ -14,6 +14,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from native_artifacts import (PLATFORMS, ROOT, VERSION, asset_names, collect, describe, digest,
                               inspect, manifest_name, require, write)
+from native_msi_history import check_history
 from native_packaging import package, qualify, run
 
 
@@ -82,6 +83,8 @@ def main():
     check.add_argument("--manifest-sha256", required=True, help="Trusted SHA-256 from the build job")
     gather = cmds.add_parser("collect")
     gather.add_argument("--out", type=Path, required=True)
+    history = cmds.add_parser("check-msi", help="Check upgrade order against published native releases")
+    history.add_argument("--repository", required=True, help="GitHub owner/repository")
     for command in (check, gather):
         command.add_argument("--input", type=Path, required=True)
     for command in (check, create):
@@ -91,6 +94,9 @@ def main():
                              help="Bind to this clean checkout. Omit for unversioned local checks.")
     args = parser.parse_args()
     require(sys.version_info[:3] == (3, 13, 15), "Use CPython 3.13.15")
+    if args.command == "check-msi":
+        check_history(args.repository)
+        return
     if args.revision is not None:
         revision_check(args.revision)
     if args.command == "collect":

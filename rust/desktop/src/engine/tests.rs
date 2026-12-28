@@ -205,3 +205,18 @@ fn reconnected_jobs_are_observed_and_mismatched_receipts_never_arm_cancellation(
         assert!(!p.can_cancel() && p.data.is_none());
     }
 }
+
+#[test]
+fn installation_output_includes_only_known_phases_and_status() {
+    let mut row = job("run1", "running");
+    row["logs"] = json!([
+        "Checking llama.cpp release",
+        "sensitive-value",
+        "Downloading llama.cpp"
+    ]);
+    let status = Job::parse(&row).unwrap();
+    assert_eq!(
+        status.output,
+        "Checking llama.cpp release\nDownloading llama.cpp\nrunning"
+    );
+}

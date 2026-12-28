@@ -138,6 +138,7 @@ pub(super) fn prepare(
                 .iter()
                 .any(|row| row["content"][0]["type"] == "input_image");
             let codex = profile.builtin == Some(super::builtin::CODEX);
+            let plan = profile.builtin == Some(crate::credentials::subscription::CHATGPT);
             let mut payload = json!({"model":model,"stream":true});
             if codex {
                 let cache = profile
@@ -164,7 +165,7 @@ pub(super) fn prepare(
                 payload["top_p"] = json!(options.top_p);
             }
             payload["input"] = Value::Array(history);
-            if codex || has_images {
+            if codex || plan || has_images {
                 payload["store"] = json!(false);
             }
             if !system.is_empty() {
@@ -241,6 +242,11 @@ pub(super) fn prepare(
     }
     if options.ipython {
         payload["tools"] = tool(endpoint)?;
+        // Only the built-in Anthropic route opts into caching. End the
+        // prefix at the static tool schema, before system and chat content.
+        if endpoint == Endpoint::Anthropic && profile.builtin == Some("anthropic") {
+            payload["tools"][0]["cache_control"] = json!({"type":"ephemeral"});
+        }
     }
     Ok(payload)
 }

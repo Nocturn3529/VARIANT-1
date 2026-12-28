@@ -155,7 +155,9 @@ impl Smoke {
                         return true;
                     }
                 }
-                6 if app.deck.active == *first && app.windows.active(first).is_some() => {
+                // Detaching an inactive row keeps the current selection in the main window.
+                6 if app.deck.active == *second && app.windows.active(first).is_some() => {
+                    assert!(chat.draft.is_empty() && chat.files.is_empty());
                     assert_eq!(
                         app.windows
                             .active(first)
@@ -168,7 +170,12 @@ impl Smoke {
                     );
                 }
                 7 if app.windows.active(first).is_some() => app.windows.disconnect(first),
-                8 if app.windows.count() == 0 && app.deck.active == *first => {
+                8 if app.windows.count() == 0 && app.deck.active == *second => {
+                    assert_eq!(app.deck.chats[first].draft, "NEVER-SEND edited");
+                    assert_eq!(app.deck.chats[first].files.items().len(), 1);
+                    app.change(Some(first));
+                }
+                9 if app.windows.count() == 0 && app.deck.active == *first => {
                     assert_eq!(chat.draft, "NEVER-SEND edited");
                     assert_eq!(chat.files.items().len(), 1);
                     let c = app.deck.chats.get_mut(first).unwrap();

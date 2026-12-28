@@ -15,6 +15,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import uuid
@@ -116,19 +117,65 @@ class _MutationRemoteHandleBridge:
         return self.invoke(descriptor, arguments)
 
 
+class _ProxyChannel:
+    """One ordered stream of calls for all mounted methods and remote handles."""
+
+    def __init__(self, reader: Any, writer: Any) -> None:
+        self.reader = reader
+        self.writer = writer
+        self.observed: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self._closed = False
+        self._failure = ""
+
+    def exchange(self, payload: dict[str, Any]) -> dict[str, Any]:
+        line = json.dumps(payload, separators=(",", ":")) + "\n"
+        digest = canonical_digest(payload["arguments"])
+        with self._lock:
+            if self._failure or self._closed:
+                raise RuntimeError(self._failure or "mutation worker proxy channel retired")
+            try:
+                if self.writer.write(line) != len(line):
+                    raise RuntimeError("incomplete request")
+                self.writer.flush()
+                reply = self.reader.readline()
+                if not reply or not reply.endswith(b"\n"):
+                    raise RuntimeError("closed or incomplete channel")
+                response = json.loads(reply)
+                if not isinstance(response, dict) or response.get("request_id") != payload["request_id"]:
+                    raise RuntimeError("miscorrelated response")
+                if not isinstance(response.get("ok"), bool):
+                    raise RuntimeError("invalid response")
+                self.observed.append({
+                    "proxy": payload["proxy"],
+                    "arguments_sha256": digest,
+                    "ok": response["ok"],
+                    "receipt_id": str(response.get("receipt_id") or ""),
+                })
+                return response
+            except BaseException as exc:
+                # Even a candidate that catches this error must not dispatch
+                # another call or turn an unconfirmed effect into a success.
+                self._failure = f"mutation proxy outcome unknown ({exc}); do not retry"
+                raise RuntimeError(self._failure) from exc
+
+    def finish(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._failure:
+                raise RuntimeError(self._failure)
+
+
 class _ProxyMethod:
     def __init__(
         self,
-        reader: Any,
-        writer: Any,
+        channel: _ProxyChannel,
         qualified_name: str,
         parameters: list[str],
-        observed: list[dict[str, Any]],
         remote_handles: _MutationRemoteHandleBridge,
         param_specs: dict[str, Any] | None = None,
     ):
-        self.reader = reader
-        self.writer = writer
+        self.channel = channel
         self.qualified_name = str(qualified_name)
         self.parameters = [str(item) for item in parameters]
         specs = dict(param_specs or {})
@@ -138,7 +185,6 @@ class _ProxyMethod:
         self.signature = proxy_signature(
             [(name, self.param_specs[name]) for name in self.parameters]
         )
-        self.observed = observed
         self.remote_handles = remote_handles
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -152,21 +198,7 @@ class _ProxyMethod:
             "proxy": self.qualified_name,
             "arguments": _safe_json(_encode_proxy_argument(arguments)),
         }
-        self.writer.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        self.writer.flush()
-        line = self.reader.readline()
-        if not line:
-            raise RuntimeError("mutation worker proxy channel closed")
-        response = json.loads(line)
-        if response.get("request_id") != payload["request_id"]:
-            raise RuntimeError("mutation worker proxy response was miscorrelated")
-        observation = {
-            "proxy": self.qualified_name,
-            "arguments_sha256": canonical_digest(payload["arguments"]),
-            "ok": bool(response.get("ok")),
-            "receipt_id": str(response.get("receipt_id") or ""),
-        }
-        self.observed.append(observation)
+        response = self.channel.exchange(payload)
         if not response.get("ok"):
             raise RuntimeError(str(response.get("error") or "proxy call failed"))
         return _decode_host_result(response.get("result"), self.remote_handles)
@@ -276,7 +308,7 @@ def _execute(request: dict[str, Any], reader: Any, writer: Any) -> dict[str, Any
 
     raw_contracts = request.get("proxy_contracts")
     contracts = dict(raw_contracts) if isinstance(raw_contracts, dict) else {}
-    observed_calls: list[dict[str, Any]] = []
+    channel = _ProxyChannel(reader, writer)
     roots: dict[str, dict[str, _ProxyMethod]] = {}
     remote_handles = _MutationRemoteHandleBridge()
     for raw_name, raw_spec in contracts.items():
@@ -290,11 +322,9 @@ def _execute(request: dict[str, Any], reader: Any, writer: Any) -> dict[str, Any
             if str(item).isidentifier()
         ]
         proxy = _ProxyMethod(
-            reader,
-            writer,
+            channel,
             qualified,
             parameters,
-            observed_calls,
             remote_handles,
             param_specs=dict(spec.get("param_specs") or {}),
         )
@@ -313,10 +343,13 @@ def _execute(request: dict[str, Any], reader: Any, writer: Any) -> dict[str, Any
     started = time.perf_counter()
     capture = _CandidateOutputCapture()
     with capture:
-        exec(compile(tree, "<session-mutation>", "exec"), namespace, namespace)
-        result = namespace["run"](
-            _safe_json(dict(request.get("arguments") or {}))
-        )
+        try:
+            exec(compile(tree, "<session-mutation>", "exec"), namespace, namespace)
+            result = namespace["run"](
+                _safe_json(dict(request.get("arguments") or {}))
+            )
+        finally:
+            channel.finish()
     output = capture.finish()
     duration_ms = (time.perf_counter() - started) * 1000
     return {
@@ -324,7 +357,7 @@ def _execute(request: dict[str, Any], reader: Any, writer: Any) -> dict[str, Any
         "source_sha256": digest,
         "result": _safe_json(_encode_host_argument(result)),
         "stdout": output,
-        "observed_calls": observed_calls,
+        "observed_calls": channel.observed,
         "duration_ms": round(duration_ms, 3),
         "language_policy": "full-python.same-user.v1",
         "execution_mode": "same_user",
@@ -353,16 +386,20 @@ def _wait_for_gate() -> None:
     raise TimeoutError("mutation worker ownership gate was not released")
 
 
-def _protocol_writer() -> Any:
-    duplicate = os.dup(sys.stdout.fileno())
-    return os.fdopen(
-        duplicate, "w", encoding="utf-8", newline="\n", buffering=1
-    )
+def _private_protocol() -> tuple[Any, Any]:
+    # Never expose host replies to input(), os.read(0, ...), or ordinary
+    # child processes. Keep fd 1 away from the protocol even after capture.
+    reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+    writer = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
+    sys.stdout.flush()
+    with open(os.devnull, "r+b", buffering=0) as null:
+        os.dup2(null.fileno(), 0)
+        os.dup2(null.fileno(), 1)
+    return reader, writer
 
 
 def main() -> int:
-    protocol_in = sys.stdin.buffer
-    protocol_out = _protocol_writer()
+    protocol_in, protocol_out = _private_protocol()
     try:
         _wait_for_gate()
         line = protocol_in.readline()
@@ -390,6 +427,7 @@ def main() -> int:
     protocol_out.write(json.dumps(response, separators=(",", ":")) + "\n")
     protocol_out.flush()
     protocol_out.close()
+    protocol_in.close()
     return 0 if response.get("ok") else 2
 
 

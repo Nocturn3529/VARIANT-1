@@ -313,3 +313,37 @@ fn missing_or_unusable_keys_never_get_created_or_replaced_by_a_read() -> Result<
     assert_eq!(store.model_receipt(&sid, &route())?, Some(evidence()));
     Ok(())
 }
+
+#[test]
+fn a_damaged_optional_receipt_never_replays_a_choice_or_overwrites_the_valid_neighbor() -> Result<()>
+{
+    let profile = Fixture::new()?;
+    let first = profile.signed()?;
+    let neighbor = {
+        let store = profile.open()?;
+        let id = store.create("", "neighbor")?.session_id;
+        store.set_model_route_checked(&id, &route(), Some(&evidence()))?;
+        id
+    };
+    let pristine = profile.raw(&first)?;
+    let other = profile.raw(&neighbor)?;
+    let mut broken: Value = serde_json::from_str(&pristine)?;
+    broken[PRIVATE] = "invalid".into();
+    let damaged = broken.to_string();
+    profile.replace(&first, &damaged)?;
+    for _ in 0..2 {
+        let store = profile.open()?;
+        assert_eq!(store.model_route(&first)?, Some(route()));
+        assert!(store.model_receipt(&first, &route())?.is_none());
+        assert_eq!(store.model_receipt(&neighbor, &route())?, Some(evidence()));
+        drop(store);
+        assert_eq!(profile.raw(&first)?, damaged);
+        assert_eq!(profile.raw(&neighbor)?, other);
+    }
+    profile.replace(&first, &pristine)?;
+    assert_eq!(
+        profile.open()?.model_receipt(&first, &route())?,
+        Some(evidence())
+    );
+    Ok(())
+}

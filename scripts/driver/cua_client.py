@@ -72,10 +72,15 @@ def driver_command() -> list[str]:
             or binary.resolve() != binary or not os.access(binary, os.X_OK)
             or stamp.read_text(encoding="utf-8").strip() != DRIVER_VERSION):
         raise CuaDriverError("Run scripts/driver/install-cua-driver.js to install the pinned CI driver")
-    return [str(binary), "mcp"]
+    # Bare MCP advertises only the four high-level tools. The Windows and
+    # Linux checks use individual tools and own their runtime until EOF.
+    # macOS passes the binary to MacDriverDaemon for its private socket.
+    if sys.platform == "darwin":
+        return [str(binary), "mcp"]
+    return [str(binary), "mcp", "--embedded", "--direct"]
 
 
-DRIVER_VERSION = "0.57.0"
+DRIVER_VERSION = Path(__file__).with_name("cua-driver.version").read_text(encoding="ascii").strip()
 
 
 @contextmanager

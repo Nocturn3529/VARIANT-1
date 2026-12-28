@@ -64,12 +64,50 @@ class _ProtocolEmitter:
             stream, max_bytes=self.max_frame_bytes
         )
         self.output_positions = count(1)
+        self._background_lock = threading.Lock()
+        self._active: str | None = None
+        self._budget = _positive_env_int("VARIANT1_KERNEL_STREAM_CELL_BYTES", 16 * 1024 * 1024)
+        self._remaining = self._budget
+        self._frames = 256
+
+    def active(self, request_id: str | None) -> None:
+        with self._background_lock:
+            self._active = request_id
+            if request_id:
+                self._remaining = self._budget
+                self._frames = 256
+
+    def _admit_output(self, request_id: str | None, fields: dict[str, Any]) -> bool:
+        # A shared allowance for raw file descriptors, threads without an
+        # admission and tasks from *all* older cells. No lifecycle events here.
+        with self._background_lock:
+            if request_id and request_id == self._active:
+                return True
+            if not self._frames or not self._remaining:
+                return False
+            if "text" in fields:
+                raw = fields["text"].encode("utf-8")
+                if len(raw) > self._remaining:
+                    fields["text"] = utf8_prefix(raw, self._remaining).decode("utf-8")
+                size = min(len(raw), self._remaining)
+            else:
+                if not request_id:
+                    return False
+                size = len(json.dumps(fields, ensure_ascii=False).encode("utf-8"))
+                if size > self._remaining:
+                    return False
+            self._remaining -= size
+            self._frames -= 1
+            return True
 
     def emit(
         self, frame_type: str, request_id: str | None = None, **fields: Any
     ) -> None:
-        if frame_type in _ORDERED_OUTPUT and "output_position" not in fields:
-            fields["output_position"] = next(self.output_positions)
+        if frame_type in _ORDERED_OUTPUT:
+            if not self._admit_output(request_id, fields):
+                return
+            if "output_position" not in fields:
+                fields["output_position"] = next(self.output_positions)
         self.writer.write(event_frame(request_id, frame_type, **fields))
 
 
@@ -180,7 +218,29 @@ class _EventTextStream(io.TextIOBase):
         if not text:
             return 0
         raw = text.encode("utf-8", errors="replace")
+        self._write_bytes(raw, complete=True)
+        return len(text)
+
+    def _write_bytes(self, raw: bytes, *, complete: bool = False) -> None:
         request_id = self.context.current_request_id()
+        with self.budget.write_lock:
+            key = (self, request_id)
+            if complete and key not in self.budget.incomplete:
+                self._write_complete(request_id, raw)
+                return
+            raw = self.budget.incomplete.pop(key, b"") + raw
+            text, consumed = codecs.utf_8_decode(raw, "replace", False)
+            if consumed < len(raw):
+                # At most three bytes per stream and request. Older tasks
+                # cannot evict either foreground stream.
+                if not self.budget.background(request_id) or len(self.budget.incomplete) < 16:
+                    self.budget.incomplete[key] = raw[consumed:]
+                else:
+                    text += "\ufffd"
+            if text:
+                self._write_complete(request_id, text.encode("utf-8"))
+
+    def _write_complete(self, request_id: str | None, raw: bytes) -> None:
         with self.budget.write_lock:
             self.budget.switch_to(self)
             head, tail = self.budget.split(request_id, raw)
@@ -196,7 +256,6 @@ class _EventTextStream(io.TextIOBase):
                 )
             if tail:
                 self.budget.retain_tail(self, tail)
-        return len(text)
 
 
 class _EventBinaryStream(io.RawIOBase):
@@ -208,7 +267,7 @@ class _EventBinaryStream(io.RawIOBase):
 
     def write(self, value: Any) -> int:
         raw = bytes(value)
-        self.owner.write(raw.decode("utf-8", errors="replace"))
+        self.owner._write_bytes(raw)
         return len(raw)
 
     def flush(self) -> None:
@@ -224,8 +283,7 @@ class _CellStreamBudget:
         self.tail_seen = 0
         self.tail_size = 0
         self.tail = deque()
-        self.background_id: str | None = None
-        self.background_room = self.max_bytes
+        self.incomplete: dict[tuple[_EventTextStream, str | None], bytes] = {}
         self.write_lock = threading.RLock()
         self.background = background
         self.current_stream: _EventTextStream | None = None
@@ -241,17 +299,11 @@ class _CellStreamBudget:
                 self.current_stream.flush()
 
     def split(self, request_id: str | None, raw: bytes) -> tuple[bytes, bytes]:
-        if request_id is None:
+        if not request_id or self.background(request_id):
             return raw, b""
-        if self.background(request_id):
-            if request_id != self.background_id:
-                self.background_id = request_id
-                self.background_room = self.max_bytes
-            head = utf8_prefix(raw, self.background_room)
-            self.background_room -= len(head)
-            return head, b""
         if request_id != self.request_id:
-            self.finish(self.request_id)
+            if self.request_id is not None:
+                self.finish(self.request_id)
             self.request_id = request_id
         head = utf8_prefix(raw, self.head_room)
         self.head_room = self.head_room - len(head) if len(head) == len(raw) else 0
@@ -282,6 +334,9 @@ class _CellStreamBudget:
 
     def finish(self, request_id: str | None) -> None:
         with self.write_lock:
+            for (stream, origin), raw in list(self.incomplete.items()):
+                del self.incomplete[stream, origin]
+                stream._write_complete(origin, raw.decode("utf-8", "replace").encode("utf-8"))
             self.flush()
             if not request_id or request_id != self.request_id:
                 return
@@ -719,6 +774,10 @@ class ReplWorker:
             if current is None:
                 return False
             filename = str(getattr(current.f_code, "co_filename", "") or "")
+            if current.f_code is JsonLineWriter.write.__code__:
+                # Leave any partially written frame intact. Task cancellation
+                # takes effect at the next yield or settlement.
+                return False
             if filename.startswith("<variant1-cell:"):
                 return True
             current = current.f_back
@@ -777,15 +836,12 @@ class ReplWorker:
                 and target_id == self.active_id
                 and self.active_task is not None
                 and not self.active_task.done()
+                and self._active_phase == "executing"
             ):
                 matched = True
-                if self._active_phase == "executing":
-                    self._signal_target = target_id
-                    task = self.active_task
-            elif target_id and (
-                target_id in self._queued_execution_ids
-                or target_id in self.in_flight
-            ):
+                self._signal_target = target_id
+                task = self.active_task
+            elif target_id and target_id in self._queued_execution_ids:
                 self._pending_interrupts.add(target_id)
                 pending = True
                 matched = True
@@ -997,7 +1053,7 @@ class ReplWorker:
             payload["error"] = _strict_copy(dict(error))
         self.emitter.emit("done", request_id, **payload)
 
-    async def _execute(self, request: dict[str, Any]) -> None:
+    async def _execute(self, request: dict[str, Any]) -> dict[str, Any]:
         request_id = str(request["id"])
         source = str(request.get("code") or "")
         admission = request.get("admission")
@@ -1008,15 +1064,13 @@ class ReplWorker:
             or int(admission.get("generation") or 0) != self.generation
         ):
             self.control_read_allowed.set()
-            self._done(
-                request_id,
+            return dict(
                 status="error",
                 error={
                     "code": "invalid_execution_admission",
                     "message": "Execution admission is absent, stale, or malformed.",
                 },
             )
-            return
         self.execution_count += 1
         filename = (
             f"<variant1-cell:{self.generation}:{self.execution_count}:"
@@ -1025,12 +1079,19 @@ class ReplWorker:
         admission_token = self.context.bind_admission(admission)
         self.context.bridge.bind_execution_origin()
         self.context.capture_namespace_before()
+        self.emitter.active(request_id)
         status = "ok"
         error: dict[str, Any] | None = None
         try:
             compiled, has_result = _compile_cell(source, filename, self.future_flags)
-            self.future_flags |= compiled.co_flags & _FUTURE_FLAGS
             _retain_cell_source(compiled, source)
+            # Task.cancel() alone cannot interrupt synchronous compilation.
+            # Order the evaluation decision with the reader's acceptance,
+            # independently of when the process actually delivers SIGINT.
+            with self._interrupt_lock:
+                if self._signal_target == request_id or self.stopping:
+                    raise asyncio.CancelledError
+            self.future_flags |= compiled.co_flags & _FUTURE_FLAGS
             outcome = eval(compiled, self.context.namespace, self.context.namespace)
             if inspect.isawaitable(outcome):
                 self.control_read_allowed.set()
@@ -1083,8 +1144,9 @@ class ReplWorker:
                     "message": message,
                 }
         finally:
-            if self.active_id == request_id:
-                self._active_phase = "finishing"
+            with self._interrupt_lock:
+                if self.active_id == request_id:
+                    self._active_phase = "finishing"
             self._diagnostic("post:flush:start")
             self.stream_budget.finish(request_id)
             with suppress(Exception):
@@ -1119,15 +1181,9 @@ class ReplWorker:
             self.context.reset_admission(admission_token)
             self._diagnostic("post:done")
             self.control_read_allowed.set()
-        self._done(
-            request_id,
-            status=status,
-            error=error,
-            execution_count=self.execution_count,
-        )
+        return dict(status=status, error=error, execution_count=self.execution_count)
 
-    async def _control_operation(self, request: dict[str, Any]) -> None:
-        request_id = str(request["id"])
+    async def _control_operation(self, request: dict[str, Any]) -> dict[str, Any]:
         operation = str(request["type"])
         try:
             if operation == "mount":
@@ -1160,7 +1216,7 @@ class ReplWorker:
                 }
             else:
                 raise ValueError(f"unsupported control operation: {operation}")
-            self._done(request_id, status="ok", result=result)
+            return dict(status="ok", result=result)
         except BaseException as exc:
             message = _safe_exception_text(exc)
             code = (
@@ -1168,8 +1224,7 @@ class ReplWorker:
                 if operation == "capsule_restore" and isinstance(exc, CapsuleRestoreUnknownEffect)
                 else "repl_control_error"
             )
-            self._done(
-                request_id,
+            return dict(
                 status="error",
                 error={
                     "code": code,
@@ -1184,14 +1239,13 @@ class ReplWorker:
             return
         request_id = self.active_id
         try:
-            await task
+            terminal = await task
         except BaseException as exc:
             cancelled = isinstance(
                 exc, (asyncio.CancelledError, KeyboardInterrupt)
             )
             message = _safe_exception_text(exc)
-            self._done(
-                request_id,
+            terminal = dict(
                 status="cancelled" if cancelled else "error",
                 error={
                     "code": "kernel_cell_cancelled" if cancelled else "kernel_request_error",
@@ -1200,6 +1254,7 @@ class ReplWorker:
                 },
             )
         finally:
+            self.emitter.active(None)
             self.control_read_allowed.set()
             with self._interrupt_lock:
                 self.in_flight.discard(request_id)
@@ -1210,6 +1265,9 @@ class ReplWorker:
                 self.active_task = None
                 self.active_id = ""
                 self._active_phase = "idle"
+        # A task can return normally but still settle as cancelled if a
+        # synchronous call requested cancellation. Only the awaiter replies.
+        self._done(request_id, **terminal)
 
     async def serve(self) -> int:
         self.loop = asyncio.get_running_loop()
@@ -1343,7 +1401,7 @@ class ReplWorker:
                 self._queued_execution_ids.discard(request_id)
                 self.active_id = request_id
                 self.active_task = task
-                self._active_phase = "executing"
+                self._active_phase = "executing" if operation == "execute" else "control"
                 pending_interrupt = request_id in self._pending_interrupts
                 if pending_interrupt:
                     self._pending_interrupts.discard(request_id)

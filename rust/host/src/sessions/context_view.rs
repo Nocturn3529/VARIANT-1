@@ -36,10 +36,13 @@ fn extent(db: &Connection, owner: &SessionHead, ids: &[String], pin: &Value) -> 
         head_node_id: node,
         ..owner.clone()
     };
-    ensure!(
-        Canonical::read(db, &prefix, &Value::Null)?.cursor == *pin,
-        "context prefix changed"
-    );
+    // Revalidate an earlier head against its own ancestry, including fork edges.
+    let canonical = if count == ids.len() {
+        Canonical::read_ancestry(db, &prefix, &Value::Null, ids)?
+    } else {
+        Canonical::read(db, &prefix, &Value::Null)?
+    };
+    ensure!(canonical.cursor == *pin, "context prefix changed");
     Ok(count)
 }
 
@@ -147,6 +150,13 @@ impl SessionStore {
                 "context session unavailable"
             );
             let mut ids = history::ancestry(db, &owner.conversation_id, &owner.head_node_id)?;
+            // A legacy capture can select a shorter list. An authorization receipt
+            // still describes the current complete branch, not that old prefix.
+            let cursor = if pin.is_null() || action == "authorize" {
+                Canonical::read_ancestry(db, &owner, &Value::Null, &ids)?.cursor
+            } else {
+                pin.clone()
+            };
             let count = if pin.is_null() {
                 ids.len()
             } else if pin.get("index_order").is_some() {
@@ -154,11 +164,6 @@ impl SessionStore {
                 ids.len()
             } else {
                 extent(db, &owner, &ids, pin)?
-            };
-            let cursor = if pin.is_null() || action == "authorize" {
-                Canonical::read(db, &owner, &Value::Null)?.cursor
-            } else {
-                pin.clone()
             };
             let mut result =
                 json!({"chat_id":reader,"source_chat_id":sid,"child_id":child,"cursor":cursor});
@@ -200,4 +205,47 @@ impl SessionStore {
             Ok(result)
         })
     }
+}
+
+#[test]
+#[ignore = "opt-in timing probe, use --ignored --nocapture"]
+fn measure_context_prefix_and_writer_wait() -> Result<()> {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Instant;
+
+    let profile = tempfile::tempdir()?;
+    let store = SessionStore::open(profile.path())?;
+    let mut head = store.active()?;
+    for i in 0..5 {
+        let messages = (0..100)
+            .map(
+                |j| json!({"role":"user","text":"q".repeat(1024),"ticket_id":format!("q-{i}-{j}")}),
+            )
+            .collect::<Vec<_>>();
+        head = store.append(&head, &messages)?;
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            let (ready, start) = sync_channel(0);
+            let writer = store.clone();
+            let waiting = std::thread::spawn(move || -> Result<_> {
+                start.recv()?;
+                let timer = Instant::now();
+                writer.read(|_| Ok(timer.elapsed()))
+            });
+            let (walk, hash) = store.read(|snapshot| {
+                ready.send(())?;
+                let timer = Instant::now();
+                let ids =
+                    history::ancestry(snapshot.db, &head.conversation_id, &head.head_node_id)?;
+                let walk = timer.elapsed();
+                let timer = Instant::now();
+                let canonical = Canonical::read_ancestry(snapshot.db, &head, &Value::Null, &ids)?;
+                assert_eq!(canonical.cursor["node_count"], (i + 1) * 100);
+                Ok((walk, timer.elapsed()))
+            })?;
+            samples.push((walk, hash, waiting.join().unwrap()?));
+        }
+        eprintln!("{} records, ancestry / cursor hash and projection / shared writer lock wait {samples:?}", (i+1)*100);
+    }
+    Ok(())
 }

@@ -11,6 +11,45 @@ enum Action {
     Close,
 }
 
+fn recording_meter(ui: &mut Ui, panel: &Dictation, start: Instant) {
+    let quiet = settings::reduced_motion(ui.ctx());
+    let elapsed = start.elapsed().as_secs_f32();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Recording").font(semibold(15.)).color(PAPER));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let seconds = elapsed as u32;
+            ui.label(
+                RichText::new(format!("{:02}:{:02} / 02:00", seconds / 60, seconds % 60))
+                    .monospace()
+                    .size(12.)
+                    .color(GREEN),
+            );
+        });
+    });
+    if !quiet && let Some(peaks) = panel.peaks() {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 0., INK);
+        let field = rect.shrink(10.);
+        let step = field.width() / peaks.len() as f32;
+        for (i, level) in peaks.into_iter().enumerate() {
+            let h = ((level as f32 / 32768.).sqrt() * field.height())
+                .round()
+                .max(1.);
+            let center = field.left_center() + vec2((i as f32 + 0.5) * step, 0.);
+            let tone = if level == 0 { EDGE } else { GREEN };
+            p.rect_filled(
+                Rect::from_center_size(center, vec2((step * 0.53).round(), h)),
+                0.,
+                tone,
+            );
+        }
+    }
+    ui.weak("Switching away or cancelling discards the recording.");
+    ui.ctx()
+        .request_repaint_after(Duration::from_millis(if quiet { 500 } else { 100 }));
+}
+
 impl Desktop {
     pub(super) fn tick_dictation(&mut self, ctx: &Context) {
         let quitting = self.quit_active();
@@ -66,7 +105,10 @@ impl Desktop {
         );
         hit.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Dictate a message"));
         self.manager.watch("Dictate", &hit);
-        let color = if hit.hovered() && enabled {
+        if enabled && (hit.hovered() || hit.has_focus()) {
+            ui.painter().rect_filled(bounds, 0., RAISED);
+        }
+        let color = if (hit.hovered() || hit.has_focus()) && enabled {
             PAPER
         } else if enabled {
             MUTED
@@ -89,67 +131,73 @@ impl Desktop {
     pub(super) fn dictation_modal(&mut self, ctx: &Context) {
         let Some(panel) = &self.dictation else { return };
         let mut action = None;
-        let modal=Modal::new(Id::unique("dictation")).frame(Frame::new().fill(PANEL).inner_margin(22).stroke((1.,EDGE))).show(ctx,|ui|{
-            ui.set_width((ctx.content_rect().width()-76.).clamp(245.,410.));
-            ui.heading("Dictation");
-            ui.add_space(8.);
-            if let Some(provider)=panel.provider() {
-                ui.strong(&provider.name);
-                ui.weak(provider.endpoint());
-                ui.add_space(10.);
-            }
-            let primary=match &panel.phase {
-                Phase::Loading=>{
-                    ui.label("Checking the transcription provider…");
-                    ctx.request_repaint_after(Duration::from_millis(250));
-                    None
+        let modal = Modal::new(Id::unique("dictation"))
+            .frame(composer::popup_frame(20))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 72.).clamp(210., 416.));
+                ui.spacing_mut().item_spacing = vec2(8., 10.);
+                ui.horizontal(|ui| {
+                    let (dash, _) = ui.allocate_exact_size(vec2(13.,3.), Sense::hover());
+                    ui.painter().rect_filled(dash, 0., GREEN);
+                    ui.label(RichText::new("VOICE").monospace().size(11.).color(SECONDARY));
+                });
+                ui.label(RichText::new("Dictation").font(semibold(22.)).color(PAPER));
+                if let Some(provider) = panel.provider() {
+                    ui.add(Label::new(RichText::new(&provider.name).font(semibold(14.))).wrap());
+                    ui.add(Label::new(RichText::new(provider.endpoint()).monospace().size(11.).color(SECONDARY)).wrap());
                 }
-                Phase::Ready=>{
-                    ui.label("Record up to two minutes. You can review the destination before sending any audio.");
-                    if !panel.notice.is_empty(){ui.weak(panel.notice);}
-                    Some((Action::Record,"Record"))
-                }
-                Phase::Recording(start)=>{
-                    ui.colored_label(GREEN,format!("Recording  ·  {:.1} s",start.elapsed().as_secs_f32()));
-                    ui.weak("Switching away or cancelling discards the recording.");
-                    ctx.request_repaint_after(Duration::from_millis(100));
-                    Some((Action::Stop,"Stop recording"))
-                }
-                Phase::Review(clip)=>{
-                    ui.label(format!("Send this {:.1} s recording to the transcription provider shown above?",clip.seconds()));
-                    if panel.provider().is_some_and(|p|p.external()) {
-                        ui.weak("This provider processes audio remotely and may charge for use.");
+                ui.separator();
+                let primary = match &panel.phase {
+                    Phase::Loading => {
+                        ui.label("Checking the transcription provider…");
+                        ctx.request_repaint_after(Duration::from_millis(250));
+                        None
                     }
-                    ui.weak("You can read the transcript before adding it to your draft.");
-                    Some((Action::Send,"Transcribe"))
-                }
-                Phase::Pending{..}=>{
-                    ui.label("Transcribing…");
-                    ui.weak("Cancelling may not stop processing at the provider.");
-                    ctx.request_repaint_after(Duration::from_millis(300));
-                    None
-                }
-                Phase::Transcript(text)=>{
-                    ScrollArea::vertical().max_height((ctx.content_rect().height()-240.).clamp(70.,200.)).show(ui,|ui|{
-                        ui.add(Label::new(text.as_str()).selectable(true).wrap());
-                    });
-                    ui.weak("Add this text to the current draft. You can edit it before sending.");
-                    Some((Action::Insert,"Add to draft"))
-                }
-                Phase::Failed(message)=>{ui.label(*message);None}
-            };
-            ui.add_space(12.);
-            ui.horizontal_wrapped(|ui|{
-                if let Some((kind,label))=primary {
-                    let hit=ui.button(label);
-                    self.manager.watch(label,&hit);
-                    if hit.clicked(){action=Some(kind);}
-                }
-                let cancel=ui.button(if matches!(panel.phase,Phase::Failed(_)){"Close"}else{"Cancel"});
-                self.manager.watch("Cancel dictation",&cancel);
-                if cancel.clicked(){action=Some(Action::Close);}
+                    Phase::Ready => {
+                        ui.label("Record up to two minutes. You can review the destination before sending any audio.");
+                        if !panel.notice.is_empty(){ui.weak(panel.notice);}
+                        Some((Action::Record, "Record"))
+                    }
+                    Phase::Recording(start) => {
+                        recording_meter(ui, panel, *start);
+                        Some((Action::Stop, "Stop recording"))
+                    }
+                    Phase::Review(clip) => {
+                        ui.label(format!("Send this {:.1} s recording to the transcription provider shown above?", clip.seconds()));
+                        if panel.provider().is_some_and(|p|p.external()) {
+                            ui.weak("This provider processes audio remotely and may charge for use.");
+                        }
+                        ui.weak("You can read the transcript before adding it to your draft.");
+                        Some((Action::Send, "Transcribe"))
+                    }
+                    Phase::Pending{..} => {
+                        ui.label("Transcribing…");
+                        ui.weak("Cancelling may not stop processing at the provider.");
+                        ctx.request_repaint_after(Duration::from_millis(300));
+                        None
+                    }
+                    Phase::Transcript(text) => {
+                        ScrollArea::vertical().max_height((ctx.content_rect().height()-280.).clamp(54.,220.)).show(ui, |ui| {
+                            ui.add(Label::new(text.as_str()).selectable(true).wrap());
+                        });
+                        ui.weak("Add this text to the current draft. You can edit it before sending.");
+                        Some((Action::Insert, "Add to draft"))
+                    }
+                    Phase::Failed(message) => { ui.label(*message); None }
+                };
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding=vec2(13.,8.);
+                    if let Some((kind, label)) = primary {
+                        let hit = ui.add(Button::new(RichText::new(label).font(semibold(13.)).color(INK)).fill(PAPER));
+                        self.manager.watch(label, &hit);
+                        if hit.clicked(){ action=Some(kind); }
+                    }
+                    let cancel=ui.button(if matches!(panel.phase,Phase::Failed(_)){"Close"}else{"Cancel"});
+                    self.manager.watch("Cancel dictation", &cancel);
+                    if cancel.clicked(){action=Some(Action::Close);}
+                });
             });
-        });
         let Some(panel) = &mut self.dictation else {
             return;
         };

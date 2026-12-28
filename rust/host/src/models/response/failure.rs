@@ -21,14 +21,21 @@ fn status(error: &Value) -> Option<u16> {
             continue;
         };
         match raw.trim().to_ascii_lowercase().as_str() {
+            "subscription_sharing_invalid_user" => return Some(401),
+            "subscription_sharing_unsupported_capability" => return Some(400),
+            "subscription_sharing_user_not_eligible"
+            | "subscription_sharing_route_not_supported" => return Some(403),
             "rate_limit"
             | "rate_limited"
             | "rate_limit_error"
             | "rate_limit_exceeded"
             | "too_many_requests"
+            | "subscription_sharing_usage_limit_exceeded"
             | "usage_limit_reached"
             | "resource_exhausted" => return Some(429),
-            "service_unavailable"
+            "subscription_sharing_usage_unavailable"
+            | "subscription_sharing_user_unavailable"
+            | "service_unavailable"
             | "temporarily_unavailable"
             | "overloaded_error"
             | "unavailable" => return Some(503),
@@ -128,6 +135,18 @@ mod tests {
     #[test]
     fn failure_frames_hide_provider_details_and_keep_only_typed_hints() {
         for (wire, frame, code, delay) in [
+            (
+                Endpoint::Responses,
+                json!({"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"private"}}}),
+                json!(429),
+                json!(null),
+            ),
+            (
+                Endpoint::Responses,
+                json!({"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_unavailable","message":"private"}}}),
+                json!(503),
+                json!(null),
+            ),
             (
                 Endpoint::Anthropic,
                 json!({"type":"error","error":{"type":"overloaded_error","message":"private"}}),

@@ -264,7 +264,7 @@ pub(super) fn render(
     endpoint: Endpoint,
 ) -> Result<(String, Vec<Value>), ResponseError> {
     let mut used = HashSet::new();
-    let mut pending = HashMap::new();
+    let mut pending = HashMap::<String, Link>::new();
     let mut observations = ToolParts::default();
     let mut rendered = Vec::with_capacity(messages.len());
     let mut system = Vec::new();
@@ -276,15 +276,26 @@ pub(super) fn render(
             _ => return Err(ResponseError::InvalidMessages),
         };
         if role == "tool" {
-            let mut id = source_id(&raw["tool_call_id"]);
-            if id.is_empty() {
-                id = source_id(&raw["id"]);
+            let id = raw
+                .get("tool_call_id")
+                .or_else(|| raw.get("id"))
+                .map_or("", source_id);
+            if ["tool_call_id", "id"].iter().any(|key| {
+                raw.get(key)
+                    .is_some_and(|value| value.as_str() != Some(id) || id.is_empty())
+            }) || raw.get("is_error").is_some_and(|v| !v.is_boolean())
+                || raw.get("tool_calls").is_some()
+            {
+                return Err(ResponseError::InvalidMessages);
             }
             let link = if id.is_empty() && pending.len() == 1 {
                 pending.drain().next().unwrap().1
             } else {
                 pending.remove(id).ok_or(ResponseError::InvalidMessages)?
             };
+            if raw.get("name").is_some_and(|name| *name != link.name) {
+                return Err(ResponseError::InvalidMessages);
+            }
             let result = tool_result(raw, id, link, endpoint, &mut observations)?;
             if endpoint.chat_completions() {
                 rendered.push(result);
@@ -306,9 +317,7 @@ pub(super) fn render(
             }
             continue;
         }
-        if !observations.images.is_empty()
-            || (endpoint == Endpoint::Responses && !pending.is_empty())
-        {
+        if !observations.images.is_empty() || !pending.is_empty() {
             return Err(ResponseError::InvalidMessages);
         }
         let mut blocks = content(&raw["content"], role, endpoint)?;

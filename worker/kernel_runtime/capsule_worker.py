@@ -12,18 +12,19 @@ from contextlib import suppress
 import dataclasses
 import functools
 import hashlib
-import importlib
 import importlib.metadata
 import io
 import json
 import keyword
 import math
 import platform
+import struct
 import sys
 import types
 from typing import Any, Callable, Iterable
 
 from core_invariants import canonical_json_bytes as _canonical_json_bytes
+from . import runtime_profile
 from .capsule_contracts import (
     CapsuleRestoreUnknownEffect,
     SERIALIZER_REGISTRY_SCHEMA,
@@ -404,16 +405,169 @@ def _dataclass_document(value: Any) -> dict[str, Any]:
     }
 
 
-def _resolve_qualname(module_name: str, qualname: str) -> Any:
-    value: Any = importlib.import_module(module_name)
-    for part in qualname.split("."):
-        if not part or part == "<locals>":
-            raise ValueError("dataclass qualified name is not importable")
-        value = getattr(value, part)
+# A granted payload identifies stored bytes, not executable constructors.
+# Keep the only reviewed fields codec bound to the already loaded class.
+_PROFILE = runtime_profile.KernelRuntimeProfile
+_PROFILE_FIELDS = ("profile_id", "revision", "python_major_minor", "packages")
+_PROFILE_SLOTS = {name: vars(_PROFILE)[name] for name in _PROFILE_FIELDS}
+_RESTORE_TYPES = {
+    "bytes.v1": {"builtins.bytes"},
+    "text.utf8.v1": {"builtins.str"},
+    "json.strict.v1": {f"builtins.{k}" for k in ("bool", "int", "float", "list", "dict", "NoneType")},
+    "tuple.tree.v1": {"builtins.tuple"},
+    "dataclass.fields.v1": {"kernel_runtime.runtime_profile.KernelRuntimeProfile"},
+    "numpy.npy.v1": {"numpy.ndarray"},
+    "safetensors.numpy.v1": {"builtins.dict"},
+    "pandas.arrow.v1": {
+        f"pandas.{k}" for k in (
+            "DataFrame", "Series", "Index", "MultiIndex", "RangeIndex", "DatetimeIndex",
+            "CategoricalIndex", "TimedeltaIndex", "PeriodIndex", "IntervalIndex",
+        )
+    },
+    "arrow.ipc.v1": {"pyarrow.lib.Table", "pyarrow.lib.RecordBatch"},
+}
+_PROFILE_INIT = _PROFILE.__init__
+
+
+def _profile_type_available() -> bool:
+    return (
+        vars(runtime_profile).get("KernelRuntimeProfile") is _PROFILE
+        and _PROFILE.__module__ == "kernel_runtime.runtime_profile"
+        and _PROFILE.__qualname__ == "KernelRuntimeProfile"
+        and _PROFILE.__init__ is _PROFILE_INIT
+        and _PROFILE.__new__ is object.__new__
+        and not hasattr(_PROFILE, "__post_init__")
+        and tuple(_PROFILE.__dataclass_fields__) == _PROFILE_FIELDS
+        and tuple(f.name for f in dataclasses.fields(_PROFILE) if f.init) == _PROFILE_FIELDS
+        and all(vars(_PROFILE).get(k) is slot for k, slot in _PROFILE_SLOTS.items())
+    )
+
+
+def _restore_profile(raw: bytes, requirements: dict[str, Any]) -> Any:
+    document = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(document, dict)
+        or document.get("schema") != "variant1.dataclass-fields.v1"
+        or not _profile_type_available()
+        or any(
+            row.get("module") != _PROFILE.__module__
+            or row.get("qualname") != _PROFILE.__qualname__
+            for row in (document, requirements)
+        )
+    ):
+        raise ValueError("unreviewed or changed capsule dataclass")
+    fields = document.get("fields")
+    if not isinstance(fields, list) or len(fields) != len(_PROFILE_FIELDS):
+        raise ValueError("invalid capsule profile fields")
+    values = {}
+    for name, pair in zip(_PROFILE_FIELDS, fields):
+        if not isinstance(pair, list) or len(pair) != 2 or pair[0] != name:
+            raise ValueError("changed capsule profile fields")
+        values[name] = _portable_tree_decode(pair[1])
+    if not (
+        type(values["profile_id"]) is str and type(values["revision"]) is int
+        and type(values["python_major_minor"]) is str and type(values["packages"]) is dict
+        and all(type(v) is str for v in values["packages"].values())
+    ):
+        raise ValueError("invalid capsule profile value")
+    # Neither __init__ nor post-init hooks run during a fields restore.
+    value = object.__new__(_PROFILE)
+    for key, slot in _PROFILE_SLOTS.items():
+        slot.__set__(value, values[key])
     return value
 
 
 _PANDAS_ARROW_METADATA_KEY = b"variant1:pandas-arrow"
+
+
+def _batch_shape(metadata: memoryview, *, dictionary: bool) -> tuple[int, int]:
+    """Check the IPC Message and RecordBatch FlatBuffers before decoding buffers."""
+    def read(fmt: str, pos: int) -> int:
+        if pos < 0 or pos + struct.calcsize(fmt) > len(metadata):
+            raise ValueError("invalid Arrow batch metadata offset")
+        return struct.unpack_from(fmt, metadata, pos)[0]
+
+    def field(table: int, slot: int) -> int:
+        vtable = table - read("<i", table)
+        entry = 4 + 2 * slot
+        if entry + 2 > read("<H", vtable):
+            return 0
+        offset = read("<H", vtable + entry)
+        return table + offset if offset else 0
+
+    def target(table: int, slot: int) -> int:
+        pos = field(table, slot)
+        if not pos:
+            raise ValueError("missing Arrow batch metadata")
+        return pos + read("<I", pos)
+
+    # Message.header, optionally DictionaryBatch.data, then RecordBatch.
+    batch = target(read("<I", 0), 2)
+    if dictionary:
+        batch = target(batch, 1)
+    if field(batch, 3):  # BodyCompression
+        raise ValueError("compressed Arrow capsules are unsupported")
+    length = field(batch, 0)
+    rows = read("<q", length) if length else 0
+    nodes = target(batch, 1)
+    count = read("<I", nodes)
+    if rows < 0 or nodes + 4 + count * 16 > len(metadata):
+        raise ValueError("invalid Arrow batch size")
+    cells = 0
+    for index in range(count):
+        size = read("<q", nodes + 4 + index * 16)
+        if size < 0:
+            raise ValueError("invalid Arrow field length")
+        cells += size
+    return rows, cells
+
+
+def _checked_arrow_stream(raw: bytes) -> memoryview:
+    """Inspect the exact message stream decoded later, never footer-selected offsets."""
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    footer = int.from_bytes(raw[-10:-6], "little")
+    if raw[:6] != b"ARROW1" or raw[-6:] != b"ARROW1" or not 0 < footer < len(raw) - 18:
+        raise ValueError("invalid Arrow capsule file")
+    stream = memoryview(raw)[8:-10 - footer]
+    source = pa.BufferReader(stream)
+    rows = cells = 0
+    # MessageReader reads metadata and zero-copy body slices, without
+    # deserializing the schema, allocating arrays or decompressing buffers.
+    for index, message in enumerate(ipc.MessageReader.open_stream(source)):
+        if index == 0:
+            if message.type != "schema" or b"ARROW:extension:name" in bytes(message.metadata):
+                raise ValueError("unsupported Arrow capsule schema")
+            continue
+        if message.type not in {"dictionary", "record batch"}:
+            raise ValueError("unsupported Arrow capsule message")
+        length, fields = _batch_shape(
+            memoryview(message.metadata), dictionary=message.type == "dictionary"
+        )
+        rows += length
+        cells += fields
+        if index > 4096 or max(rows, cells) > _DEFAULT_LIMITS["max_container_items"]:
+            raise ValueError("Arrow capsule exceeds batch or element limit")
+    if source.tell() != len(stream):
+        raise ValueError("unexpected trailing Arrow messages")
+    return stream
+
+
+def _restore_arrow(raw: bytes) -> Any:
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    batches = []
+    retained = 0
+    with ipc.open_stream(_checked_arrow_stream(raw)) as reader:
+        for batch in reader:
+            batch.validate(full=True)
+            retained += batch.nbytes
+            if retained > _DEFAULT_LIMITS["max_value_bytes"]:
+                raise ValueError("Arrow capsule exceeds byte limit")
+            batches.append(batch)
+        return pa.Table.from_batches(batches, schema=reader.schema)
 
 
 def _pandas_arrow_table(value: Any) -> Any:
@@ -529,13 +683,8 @@ def _serializer_for(
         )
         return ("tuple.tree.v1", "") if valid else ("", reason)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        value_type = type(value)
-        module_name = str(getattr(value_type, "__module__", "") or "")
-        qualname = str(getattr(value_type, "__qualname__", "") or "")
-        if module_name in {"", "__main__"} or "<locals>" in qualname:
-            return "", "dataclass_type_not_importable"
-        if any(not field.init for field in dataclasses.fields(value)):
-            return "", "dataclass_non_init_field_unsupported"
+        if type(value) is not _PROFILE or not _profile_type_available():
+            return "", "dataclass_not_reviewed"
         field_values = tuple(
             getattr(value, field.name) for field in dataclasses.fields(value)
         )
@@ -714,7 +863,13 @@ def _capture_encoding(value: Any, serializer: str, *, byte_limit: int) -> tuple[
             retained.extend(chunk)
     except Exception:
         return total, "", b"", "serialization_error"
-    return total, digest.hexdigest(), bytes(retained), ""
+    body = bytes(retained)
+    if serializer in {"pandas.arrow.v1", "arrow.ipc.v1"}:
+        try:
+            _checked_arrow_stream(body)
+        except Exception:
+            return total, "", b"", "unsupported_arrow_layout"
+    return total, digest.hexdigest(), body, ""
 
 
 def _digest(value: Any, serializer: str, *, expected_bytes: int) -> str:
@@ -1145,49 +1300,70 @@ class KernelCapsuleWorker:
             )
         return response
 
-    def restore(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _restore_entries(self, payload: dict[str, Any]) -> list[tuple[dict[str, Any], bytes]]:
+        """Validate every grant's local envelope before calling any decoder."""
         if not isinstance(payload, dict) or payload.get("schema") != WORKER_CAPSULE_SCHEMA:
             raise ValueError("kernel capsule restore payload schema is unsupported")
         raw_values = payload.get("values")
-        if not isinstance(raw_values, list):
-            raise ValueError("kernel capsule restore values must be a list")
-
-        restored: dict[str, Any] = {}
-        formats: dict[str, tuple[str, str, str]] = {}
-        container_roots: dict[str, list[Any]] = {}
-        has_links = any(
-            isinstance(row, dict) and isinstance(row.get("requirements"), dict)
-            and "container_links_v1" in row["requirements"] for row in raw_values
-        )
+        if not isinstance(raw_values, list) or len(raw_values) > _DEFAULT_LIMITS["max_values"]:
+            raise ValueError("invalid kernel capsule value list")
+        descriptors = _registry_by_id()
+        formats = {}
+        entries = []
+        total = 0
         for item in raw_values:
             if not isinstance(item, dict):
                 raise ValueError("kernel capsule value entry must be an object")
-            name = str(item.get("name") or "")
+            name = item.get("name")
             if (
-                not name.isidentifier()
-                or keyword.iskeyword(name)
-                or name in self._protected_names
-                or _is_runtime_managed_name(name)
+                type(name) is not str or not name.isidentifier() or keyword.iskeyword(name)
+                or name in self._protected_names or _is_runtime_managed_name(name)
+                or name in formats
             ):
                 raise ValueError(f"kernel capsule variable {name!r} is not restorable")
-            try:
-                raw = base64.b64decode(str(item.get("data_b64") or ""), validate=True)
-            except Exception as exc:
-                raise ValueError(
-                    f"kernel capsule variable {name!r} has invalid base64"
-                ) from exc
-            expected_bytes = int(item.get("bytes") or 0)
-            expected_hash = str(item.get("sha256") or "")
-            if len(raw) != expected_bytes or hashlib.sha256(raw).hexdigest() != expected_hash:
-                raise ValueError(
-                    f"kernel capsule variable {name!r} failed integrity verification"
-                )
-            serializer = str(item.get("serializer") or "")
+            serializer = item.get("serializer")
+            descriptor = descriptors.get(serializer) or {}
+            req = item.get("requirements")
+            if (
+                not descriptor.get("available") or not isinstance(req, dict)
+                or type(req.get("serializer_revision")) is not int
+                or req["serializer_revision"] != descriptor["revision"]
+                or req.get("portable") is not descriptor["portable"]
+                or req.get("packages") != descriptor["packages"]
+                or item.get("type") not in _RESTORE_TYPES.get(serializer, ())
+            ):
+                raise ValueError(f"unsupported capsule codec or type for {name!r}")
+            size = item.get("bytes")
+            data = item.get("data_b64")
+            if (
+                type(size) is not int or not 0 <= size <= _DEFAULT_LIMITS["max_value_bytes"]
+                or type(data) is not str or len(data) != 4 * ((size + 2) // 3)
+            ):
+                raise ValueError(f"invalid capsule value size for {name!r}")
+            total += size
+            if total > _DEFAULT_LIMITS["max_total_value_bytes"]:
+                raise ValueError("capsule values exceed total byte limit")
+            raw = base64.b64decode(data, validate=True)
+            if len(raw) != size or hashlib.sha256(raw).hexdigest() != item.get("sha256"):
+                raise ValueError(f"kernel capsule variable {name!r} failed integrity verification")
+            identity = (serializer, item["sha256"], item["type"])
             alias = item.get("alias_of")
-            formats[name] = (serializer, expected_hash, str(item.get("type") or ""))
+            if alias and (type(alias) is not str or formats.get(alias) != identity):
+                raise ValueError(f"kernel capsule variable {name!r} has an invalid alias")
+            formats[name] = identity
+            entries.append((item, raw))
+        return entries
+
+    def restore(self, payload: dict[str, Any]) -> dict[str, Any]:
+        entries = self._restore_entries(payload)
+        restored: dict[str, Any] = {}
+        container_roots: dict[str, list[Any]] = {}
+        has_links = any("container_links_v1" in item["requirements"] for item, _ in entries)
+        for item, raw in entries:
+            name = item["name"]
+            serializer = item["serializer"]
+            alias = item.get("alias_of")
             if alias:
-                if not isinstance(alias, str) or alias not in restored or formats[alias] != formats[name]:
-                    raise ValueError(f"kernel capsule variable {name!r} has an invalid alias")
                 restored[name] = restored[alias]
                 continue
             if serializer == "text.utf8.v1":
@@ -1215,55 +1391,19 @@ class KernelCapsuleWorker:
                         f"kernel capsule variable {name!r} did not restore as a tuple"
                     )
             elif serializer == "dataclass.fields.v1":
-                document = json.loads(raw.decode("utf-8", errors="strict"))
-                if (
-                    not isinstance(document, dict)
-                    or document.get("schema") != "variant1.dataclass-fields.v1"
-                ):
-                    raise ValueError(
-                        f"kernel capsule variable {name!r} has an invalid dataclass document"
-                    )
-                value_type = _resolve_qualname(
-                    str(document.get("module") or ""),
-                    str(document.get("qualname") or ""),
-                )
-                if not dataclasses.is_dataclass(value_type):
-                    raise ValueError(
-                        f"kernel capsule variable {name!r} type is not a dataclass"
-                    )
-                raw_fields = document.get("fields")
-                if not isinstance(raw_fields, list):
-                    raise ValueError("dataclass field ledger is invalid")
-                field_values: dict[str, Any] = {}
-                for field_row in raw_fields:
-                    if (
-                        not isinstance(field_row, list)
-                        or len(field_row) != 2
-                        or type(field_row[0]) is not str
-                    ):
-                        raise ValueError("dataclass field entry is invalid")
-                    field_values[field_row[0]] = _portable_tree_decode(field_row[1])
-                expected_fields = {
-                    field.name for field in dataclasses.fields(value_type) if field.init
-                }
-                if set(field_values) != expected_fields:
-                    raise ValueError("dataclass field set does not match its type")
-                value = value_type(**field_values)
+                value = _restore_profile(raw, item["requirements"])
             elif serializer == "numpy.npy.v1":
                 import numpy as np
 
+                if not raw.startswith(b"\x93NUMPY"):
+                    raise ValueError("invalid NumPy capsule")
                 value = np.load(io.BytesIO(raw), allow_pickle=False)
             elif serializer == "pandas.arrow.v1":
-                import pyarrow.ipc as ipc
-
-                value = _restore_pandas_arrow(
-                    ipc.open_file(io.BytesIO(raw)).read_all()
-                )
+                value = _restore_pandas_arrow(_restore_arrow(raw))
             elif serializer == "arrow.ipc.v1":
                 import pyarrow as pa
-                import pyarrow.ipc as ipc
 
-                table = ipc.open_file(io.BytesIO(raw)).read_all()
+                table = _restore_arrow(raw)
                 if str(item.get("type") or "").endswith(".RecordBatch"):
                     batches = table.combine_chunks().to_batches()
                     value = batches[0] if batches else pa.RecordBatch.from_arrays(
@@ -1281,12 +1421,14 @@ class KernelCapsuleWorker:
                     f"kernel capsule variable {name!r} uses unsupported serializer "
                     f"{serializer!r}"
                 )
+            if _type_name(value) != item["type"]:
+                raise ValueError(f"capsule type changed for {name!r}")
             if has_links and serializer in {"json.strict.v1", "tuple.tree.v1"}:
                 links = (item.get("requirements") or {}).get("container_links_v1", [])
                 if type(links) is not list:
                     raise ValueError("invalid capsule container links")
                 value = _restore_container_links(name, value, links, container_roots)
-                if links and _digest(value, serializer, expected_bytes=expected_bytes) != expected_hash:
+                if links and _digest(value, serializer, expected_bytes=len(raw)) != item["sha256"]:
                     raise ValueError(f"container links change the value of {name!r}")
             restored[name] = value
 

@@ -15,6 +15,7 @@ struct Key {
     provider: String,
     model: String,
     wire: String,
+    slot: Option<[u8; 32]>,
 }
 
 impl Key {
@@ -24,6 +25,7 @@ impl Key {
             provider: provider.into(),
             model: profile.model().into(),
             wire: profile.wire_identity(provider, ""),
+            slot: profile.cooldown_slot(),
         }
     }
 }
@@ -36,18 +38,10 @@ struct Deadline {
 
 #[derive(Default)]
 pub(super) struct Cooldowns {
-    generation: Weak<ModelCatalog>,
     entries: HashMap<Key, Deadline>,
 }
 
 impl Cooldowns {
-    fn bind(&mut self, generation: &Weak<ModelCatalog>) {
-        if !self.generation.ptr_eq(generation) {
-            self.entries.clear();
-            self.generation = generation.clone();
-        }
-    }
-
     fn remaining(&self, key: &Key) -> u64 {
         self.entries.get(key).map_or(0, |item| {
             item.expires
@@ -102,12 +96,11 @@ impl Recovery {
         let key = Key::new(route, profile);
         let generation = catalog.model_generation();
         if policy.config["enabled"] == true {
-            let mut cooldowns = self
+            let cooldowns = self
                 .cooldowns
                 .lock()
                 .ok()
                 .context("Provider cooldowns unavailable.")?;
-            cooldowns.bind(&generation);
             let remaining = cooldowns.remaining(&key);
             ensure!(remaining == 0, CoolingDown(remaining));
         }
@@ -140,9 +133,6 @@ impl Permit<'_> {
             return None;
         }
         let mut deadlines = self.owner.cooldowns.lock().ok()?;
-        if !deadlines.generation.ptr_eq(&self.generation) {
-            return None;
-        }
         let status = match error {
             None if frame["outcome"] == "succeeded" => {
                 if deadlines
@@ -189,7 +179,9 @@ impl Permit<'_> {
         }
         let config = &self.policy.config;
         let remaining = config["max_attempts"].as_u64()?.saturating_sub(1);
-        let mut seen = HashSet::from([self.key.clone()]);
+        // Suggestions are routes, never unreviewed account swaps within a route.
+        let route_id = |key: &Key| (key.provider.clone(), key.model.clone(), key.wire.clone());
+        let mut seen = HashSet::from([route_id(&self.key)]);
         let mut eligible = Vec::new();
         let mut unavailable = Vec::new();
         for (index, route) in config["fallback_routes"].as_array()?.iter().enumerate() {
@@ -207,7 +199,7 @@ impl Permit<'_> {
                 continue;
             };
             let key = Key::new(&normalized, &profile);
-            if !seen.insert(key.clone()) {
+            if !seen.insert(route_id(&key)) {
                 unavailable.push(rejected("duplicate_route"));
                 continue;
             }
@@ -240,5 +232,66 @@ impl Permit<'_> {
             "automatic":false,"confirmation_required":true,
             "eligible":eligible,"unavailable":unavailable
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_and_rate_limits_survive_catalog_changes_but_offers_require_current_authority(
+    ) -> Result<()> {
+        for status in [402, 429] {
+            let root = tempfile::tempdir()?;
+            let dir = root.path().join("config");
+            std::fs::create_dir(&dir)?;
+            let settings = json!({"provider_recovery":{"enabled":true},"mode":"cloud","cloud":{"provider":"hermes"}});
+            std::fs::write(dir.join("llm_config.json"), serde_json::to_vec(&settings)?)?;
+            let catalog = Catalog::open_from(root.path(), root.path(), None)?;
+            let owner = Recovery::open(root.path(), catalog.settings_writer())?;
+            let policy = owner.policy();
+            let route = json!({"mode":"cloud","provider":"anthropic","model":"one"});
+            let profile = ChatProfile::anthropic("http://127.0.0.1:4587", "one")?;
+            let permit = owner.admit(&policy, &route, &profile, &catalog)?;
+            let receipt = json!({"limits":{"status_code":status,"retry_after":"47"}});
+            let frame = json!({"outcome":"failed","run":{"source":"chat"}});
+            let offered = permit
+                .finish(
+                    &catalog,
+                    &frame,
+                    &receipt,
+                    Some(ResponseError::Status(status)),
+                    true,
+                    &[],
+                )
+                .unwrap();
+            assert_eq!(offered["cooldown_seconds"], 47);
+            assert_eq!(offered["automatic"], false);
+            assert_eq!(offered["confirmation_required"], true);
+            let other = ChatProfile::anthropic("http://127.0.0.1:4587", "two")?;
+            let prior = owner.admit(&policy, &route, &other, &catalog)?;
+            catalog.update_cloud(|settings| {
+                settings["cloud"]["provider_options"]["other"]["enabled"] = false.into();
+                Ok(())
+            })?;
+            assert!(prior
+                .finish(
+                    &catalog,
+                    &frame,
+                    &receipt,
+                    Some(ResponseError::Status(status)),
+                    true,
+                    &[]
+                )
+                .is_none());
+            assert!(
+                matches!(owner.admit(&policy,&route,&profile,&catalog),Err(e) if e.is::<CoolingDown>())
+            );
+            assert!(owner.admit(&policy, &route, &other, &catalog).is_ok());
+            let moved = ChatProfile::anthropic("http://127.0.0.1:4588", "one")?;
+            assert!(owner.admit(&policy, &route, &moved, &catalog).is_ok());
+        }
+        Ok(())
     }
 }

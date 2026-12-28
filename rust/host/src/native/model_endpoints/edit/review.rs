@@ -92,6 +92,14 @@ impl Review {
             && cloud["oauth"][id].is_null()
             && credentials::review::count(cloud, id, base).ok() == Some(count as usize);
         let editable = safe && !in_use;
+        let discovery = safe
+            && ((count == 1 && self.store.is_some())
+                || (count == 0 && base.starts_with("http://")));
+        item["can_activate"] = (safe
+            && item["is_current"] != true
+            && (count == 0 || (count == 1 && self.store.is_some())))
+        .into();
+        item["guarded_discovery"] = discovery.into();
         item["protocol"] = if simple {
             "openai.chat_completions"
         } else {
@@ -111,9 +119,42 @@ impl Review {
             .map(|row| self.describe(settings, row))
             .collect::<Result<Vec<_>>>()?;
         Ok(
-            json!({"guarded_controls":true,"revision":self.stamp,"can_store_key":self.store.is_some(),"items":items}),
+            json!({"guarded_controls":true,"endpoint_options":true,"revision":self.stamp,"can_store_key":self.store.is_some(),"items":items}),
         )
     }
+}
+
+pub(in crate::native::model_endpoints) fn check_discovery(
+    host: &Native,
+    settings: &Value,
+    owner: &str,
+    revision: &str,
+    draft: &Draft,
+) -> Result<()> {
+    let review = Review::load(host, settings, owner)?;
+    ensure!(review.stamp == revision, Problem(STALE));
+    if !draft.explicit {
+        ensure!(
+            draft.key.is_none()
+                && input::destination(field(&draft.row, "base_url"))
+                && input::visible(field(&draft.row, "name")),
+            Problem(BAD_FORM)
+        );
+        return Ok(());
+    }
+    let row = records(settings)?
+        .iter()
+        .find(|item| item["id"] == draft.row["id"])
+        .context(Problem(STALE))?;
+    let item = review.describe(settings, row)?;
+    ensure!(
+        item["guarded_discovery"] == true
+            && ["name", "model", "base_url"]
+                .iter()
+                .all(|k| item[*k] == draft.row[*k]),
+        Problem(STALE)
+    );
+    Ok(())
 }
 
 pub(in crate::native::model_endpoints) async fn handle(
@@ -143,17 +184,42 @@ pub(in crate::native::model_endpoints) async fn handle(
             return send(&peer.out, deny()).await;
         };
         tokio::task::spawn_blocking(move || {
-            service.catalog.update_cloud(|settings| {
-                let review = Review::load(&service, settings, &owner)?;
-                ensure!(
-                    change.revision == review.stamp && !out.is_closed(),
-                    Problem(STALE)
-                );
-                let receipt = review.apply(settings, change)?;
-                ensure!(!out.is_closed(), Problem(STALE));
-                REVISION.fetch_add(1, Ordering::SeqCst);
-                Ok(receipt)
-            })
+            service
+                .catalog
+                .update_cloud_checked(
+                    |settings| {
+                        let review = Review::load(&service, settings, &owner)?;
+                        ensure!(
+                            change.revision == review.stamp && !out.is_closed(),
+                            Problem(STALE)
+                        );
+                        let receipt = review.apply(settings, change)?;
+                        ensure!(!out.is_closed(), Problem(STALE));
+                        REVISION.fetch_add(1, Ordering::SeqCst);
+                        let activation = if matches!(
+                            receipt["action"].as_str(),
+                            Some("activate" | "create_default" | "edit_default")
+                        ) {
+                            let row = records(settings)?
+                                .iter()
+                                .find(|row| row["id"] == receipt["id"])
+                                .context(Problem(STALE))?;
+                            Some(super::bound(
+                                settings,
+                                row,
+                                service.catalog.credential_path(),
+                            )?)
+                        } else {
+                            None
+                        };
+                        Ok((receipt, activation))
+                    },
+                    |(_, activation), models| match activation {
+                        Some(item) => super::verify(item, models),
+                        None => Ok(()),
+                    },
+                )
+                .map(|(receipt, _)| receipt)
         })
         .await?
     } else {

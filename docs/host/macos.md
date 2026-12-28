@@ -115,6 +115,15 @@ and after recovery. The original and a pre-return backup must stay unchanged.
 The test deliberately exercises opening a newer **disposable** copy in the
 older host. Check real data separately.
 
+The foreground check for `computer.focus` changed its catalog description.
+For that exact pair of releases, the rehearsal checks the old and new
+catalogs, rejects stale or unconfirmed requests and explicitly approves the
+change in each direction inside the disposable chat. The report records
+both decisions in `data.catalog_reviews`. Other incompatible catalogs
+stop the rehearsal. Real chats still require a user decision. Review
+[Update catalog](../desktop/tools.md) before accepting, since a structural
+update can discard custom tools and grants.
+
 Keep the report and its printed SHA-256 for each run. Use a separate
 output path for each pair.
 

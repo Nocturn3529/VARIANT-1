@@ -365,30 +365,12 @@ fn expiry_and_account_hints_are_consistent_or_rejected() {
     assert!(opaque.expires_at >= at + 600);
 }
 
-#[cfg(unix)]
-fn disposable_vault() -> (tempfile::TempDir, std::path::PathBuf) {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-    let root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let key = root.path().join("device.key");
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&key)
-        .unwrap();
-    writeln!(file, "{}", fernet::Fernet::generate_key()).unwrap();
-    (root, key)
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn device_grant_binds_the_account_and_vault_through_refresh() {
-    use super::super::{principal, status, with_access, Account, Pending};
+    use super::super::{inspect_token, principal, status, Account, Pending};
 
-    let (_root, key) = disposable_vault();
+    let root = tempfile::tempdir().unwrap();
+    let key = super::super::private_selector(root.path());
     let expiry = now().unwrap() + 3600;
     let server = fixture(move |i| Json(match i {
         0=>grant(), 1=>approved(),
@@ -412,8 +394,13 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
     assert!(!row.to_string().contains("synthetic-v1"));
     assert!(!row.to_string().contains("fixture."));
     let view = status(PROVIDER, &row, expiry - 1800);
-    assert!(view["stored"] == true && view["usable"] == true && view["account_id_present"] == true);
-    for private in ["fixture-owner", "fixture-only", "fernet:", &id] {
+    assert!(
+        view["stored"] == true
+            && view["usable"] == false
+            && view["disconnect_only"] == true
+            && view["account_id_present"] == true
+    );
+    for private in ["fixture-owner", "fixture-only", "fernet:", "dpapi:", &id] {
         assert!(!view.to_string().contains(private));
     }
     assert!(!Account::due(PROVIDER, &row, expiry - 121));
@@ -421,7 +408,7 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
     let mut changed = row.clone();
     changed["account_id"] = "other-owner".into();
     assert_ne!(principal(PROVIDER, &changed).as_ref(), Some(&id));
-    assert!(with_access(&account().store, PROVIDER, &changed, expiry - 121, |_| ()).is_err());
+    assert!(inspect_token(&account().store, PROVIDER, &changed, expiry - 121, |_| ()).is_err());
     let renewal = refresh_at(PROVIDER, "synthetic-v1", server.address)
         .await
         .unwrap();
@@ -433,7 +420,7 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
     assert_eq!(principal(PROVIDER, &next).unwrap(), id);
     assert!(next["account_id"] == "fixture-owner" && next["scope"] == "fixture-only");
     assert!(
-        with_access(&account().store, PROVIDER, &next, now().unwrap(), |v| v
+        inspect_token(&account().store, PROVIDER, &next, now().unwrap(), |v| v
             == "synthetic-access")
         .unwrap()
     );
@@ -445,8 +432,16 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
         .await
         .unwrap();
     let approval = account().device_change(rotated, next, true).unwrap();
-    std::fs::write(&key, fernet::Fernet::generate_key()).unwrap();
-    assert!(approval.finish(PROVIDER).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::write(&key, fernet::Fernet::generate_key()).unwrap();
+        assert!(approval.finish(PROVIDER).is_err());
+    }
+    #[cfg(windows)]
+    assert_eq!(
+        principal(PROVIDER, &approval.finish(PROVIDER).unwrap()),
+        Some(id)
+    );
 }
 
 #[cfg(unix)]
@@ -454,7 +449,8 @@ async fn device_grant_binds_the_account_and_vault_through_refresh() {
 fn optional_refresh_does_not_make_expired_sessions_renewable() {
     use super::super::{active, editable, status, Account};
 
-    let (_root, key) = disposable_vault();
+    let root = tempfile::tempdir().unwrap();
+    let key = super::super::private_selector(root.path());
     let managed = json!({"token_type":"Bearer","managed_external":false,"auth_flow":"device_code","client_id":CLIENT_ID});
     let tokens = token(json!({"access_token":"fixture-only","expires_in":600})).unwrap();
     let account = Account::open(PROVIDER, &key).unwrap();

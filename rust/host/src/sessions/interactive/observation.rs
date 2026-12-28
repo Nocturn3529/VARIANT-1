@@ -120,6 +120,10 @@ impl Ledger {
         };
         out["delivery"] = delivery.clone().into();
         out["ticket_state"] = state.clone().into();
+        if row.get_ref("error")?.as_str()? == "input_saved_run_unconfirmed" {
+            out["transcript_saved"] = true.into();
+            out["reason"] = "input_saved_run_unconfirmed".into();
+        }
         if !run.is_empty() {
             out["run_id"] = run.clone().into();
         }

@@ -82,6 +82,8 @@ fn canonical_base(input: &str) -> Result<String> {
     Ok(base.to_owned())
 }
 
+pub(super) const OLD_GO: &str = "https://opencode.ai/zen/go/v1";
+
 pub(super) fn target(settings: &Value, provider: &str) -> Result<String> {
     let custom = known(settings, provider)?;
     let cloud = &settings["cloud"];
@@ -127,6 +129,11 @@ pub(super) fn target(settings: &Value, provider: &str) -> Result<String> {
     let Some(base) = configured else {
         return Ok(fixed.to_owned());
     };
+    if provider == "opencode-go" && base == OLD_GO {
+        // Only the key manager offers this migration. The model client
+        // continues to reject both the previous option and old credentials.
+        return Ok(fixed.to_owned());
+    }
     if base != fixed {
         let ip = Url::parse(&base)?
             .host_str()

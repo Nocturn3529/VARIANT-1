@@ -240,6 +240,32 @@ fn release_cannot_move_an_old_owners_pane_after_interruption() {
 }
 
 #[test]
+fn project_tree_stays_a_sidebar_on_either_side_until_explicitly_resized() {
+    for width in [831., 1160., 1470. - 237.] {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(width, 768.));
+        for (side, expected) in [(Pane::Files, 237.), (Pane::Changes, 360.)] {
+            for order in [[Pane::Chat, side], [side, Pane::Chat]] {
+                let layout = Tiles(order.iter().map(|&pane| vec![pane]).collect());
+                let mut plan = layout.plan(area, Pane::Chat, false);
+                let width_of = |plan: &Plan| {
+                    plan.slots
+                        .iter()
+                        .find(|(p, _)| *p == side)
+                        .unwrap()
+                        .1
+                        .width()
+                };
+                assert_eq!(width_of(&plan), expected);
+                let sizes = [((order[0], order[1], true), 0.5)].into_iter().collect();
+                plan.dividers(&sizes);
+                assert!((width_of(&plan) - width / 2.).abs() <= 0.5);
+                check(&plan, area, &order);
+            }
+        }
+    }
+}
+
+#[test]
 fn narrow_three_tool_layout_and_resized_splits_stay_in_bounds() {
     let mut tiles = Tiles::default();
     let panes = [Pane::Chat, Pane::Files, Pane::Browser, Pane::Changes];

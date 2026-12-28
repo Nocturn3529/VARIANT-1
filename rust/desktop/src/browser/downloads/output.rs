@@ -157,7 +157,7 @@ impl Output {
         }
     }
 
-    pub(super) fn finish(mut self) -> Result<()> {
+    pub(super) fn finish(mut self) -> Result<u64> {
         if !self.current()? || !self.within_limit() {
             return Err(changed());
         }
@@ -188,7 +188,7 @@ impl Output {
             RenameFlags::NOREPLACE,
         )?;
         self.published = true;
-        Ok(())
+        Ok(info.len())
     }
 }
 

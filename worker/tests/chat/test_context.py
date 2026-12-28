@@ -89,6 +89,7 @@ assert v.search(query='fixture')['items']
 def test_child_report_bound_to_assignment_and_parent_only(tmp_path, provider):
     child = {"category": "operate", "code": """
 session.report_outcome(status='completed',summary='child fixture',evidence_refs=['fixture'])
+print('child-only evidence Ω')
 """}
     parent = {"category": "operate", "code": """
 t = children.spawn(task='delegated fixture',name='first')
@@ -113,8 +114,14 @@ assert not state['outcome']['independently_verified']
         assert item["status"] == "completed"
         view = context(ws, sid, "capture", child_id=item["child_id"])
         assert view["status"]["counts"].get("cell", 0) > 0
+        found = context(ws, sid, "search", view_id=view["view_id"], query="child-only evidence")
+        cell, = found["items"]
+        assert cell["source_id"].startswith("cell:")
+        lookup = dict(view_id=view["view_id"], source_id=cell["source_id"], part="text")
+        assert "child-only evidence Ω" in context(ws, sid, "expand", **lookup)["text"]
         ws.send('{"type":"chat:session:new","request_id":"other"}')
         other = frame(ws, "chat:session")["session"]["id"]
         assert not context(ws, other, "children")["items"]
         context(ws, other, "capture", False, child_id=item["child_id"])
+        context(ws, other, "expand", False, **lookup)
         host.shutdown()

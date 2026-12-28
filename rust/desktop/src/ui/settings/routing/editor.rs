@@ -40,16 +40,14 @@ fn show_row(ui: &mut Ui, d: &Draft, index: usize, row: &Value) {
     } else {
         "   ·   Saved only"
     };
-    ui.weak(format!("{mode}   ·   {reasoning}{listed}"));
+    model_rows::meta(ui, format!("{mode}   ·   {reasoning}{listed}"));
 }
 
 fn limits(ui: &mut Ui, d: &mut Draft) {
     let mut enabled = d.enabled();
     let mut attempts = d.attempts();
-    ui.checkbox(
-        &mut enabled,
-        "Suggest backup models after eligible failures",
-    );
+    let name = "Suggest backup models after eligible failures";
+    model_rows::toggle(ui, name, &mut enabled);
     ui.horizontal_wrapped(|ui| {
         ui.label("Attempts");
         ui.add(DragValue::new(&mut attempts).range(1..=12));
@@ -91,22 +89,26 @@ fn order(ui: &mut Ui, d: &mut Draft) {
     }
     let mut change = None;
     for (i, row) in d.rows().iter().enumerate() {
-        ui.add_space(4.);
-        show_row(ui, d, i, row);
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(i > 0, Button::new("Up")).clicked() {
-                change = Some((i, i.checked_sub(1)));
-            }
-            if ui
-                .add_enabled(i + 1 < d.rows().len(), Button::new("Down"))
-                .clicked()
-            {
-                change = Some((i, Some(i + 1)));
-            }
-            if ui.button("Remove").clicked() {
-                change = Some((i, None));
-            }
-        });
+        ui.separator();
+        model_rows::split(
+            ui,
+            208.,
+            |ui| show_row(ui, d, i, row),
+            |ui| {
+                if ui.add_enabled(i > 0, Button::new("Up")).clicked() {
+                    change = Some((i, i.checked_sub(1)));
+                }
+                if ui
+                    .add_enabled(i + 1 < d.rows().len(), Button::new("Down"))
+                    .clicked()
+                {
+                    change = Some((i, Some(i + 1)));
+                }
+                if ui.button("Remove").clicked() {
+                    change = Some((i, None));
+                }
+            },
+        );
     }
     if let Some((i, to)) = change {
         d.change(i, to);
@@ -115,8 +117,25 @@ fn order(ui: &mut Ui, d: &mut Draft) {
 
 fn select_model(ui: &mut Ui, d: &mut Draft) {
     const PAGE: usize = 8;
+    if !d.providers.is_empty() {
+        ui.collapsing("Enter a model ID",|ui|{
+            ui.label("Provider");
+            ComboBox::from_id_salt("explicit-provider")
+                .width(ui.available_width().min(280.))
+                .selected_text(if d.manual_provider.is_empty() {"Choose provider"}else{&d.manual_provider})
+                .show_ui(ui, |ui|{
+                    for id in &d.providers {
+                        if ui.selectable_value(&mut d.manual_provider,id.clone(),if id=="local" {"Local runtime"}else{id}).changed(){d.manual_model.clear();}
+                    }
+                });
+            ui.label("Model ID");
+            ui.add(TextEdit::singleline(&mut d.manual_model).hint_text("Exact model ID").char_limit(512).desired_width(f32::INFINITY));
+            ui.weak("Unlisted IDs are saved with default reasoning. A backup must be available before it can be offered.");
+            if ui.add_enabled(d.manual_candidate().is_some(),Button::new("Add route")).clicked(){d.add_manual();}
+        });
+    }
     if d.choices.is_empty() {
-        ui.weak("No models are available to add.");
+        ui.weak("The catalog has no available models.");
         return;
     }
     if d.truncated {
@@ -126,6 +145,7 @@ fn select_model(ui: &mut Ui, d: &mut Draft) {
         .add(
             TextEdit::singleline(&mut d.search)
                 .hint_text("Filter by provider or model")
+                .desired_width(f32::INFINITY)
                 .char_limit(512),
         )
         .changed()
@@ -212,7 +232,7 @@ fn select_model(ui: &mut Ui, d: &mut Draft) {
 }
 
 fn review(ui: &mut Ui, d: &Draft, config: &Value) {
-    ui.strong("Review profile changes");
+    forms::section(ui, "Review profile changes");
     ui.label(if config["enabled"] == true {
         "Manual suggestions enabled"
     } else {
@@ -227,7 +247,7 @@ fn review(ui: &mut Ui, d: &Draft, config: &Value) {
     }
     for chain in Chain::ALL {
         ui.add_space(6.);
-        ui.strong(chain.name());
+        forms::section(ui, chain.name());
         match chain.rows(config) {
             None => {
                 ui.weak("Unconfigured");
@@ -243,7 +263,7 @@ fn review(ui: &mut Ui, d: &Draft, config: &Value) {
         }
     }
     ui.separator();
-    ui.label("These settings apply to all chats in this profile. Saving turns off automatic recovery in Python until you approve it again there.");
+    ui.label("These choices control manual suggestions for all chats in this profile. Saving won’t retry messages or switch providers.");
     ui.weak("The native desktop keeps internal and vision routes inactive. It never resends a message or switches providers automatically.");
 }
 

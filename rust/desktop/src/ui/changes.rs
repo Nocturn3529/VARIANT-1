@@ -1,5 +1,8 @@
+#[cfg(target_os = "macos")]
+mod actions;
 mod diff;
 mod history;
+mod navigation;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +30,10 @@ struct Review {
     scope: Option<Side>,
     search: Option<String>,
     collapsed: [bool; 2],
+    order: navigation::Order,
+    folders: std::collections::HashSet<Id>,
     diff: diff::View,
+    held: diff::View,
 }
 
 impl Review {
@@ -36,13 +42,32 @@ impl Review {
             return Vec::new();
         }
         let query = self.search.as_deref().unwrap_or("").trim().to_lowercase();
-        files
+        let mut rows = files
             .iter()
             .enumerate()
             .filter(|(_, file)| {
                 file.side == side && (query.is_empty() || file.path.to_lowercase().contains(&query))
             })
             .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        self.order.sort(&mut rows, files);
+        rows
+    }
+
+    fn sequence(&self, rows: &[Change], held: Option<&Change>) -> Vec<usize> {
+        [Side::Working, Side::Staged]
+            .into_iter()
+            .enumerate()
+            .filter(|(slot, _)| !self.collapsed[*slot])
+            .flat_map(|(_, kind)| self.paths(rows, kind))
+            .filter(|&i| {
+                let file = &rows[i];
+                Some(file) != held
+                    && (self.order != navigation::Order::Folder
+                        || !self
+                            .folders
+                            .contains(&Id::unique((file.side, navigation::directory(&file.path)))))
+            })
             .collect()
     }
 }
@@ -53,6 +78,7 @@ pub(super) fn show(
     changes: &mut Changes,
     owner: &Owner,
     epoch: u64,
+    #[cfg(target_os = "macos")] locked: bool,
 ) {
     if changes.busy() {
         ui.horizontal(|ui| {
@@ -61,21 +87,51 @@ pub(super) fn show(
         });
         return;
     }
-    let active = changes.active(owner, epoch);
-    let key = ui.make_persistent_id(("review", owner, epoch));
+    // Only one project owns Review. Keep its filter and navigation when
+    // detaching or docking, without retaining old projects' row maps.
+    let key = Id::unique("project Git review state");
+    let binding = Id::unique((owner, epoch)).value();
     let mut review = ui
-        .data_mut(|d| d.remove_temp::<Review>(key))
+        .data_mut(|d| d.remove_temp::<(u64, Review)>(key))
+        .filter(|(id, _)| *id == binding)
+        .map(|(_, state)| state)
         .unwrap_or_default();
+    body(
+        ui,
+        manager,
+        changes,
+        owner,
+        epoch,
+        &mut review,
+        #[cfg(target_os = "macos")]
+        locked,
+    );
+    if changes.active(owner, epoch) {
+        ui.data_mut(|d| d.insert_temp(key, (binding, review)));
+    }
+}
+
+fn body(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    changes: &mut Changes,
+    owner: &Owner,
+    epoch: u64,
+    review: &mut Review,
+    #[cfg(target_os = "macos")] locked: bool,
+) {
+    let active = changes.active(owner, epoch);
     if active && let Some(state) = changes.history.as_deref_mut() {
         let nav = ui
-            .push_id(key, |ui| history::show(ui, state, &mut review.diff))
+            .push_id(("review history", owner, epoch), |ui| {
+                history::show(ui, state, &mut review.diff)
+            })
             .inner;
         match nav {
             Some(history::Nav::Live) => changes.request(owner, epoch, None),
             Some(history::Nav::Load(action)) => changes.browse(owner, epoch, action),
             None => (),
         }
-        ui.data_mut(|d| d.insert_temp(key, review));
         return;
     }
     let Some(list) = changes.list.as_ref().filter(|_| active) else {
@@ -97,17 +153,25 @@ pub(super) fn show(
     };
 
     ui.spacing_mut().item_spacing.y = 0.;
+    #[cfg(not(target_os = "macos"))]
+    ui.weak("Read-only Git review");
+    #[cfg(target_os = "macos")]
+    if changes.reviewing_change() {
+        actions::show(ui, changes, owner, epoch, locked);
+        return;
+    }
     let mut back = false;
     let mut choice = None;
     let scope = review.scope;
     let (refresh, list_requested, browse) =
-        toolbar(ui, manager, list, &mut review, changes.patch.is_some());
+        toolbar(ui, manager, list, review, changes.patch.is_some());
     if browse {
+        review.diff.reset();
         changes.browse(owner, epoch, history::Action::Open);
         return;
     }
     if refresh {
-        changes.request(owner, epoch, None);
+        changes.refresh(owner, epoch, changes.live.context());
         ui.ctx().request_repaint();
         return;
     }
@@ -119,7 +183,20 @@ pub(super) fn show(
             || scope != review.scope
             || file_header(ui, &patch.file, Some(patch)).clicked();
         if !back {
-            review.diff.show(ui, patch);
+            #[cfg(target_os = "macos")]
+            if actions::show(ui, changes, owner, epoch, locked) {
+                return;
+            }
+            paired(
+                ui,
+                manager,
+                changes,
+                review,
+                owner,
+                epoch,
+                #[cfg(target_os = "macos")]
+                locked,
+            );
         }
     } else {
         if list_requested {
@@ -129,18 +206,135 @@ pub(super) fn show(
                 Some(String::new())
             };
         }
-        choice = paths(ui, manager, list, &mut review, list_requested);
+        if let Some(patch) = &changes.live.held {
+            let mut clear = false;
+            ui.horizontal(|ui| {
+                clear = ui.small_button("Unpin").clicked();
+                ui.add(Label::new(format!("Compare with {}", patch.file.path)).truncate());
+            });
+            if clear {
+                changes.live.hold(None);
+            }
+        }
+        choice = paths(ui, manager, list, review, list_requested);
     }
     if back || choice.is_some() {
-        review.diff = diff::View::default();
+        review.diff.reset();
         if back {
+            changes.live.cancel(false);
             changes.patch = None;
         } else {
             changes.request(owner, epoch, choice);
         }
         ui.ctx().request_repaint();
     }
-    ui.data_mut(|d| d.insert_temp(key, review));
+}
+
+fn paired(
+    ui: &mut Ui,
+    manager: &mut Manager,
+    changes: &mut Changes,
+    review: &mut Review,
+    owner: &Owner,
+    epoch: u64,
+    #[cfg(target_os = "macos")] locked: bool,
+) {
+    let Some(list) = &changes.list else {
+        return;
+    };
+    let Some(current) = &changes.patch else {
+        return;
+    };
+    let mut context = changes.live.context();
+    let mut pin = false;
+    let pinned = changes.live.held.is_some();
+    let mut next = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        if let Some(index) = list.rows.iter().position(|f| f == &current.file) {
+            let order = review.sequence(&list.rows, changes.live.held.as_ref().map(|p| &p.file));
+            next = navigation::files(ui, &order, index);
+        }
+        let hold = ui
+            .small_button(if pinned { "Unpin" } else { "Pin diff" })
+            .on_hover_text(if pinned {
+                "Keep only the current diff"
+            } else {
+                "Keep this diff open while choosing a second file"
+            });
+        manager.watch(if pinned { "Unpin diff" } else { "Pin diff" }, &hold);
+        pin = hold.clicked();
+        ComboBox::from_id_salt("working context")
+            .width(76.)
+            .selected_text(format!("{context} lines"))
+            .show_ui(ui, |ui| {
+                for n in [3, 15, 60, 250, 1000] {
+                    ui.selectable_value(&mut context, n, format!("{n} context lines"));
+                }
+            });
+    });
+    if let Some(index) = next {
+        review.diff.reset();
+        changes.request(owner, epoch, Some(index));
+        ui.ctx().request_repaint();
+        return;
+    }
+    if pin {
+        if pinned {
+            changes.live.hold(None);
+        } else {
+            changes.live.hold(changes.patch.take());
+            review.held = std::mem::take(&mut review.diff);
+        }
+        ui.ctx().request_repaint();
+        return;
+    }
+    if context != changes.live.context() {
+        changes.refresh(owner, epoch, context);
+        review.diff.reset();
+        review.held.reset();
+        ui.ctx().request_repaint();
+        return;
+    }
+    let mut area = ui.available_rect_before_wrap();
+    if let Some(held) = &changes.live.held {
+        let top = Rect::from_min_max(area.min, area.right_center());
+        area.min.y = top.bottom();
+        let mut panel = sub(ui, top, ("held diff", &held.file.path, held.file.side));
+        panel.add(
+            Label::new(format!(
+                "Pinned · {} · {}",
+                side(held.file.side),
+                held.file.path
+            ))
+            .truncate(),
+        );
+        review.held.show(&mut panel, held);
+        if let Some(index) = review.held.jump {
+            changes.live.jump = list.jump(held, index);
+        }
+    }
+    let mut panel = sub(
+        ui,
+        area,
+        ("current diff", &current.file.path, current.file.side),
+    );
+    #[cfg(target_os = "macos")]
+    if let Some(header) =
+        review
+            .diff
+            .render(&mut panel, current, !locked && changes.error.is_none())
+        && let Some(op) = current.intent.as_ref().and_then(|i| i.hunk(header))
+    {
+        changes.review_change(Some(op));
+        ui.ctx().request_repaint();
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    review.diff.show(&mut panel, current);
+    if let Some(index) = review.diff.jump {
+        changes.live.jump = list.jump(current, index);
+    }
 }
 
 fn toolbar(
@@ -233,7 +427,11 @@ fn toolbar(
             browse = true;
             ui.close();
         }
-        ui.weak("Saved files · Read only\nNo custom filters or submodules");
+        if !patch {
+            ui.separator();
+            review.order.options(ui);
+        }
+        ui.weak("Saved files only\nNo custom filters or submodules");
     });
     let branch = Rect::from_min_max(
         pos2(r.right() + 6., r.top()),
@@ -295,7 +493,7 @@ fn paths(
     }
     let mut choice = None;
     ScrollArea::vertical()
-        .id_salt(("changed paths", review.scope, &review.search))
+        .id_salt(("changed paths", review.scope, &review.search, review.order))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let mut found = false;
@@ -334,24 +532,25 @@ fn paths(
                 if *closed {
                     continue;
                 }
-                let area = ui
-                    .allocate_space(vec2(ui.available_width(), ROW * indices.len() as f32))
-                    .1;
-                let visible = ui.clip_rect().intersect(area);
-                let start = ((visible.top() - area.top()) / ROW).floor().max(0.) as usize;
-                let end = ((visible.bottom() - area.top()) / ROW).ceil().max(0.) as usize;
-                for (i, &index) in indices.iter().enumerate().take(end).skip(start) {
-                    let rect = Rect::from_min_size(
-                        area.min + vec2(0., i as f32 * ROW),
-                        vec2(area.width(), ROW),
-                    );
-                    let mut row = sub(ui, rect, ("changed file", index));
-                    let hit = file_header(&mut row, &list.rows[index], None);
-                    #[cfg(feature = "smoke")]
-                    _manager.watch(&format!("Changed path {index}"), &hit);
-                    if hit.clicked() {
-                        choice = Some(index);
+                let dir = |i: &usize| navigation::directory(&list.rows[*i].path);
+                let grouped = review.order == navigation::Order::Folder;
+                for group in indices.chunk_by(|a, b| !grouped || dir(a) == dir(b)) {
+                    if grouped {
+                        let folder = dir(&group[0]);
+                        let key = Id::unique((kind, folder));
+                        let open = !review.folders.contains(&key);
+                        if navigation::folder(ui, folder, group.len(), open) {
+                            if open {
+                                review.folders.insert(key);
+                            } else {
+                                review.folders.remove(&key);
+                            }
+                        }
+                        if !open {
+                            continue;
+                        }
                     }
+                    choice = group_rows(ui, _manager, list, group).or(choice);
                 }
             }
             if !found {
@@ -369,6 +568,28 @@ fn paths(
                 });
             }
         });
+    choice
+}
+
+fn group_rows(ui: &mut Ui, _manager: &mut Manager, list: &List, group: &[usize]) -> Option<usize> {
+    let area = ui
+        .allocate_space(vec2(ui.available_width(), ROW * group.len() as f32))
+        .1;
+    let visible = ui.clip_rect().intersect(area);
+    let start = ((visible.top() - area.top()) / ROW).floor().max(0.) as usize;
+    let end = ((visible.bottom() - area.top()) / ROW).ceil().max(0.) as usize;
+    let mut choice = None;
+    for (i, &index) in group.iter().enumerate().take(end).skip(start) {
+        let rect =
+            Rect::from_min_size(area.min + vec2(0., i as f32 * ROW), vec2(area.width(), ROW));
+        let mut row = sub(ui, rect, ("changed file", index));
+        let hit = file_header(&mut row, &list.rows[index], None);
+        #[cfg(feature = "smoke")]
+        _manager.watch(&format!("Changed path {index}"), &hit);
+        if hit.clicked() {
+            choice = Some(index);
+        }
+    }
     choice
 }
 

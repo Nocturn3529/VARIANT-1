@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "compose_tests.rs"]
+mod compose_tests;
 #[path = "controller_tests.rs"]
 pub(crate) mod controller_tests;
 #[path = "launch_tests.rs"]

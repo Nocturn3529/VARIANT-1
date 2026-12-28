@@ -86,10 +86,8 @@ impl Native {
 
     async fn configuration(self: &Arc<Self>, main: bool) -> Result<Value> {
         let host = self.clone();
-        let mut status = tokio::task::spawn_blocking(move || {
-            providers::snapshot(&host.catalog, main, host.oauth.personal)
-        })
-        .await?;
+        let mut status =
+            tokio::task::spawn_blocking(move || providers::snapshot(&host.catalog, main)).await?;
         status["voice"] = self.speech.state().await?;
         Ok(status)
     }
@@ -213,10 +211,15 @@ impl Native {
             ensure!(!store.is_gateway(&id)?, "gateway settings are pinned");
             let mut pinned = store.model_route(&id)?.context("no model selected")?;
             ensure!(pinned["mode"] == "cloud", "unsupported reasoning effort");
+            // An effort edit cannot authorize an account switch. Verify the
+            // chat's old receipt before changing the route, then check the
+            // supplied binding both here and in the locked save.
+            let owner = host.catalog.for_session(&store, &id, &pinned)?;
             pinned["reasoning_effort"] = effort.into();
             if let Some(binding) = binding {
                 pinned["expected_account_binding"] = binding;
             }
+            owner.check_choice(&id, &pinned)?;
             host.catalog.save_session(&store, &id, &pinned)
         })
         .await

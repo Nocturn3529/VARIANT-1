@@ -69,6 +69,9 @@ impl Desktop {
         }
         let now = Instant::now();
         if let Some(affected) = self.deck.delete_result(msg, now) {
+            // Retire the outgoing layout along with its saved branches.
+            self.bind_workbench();
+            self.dock.forget_chats(&affected);
             #[cfg(any(target_os = "macos", windows))]
             self.browser.close_deleted(&affected);
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]

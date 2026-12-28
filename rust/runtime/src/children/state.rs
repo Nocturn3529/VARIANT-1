@@ -382,14 +382,31 @@ pub fn complete(db: &Connection, job: &Value, result: &Value) -> Result<Value> {
     )
 }
 
+// A handle is scoped to one native child generation. Never initialize schema
+// or create an assignment on the polling path.
+pub(super) fn handle_wait(db: &Connection, req: &Value) -> Result<Value> {
+    let parent = required(req, "parent_chat_id", 512)?;
+    let row = read(db, parent, required(req, "child_id", 512)?)?;
+    ensure!(
+        row["run_generation"]
+            .as_u64()
+            .is_some_and(|generation| req["generation"].as_u64() == Some(generation)),
+        "stale child handle, call refresh()"
+    );
+    Ok(row)
+}
+
 pub fn apply(
     db: &Connection,
     req: &Value,
     enqueue: &Operation<'_>,
     cancel: &Operation<'_>,
 ) -> Result<Value> {
-    schema(db)?;
     let action = required(req, "action", 64)?;
+    if action == "handle_wait" {
+        return handle_wait(db, req);
+    }
+    schema(db)?;
     if action == "report_outcome" {
         return super::outcomes::report(db, req, now()?);
     }
@@ -428,7 +445,6 @@ pub fn apply(
             row["messages"] = messages(db, id, generation, true)?;
             return Ok(row);
         }
-        "handle_wait" => return Ok(row),
         "cancel" => {
             if !terminal(&row) && row["status"] != "interrupted" {
                 retirement::request_cancel(

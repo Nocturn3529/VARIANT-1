@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::replies;
+mod navigation;
 
 fn command(ui: &mut Ui, rect: Rect, title: &str, enabled: bool, color: Color32) -> Response {
     let mut control = sub(ui, rect, title);
@@ -22,6 +23,7 @@ fn toolbar(
     dirty: bool,
     confirming: bool,
     preview: Option<&mut bool>,
+    find: &mut bool,
 ) -> Option<Action> {
     let width = ui.available_width();
     let controls = if confirming || preview.is_some() {
@@ -37,6 +39,17 @@ fn toolbar(
         Rect::from_min_size(bar.min, vec2(width, 19.))
     } else {
         Rect::from_min_max(bar.min, bar.max - vec2(controls + 10., 0.))
+    };
+    let name = if !confirming && !preview.as_deref().copied().unwrap_or(false) {
+        let slot = Rect::from_center_size(name.right_center() - vec2(10., 0.), vec2(20., 20.));
+        let lookup = tool(ui, "Find text in file", slot, Icon::Search, *find);
+        manager.watch("Find text in file", &lookup);
+        if lookup.clicked() {
+            *find = !*find;
+        }
+        name.with_max_x(slot.left() - 2.)
+    } else {
+        name
     };
     let path = path.to_string_lossy();
     fit_font(ui.painter(), name, &path, FontId::monospace(11.), MUTED);
@@ -96,7 +109,7 @@ fn toolbar(
     }
 }
 
-fn source(text: &str, language: &str, width: f32) -> text::LayoutJob {
+pub(super) fn source(text: &str, language: &str, width: f32) -> text::LayoutJob {
     let mut job = if text.is_empty() {
         text::LayoutJob::simple(String::new(), FontId::monospace(12.), PAPER, width)
     } else {
@@ -149,6 +162,12 @@ pub(super) fn editor(
     action: &mut Option<Action>,
 ) {
     let tab = &mut state.tabs[index];
+    if tab.conflict {
+        ui.colored_label(
+            Color32::from_rgb(234, 180, 108),
+            "Changed on disk. Your draft is preserved. Check the file before saving.",
+        );
+    }
     let language = tab
         .path
         .extension()
@@ -157,7 +176,13 @@ pub(super) fn editor(
     let markdown = language.eq_ignore_ascii_case("md") || language.eq_ignore_ascii_case("markdown");
     let view = ui.make_persistent_id(("file-preview", tab.id));
     let previous = markdown && ui.data(|d| d.get_temp::<bool>(view).unwrap_or_default());
-    let mut preview = previous;
+    let mut preview = previous && tab.jump.is_none();
+    let id = Id::unique(("file-editor", tab.id));
+    let mut find = tab.find.is_some();
+    let shortcut = ui.is_enabled()
+        && !state.confirming
+        && ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("search")))
+        && ui.input_mut(|i| take_key(i, Modifiers::COMMAND, Key::F));
     if let Some(next) = toolbar(
         ui,
         manager,
@@ -165,13 +190,21 @@ pub(super) fn editor(
         tab.dirty(),
         state.confirming,
         markdown.then_some(&mut preview),
+        &mut find,
     ) {
         *action = Some(next);
     }
     if preview != previous {
         ui.data_mut(|d| d.insert_temp(view, preview));
     }
-    let id = Id::unique(("file-editor", tab.id));
+    let active_match = if (find || shortcut) && !preview && tab.jump.is_none() && !state.confirming
+    {
+        let focus = tab.find.is_none() || shortcut;
+        navigation::search(ui, id, &tab.draft, tab.find.get_or_insert_default(), focus)
+    } else {
+        tab.find = None;
+        None
+    };
     let height = (ui.available_height() - 22. - ui.spacing().item_spacing.y).max(45.);
     Frame::new()
         .fill(INK)
@@ -188,21 +221,63 @@ pub(super) fn editor(
                         replies::preview(ui, &tab.draft);
                         return;
                     }
-                    let width = ui.available_width();
+                    let lines = tab.draft.bytes().filter(|&b| b == b'\n').count() + 1;
+                    let gutter = 8.0 + lines.to_string().len() as f32 * 7.;
+                    let area = ui.available_rect_before_wrap();
+                    let left = area.left() + gutter;
+                    let width = (area.width() - gutter).max(1.);
                     let mut layout = |ui: &Ui, buffer: &dyn TextBuffer, wrap: f32| {
-                        let job = source(buffer.as_str(), language, wrap);
+                        let mut job = source(buffer.as_str(), language, wrap);
+                        if let (Some(hit), Some(find)) = (&active_match, &tab.find) {
+                            hit.mark(&mut job, &find.query);
+                        }
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
-                    let response = ui.add_sized(
-                        [width, height],
-                        TextEdit::multiline(&mut tab.draft)
-                            .id(id)
-                            .code_editor()
-                            .desired_width(width)
-                            .font(FontId::monospace(12.))
-                            .layouter(&mut layout)
-                            .frame(Frame::NONE),
-                    );
+                    let output = ui
+                        .scope_builder(UiBuilder::new().max_rect(area.with_min_x(left)), |ui| {
+                            TextEdit::multiline(&mut tab.draft)
+                                .id(id)
+                                .code_editor()
+                                .desired_width(width)
+                                .font(FontId::monospace(12.))
+                                .layouter(&mut layout)
+                                .desired_rows((height / 18.).ceil() as usize)
+                                .frame(Frame::NONE)
+                                .show(ui)
+                        })
+                        .inner;
+                    navigation::gutter(ui, &output, left);
+                    if let Some(hit) =
+                        active_match.filter(|hit| hit.reveal && !output.response.changed())
+                    {
+                        let range = hit.cursor(&tab.draft);
+                        let rect = output
+                            .galley
+                            .pos_from_cursor(range.secondary)
+                            .translate(output.galley_pos.to_vec2());
+                        ui.scroll_to_rect(rect, Some(Align::Center));
+                    }
+                    if let Some(line) = tab.jump.take() {
+                        let start: usize = tab
+                            .draft
+                            .split_inclusive('\n')
+                            .take(line.saturating_sub(1) as usize)
+                            .map(|s| s.chars().count())
+                            .sum();
+                        let cursor = text::CCursor::new(start);
+                        let rect = output
+                            .galley
+                            .pos_from_cursor(cursor)
+                            .translate(output.galley_pos.to_vec2());
+                        ui.scroll_to_rect(rect, Some(Align::Center));
+                        let mut state = output.state;
+                        state
+                            .cursor
+                            .set_char_range(Some(text::CCursorRange::one(cursor)));
+                        state.store(ui.ctx(), id);
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    let response = output.response;
                     manager.watch("Edit file", &response);
                     if response.has_focus()
                         && response.enabled()
@@ -255,6 +330,7 @@ mod tests {
                         true,
                         confirming,
                         Some(&mut preview),
+                        &mut false,
                     );
                     assert!(action.is_none());
                     if preview {

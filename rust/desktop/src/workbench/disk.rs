@@ -20,11 +20,15 @@ const INVALID: &str = "Choose a regular file inside this project.";
 pub(super) struct Node(u64, u64);
 
 impl Node {
-    fn of(file: &Metadata) -> Self {
+    pub(super) fn child(self, inode: u64) -> Self {
+        Self(self.0, inode)
+    }
+
+    pub(super) fn of(file: &Metadata) -> Self {
         Self(file.dev(), file.ino())
     }
 
-    fn matches(self, parent: &File, name: &OsStr) -> bool {
+    pub(super) fn matches(self, parent: &File, name: &OsStr) -> bool {
         statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| {
             i128::from(s.st_dev) == i128::from(self.0) && i128::from(s.st_ino) == i128::from(self.1)
         })
@@ -34,7 +38,7 @@ impl Node {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Location {
     pub root: Node,
-    parent: Node,
+    pub(super) parent: Node,
 }
 
 #[derive(Debug)]
@@ -74,7 +78,7 @@ fn dir_flags() -> OFlags {
     OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC
 }
 
-fn folder(root: &Path, path: &Path) -> Result<(File, Location)> {
+pub(super) fn folder(root: &Path, path: &Path) -> Result<(File, Location)> {
     let relative = root
         .strip_prefix("/")
         .map_err(|_| Error::other("Choose an absolute project folder."))?;
@@ -176,6 +180,17 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     #[cfg(target_os = "macos")]
+    pub(super) fn same_file(&self, other: &Self) -> bool {
+        self.version.node == other.version.node
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn git_mode(&self) -> &'static str {
+        if self.version.permissions.2 & 0o100 != 0 {
+            "100755"
+        } else {
+            "100644"
+        }
+    }
     pub(super) fn is_entry(&self, location: Location, inode: u64) -> bool {
         self.location == location && self.version.node.1 == inode
     }

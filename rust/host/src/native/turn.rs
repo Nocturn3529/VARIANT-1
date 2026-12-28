@@ -262,10 +262,14 @@ impl Admission {
                     ensure!(!*run.cancel.borrow(), "request cancelled");
                     let user = json!({"role":"user","text":display,"ticket_id":ticket,
                         "transcript_id":format!("turn:{}",run.id)});
-                    let head = s.append(&head, &[user])?;
-                    native
-                        .ledger
-                        .committed(&sid, &ticket, &run.id, &run.admission)?;
+                    let head = native.ledger.append_input(
+                        &s,
+                        &head,
+                        &[user],
+                        &run.id,
+                        &run.admission,
+                        0,
+                    )?;
                     return Ok(Start {
                         head,
                         route: Value::Null,
@@ -344,10 +348,14 @@ impl Admission {
                         "draft_mention_changed"
                     );
                 }
-                let head = s.append(&head, &[user])?;
-                native
-                    .ledger
-                    .committed(&sid, &ticket, &run.id, &run.admission)?;
+                let head = native.ledger.append_input(
+                    &s,
+                    &head,
+                    &[user],
+                    &run.id,
+                    &run.admission,
+                    history.len() - 2,
+                )?;
                 Ok(Start {
                     head,
                     route,
@@ -375,9 +383,13 @@ impl Admission {
                 self.goal_failed().await;
                 let sid = self.sid.clone();
                 let run = self.run.clone();
+                let saved = err.to_string() == "ticket_receipt_unconfirmed";
                 let _ = self
                     .native
                     .record(move |ledger| {
+                        if saved {
+                            return ledger.interrupt(&sid, &run.id, &run.admission);
+                        }
                         ledger
                             .reject(&sid, &run.ticket, &run.id, &run.admission, "launch_failed")
                             .or_else(|_| ledger.interrupt(&sid, &run.id, &run.admission))
@@ -386,6 +398,7 @@ impl Admission {
                 let mut rejected = self.event("chat:rejected");
                 let code = err.to_string();
                 let message = match code.as_str() {
+                    "ticket_receipt_unconfirmed" => Some("Your message was saved, but its input receipt was not confirmed. No action started. Reopen the chat to check the message."),
                     "history_unavailable" => Some("The saved chat could not be read. Check the profile before sending another message."),
                     "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
                     "legacy_transcript_commit_required" => Some("Choose Review reply and Finish saving if available. Otherwise keep both profiles and compare the stopped copies before retrying. The previous app opens its usual profile."),
@@ -466,7 +479,27 @@ impl Admission {
             }
             *self.run.cancel.borrow()
         };
-        let (text, status) = if cancelled {
+        let input_lost = result
+            .as_ref()
+            .is_err_and(|e| e.to_string() == "ticket_receipt_unconfirmed");
+        let recording_error = steps
+            .last()
+            .and_then(|step| step["recording_error"].as_str());
+        let warning = if input_lost {
+            Some("The new message was saved, but its ticket receipt was not confirmed. Check the chat before sending another message.")
+        } else {
+            match recording_error {
+                Some("cell_settlement_unconfirmed") => Some("The Python worker replied, but the cell history could not be confirmed. Check for changes before running the cell again."),
+                Some(_) => Some("The tool receipt could not be saved. Check the cell history and any changes before trying again."),
+                None => None,
+            }
+        };
+        let (text, status) = if let Some(detail) = warning {
+            (
+                detail.to_owned(),
+                if cancelled { "cancelled" } else { "error" },
+            )
+        } else if cancelled {
             ("Task stopped.".to_owned(), "cancelled")
         } else if steps
             .last()
@@ -486,6 +519,11 @@ impl Admission {
                                 .filter(|e| {
                                     **e == variant1_host::models::ResponseError::SecretEgress
                                 })
+                                .map(ToString::to_string)
+                        })
+                        .or_else(|| {
+                            error
+                                .downcast_ref::<super::driver::PlanNotice>()
                                 .map(ToString::to_string)
                         })
                         .or_else(|| {
@@ -535,8 +573,12 @@ impl Admission {
         let saved_receipt = provisional.clone();
         let complete = status == "ok"
             || (status == "cancelled"
+                && warning.is_none()
                 && !steps.is_empty()
-                && history.last().is_some_and(|item| item["role"] == "tool"));
+                && history
+                    .iter()
+                    .skip(user_index + 2)
+                    .any(|item| item["role"] == "tool"));
         let snapshot_route = match operation {
             Operation::Model(pin)
                 if complete && self.native.catalog.pinned(&pin, &route, &self.sid).is_ok() =>
@@ -589,37 +631,42 @@ impl Admission {
             receipt = provisional;
         }
         let projection = self.native.ledger.clone();
-        let appended = if let Some(head) = committed {
+        let admission = self.run.admission.clone();
+        let run_id = self.run.id.clone();
+        let (appended, evidence_warning) = if let Some(head) = committed {
             let confirmed = receipt.clone();
             self.native
                 .db(move |s| {
+                    let mut problem = None;
                     if durable {
                         if projection.confirm_reply(&s, &head, &confirmed).is_err() {
+                            problem = Some("The transcript and run receipt were saved, but the receipt could not be attached to this chat.");
                             eprintln!(
                                 "[op] level=warn source=run event=receipt_projection_unavailable"
                             );
                         } else if let Some(route) = snapshot_route {
                             let mut safe =
                                 variant1_host::models::without_attachments(&history[1..]);
-                            if let Some(row) =
+                            let saved = if let Some(row) =
                                 safe.get_mut(user_index).filter(|row| row["role"] == "user")
                             {
                                 row["content"] = Value::String(display);
-                                if s.checkpoint_turn(&head, &route, &safe).is_err() {
-                                    eprintln!(
-                                        "[op] level=warn source=run event=checkpoint_unavailable"
-                                    );
-                                }
+                                projection.checkpoint_turn(&s, &head, &route, &safe, &run_id, &admission).is_ok()
+                            } else {
+                                false
+                            };
+                            if !saved {
+                                problem = Some("The transcript and run receipt were saved, but the model checkpoint could not be confirmed. Review the chat before repeating any work.");
+                                eprintln!("[op] level=warn source=run event=checkpoint_unavailable");
                             }
                         }
                     }
-                    s.displayed_turn(&first, &head)
+                    Ok((s.displayed_turn(&first, &head).ok(), problem))
                 })
                 .await
-                .map_err(|_| eprintln!("[op] level=warn source=run event=turn_view_unavailable"))
-                .ok()
+                .unwrap_or((None, Some("The reply was saved, but the chat view could not be confirmed. Reopen the chat before trying again.")))
         } else {
-            None
+            (None, None)
         };
         let goal = if direct {
             Value::Null
@@ -643,6 +690,15 @@ impl Admission {
             .take()
             .filter(|_| durable && status == "ok" && !cancelled)
             .map(|output| output.send(text.as_str().into()));
+        if let Some(message) = warning.or(evidence_warning).or_else(|| {
+            (!durable).then_some(if transcript_saved {
+                "The transcript was saved, but the terminal receipt was not confirmed. Check the saved reply before repeating any work."
+            } else {
+                "The reply could not be confirmed in the transcript. Check saved replies before repeating any work."
+            })
+        }) {
+            done["persistence_warning"] = message.into();
+        }
         done["text"] = text.into();
         done["status"] = status.into();
         done["durable"] = durable.into();

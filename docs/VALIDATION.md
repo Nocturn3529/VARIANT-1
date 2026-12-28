@@ -48,6 +48,34 @@ dedicated test session for those checks. See [desktop fixtures](desktop/smoke.md
 for the graphical scenarios and [isolated browsing](host/testing.md#test-an-isolated-chromium-session)
 for the managed browser suite.
 
+### Interpret local results
+
+Record the revision, OS and architecture, selected host and worker, command,
+and passed, failed and skipped counts. Use `pytest -rs` to capture reasons.
+A skip for a missing binary, browser or platform leaves that check open.
+Run ignored cases individually with the prerequisites in their module.
+The [project-search fixture](../worker/tests/chat/test_project_search.py)
+uses a temporary profile and loopback provider. The [goal checks](../rust/runtime/tests/goals.rs)
+cover restart pauses and usage retention. The [owner checks](../rust/host/src/identity.rs)
+guard reuse of the profile after a dead host.
+
+### Measure host latency
+
+Use the command in [benchmark-host.py](../scripts/tests/benchmark-host.py)
+with a locally built release host and its SHA-256. This opt-in run opens
+fresh profiles, a loopback provider and up to ten resident Python kernels.
+Readiness measures acceptance of chat input over an authenticated connection.
+Record graphical startup separately on the target OS. Keep machine-specific
+measurements local. Compare matching builds, hardware and settings.
+
+To measure contention on the session owner's database lock and verify a
+cancelled search that produces no rows, run
+
+```sh
+cargo test --frozen -p variant1-host --lib measure_context_prefix_and_writer_wait -- --ignored --nocapture
+cargo test --frozen -p variant1-runtime --lib cancellation_interrupts_a_zero_hit -- --nocapture
+```
+
 ## Rust kernel supervisor
 
 The kernel supervisor is part of the root Rust workspace. If you keep rustup

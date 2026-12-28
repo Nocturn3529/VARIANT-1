@@ -5,6 +5,7 @@ mod dispatch;
 mod ledger;
 mod pool;
 mod protocol;
+mod schema;
 mod transport;
 
 use crate::mcp_registry::McpRegistry;

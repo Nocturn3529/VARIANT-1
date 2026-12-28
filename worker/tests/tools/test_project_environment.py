@@ -29,15 +29,16 @@ def test_host_settings_are_not_project_shortcuts(tmp_path, provider, monkeypatch
     private.mkdir()
     original = host_api.environment
     monkeypatch.setattr(host_api, "environment", lambda profile, owner: {
-        **original(profile, owner), "SAMPLE_ROOT": str(ordinary), marker: str(private),
+        **original(profile, owner), "XDG_CACHE_HOME": str(ordinary), marker: str(private),
+        "SAMPLE_ROOT": str(private), "DATABASE_URL": str(private),
         "Variant1_Rust_Synthetic_Mixed": str(private),
     })
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         chat = native_session(ws)
-        initial = bind(ws, chat, "initial", "$SAMPLE_ROOT")
+        initial = bind(ws, chat, "initial", "$XDG_CACHE_HOME")
         assert initial["ok"] and Path(initial["project"]["root"]).samefile(ordinary)
         names = ["$" + marker, "$" + "{" + marker + "}", "$Variant1_Rust_Synthetic_Mixed",
-                 "$VARIANT1_SECRETSTORE_KEY"]
+                 "$VARIANT1_SECRETSTORE_KEY", "$SAMPLE_ROOT", "${DATABASE_URL}"]
         if os.name == "nt":
             names.append("%" + marker + "%")
         for index, name in enumerate(names):
@@ -46,7 +47,8 @@ def test_host_settings_are_not_project_shortcuts(tmp_path, provider, monkeypatch
             assert str(private) not in json.dumps(refused)
         current = bind(ws, chat, "unchanged", str(ordinary))
         assert current["ok"] and current["project_revision"] == initial["project_revision"]
-        selected = bind(ws, chat, "literal", os.path.join("$SAMPLE_ROOT", "$" + marker))
+        selected = bind(ws, chat, "literal", os.path.join("$XDG_CACHE_HOME", "$" + marker))
         assert selected["ok"] and Path(selected["project"]["root"]).samefile(literal)
         assert not provider.calls
         host.shutdown()
+        assert str(private) not in host.log.read_text(encoding="utf-8", errors="replace")

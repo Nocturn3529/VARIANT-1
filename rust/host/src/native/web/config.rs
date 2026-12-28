@@ -17,7 +17,7 @@ pub(super) fn provider(msg: &Value) -> Result<String> {
     Ok(name.to_owned())
 }
 
-fn url(value: &Value) -> Result<Value> {
+pub(super) fn url(value: &Value) -> Result<Value> {
     let raw = value.as_str().context(FAILED)?.trim().trim_end_matches('/');
     ensure!(raw.len() <= 2048, FAILED);
     let parsed = Url::parse(raw)?;

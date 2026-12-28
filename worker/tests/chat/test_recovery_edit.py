@@ -208,3 +208,20 @@ def test_no_edit_snapshot_for_an_incomplete_or_redacted_source(tmp_path, provide
                 assert path.read_bytes() == original
         host.shutdown()
     assert not provider.calls
+
+
+def test_explicit_model_ids_require_a_current_provider_and_approval(tmp_path, provider):
+    path = config_file(tmp_path)
+    before = path.read_bytes()
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        data = edit(ws)
+        assert "local" in data["explicit_providers"]
+        assert PRIMARY["provider"] in data["explicit_providers"]
+        policy = {**draft(data), "fallback_routes": [LOCAL, {**PRIMARY, "model": "team/model-v2"}]}
+        decide(ws, data, config=policy, reject=True)
+        for row in [{**LOCAL, "model": "../x"}, {**PRIMARY, "provider": "custom-unknown"}]:
+            decide(ws, edit(ws), config={**policy, "fallback_routes": [row]}, allow_explicit=True, reject=True)
+        assert before == path.read_bytes()
+        decide(ws, edit(ws), config=policy, allow_explicit=True)
+        assert not provider.calls

@@ -32,6 +32,12 @@ fn normal_navigation(action: &WKNavigationAction) -> bool {
         && !unsafe { action.shouldPerformDownload() }
 }
 
+// The same delegate serves the opener, child and every frame. WebKit
+// expects exactly one decision even for a combined camera and mic request.
+fn deny_media(_kind: WKMediaCaptureType, handler: &DynBlock<dyn Fn(WKPermissionDecision)>) {
+    handler.call((WKPermissionDecision::Deny,));
+}
+
 struct Child {
     view: Retained<WKWebView>,
     document: u64,
@@ -99,19 +105,13 @@ define_class!(
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn media(
             &self,
-            view: &WKWebView,
-            origin: &WKSecurityOrigin,
-            frame: &WKFrameInfo,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
             kind: WKMediaCaptureType,
             handler: &DynBlock<dyn Fn(WKPermissionDecision)>,
         ) {
-            let state = self.ivars();
-            if ptr::eq(view, state.parent) && !self.active() &&
-                state.prior.respondsToSelector(sel!(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:)) {
-                unsafe { state.prior.webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler(view, origin, frame, kind, handler) }
-            } else {
-                handler.call((WKPermissionDecision::Deny,));
-            }
+            deny_media(kind, handler);
         }
     }
 
@@ -289,6 +289,29 @@ impl Delegate {
                 child.view.removeFromSuperview();
             }
             state.context.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_webkit_capture_request_gets_one_denial() {
+        for kind in [
+            WKMediaCaptureType::Camera,
+            WKMediaCaptureType::Microphone,
+            WKMediaCaptureType::CameraAndMicrophone,
+            WKMediaCaptureType(99),
+        ] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let log = calls.clone();
+            let block = block2::RcBlock::new(move |answer: WKPermissionDecision| {
+                log.borrow_mut().push(answer);
+            });
+            deny_media(kind, &block);
+            assert_eq!(calls.borrow().as_slice(), [WKPermissionDecision::Deny]);
         }
     }
 }

@@ -252,3 +252,18 @@ fn opening_provider_choices_never_queries_a_service_and_navigation_drops_the_rev
     settings.search_changed();
     assert!(settings.search.unwrap().service.is_none());
 }
+
+#[test]
+fn an_in_flight_service_decision_remains_visible_until_its_own_deadline() {
+    let now = Instant::now();
+    let mut service = reviewed(now, Action::Start);
+    assert!(!service.saving());
+    service.decide(true, now).unwrap();
+    assert!(service.saving());
+    assert_eq!(service.background(now + Duration::from_secs(239)), None);
+    assert_eq!(
+        service.background(now + Duration::from_secs(240)),
+        Some(UNKNOWN)
+    );
+    assert!(!service.saving());
+}

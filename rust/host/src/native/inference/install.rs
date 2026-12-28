@@ -149,7 +149,14 @@ impl Native {
             }
         };
         checked(&ctx.current().await?)?;
-        ctx.progress(&json!({"step":"Activating runtime","progress":99,"total_bytes":plan.size(),"done_bytes":plan.size()})).await?;
+        let mut logs = events
+            .borrow()
+            .get("logs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        logs.push("Activating runtime".into());
+        ctx.progress(&json!({"logs":logs,"step":"Activating runtime","progress":99,"total_bytes":plan.size(),"done_bytes":plan.size()})).await?;
         let host = self.clone();
         let executor = tokio::runtime::Handle::current();
         let gate = cancel.clone();
@@ -169,8 +176,9 @@ impl Native {
                 },
             )
             .await?;
+        logs.push("Installed".into());
         Ok(
-            json!({"progress":{"step":"Installed","progress":100,"total_bytes":plan.size(),"done_bytes":plan.size(),
+            json!({"progress":{"logs":logs,"step":"Installed","progress":100,"total_bytes":plan.size(),"done_bytes":plan.size(),
             "tag":installer::tag(),"backend":plan.backend()}}),
         )
     }

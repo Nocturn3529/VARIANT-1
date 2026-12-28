@@ -13,26 +13,7 @@ use variant1_execution_hosts::{
 };
 
 pub(super) fn child_env() -> BTreeMap<String, String> {
-    inherited_environment()
-        .filter(|(key, _)| {
-            let name = key.to_ascii_uppercase();
-            !name.starts_with("VARIANT1_")
-                && !name.starts_with("_PYI_")
-                && !name.starts_with("PYINSTALLER_")
-                && ![
-                    "KEY",
-                    "TOKEN",
-                    "SECRET",
-                    "CREDENTIAL",
-                    "PASSWORD",
-                    "PASSWD",
-                    "GIT_CONFIG_",
-                    "PROXY",
-                ]
-                .iter()
-                .any(|s| name.contains(s))
-        })
-        .collect()
+    inherited_environment().collect()
 }
 
 const ADAPTER: &str = include_str!("../../../../worker/kernel_runtime/speech_worker.py");
@@ -113,7 +94,6 @@ impl Engines {
             env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
             Some(Gate::prepare(root, &mut env)?)
         } else {
-            crate::worker_gate::isolate_checkout_python(&mut env, &self.python, None);
             argv.extend(["-I".into(), "-B".into(), "-c".into(), ADAPTER.into()]);
             None
         };

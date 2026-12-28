@@ -46,7 +46,7 @@ impl Automations {
     }
 
     pub fn check_run(&mut self, id: &str, deck: &Deck) -> Option<Value> {
-        if !self.open
+        if !self.visible()
             || self.busy()
             || self.editor.is_some()
             || self.confirm.is_some()

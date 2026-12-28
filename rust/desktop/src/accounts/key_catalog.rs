@@ -100,7 +100,7 @@ pub(super) const PROVIDERS: &[(&str, &str, &str)] = &[
     ("openai", "https://api.openai.com/v1", "OpenAI"),
     (
         "opencode-go",
-        "https://opencode.ai/zen/go/v1",
+        "https://opencode.ai/inference/go",
         "OpenCode Go",
     ),
     ("opencode-zen", "https://opencode.ai/zen/v1", "OpenCode Zen"),

@@ -123,6 +123,10 @@ impl Controls {
         self.synced && !self.held()
     }
 
+    pub(crate) fn queue_revision(&self) -> Option<u64> {
+        self.revision
+    }
+
     pub fn uncertain(&self) -> bool {
         self.input.is_some() && self.write.is_none() && self.read.is_none()
     }
@@ -532,10 +536,10 @@ fn queue_rejection(
     }
     match error.as_str() {
         Some("catalog_update_required") => {
-            "Open Context → Tools and review Update catalog before continuing."
+            "Continue was blocked. Use Review tools → Update catalog, then choose Continue again."
         }
         Some("catalog_repair_required") => {
-            "Open Context → Tools and review Repair catalog before continuing."
+            "Continue was blocked. Use Review tools → Repair catalog, then choose Continue again."
         }
         Some("transcript_commit_required") => "Finish saving the previous reply before continuing.",
         Some("legacy_transcript_commit_required") => LEGACY_SAVE,

@@ -248,6 +248,8 @@ fn only_exact_save_receipts_enable_a_fresh_edit() {
     );
     panel.receive(&saved(&cmd), now);
     assert!(panel.policy.as_ref().unwrap().enabled && panel.note.starts_with("Saved"));
+    assert!(panel.note.contains("You choose") && !panel.note.contains("Python"));
+    assert!(!panel.saving() && !panel.editing());
     assert!(panel.confirm(now).is_none() && panel.begin_edit(now).is_some());
     for (field, value) in [
         ("edit_id", json!("4".repeat(32))),
@@ -326,4 +328,30 @@ fn review_is_a_separate_local_step_with_explicit_save_and_discard() {
     let (labels, _) = draw(&mut panel, None);
     assert!(draw(&mut panel, Some(labels["Discard"])).1.is_none());
     assert!(panel.draft.is_none());
+}
+
+#[test]
+fn manual_routes_are_host_scoped_and_only_approved_once_reviewed() {
+    let now = Instant::now();
+    let mut data = edit_data();
+    data["explicit_providers"] = json!(["local", "test"]);
+    let mut d = Draft::read(&data, now).unwrap();
+    d.manual_provider = "unoffered".into();
+    d.manual_model = "manual".into();
+    assert!(d.manual_candidate().is_none());
+    d.manual_provider = "local".into();
+    for bad in ["../file", "/tmp/example", "https://invalid", "sk-key"] {
+        d.manual_model = bad.into();
+        assert!(d.manual_candidate().is_none());
+    }
+    d.manual_model = "manual.gguf".into();
+    d.add_manual();
+    assert_eq!(d.rows()[1]["mode"], "local");
+    d.manual_provider = "test".into();
+    d.manual_model = "org/model-2".into();
+    d.add_manual();
+    assert_eq!(d.rows()[2]["provider"], "test");
+    d.reviewing = d.proposal();
+    let (cmd, _) = d.approve("manual", now).unwrap();
+    assert_eq!(cmd["allow_explicit"], true);
 }

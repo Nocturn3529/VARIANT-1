@@ -4,9 +4,58 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path, sync::OnceLock};
+use variant1_host::credentials::subscription;
 use variant1_host::models::{ChatProfile, ModelAccess};
 
 const APPLY: &str = "cloud:credential:apply";
+
+// Preset labels from older builds remain available. Existing
+// free-text labels can contain credentials and are never used as nicknames.
+pub(super) fn local_label(value: &Value) -> Option<&'static str> {
+    [
+        "Personal",
+        "Work",
+        "Development",
+        "Testing",
+        "Production",
+        "Research",
+        "Backup",
+    ]
+    .into_iter()
+    .find(|label| value == *label)
+}
+
+pub(super) fn valid_nickname(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    !s.is_empty()
+        && s.trim() == s
+        && s.chars().count() <= 80
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || " ._()+-".contains(c))
+        && s.split_whitespace().all(|word| word.chars().count() <= 32)
+        && !["sk-", "sk_", "bearer ", "ghp_", "xai-", "aiza"]
+            .iter()
+            .any(|prefix| lower.contains(prefix))
+}
+
+pub(super) fn requested_label(msg: &Value) -> Result<Option<String>> {
+    if msg["type"] == APPLY && msg.get("nickname").is_some() {
+        let label = msg["nickname"].as_str().context(INVALID)?;
+        ensure!(
+            msg.get("local_label").is_none()
+                && valid_nickname(label)
+                && !label.contains(field(msg, "key")),
+            INVALID
+        );
+        return Ok(Some(label.to_owned()));
+    }
+    if msg["type"] != APPLY || msg.get("local_label").is_none() {
+        return Ok(None);
+    }
+    let label = local_label(&msg["local_label"]).context(INVALID)?;
+    ensure!(!label.contains(field(msg, "key")), INVALID);
+    Ok(Some(label.to_owned()))
+}
 
 pub(super) fn operation(msg: &Value) -> &'static str {
     match field(msg, "operation") {
@@ -14,6 +63,9 @@ pub(super) fn operation(msg: &Value) -> &'static str {
         "add" => "add",
         "remove" => "remove",
         "clear" => "clear",
+        "enable" => "enable",
+        "priority" => "priority",
+        "strategy" => "strategy",
         _ => "unknown",
     }
 }
@@ -29,9 +81,12 @@ pub(in crate::native) fn count(cloud: &Value, name: &str, base: &str) -> Result<
                 && row["id"] == id
                 && ids.insert(id)
                 && !field(row, "secret").is_empty()
-                && row.get("base_url").is_none_or(|v| v
-                    .as_str()
-                    .is_some_and(|url| url.is_empty() || url.trim_end_matches('/') == base)),
+                && row
+                    .get("base_url")
+                    .is_none_or(|v| v.as_str().is_some_and(|url| url.is_empty()
+                        || url.trim_end_matches('/') == base
+                        || (name == "opencode-go"
+                            && url.trim_end_matches('/') == provider::OLD_GO))),
             INVALID
         );
     }
@@ -84,10 +139,11 @@ pub(in crate::native) fn offer(
 ) -> Result<Value> {
     let cloud = &settings["cloud"];
     let fixed = ChatProfile::builtin_base(name).context(INVALID)?;
+    let dormant = subscription::xai_key_setup(cloud, name);
     ensure!(
         fixed.starts_with("https://")
             && provider::target(settings, name)? == fixed
-            && ModelAccess::permits_shared_key(cloud, name)
+            && (dormant || ModelAccess::permits_shared_key(cloud, name))
             && (cloud["oauth"][name].is_null()
                 || cloud["oauth"][name]
                     .as_object()
@@ -104,16 +160,47 @@ pub(in crate::native) fn offer(
         INVALID
     );
     let guard = guard(cloud, name, fixed, key)?;
-    Ok(json!({"guard":guard,"base_url":fixed,"count":count,"revision":revision}))
+    // Older malformed rows can still be replaced or removed. Don't offer
+    // controls based on a guessed enabled bit, priority or pool strategy.
+    let strategy = &cloud["pool_strategies"][name];
+    let controls = !dormant
+        && (strategy.is_null()
+            || matches!(strategy.as_str(), Some("" | "priority" | "round_robin")))
+        && cloud["credential_pools"][name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|row| {
+                row.get("enabled").is_none_or(Value::is_boolean)
+                    && row.get("priority").is_none_or(Value::is_i64)
+            });
+    let mut review = json!({"guard":guard,"base_url":fixed,"count":count,"revision":revision,
+        "pool_controls":controls, "custom_nickname":controls,"single_key_strategy":controls});
+    if dormant {
+        review["xai_key_only"] = true.into();
+    }
+    Ok(review)
 }
 
 pub(super) struct Review {
+    single: bool,
+    key_mode_confirmed: bool,
     guard: String,
     base: String,
 }
 
 impl Review {
     pub(super) fn read(msg: &Value, request: &Request) -> Result<Option<Self>> {
+        let key_mode_confirmed = msg.get("key_mode_confirmed").is_some();
+        if key_mode_confirmed {
+            ensure!(
+                msg["type"] == APPLY
+                    && request.provider == "xai"
+                    && request.operation == "set"
+                    && msg["key_mode_confirmed"] == true,
+                INVALID
+            );
+        }
         if field(msg, "type") != APPLY {
             ensure!(msg.get("expected_guard").is_none(), INVALID);
             return Ok(None);
@@ -144,20 +231,41 @@ impl Review {
                         && key.bytes().all(|b| b.is_ascii_graphic() && b != b','),
                     INVALID
                 );
-                1
+                1 + usize::from(requested_label(msg)?.is_some())
             }
             "remove" => {
                 ensure!(msg["credential_id"].is_string(), INVALID);
                 1
             }
+            "enable" => {
+                ensure!(
+                    msg["credential_id"].is_string() && msg["enabled"].is_boolean(),
+                    INVALID
+                );
+                2
+            }
+            "priority" => {
+                ensure!(msg["credential_id"].is_string(), INVALID);
+                super::priority(&msg["priority"])?;
+                2
+            }
+            "strategy" => {
+                ensure!(
+                    matches!(msg["strategy"].as_str(), Some("priority" | "round_robin")),
+                    INVALID
+                );
+                1 + usize::from(msg["single_key"] == true)
+            }
             "clear" => 0,
             _ => anyhow::bail!(INVALID),
         };
         ensure!(
-            msg.as_object().context(INVALID)?.len() == 8 + extra,
+            msg.as_object().context(INVALID)?.len() == 8 + extra + usize::from(key_mode_confirmed),
             INVALID
         );
         Ok(Some(Self {
+            single: msg["single_key"] == true,
+            key_mode_confirmed,
             guard: guard.to_owned(),
             base: base.to_owned(),
         }))
@@ -180,12 +288,50 @@ impl Review {
             INVALID
         );
         let rows = view["items"].as_array().context(INVALID)?;
+        let controls = current["pool_controls"] == true;
+        let dormant = current["xai_key_only"] == true;
+        ensure!(
+            self.key_mode_confirmed == (dormant && matches!(change, Change::Save { .. })),
+            INVALID
+        );
         let allowed = match change {
             Change::Clear => rows.len() == 1,
-            Change::Save { replace: true, .. } => rows.len() <= 1,
-            Change::Save { replace: false, .. } => !rows.is_empty(),
+            Change::Save {
+                replace,
+                local_label,
+                ..
+            } => {
+                (!dormant || *replace)
+                    && (controls || local_label.is_none())
+                    && (if *replace {
+                        rows.len() <= 1
+                    } else {
+                        !rows.is_empty()
+                    })
+            }
             Change::Remove(id) => rows.len() > 1 && rows.iter().any(|row| row["id"] == *id),
-            _ => false,
+            Change::Enable(id, enabled) => {
+                controls
+                    && rows
+                        .iter()
+                        .any(|row| row["id"] == *id && row["enabled"] != *enabled)
+            }
+            Change::Priority(id, priority) => {
+                controls
+                    && rows
+                        .iter()
+                        .any(|row| row["id"] == *id && row["priority"] != *priority)
+            }
+            Change::Strategy(strategy) => {
+                controls
+                    && (if self.single {
+                        rows.len() == 1
+                    } else {
+                        rows.len() > 1
+                    })
+                    && view["strategy"] != *strategy
+            }
+            Change::List => false,
         };
         ensure!(allowed, INVALID);
         Ok(())

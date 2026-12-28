@@ -186,12 +186,24 @@ class JsonLineWriter:
         self.stream = stream
         self.max_bytes = max(1024, int(max_bytes))
         self._lock = threading.Lock()
+        self._failed = False
 
     def write(self, frame: Mapping[str, Any]) -> None:
         raw = encode_line(frame, max_bytes=self.max_bytes)
         with self._lock:
-            self.stream.write(raw)
+            if self._failed:
+                raise ReplProtocolError("REPL output stream is retired")
+            # The worker owns an unbuffered pipe. Never append a new frame
+            # after an uncertain partial write, even if the caller recovers.
+            self._failed = True
+            remaining = memoryview(raw)
+            while remaining:
+                count = self.stream.write(remaining)
+                if type(count) is not int or not 0 < count <= len(remaining):
+                    raise ReplProtocolError("REPL output made no valid progress")
+                remaining = remaining[count:]
             self.stream.flush()
+            self._failed = False
 
 
 def request_frame(request_id: str, frame_type: str, **fields: Any) -> dict[str, Any]:

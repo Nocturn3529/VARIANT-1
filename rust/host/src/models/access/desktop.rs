@@ -90,6 +90,7 @@ impl ModelAccess {
             .pools
             .resolve_model(provider, base, at)?
             .ok_or(INVALID)?;
+        grant.cooldown_slot = Some(selected.cooldown_slot);
         let cloud = &settings["cloud"];
         let row = cloud["credential_pools"][provider]
             .as_array()

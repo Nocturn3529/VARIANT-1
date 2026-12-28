@@ -8,7 +8,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 impl Review {
-    fn save(&self, settings: &mut Value, mut draft: Draft) -> Result<String> {
+    fn save(&self, settings: &mut Value, mut draft: Draft, fixed: bool) -> Result<String> {
         if settings.get("cloud").is_none() {
             settings["cloud"] = json!({});
         }
@@ -29,6 +29,10 @@ impl Review {
         } else {
             ensure!(rows.len() < 64, Problem(HELD));
             let id = fresh_id(&settings["cloud"], field(&draft.row, "id"), &self.reserved)?;
+            ensure!(
+                !fixed || draft.row["id"] == id,
+                Problem("This provider ID is reserved or already used.")
+            );
             draft.row["id"] = id.into();
             draft.bind(None)?;
             None
@@ -39,13 +43,15 @@ impl Review {
         if let Some(index) = index {
             let prior = &mut cloud["custom_endpoints"][index];
             ensure!(
-                ["name", "model", "context_length"]
+                ["name", "model", "context_length", "discover_models"]
                     .iter()
-                    .any(|k| prior[*k] != draft.row[*k]),
+                    .any(|k| draft.row.get(*k).is_some() && prior[*k] != draft.row[*k]),
                 Problem(STALE)
             );
-            for name in ["name", "model", "context_length"] {
-                prior[name] = draft.row[name].clone();
+            for name in ["name", "model", "context_length", "discover_models"] {
+                if let Some(value) = draft.row.get(name) {
+                    prior[name] = value.clone();
+                }
             }
         } else {
             if cloud.get("custom_endpoints").is_none() {
@@ -87,7 +93,22 @@ impl Review {
     pub(super) fn apply(&self, settings: &mut Value, change: Submission) -> Result<Value> {
         let mut id = change.id;
         match change.change {
-            Change::Draft(draft) => id = self.save(settings, draft)?,
+            Change::Draft(draft, fixed) => {
+                let activate = draft.activate;
+                id = self.save(settings, draft, fixed)?;
+                if activate {
+                    let saved = records(settings)?
+                        .iter()
+                        .find(|row| row["id"] == id)
+                        .context(Problem(STALE))?;
+                    ensure!(
+                        self.describe(settings, saved)?["can_activate"] == true,
+                        Problem(HELD)
+                    );
+                    let model = field(saved, "model").to_owned();
+                    super::super::choose(settings, &id, &model);
+                }
+            }
             action => {
                 let prior = records(settings)?
                     .iter()
@@ -98,6 +119,9 @@ impl Review {
                 ensure!(change.base == item["base_url"], Problem(STALE));
                 let key_change = item["can_replace_key"] == true;
                 match action {
+                    Change::Activate if item["can_activate"] == true => {
+                        super::super::choose(settings, &id, field(&prior, "model"));
+                    }
                     Change::Remove if item["can_remove"] == true => {
                         retire(settings, &id)?;
                     }

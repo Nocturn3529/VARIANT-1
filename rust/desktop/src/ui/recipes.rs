@@ -1,5 +1,6 @@
 use super::*;
 use crate::recipes::{Action, Panel};
+use crate::ui::local_models::rows as model_rows;
 use std::time::Instant;
 
 fn detail(ui: &mut Ui, s: &str) {
@@ -12,12 +13,12 @@ fn detail(ui: &mut Ui, s: &str) {
 
 fn queued_launch(ui: &mut Ui, panel: &Panel) {
     if let Some(job) = panel.queued() {
-        ui.strong(&job.name);
-        ui.weak(format!("{} · {}", job.category, job.runtime));
-        ui.weak("Recipe ID");
-        detail(ui, &job.id);
-        ui.weak("Job ID");
-        detail(ui, &job.job);
+        model_rows::inset(ui, |ui| {
+            ui.strong(&job.name);
+            model_rows::meta(ui, format!("{} · {}", job.category, job.runtime));
+            model_rows::value(ui, "Recipe ID", &job.id);
+            model_rows::value(ui, "Job ID", &job.job);
+        });
     }
 }
 
@@ -73,7 +74,7 @@ fn review(
             "Cancel queued launch",
         ),
     };
-    ui.strong(title);
+    ui.label(RichText::new(title).font(forms::strong(ui, 15.)));
     ui.label(description);
     if matches!(action, Action::Launch(_) | Action::Restart(_)) {
         ui.label("The current engine settings apply. Saved extra arguments and environment variables are ignored.");
@@ -99,7 +100,7 @@ fn review(
     if let Action::Save(_) = action {
         let draft = p.draft.as_ref()?;
         if row.is_some() {
-            ui.weak("New settings");
+            forms::section(ui, "New settings");
         }
         ui.strong(draft.name.trim());
         let model = &p.models.as_ref()?.models[draft.model?];
@@ -110,7 +111,7 @@ fn review(
         }
     }
     if matches!(action, Action::Stop(_) | Action::Restart(_)) {
-        ui.weak(format!("Running process {}", book.pid?));
+        model_rows::meta(ui, format!("Running process {}", book.pid?));
     } else if action == Action::Cancel {
         ui.weak("Job");
         detail(ui, &book.job);
@@ -136,11 +137,14 @@ fn edit(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) {
     let (Some(draft), Some(inventory)) = (&mut p.draft, &p.models) else {
         return;
     };
-    ui.strong(if draft.index.is_some() {
-        "Edit local recipe"
-    } else {
-        "New local recipe"
-    });
+    forms::section(
+        ui,
+        if draft.index.is_some() {
+            "Edit local recipe"
+        } else {
+            "New local recipe"
+        },
+    );
     ui.label("Recipe name");
     let response = ui.add(
         TextEdit::singleline(&mut draft.name)
@@ -150,21 +154,22 @@ fn edit(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) {
     );
     manager.watch("Recipe name", &response);
     ui.add_space(6.);
-    ui.label("Installed model");
+    forms::section(ui, "Installed model");
     if inventory.models.is_empty() {
         ui.weak("No installed GGUF models found.");
     }
     for (i, model) in inventory.models.iter().enumerate() {
         let response = ui.add_enabled(
             model.verified(),
-            Button::selectable(draft.model == Some(i), &model.label),
+            Button::selectable(draft.model == Some(i), &model.label)
+                .min_size(vec2(ui.available_width(), 32.))
+                .wrap(),
         );
         manager.watch(&format!("Recipe file {i}"), &response);
         if response.clicked() {
             draft.model = Some(i);
         }
-        ui.add(Label::new(RichText::new(&model.path).color(MUTED).size(11.)).truncate())
-            .on_hover_text(&model.path);
+        local_models::path_label(ui, &model.path);
     }
     ui.add_space(8.);
     let valid = draft.valid(inventory);
@@ -209,17 +214,16 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
         edit(ui, p, manager);
         return None;
     }
-    let refresh = ui
-        .horizontal(|ui| {
-            ui.strong("Saved recipes");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = ui.button("Refresh");
-                manager.watch("Refresh recipes", &b);
-                b.clicked()
-            })
-            .inner
-        })
-        .inner;
+    let refresh = model_rows::split(
+        ui,
+        92.,
+        |ui| forms::section(ui, "Saved recipes"),
+        |ui| {
+            let b = ui.button("Refresh");
+            manager.watch("Refresh recipes", &b);
+            b.clicked()
+        },
+    );
     if refresh {
         return p.refresh(now);
     }
@@ -278,8 +282,10 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
         }
     }
     if book.rows.is_empty() {
-        ui.label("No saved recipes.");
-        ui.weak("Save a local model choice to launch it later from any chat in this profile.");
+        model_rows::inset(ui, |ui| {
+            ui.strong("No saved recipes.");
+            ui.weak("Save a local model choice to launch it later from any chat in this profile.");
+        });
     }
     if book.rows.len() > 5 || !p.filter.is_empty() {
         ui.add(
@@ -290,6 +296,7 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
         );
     }
     let filter = p.filter.trim().to_lowercase();
+    let mut found = false;
     for (i, row) in book.rows.iter().enumerate() {
         let active = book.active == Some(i);
         if !active
@@ -299,27 +306,18 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
         {
             continue;
         }
+        found = true;
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(&row.name);
-            if let Some(file) = std::path::Path::new(&row.model)
-                .file_name()
-                .and_then(|s| s.to_str())
-                && file != row.name
-            {
-                ui.weak(file);
+        ui.add(Label::new(RichText::new(&row.name).font(forms::strong(ui, 14.))).wrap());
+        if active {
+            if let Some(pid) = book.pid {
+                model_rows::status(ui, &format!("Running · PID {pid}"), true);
             }
-            if active {
-                if let Some(pid) = book.pid {
-                    ui.colored_label(GREEN, format!("Running · PID {pid}"));
-                }
-            } else if !row.local || row.automatic {
-                ui.weak(format!("{} · Read only", row.runtime));
-            }
-        });
+        } else if !row.local || row.automatic {
+            model_rows::meta(ui, format!("{} · Read only", row.runtime));
+        }
         if !row.model.is_empty() {
-            ui.add(Label::new(RichText::new(&row.model).size(12.).color(MUTED)).truncate())
-                .on_hover_text(&row.model);
+            local_models::path_label(ui, &row.model);
         }
         if row.local && !row.automatic && !row.available {
             ui.weak("The saved file is unavailable. Choose an installed model to use this recipe.");
@@ -355,6 +353,9 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
                 }
             }
         });
+    }
+    if !found && !book.rows.is_empty() {
+        ui.weak("No matching recipes.");
     }
     if let Some(index) = editing {
         p.edit(index);

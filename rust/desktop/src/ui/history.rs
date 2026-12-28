@@ -13,11 +13,59 @@ impl Desktop {
         }
         let two_lines =
             status.offer_match && status.viewing && status.earlier && bounds.width() < 340.;
-        let height = bounds.height().min(if two_lines { 56. } else { 32. });
+        let multiple = self
+            .deck
+            .library
+            .match_position(&self.deck.active)
+            .filter(|&(_, n)| n > 1 && (status.offer_match || status.inspecting));
+        let separate = multiple.is_some() && bounds.width() < 550.;
+        let height = bounds
+            .height()
+            .min(if two_lines { 56. } else { 32. } + if separate { 24. } else { 0. });
         let bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), height));
         ui.painter().rect_filled(bar, 0., PANEL);
         ui.painter()
             .hline(bar.x_range(), bar.bottom(), Stroke::new(1., EDGE));
+        let mut bar = bar;
+        if let Some((cursor, count)) = multiple {
+            let place = if separate {
+                bar.max.y -= 24.;
+                Rect::from_min_size(bar.left_bottom(), vec2(bar.width(), 24.))
+            } else {
+                bar.max.x -= 142.;
+                Rect::from_min_size(bar.right_top(), vec2(142., bar.height()))
+            };
+            let mut nav = sub(ui, place, ("match-navigation", &self.deck.active));
+            let mut step = None;
+            nav.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add_enabled_ui(self.deck.ready() && !status.waiting, |ui| {
+                    if ui
+                        .small_button("Prev")
+                        .on_hover_text("Previous matching message")
+                        .clicked()
+                    {
+                        step = Some(false);
+                    }
+                    ui.label(format!("{} / {count}", cursor + 1));
+                    if ui
+                        .small_button("Next")
+                        .on_hover_text("Next matching message")
+                        .clicked()
+                    {
+                        step = Some(true);
+                    }
+                });
+            });
+            if let Some(forward) = step
+                && self.deck.library.step_match(&self.deck.active, forward)
+            {
+                self.deck.history_action(Action::CloseMatch, now);
+                let command = self.deck.history_action(Action::ViewMatch, now);
+                self.post(command);
+                ui.ctx().request_repaint();
+                return Rect::from_min_max(pos2(bounds.left(), bounds.top() + height), bounds.max);
+            }
+        }
         let mut strip = sub(
             ui,
             bar.shrink2(vec2(8., 4.)),
@@ -27,7 +75,7 @@ impl Desktop {
             let cmd = self.deck.history_action(action, now);
             self.post(cmd);
         }
-        Rect::from_min_max(pos2(bounds.left(), bar.bottom()), bounds.max)
+        Rect::from_min_max(pos2(bounds.left(), bounds.top() + height), bounds.max)
     }
 }
 

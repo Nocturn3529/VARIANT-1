@@ -89,6 +89,12 @@ fn step(raw: &Value) -> Option<Value> {
         if let Some(revision) = raw["summary_revision"].as_i64() {
             result["summary_revision"] = revision.max(0).into();
         }
+        if let Some(page) = raw["summary_page"]
+            .as_u64()
+            .filter(|n| (1..=200).contains(n))
+        {
+            result["summary_page"] = page.into();
+        }
     }
     if let Some(segment) = raw["segment"].as_i64().filter(|v| *v > 0) {
         result["segment"] = segment.into();
@@ -240,7 +246,10 @@ pub(super) fn merge(message: &mut Value) {
         ) else {
             return true;
         };
-        if row["status"] != "done"
+        // Paged streams were compared as complete passages by the driver.
+        // A common opening page alone does not make the passages equal.
+        if row.get("summary_page").is_some()
+            || row["status"] != "done"
             || [
                 " characters total]",
                 "[Thought truncated]",

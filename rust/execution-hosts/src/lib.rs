@@ -4,6 +4,10 @@ use std::io;
 use std::path::Path;
 
 pub mod bounded;
+mod environment;
+pub use environment::{
+    child_variable, directory_variable, filter_environment, inherited_environment,
+};
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -65,24 +69,6 @@ fn dimensions(cols: u16, rows: u16) -> io::Result<()> {
         return Err(invalid("invalid terminal dimensions"));
     }
     Ok(())
-}
-
-pub fn child_variable(key: &str) -> bool {
-    const SELECTOR: &str = "VARIANT1_RUST_";
-    !key.eq_ignore_ascii_case("VARIANT1_SECRETSTORE_KEY")
-        && !key
-            .get(..SELECTOR.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SELECTOR))
-}
-
-pub fn inherited_environment() -> impl Iterator<Item = (String, String)> {
-    std::env::vars_os().filter_map(|(key, value)| {
-        let key = key.into_string().ok()?;
-        if key.is_empty() || key.contains('=') || !child_variable(&key) {
-            return None;
-        }
-        Some((key, value.into_string().ok()?))
-    })
 }
 
 impl SpawnSpec {

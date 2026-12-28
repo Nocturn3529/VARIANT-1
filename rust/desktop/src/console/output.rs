@@ -110,6 +110,9 @@ pub struct Output {
     pub clipped: bool,
     pub text: String,
     pub screen: Option<Screen>,
+    pub(crate) plain_selection: Option<std::ops::Range<usize>>,
+    pub(crate) search: Option<super::search::Search>,
+    pub(crate) jump_bottom: bool,
     streams: [Decoder; 3],
 }
 

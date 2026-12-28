@@ -176,7 +176,7 @@ impl Native {
         let (revision, voice) = tokio::task::spawn_blocking(move || {
             session
                 .review
-                .issue_for(&chat, &request, scope, true, Some(pair))
+                .issue_for(&chat, &request, scope, true, Some(pair), None)
         })
         .await??;
         ensure!(voice["sample"].is_object(), STALE);

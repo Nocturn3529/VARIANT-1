@@ -19,49 +19,55 @@ The host can create a key for a clean profile or use its existing key. It never 
 
 ## Manage provider API keys
 
-Open **Settings → Accounts → Provider API keys** and search for a built-in provider. If the control is disabled, check **Credential access** for model providers and reopen the app after saving. Only providers with a verified built-in address and editable key storage appear.
+Open **Settings → Accounts → API keys** and search for a built-in provider. If the control is disabled, check **Credential access** for model providers and reopen the app after saving. Only providers with a verified built-in address and editable key storage appear.
 
 Select **Add API key…** and check the full destination. Chats using that provider can send requests and the saved key there, which may incur charges. Saving keeps your current model selection and makes no test request.
 
 With one saved key, **Replace key…** changes that key and **Add another key…** keeps both. With multiple keys, use the displayed key ID to choose which one to remove. Removal applies to this profile. To revoke a key at the provider, use the provider’s own controls. If the confirmation is missing, refresh Accounts and check the current IDs before making any further change.
 
+Use **Get API key** where available to see the provider’s signup link. When adding or replacing a key, enter an optional public label, up to 80 characters. Keep credentials out of the label. Older hosts may offer presets only. Choose **Refresh keys** to reread the saved list. Use its ID to distinguish keys with the same label. You can disable a key without deleting it, enable it again or set its priority. Review each change separately.
+
+You can set the selection policy with one key. With multiple keys, **Priority** tries eligible keys with lower numbers first. **Round robin** rotates among eligible keys. Changing the selection policy resets the rotation for future requests across this profile.
+
 ## Add a custom model endpoint
 
-Open **Settings → Accounts → Custom endpoints** and choose **New endpoint**. Enter a name, the base URL of an OpenAI Chat Completions server and the exact primary model ID. Leave the context window blank to use the default. Use HTTPS or an HTTP loopback IP such as `http://127.0.0.1:8080/v1`. Omit a trailing slash, credentials, query and fragment.
+Open **Settings → Accounts → Custom endpoints** and choose **New endpoint**. Enter a name and the base URL of an OpenAI Chat Completions server. To choose a provider ID, use an unused `custom-` ID or leave the field blank for automatic naming. Enter the primary model ID or select a result from **Test endpoint…**. Testing a draft requests the model list without credentials and leaves the profile unchanged. Leave the context window blank to use the default. Use HTTPS or an HTTP loopback IP such as `http://127.0.0.1:8080/v1`. Omit a trailing slash, credentials, query and fragment.
 
-Choose **Review endpoint…** and check the address before saving. This saves the destination without a key, leaves discovery off and keeps the current default. If the server requires a key, enable model credential access for this profile, then choose **Add key…** for that exact address. Only trust a local address if you control the service listening there. Requests using the saved key may incur charges.
+Choose **Review endpoint…** and check the address before saving. **Discover models** enables catalog discovery. **Use for new chats** sets the default model for future chats. Both start off. You can also choose **Use for new chats…** on a saved endpoint and review it separately. A change to the default leaves existing chats on their selected model. If the server requires a key, enable model credential access for this profile, then choose **Add key…** for that exact address. Only trust a local address if you control the service listening there. Requests using the saved key may incur charges.
 
-An edit keeps the address, saved key, other model IDs and discovery setting. Add a separate endpoint to change the address. Endpoints in use by a chat, default or fallback cannot be edited or removed. Clear the key before removing an endpoint. Other protocols and multi-key configurations are read-only here. If a save is unconfirmed, check the refreshed list before trying again.
+An edit keeps the address, provider ID, saved key and other model IDs. Add a separate endpoint to change the address. Endpoints in use by a chat, default or fallback cannot be edited or removed. Clear the key before removing an endpoint. Other protocols and multi-key configurations are read-only here. If a save is unconfirmed, check the refreshed list before trying again.
+
+To check a saved server, choose **Test endpoint…** where available. Review the exact address and whether the server will receive its saved key. **Request model list** sends one `GET` to the displayed `/models` URL. An eligible local server can be checked without a key. This check sends no chat text and leaves your model selection and endpoint settings unchanged. A successful listing alone cannot confirm that the server will answer a prompt.
 
 ## Connect a subscription
 
-Open **Settings → Accounts** in the native app. MiniMax Global, MiniMax China and OpenAI Codex have separate sign-ins. Each applies to chats using that provider in the current profile. The Codex device flow leaves your existing Codex CLI account alone. The host enables the controls when credential storage is available for the provider.
+Use **Settings → Accounts** in the main window. If the control is disabled, [enable Model providers](#choose-credential-access-for-this-profile), save and reopen VARIANT-1. Each connection is shared within this profile.
 
-Choose **Connect…** and review the provider before selecting **Request code**. Open the displayed address yourself, check the one-time code and keep the panel open until sign-in finishes. Canceling, leaving Accounts or closing Settings dismisses the code and asks the host to cancel. After a lost connection, refresh the account status before trying again. **Disconnect…** requires separate confirmation and removes the saved sign-in for that provider from this profile.
+### ChatGPT
 
-### OpenCode Go Workspace
+1. Choose **Continue with ChatGPT**. Check the app name and the sign-in and inference destinations. An existing registration can be used again with the same account. Choose **New registration** for a different account.
+2. Select **Request private link**, then **Open ChatGPT sign-in**. Keep the app open on this computer. Approve only if the browser shows VARIANT-1 at `auth.openai.com` and you want to grant ongoing plan access. The link expires after five minutes. You can cancel it.
+3. In the chat’s model picker, select a model under **ChatGPT plan**. These choices are specific to this chat. The separate **OpenAI API** group uses an API key with its own billing. No OpenAI key is needed for ChatGPT.
+4. Use **Check…** to refresh the account’s available models without sending a prompt. Use [Manage usage](https://chatgpt.com/settings/usage) to check limits and credits. Eligible Plus and Pro users can spend plan usage or available credits. [OpenAI explains eligibility and access](https://developers.openai.com/siwc/quickstart).
 
-When the host supports workspace sign-in and model credential access is enabled, choose **OpenCode Go Workspace → Connect…**. Review the destination and choose **Request code**. Open the displayed OpenCode Console address yourself, verify the code and select the workspace you want to use. Signing in again replaces the workspace sign-in saved in this profile. CLI accounts and API keys stay separate.
+To switch accounts, disconnect the current sign-in first. This removes its tokens from the profile. VARIANT-1 requests revocation when it can verify a saved grant and has a refresh token. If revocation is unconfirmed, check access in ChatGPT. An intact app registration can be reused. **Remove locally** clears a damaged sign-in without contacting OpenAI. Neither action cancels the subscription. Choose the model again in each chat after changing accounts.
 
-You can select supported workspace models for an individual chat. A saved sign-in may have no eligible models. **Disconnect workspace** removes the local sign-in and asks OpenCode to revoke the token. If revocation is unconfirmed, check the workspace in OpenCode Console.
+### OpenCode Go and MiniMax
 
-### Google AI on Unix source builds
+Use the **Plan keys** shortcuts in Accounts. Review the exact destination before saving. Saving a key sends no prompt. Only the provider can confirm what a particular key covers.
 
-**Google AI (Antigravity)** appears only when the source host has an explicitly configured OAuth client and allows sign-in for this profile. Bundled builds omit these controls. In **Settings → Accounts**, review the client ID and requested access. Free-tier enrollment is optional and starts unchecked each time. Only enable it if you want Google to enroll an eligible account. Closing the window can’t reverse an enrollment that Google has already accepted.
+| Connection | How to use it | What can be charged |
+| --- | --- | --- |
+| OpenCode Go | Save a workspace key for `https://opencode.ai/inference/go`. Choose **List Go models…**, review and confirm. Pick a listed chat model. Replace or remove older keys that need review. | [Go allowance and balance](https://opencode.ai/docs/console/go/). To avoid spending workspace funds past quota, turn **Use balance** off in Console. Go Teams enables it by default. |
+| MiniMax Global or China | Save an M Plan key for the corresponding region. Select a supported text model. The picker offers documented models without a live account check. | [M Plan quota and credits](https://platform.minimax.io/docs/m-plan/faq). A standard MiniMax key uses pay-as-you-go billing. VARIANT-1 cannot identify the plan by inspecting the key. |
 
-Choose **Get private sign-in link**, open it yourself on this computer and keep the app open to receive Google’s reply. The link expires within ten minutes. Keep it private. If sign-in is interrupted after requesting enrollment, check your account before trying again.
+### Older sign-ins and other plans
 
-After sign-in, **Check Google AI…** lets you review a separate request for a model list. This may refresh the saved sign-in. Choose a supported model for a chat separately. **Disconnect Google AI** removes this profile’s local sign-in. Manage account permissions and enrollment at Google.
+Older Codex, OpenCode workspace, MiniMax OAuth, Google Antigravity and personal xAI sign-ins can be disconnected locally. Revoke any remaining access at the provider. VARIANT-1 does not reuse these sign-ins or import sign-ins from another app.
 
-### Personal xAI sign-in
+An explicitly configured xAI API account retains its own billing. Removing an old Grok sign-in leaves dormant keys off. Enabling paid xAI access afterward requires a reviewed replacement key and a model choice in each chat. Voice needs a separate service key in that case.
 
-When running the desktop from source, **Settings → Accounts** also shows xAI if the host allows a personal subscription and this profile has credential storage. This sign-in is for personal use only. Packaged builds omit this control.
-
-Review how this profile uses the subscription and any saved API key. Choose **Get my personal sign-in link** and open the entire private link yourself in a browser on the same computer. Keep the panel open while you finish. The link expires within five minutes. Closing the panel requests cancellation.
-
-Disconnecting removes the subscription sign-in. When the current policy allows a saved API key to take over, **Disconnect and allow API key** confirms that future xAI requests may incur charges.
-
-Google AI and OpenCode Go Workspace model choices apply to one chat. If the signed-in account changes while the picker is open, refresh the list and select the model again. Favorites retain the model name and provider only.
+See [which subscriptions allow direct access](../host/providers.md#direct-subscription-access) for Google AI Ultra, Grok, Claude and other providers.
 
 ## Set up Azure AI Foundry
 

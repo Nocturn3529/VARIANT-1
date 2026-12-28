@@ -59,7 +59,9 @@ impl Fixture {
     }
 
     fn access(&self) -> ModelAccess {
-        ModelAccess::open(&self.config, &self.selector).unwrap()
+        ModelAccess::open(&self.config, &self.selector)
+            .unwrap()
+            .inspect_fixture()
     }
 }
 
@@ -209,7 +211,9 @@ fn settings_and_account_changes_fence_old_routes_but_refresh_keeps_wire_identity
         .authenticate(&refreshed, &selected, pending.clone(), "chat")
         .is_err());
     assert!(access.subscription_discovery(&refreshed, PROVIDER).is_err());
-    let next = ModelAccess::open(&refreshed, &fixture.selector).unwrap();
+    let next = ModelAccess::open(&refreshed, &fixture.selector)
+        .unwrap()
+        .inspect_fixture();
     assert!(next
         .authenticate(&refreshed, &selected, pending.clone(), "chat")
         .is_err());
@@ -225,7 +229,9 @@ fn settings_and_account_changes_fence_old_routes_but_refresh_keeps_wire_identity
     assert_eq!(auth.wire_identity(PROVIDER, ""), original);
     let mut login = refreshed.clone();
     login["cloud"]["oauth"][PROVIDER]["native_login"] = json!("b".repeat(64));
-    let replacement = ModelAccess::open(&login, &fixture.selector).unwrap();
+    let replacement = ModelAccess::open(&login, &fixture.selector)
+        .unwrap()
+        .inspect_fixture();
     let new_profile = replacement
         .catalog(&login)
         .unwrap()

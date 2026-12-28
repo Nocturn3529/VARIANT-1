@@ -53,11 +53,13 @@ async function downloadPinnedAsset(url, destination, options = {}) {
   const get = options.get || https.get;
   const sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const attempts = options.attempts ?? 4;
-  const timeoutMs = options.timeoutMs ?? 45_000;
+  // Large universal archives can take minutes even on a healthy connection.
+  const timeoutMs = options.timeoutMs ?? 10 * 60_000;
+  const idleTimeoutMs = options.idleTimeoutMs ?? 45_000;
   const baseDelayMs = options.baseDelayMs ?? 1_000;
   const maxDelayMs = options.maxDelayMs ?? 10_000;
   const onRetry = options.onRetry || (() => {});
-  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10 || timeoutMs <= 0) {
+  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10 || timeoutMs <= 0 || idleTimeoutMs <= 0) {
     throw new Error('invalid bounded download policy');
   }
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -65,9 +67,13 @@ async function downloadPinnedAsset(url, destination, options = {}) {
     const controller = new AbortController();
     const timeout = Object.assign(new Error('download timed out after ' + timeoutMs + 'ms'), {code: 'ETIMEDOUT'});
     const timer = setTimeout(() => controller.abort(timeout), timeoutMs);
+    const idle = setTimeout(() => controller.abort(Object.assign(
+      new Error('download stalled for ' + idleTimeoutMs + 'ms'), {code: 'ETIMEDOUT'},
+    )), idleTimeoutMs);
     let failure;
     try {
       const response = await receive(url, controller.signal, get, options.maxRedirects ?? 5);
+      response.on('data', () => idle.refresh());
       await pipeline(response, createWriteStream(partial, {flags: 'wx'}), {signal: controller.signal});
       await fs.rename(partial, destination);
       return;
@@ -75,6 +81,7 @@ async function downloadPinnedAsset(url, destination, options = {}) {
       failure = controller.signal.aborted ? controller.signal.reason : error;
     } finally {
       clearTimeout(timer);
+      clearTimeout(idle);
       controller.abort();
       await fs.rm(partial, {force: true});
     }

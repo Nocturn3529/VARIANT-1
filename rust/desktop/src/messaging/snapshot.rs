@@ -12,6 +12,8 @@ pub struct Pair {
 }
 
 pub struct Policy {
+    pub schema: Option<super::schema::Schema>,
+    pub poll_timeout: Option<i64>,
     pub enabled: bool,
     pub connected: bool,
     pub configured: Option<bool>,
@@ -96,6 +98,10 @@ impl Policy {
                 .map(String::from),
         };
         Some(Self {
+            schema: row
+                .get("setup_schema")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            poll_timeout: config["poll_timeout"].as_i64(),
             enabled: flag(config, "enabled")?,
             connected: row["connected"].as_bool()?,
             configured,

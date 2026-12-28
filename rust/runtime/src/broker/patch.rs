@@ -118,6 +118,9 @@ impl Grant {
             });
             files.propose_patch(&call.args, host.patch_identity(&call)?, identity, &cancelled)
         }).await??;
+        let Some(prepared) = prepared else {
+            return Ok(response(preview));
+        };
         let consent = {
             cancel.set_waiting_for_user(true);
             let _waiting = Waiting(&cancel);

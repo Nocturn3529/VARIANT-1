@@ -127,7 +127,7 @@ impl Review {
     }
 
     async fn delete(self, host: Arc<Native>) -> Result<Deleted> {
-        let _guard = host.deletions.serial.lock().await;
+        let mut cleanup = host.deletions.serial.lock().await;
         let current = host.clone();
         let (next, plan, owner) = host
             .db(move |store| {
@@ -138,7 +138,9 @@ impl Review {
         for id in &plan.owners {
             host.detach_server_chat(id);
         }
-        Ok(host.finish_deleted(plan.owners, next, &owner, None).await)
+        Ok(host
+            .finish_deleted(plan.owners, next, &owner, None, &mut cleanup)
+            .await)
     }
 }
 

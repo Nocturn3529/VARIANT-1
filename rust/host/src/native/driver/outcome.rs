@@ -31,11 +31,18 @@ impl Outcome {
             Disposition::Tools => {
                 if !turn.tool_calls.is_empty()
                     && calls.as_mut().is_some_and(|seen| {
-                        turn.tool_calls.iter().all(|call| {
+                        let mut batch = HashSet::new();
+                        if !turn.tool_calls.iter().all(|call| {
                             call.valid_ipython()
-                                && !call.id.trim().is_empty()
-                                && seen.insert(call.id.clone())
-                        })
+                                && !call.id.is_empty()
+                                && call.id.trim() == call.id
+                                && !seen.contains(&call.id)
+                                && batch.insert(call.id.as_str())
+                        }) {
+                            return false;
+                        }
+                        seen.extend(batch.into_iter().map(str::to_owned));
+                        true
                     })
                 {
                     Self::Tools

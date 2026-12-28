@@ -1,4 +1,6 @@
-use super::{decode, Check, Route, INVALID, MODEL_LIMIT};
+use super::{decode, INVALID, MODEL_LIMIT};
+#[cfg(test)]
+use super::{Check, Route};
 use anyhow::{ensure, Result};
 use serde::{
     de::{value::MapAccessDeserializer, Error, IgnoredAny, MapAccess, Visitor},
@@ -130,6 +132,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Vec<Value>> {
     Ok(listing.models)
 }
 
+#[cfg(test)]
 impl<F: Fn() -> bool + Send> Check<'_, F> {
     pub(super) async fn list(&mut self) -> Result<Vec<Value>> {
         let data = self.request(Route::Models).await?;

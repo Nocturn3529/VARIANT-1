@@ -77,6 +77,7 @@ impl Menu {
 
     pub fn preferences(&mut self, ui: &mut Ui, pinned: bool, trial: bool, connected: bool) {
         if eligible(pinned, trial, connected, self.item.is_some()) {
+            crate::widgets::forms::section(ui, "Desktop");
             let _ = draw(ui, &mut self.item, &mut self.notice, Item::install);
         }
     }
@@ -89,7 +90,13 @@ fn draw<T>(
     install: impl FnOnce(&Context) -> Result<T, &'static str>,
 ) -> Response {
     let mut enabled = item.is_some();
-    let response = ui.checkbox(&mut enabled, LABEL);
+    let response = crate::widgets::forms::row(
+        ui,
+        LABEL,
+        "Quick access to the window, Settings and Live Logs.",
+        40.,
+        |ui| crate::widgets::forms::switch(ui, LABEL, &mut enabled),
+    );
     if response.changed() {
         *notice = None;
         if enabled {
@@ -104,8 +111,7 @@ fn draw<T>(
     if let Some(reason) = *notice {
         ui.label(reason);
     }
-    ui.weak("Show restores the main window. Settings and Live Logs keep any open editor in place. Quit checks for unsaved work.");
-    ui.add_space(4.);
+
     response
 }
 

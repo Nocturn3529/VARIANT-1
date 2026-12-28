@@ -8,7 +8,7 @@ import pytest
 
 from tests.tools.test_extensions import install_fixture
 from tests.host.test_host import BINARY, frame, native_session, running
-from tests.tools.test_extensions import PACKAGE, command, jobs, skill
+from tests.tools.test_extensions import PACKAGE, command, jobs, reviewed, skill
 from tests.tools.test_plugin_review import decide, review, saved
 from tests.host.test_windows import pinned, read
 
@@ -96,7 +96,7 @@ def test_disabled_install_preserves_active_digest_and_chat_pins(tmp_path):
             assert len(seeded) == 1 and seeded[0]["status"] == "succeeded"
             assert native_session(other) == chat
             pending = sources(ws, chat)
-            old = command(other, "pin", "pin", package_id=PACKAGE)["package_digest"]
+            old = reviewed(other, chat, "pin", "pin", package_id=PACKAGE)["package_digest"]
             before = saved(tmp_path)
             install(ws, chat, pending, "changed-pin", reject=True)
             assert saved(tmp_path) == before

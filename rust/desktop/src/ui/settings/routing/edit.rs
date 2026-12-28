@@ -117,6 +117,9 @@ pub(super) struct Draft {
     before: Value,
     current: Value,
     pub choices: Vec<Value>,
+    pub providers: Vec<String>,
+    pub manual_provider: String,
+    pub manual_model: String,
     pub truncated: bool,
     pub chain: Chain,
     pub search: String,
@@ -131,7 +134,22 @@ impl Draft {
     pub fn read(result: &Value, start: Instant) -> Option<Self> {
         Policy::parse(result)?;
         let id = result["edit_id"].as_str()?;
-        if result.as_object()?.len() != 9
+        let mut providers = Vec::new();
+        if let Some(raw) = result.get("explicit_providers") {
+            let list = raw.as_array().filter(|list| list.len() <= 256)?;
+            for value in list {
+                let name = valid_label(value, 200)?;
+                if !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+                    || providers.iter().any(|s| s == name)
+                {
+                    return None;
+                }
+                providers.push(name.to_owned());
+            }
+        }
+        if result.as_object()?.len() != 9 + usize::from(result.get("explicit_providers").is_some())
             || !hex(id, 32)
             || result["valid_ms"].as_u64() != Some(300000)
             || result["python_reapproval_required"] != true
@@ -156,6 +174,9 @@ impl Draft {
             current: config.clone(),
             wait: config["max_wait_seconds"].to_string(),
             choices: checked_choices(result)?,
+            manual_provider: String::new(),
+            manual_model: String::new(),
+            providers,
             truncated: result["choices_truncated"].as_bool()?,
             chain: Chain::Backups,
             search: String::new(),
@@ -216,6 +237,35 @@ impl Draft {
         self.choices.iter().any(|v| supports(v, row))
     }
 
+    fn explicit(&self, row: &Value) -> bool {
+        let Some(id) = row["provider"].as_str() else {
+            return false;
+        };
+        let Some(model) = valid_label(&row["model"], 512) else {
+            return false;
+        };
+        row.as_object().is_some_and(|o| o.len() == 3)
+            && self.providers.iter().any(|s| s == id)
+            && row["mode"] == if id == "local" { "local" } else { "cloud" }
+            && !model.starts_with('/')
+            && !model.contains('\\')
+            && model.split('/').all(|s| !matches!(s, "." | ".." | ""))
+    }
+    pub fn manual_candidate(&self) -> Option<Value> {
+        let row = json!({"mode":if self.manual_provider=="local"{"local"}else{"cloud"},"provider":self.manual_provider,"model":self.manual_model});
+        (self.rows().len() < 4
+            && self.explicit(&row)
+            && !self.rows().iter().any(|v| same_model(&row, v)))
+        .then_some(row)
+    }
+    pub fn add_manual(&mut self) {
+        if let Some(row) = self.manual_candidate() {
+            let mut rows = self.rows().to_vec();
+            rows.push(row);
+            self.replace(rows);
+            self.manual_model.clear();
+        }
+    }
     pub fn candidate(&self) -> Option<Value> {
         let choice = self.choices.get(self.selected?)?;
         if self.rows().len() >= 4 || self.rows().iter().any(|v| same_model(choice, v)) {
@@ -278,7 +328,7 @@ impl Draft {
             let rows = new.unwrap_or_default();
             for row in rows {
                 if old.is_none_or(|v| !v.contains(row))
-                    && (!self.listed(row)
+                    && ((!self.listed(row) && !self.explicit(row))
                         || rows.iter().filter(|r| same_model(r, row)).count() != 1)
                 {
                     return None;
@@ -292,13 +342,28 @@ impl Draft {
         if !self.current(now) || self.reviewing.as_ref()? != &self.proposal()? {
             return None;
         }
+        let manual = Chain::ALL.iter().any(|chain| {
+            chain
+                .rows(&self.current)
+                .unwrap_or_default()
+                .iter()
+                .any(|row| {
+                    chain
+                        .rows(&self.before)
+                        .is_none_or(|old| !old.contains(row))
+                        && !self.listed(row)
+                })
+        });
         let receipt = Receipt {
             id: self.edit_id,
             previous: self.revision,
             config: self.reviewing?,
         };
-        let cmd = json!({"type":"provider-recovery:confirm","request_id":request,
+        let mut cmd = json!({"type":"provider-recovery:confirm","request_id":request,
             "edit_id":receipt.id,"expected_revision":receipt.previous,"approved":true,"config":receipt.config});
+        if manual {
+            cmd["allow_explicit"] = true.into();
+        }
         Some((cmd, receipt))
     }
 }

@@ -48,7 +48,7 @@ impl Find {
         }
     }
 
-    fn row(&mut self, ui: &mut Ui, rect: Rect, view: &WebView) -> bool {
+    fn row(&mut self, ui: &mut Ui, rect: Rect, view: Option<&WebView>) -> bool {
         ui.painter()
             .rect_filled(rect, 0., Color32::from_rgb(14, 15, 15));
         let end = |i: f32| {
@@ -57,7 +57,7 @@ impl Find {
                 Vec2::splat(24.),
             )
         };
-        let missing = !self.query.is_empty() && self.found.get() == Some(false);
+        let missing = !self.query.is_empty() && (view.is_none() || self.found.get() == Some(false));
         let width = if missing { 60. } else { 0. };
         let text = Rect::from_min_max(
             pos2(rect.left() + 6., end(0.).top()),
@@ -83,18 +83,27 @@ impl Find {
                 MUTED,
             );
         }
-        let enabled = !self.query.is_empty();
+        if hit.gained_focus()
+            && let Some(view) = view
+        {
+            window::focus_controls(view);
+        }
+        let enabled = view.is_some() && !self.query.is_empty();
         let prev = chrome::button(ui, end(2.), "Previous match", Icon::Back, enabled, false);
         let next = chrome::button(ui, end(1.), "Next match", Icon::Forward, enabled, false);
         let close = chrome::button(ui, end(0.), "Close find", Icon::Close, true, false);
         let escape = focused && ui.input(|i| i.key_pressed(Key::Escape));
         if escape || close {
             self.query.clear();
-            self.run(view, ui.ctx(), false);
+            if let Some(view) = view {
+                self.run(view, ui.ctx(), false);
+            }
             return false;
         }
         let enter = enabled && focused && ui.input(|i| i.key_pressed(Key::Enter));
-        if hit.changed() || prev || next || enter {
+        if (hit.changed() || prev || next || enter)
+            && let Some(view) = view
+        {
             self.run(
                 view,
                 ui.ctx(),
@@ -124,7 +133,7 @@ impl Tab {
     }
 
     pub(super) fn search(&mut self, ui: &mut Ui, area: Rect, ready: bool) -> f32 {
-        let (Some(view), Some(find)) = (&self.view, &mut self.find) else {
+        let Some(find) = self.find.as_mut() else {
             return 0.;
         };
         if !ready || find.epoch != self.document.get() || self.address != self.loaded {
@@ -133,7 +142,7 @@ impl Tab {
         }
         let row = Rect::from_min_size(area.min, vec2(area.width(), chrome::SEARCH));
         let mut bar = sub(ui, row, ("browser-find", &self.meta.id));
-        if !find.row(&mut bar, row, view) {
+        if !find.row(&mut bar, row, self.view.as_ref()) {
             self.find = None;
             ui.ctx().request_repaint();
         }

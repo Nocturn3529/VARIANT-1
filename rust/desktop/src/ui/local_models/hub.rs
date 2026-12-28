@@ -15,20 +15,26 @@ fn button(
 
 pub(super) fn tabs(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) {
     ui.horizontal_wrapped(|ui| {
-        for (page, label) in [
-            (Page::Installed, "Installed"),
-            (Page::Search, "Find models"),
-            (Page::Downloads, "Downloads"),
+        ui.spacing_mut().item_spacing.x = 2.;
+        let narrow = ui.available_width() < 300.;
+        for (page, label, width) in [
+            (Page::Installed, "Installed", if narrow { 72. } else { 92. }),
+            (Page::Search, "Find models", if narrow { 94. } else { 108. }),
+            (
+                Page::Downloads,
+                "Downloads",
+                if narrow { 92. } else { 106. },
+            ),
         ] {
             let chosen = page == panel.page || page == Page::Search && panel.page == Page::Files;
-            let tab = ui.selectable_label(chosen, label);
+            let tab = forms::segment(ui, label, width, chosen);
             manager.watch(label, &tab);
             if tab.clicked() && panel.page != page {
                 panel.navigate(page);
             }
         }
     });
-    ui.separator();
+    ui.add_space(4.);
 }
 
 fn credential(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) {
@@ -51,7 +57,8 @@ fn field(ui: &mut Ui, name: &str, value: &str) {
 }
 
 fn search(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) -> Option<Operation> {
-    ui.strong("Find GGUF models on Hugging Face");
+    forms::section(ui, "Hugging Face");
+    ui.label("Find GGUF models on Hugging Face");
     ui.weak("Review each request before it goes to huggingface.co.");
     let field = ui.add(
         TextEdit::singleline(&mut panel.query)
@@ -73,21 +80,26 @@ fn search(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) -> Opt
     }
     for (index, row) in rows.iter().enumerate() {
         ui.separator();
-        entry(ui, &row.repo);
-        let mut inspect = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.weak(format!("{} downloads", row.downloads));
-            if row.gated {
-                ui.label("Access approval required");
-            }
-            inspect = button(
-                ui,
-                manager,
-                &format!("Hub files {index}"),
-                "List files…",
-                true,
-            );
-        });
+        let inspect = rows::split(
+            ui,
+            108.,
+            |ui| {
+                entry(ui, &row.repo);
+                rows::meta(ui, format!("{} downloads", row.downloads));
+                if row.gated {
+                    ui.label("Access approval required");
+                }
+            },
+            |ui| {
+                button(
+                    ui,
+                    manager,
+                    &format!("Hub files {index}"),
+                    "List files…",
+                    true,
+                )
+            },
+        );
         if inspect {
             return Some(Operation::Files(index));
         }
@@ -97,8 +109,10 @@ fn search(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) -> Opt
 
 fn files(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) -> Option<Operation> {
     let catalog = panel.catalog.as_ref()?;
-    entry(ui, &catalog.repo);
-    field(ui, "Commit", &catalog.revision);
+    rows::inset(ui, |ui| {
+        rows::value(ui, "Repository", &catalog.repo);
+        rows::value(ui, "Commit", &catalog.revision);
+    });
     ui.weak(
         "Choose one model and an optional vision projector. Split files are included together.",
     );
@@ -175,6 +189,7 @@ fn files(ui: &mut Ui, panel: &mut Panel, manager: &mut sidebar::Manager) -> Opti
 }
 
 fn downloads(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<Operation> {
+    forms::section(ui, "Download history");
     if panel.jobs.is_empty() {
         ui.weak("No downloads recorded for this profile.");
     }
@@ -191,11 +206,10 @@ fn downloads(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Opti
         let mut cancel = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(status);
-            ui.weak(format!(
-                "{} of {}",
-                size(job.done_bytes),
-                size(job.total_bytes)
-            ));
+            rows::meta(
+                ui,
+                format!("{} of {}", size(job.done_bytes), size(job.total_bytes)),
+            );
             if job.status == "running" {
                 cancel = button(
                     ui,
@@ -206,6 +220,14 @@ fn downloads(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Opti
                 );
             }
         });
+        if job.status == "running" && job.total_bytes > 0 {
+            ui.add(
+                ProgressBar::new((job.done_bytes as f32 / job.total_bytes as f32).min(1.))
+                    .fill(GREEN)
+                    .desired_height(4.)
+                    .corner_radius(0.),
+            );
+        }
         if cancel {
             return Some(Operation::Cancel(index));
         }

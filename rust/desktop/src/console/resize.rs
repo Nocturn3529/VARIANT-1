@@ -42,6 +42,7 @@ impl Dimensions {
 pub(super) struct Resize {
     pub before: Dimensions,
     after: Dimensions,
+    fitting: bool,
 }
 
 pub(super) fn declined(msg: &Value) -> bool {
@@ -65,25 +66,33 @@ impl Console {
                 Some(Resize {
                     before,
                     after: before,
+                    fitting: false,
                 }),
                 now,
             );
+            if self.reviewing_size() {
+                self.note = "";
+            }
         }
     }
 
-    pub fn resize_draft(&mut self) -> Option<(Dimensions, &mut Dimensions)> {
+    pub fn resize_draft(&mut self) -> Option<(Dimensions, &mut Dimensions, &mut bool)> {
         let draft = self.review.as_mut()?.resize.as_mut()?;
-        Some((draft.before, &mut draft.after))
+        Some((draft.before, &mut draft.after, &mut draft.fitting))
     }
 
     pub fn reviewing_size(&self) -> bool {
         self.review.as_ref().is_some_and(|r| r.resize.is_some())
     }
 
-    pub fn resize(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+    pub fn resize(&mut self, deck: &Deck, now: Instant, fit: Option<Dimensions>) -> Option<Value> {
         let review = self.review.take()?;
         let size = review.resize?;
-        if !self.active(deck) || self.writing() || !self.matches_review(&review, now) {
+        if !self.active(deck)
+            || self.writing()
+            || !self.matches_review(&review, now)
+            || (size.fitting && fit != Some(size.after))
+        {
             return None;
         }
         self.note = "";

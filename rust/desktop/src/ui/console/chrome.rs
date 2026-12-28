@@ -6,13 +6,18 @@ const LIVE: Color32 = Color32::from_rgb(57, 255, 20);
 
 pub(super) enum Action {
     Open,
+    Split,
+    Find,
+    Latest,
     Resize,
+    ReviewOutput,
+    Clear,
     Refresh,
     Interrupt,
     ReviewStop,
 }
 
-fn session_title(row: &Entry, index: usize) -> String {
+pub(super) fn session_title(row: &Entry, index: usize) -> String {
     let kind = if row.key.kind == Kind::Terminal {
         "Terminal"
     } else {
@@ -101,6 +106,14 @@ fn rail(
                     selected == Some(&row.key),
                     !console.writing(),
                 );
+                if console.watch.as_ref().is_some_and(|w| w.key == row.key) {
+                    ui.painter().rect_stroke(
+                        hit.rect.shrink(1.),
+                        1.,
+                        (1., SECONDARY),
+                        StrokeKind::Inside,
+                    );
+                }
                 manager.watch(&format!("Session {index}"), &hit);
                 if hit.clicked() {
                     choice = Some(row.key.clone());
@@ -171,18 +184,19 @@ fn controls(
     active: bool,
     enabled: bool,
 ) -> Option<Action> {
-    let r = ui.max_rect();
+    let area = ui.max_rect();
+    let r = area.with_min_y(area.bottom() - 30.);
     let mut action = None;
     let entry = console.selected().filter(|_| active && console.ready());
-    let mut buttons = sub(ui, r, ("terminal controls", entry.map(|e| &e.key)));
+    let mut buttons = sub(ui, area, ("terminal controls", entry.map(|e| &e.key)));
     if !enabled {
         buttons.disable();
     }
     let mut edge = r.right() - 3.;
-    let mut slot = || {
-        let pos = pos2(edge - 13., r.center().y);
-        edge -= 27.;
-        Rect::from_center_size(pos, vec2(26., SIZE))
+    let mut slot = |width: f32| {
+        let pos = pos2(edge - width * 0.5, r.center().y);
+        edge -= width + 1.;
+        Rect::from_center_size(pos, vec2(width, SIZE))
     };
     let running = entry.filter(|row| console.controls() && row.running() && !console.confirming());
     if let Some(row) = running {
@@ -191,7 +205,7 @@ fn controls(
         } else {
             "Stop process…"
         };
-        let stop = tool(&mut buttons, title, slot(), Icon::Close, false);
+        let stop = tool(&mut buttons, title, slot(26.), Icon::Close, false);
         manager.watch("Review terminal stop", &stop);
         if stop.clicked() {
             action = Some(Action::ReviewStop);
@@ -200,7 +214,7 @@ fn controls(
     let refresh = tool(
         &mut buttons,
         "Refresh terminals",
-        slot(),
+        slot(26.),
         Icon::Refresh,
         false,
     );
@@ -213,7 +227,7 @@ fn controls(
             let resize = tool(
                 &mut buttons,
                 "Resize terminal…",
-                slot(),
+                slot(26.),
                 Icon::Resize,
                 false,
             )
@@ -225,7 +239,7 @@ fn controls(
         }
         let interrupt = buttons
             .place(
-                slot(),
+                slot(26.),
                 Button::new(RichText::new("^C").monospace().size(12.).color(SECONDARY))
                     .frame(false),
             )
@@ -235,7 +249,84 @@ fn controls(
             action = Some(Action::Interrupt);
         }
     }
-    let space = Rect::from_min_max(r.min + vec2(10., 0.), pos2(edge - 5., r.bottom()));
+    if entry.is_some() && console.local_terminal() {
+        let title = if console.has_selection() {
+            "Review selection for this chat’s draft"
+        } else {
+            "Review recent output for this chat’s draft"
+        };
+        let draft = buttons
+            .place(
+                slot(54.),
+                Button::new(RichText::new("Draft…").size(12.)).frame(false),
+            )
+            .on_hover_text(title);
+        manager.watch("Review terminal output", &draft);
+        let clear = buttons
+            .place(
+                slot(44.),
+                Button::new(RichText::new("Clear").size(12.)).frame(false),
+            )
+            .on_hover_text("Clear local scrollback only. Saved output is unchanged.");
+        manager.watch("Clear terminal scrollback", &clear);
+        if draft.clicked() {
+            action = Some(Action::ReviewOutput);
+        } else if clear.clicked() {
+            action = Some(Action::Clear);
+        }
+    }
+    let mut location_bar = r.with_max_x(edge);
+    if area.height() > 30. {
+        location_bar = area.with_max_y(r.top());
+    }
+    if entry.is_some() {
+        let bottom = Rect::from_center_size(
+            location_bar.right_center() - vec2(16., 0.),
+            Vec2::splat(SIZE),
+        );
+        let find = bottom.translate(vec2(-27., 0.));
+        let split = find.translate(vec2(-27., 0.));
+        let watching = console.watch.is_some();
+        let hit = tool(
+            &mut buttons,
+            if watching {
+                "Close split without stopping the session"
+            } else {
+                "Split terminal…"
+            },
+            split,
+            Icon::Layout,
+            watching,
+        );
+        manager.watch("Split terminal", &hit);
+        if hit.clicked() {
+            action = Some(Action::Split);
+        }
+        let hit = tool(
+            &mut buttons,
+            "Find in terminal output",
+            find,
+            Icon::Search,
+            console.output.search.is_some(),
+        );
+        manager.watch("Find terminal output", &hit);
+        if hit.clicked() {
+            action = Some(Action::Find);
+        }
+        let hit = tool(
+            &mut buttons,
+            "Scroll to latest output",
+            bottom,
+            Icon::ChevronDown,
+            false,
+        );
+        manager.watch("Latest terminal output", &hit);
+        if hit.clicked() {
+            action = Some(Action::Latest);
+        }
+        location_bar.max.x = split.left();
+    }
+    let space = location_bar.shrink2(vec2(6., 0.));
     if space.width() > 12. {
         if let Some(entry) = entry {
             location(ui, space, entry);
@@ -253,6 +344,17 @@ fn controls(
     action
 }
 
+fn height(rect: Rect) -> f32 {
+    if rect.width() < 410. { 56. } else { 30. }
+}
+
+pub(super) fn body(rect: Rect) -> Rect {
+    Rect::from_min_max(
+        rect.min + vec2(38., height(rect) + 3.),
+        rect.max - vec2(8., 5.),
+    )
+}
+
 pub(super) fn panel(
     ui: &mut Ui,
     manager: &mut Manager,
@@ -260,10 +362,9 @@ pub(super) fn panel(
     active: bool,
 ) -> (Rect, Option<Action>) {
     let rect = ui.max_rect();
-    let top = rect.top() + 30.;
+    let top = rect.top() + height(rect);
     let left = rect.left() + 30.;
     let header = Rect::from_min_max(pos2(left, rect.top()), pos2(rect.right(), top));
-    let body = Rect::from_min_max(pos2(left + 8., top + 3.), rect.max - vec2(8., 5.));
     let enabled = active && !console.writing() && !console.confirming();
     let opening = if active && console.ready() {
         let bounds = Rect::from_min_max(rect.min + vec2(3., 3.), pos2(left, rect.bottom() - 3.));
@@ -287,5 +388,8 @@ pub(super) fn panel(
         active,
         enabled,
     );
-    (body, if opening { Some(Action::Open) } else { action })
+    (
+        body(rect),
+        if opening { Some(Action::Open) } else { action },
+    )
 }

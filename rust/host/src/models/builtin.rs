@@ -1,5 +1,5 @@
 use super::{ChatOptions, ChatProfile, Endpoint, ResponseError};
-use crate::credentials::subscription::{google, WORKSPACE, WORKSPACE_BASE};
+use crate::credentials::subscription::{google, CHATGPT, WORKSPACE, WORKSPACE_BASE};
 use reqwest::header::HeaderValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -58,6 +58,7 @@ const fn provider(
 }
 
 pub(super) const SUBSCRIPTIONS: &[Builtin] = &[
+    provider(CHATGPT, super::chatgpt::BASE, "ChatGPT", true, true),
     provider(
         google::PROVIDER,
         google::BASE,
@@ -324,7 +325,7 @@ pub(super) const PROVIDERS: &[Builtin] = &[
     ),
     provider(
         "opencode-go",
-        "https://opencode.ai/zen/go/v1",
+        "https://opencode.ai/inference/go",
         "OpenCode Go",
         true,
         true,
@@ -415,7 +416,7 @@ impl ChatProfile {
     }
 
     pub fn subscription_default(provider: &str) -> Option<&'static str> {
-        if matches!(provider, WORKSPACE | google::PROVIDER) {
+        if matches!(provider, CHATGPT | WORKSPACE | google::PROVIDER) {
             return None;
         }
         Self::subscription_base(provider).map(|_| {
@@ -455,7 +456,16 @@ impl ChatProfile {
         if !super::catalog::valid_name(model) {
             return Err(ResponseError::Configuration);
         }
-        let mut profile = if provider == google::PROVIDER {
+        let mut profile = if provider == CHATGPT {
+            if !super::chatgpt::slug(model) {
+                return Err(ResponseError::Configuration);
+            }
+            let mut profile = Self::new(Endpoint::Responses, entry.base, model, None)?;
+            profile
+                .headers
+                .insert("user-agent", HeaderValue::from_static("VARIANT-1"));
+            profile
+        } else if provider == google::PROVIDER {
             if !google::model(model) {
                 return Err(ResponseError::Configuration);
             }
@@ -560,6 +570,19 @@ impl ChatProfile {
         }
         if local.is_none() && matches!(provider, "deepinfra" | "zai") {
             profile.url = format!("{base}/chat/completions");
+        }
+        if local.is_none() && provider == "opencode-go" {
+            // Keep the reviewed Go root as the credential boundary. Each wire
+            // protocol has its own path under that root, separate from Zen.
+            profile.url = match profile.endpoint() {
+                Endpoint::Cloud => format!("{base}/openai/v1/chat/completions"),
+                Endpoint::Responses => format!("{base}/openai/v1/responses"),
+                Endpoint::Anthropic => format!("{base}/anthropic/v1/messages"),
+                Endpoint::Gemini => {
+                    format!("{base}/google/v1beta/models/{model}:streamGenerateContent?alt=sse")
+                }
+                Endpoint::Local => return Err(ResponseError::Configuration),
+            };
         }
         profile.builtin = Some(name);
         match provider {
@@ -741,6 +764,18 @@ fn sampling(payload: &mut Value, profile: &ChatProfile, options: &ChatOptions) {
 }
 
 pub(super) fn project(payload: &mut Value, profile: &ChatProfile, options: &ChatOptions) {
+    if profile.builtin == Some(CHATGPT) {
+        // Only send effort choices advertised for this specific account.
+        let selected = if options.reasoning_budget == Some(0) {
+            profile.reasoning_efforts().first().copied()
+        } else {
+            profile.effort.as_deref()
+        };
+        if let Some(level) = selected {
+            payload["reasoning"]["effort"] = json!(level);
+        }
+        return;
+    }
     if profile.endpoint() != Endpoint::Gemini && profile.policy() != CODEX {
         sampling(payload, profile, options);
     }

@@ -1,4 +1,4 @@
-use super::{field, guid, Wire, INVALID};
+use super::{field, guid, page_error, PageFailure, Wire, INVALID};
 use crate::artifacts::ArtifactStore;
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -105,6 +105,22 @@ impl Wire {
             file.tab = tab.into();
         }
         std::mem::take(&mut self.downloads.output)
+    }
+
+    pub(in crate::browser) fn recover_page(&mut self, page: &str) -> Result<()> {
+        ensure!(
+            self.managed
+                && self.live()
+                && self.events.contexts.contains(&self.events.context)
+                && self
+                    .page(page)
+                    .is_none_or(|p| self.owns_document(page, p.epoch))
+                && self.downloads.queue.is_empty()
+                && self.downloads.output.is_empty(),
+            INVALID
+        );
+        self.downloads.bound = None;
+        Ok(())
     }
 
     pub(super) fn track_artifact(&mut self, sender: &str, params: &Value) -> Result<()> {
@@ -230,14 +246,12 @@ impl Wire {
                 .pointer("/error/error/message")
                 .and_then(Value::as_str)
                 .context(INVALID)?;
-            ensure!(
-                message
-                    .lines()
-                    .next()
-                    .is_some_and(|line| line == "Download is starting"
-                        || line.starts_with("Download is starting at ")),
-                INVALID
-            );
+            if !message.lines().next().is_some_and(|line| {
+                line == "Download is starting" || line.starts_with("Download is starting at ")
+            }) {
+                ensure!(self.managed && page_error(&reply), INVALID);
+                anyhow::bail!(PageFailure::Unconfirmed);
+            }
         }
         let delay = if attachment {
             Duration::from_secs(1)

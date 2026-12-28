@@ -101,3 +101,47 @@ fn changed_assignments_cannot_authorize_a_lease_or_a_transition() -> Result<()> 
     assert_eq!(status, "leased");
     Ok(())
 }
+
+#[test]
+fn handle_wait_polls_without_a_writer_and_rechecks_generation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = WorkService::open(dir.path(), "owner", 1)?;
+    let child = spawn(&work, dir.path(), "one")?;
+    let db = Connection::open(dir.path().join("data/work/work.sqlite3"))?;
+    let mut request = json!({"action":"handle_wait","parent_chat_id":"parent",
+        "child_id":child["child_id"],"generation":1});
+    let version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, u64>(0));
+    let before = version()?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..5 {
+                    assert_eq!(
+                        work.child(&request).unwrap()["work_job_id"],
+                        child["work_job_id"]
+                    );
+                }
+            });
+        }
+    });
+    db.execute_batch("ROLLBACK")?;
+    assert_eq!(version()?, before);
+    let other = spawn(&work, dir.path(), "two")?;
+    assert_ne!(child["child_id"], other["child_id"]);
+    request["generation"] = 2.into();
+    assert!(work
+        .child(&request)
+        .unwrap_err()
+        .to_string()
+        .contains("stale child handle"));
+    request["generation"] = 1.into();
+    request["parent_chat_id"] = "unrelated".into();
+    assert!(work.child(&request).is_err());
+    request["parent_chat_id"] = "parent".into();
+    let mut cancel = request.clone();
+    cancel["action"] = "cancel".into();
+    work.child(&cancel)?;
+    assert_eq!(work.child(&request)?["status"], "cancelled");
+    Ok(())
+}

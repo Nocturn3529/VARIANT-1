@@ -5,6 +5,7 @@ use std::sync::mpsc;
 pub(crate) enum Purpose {
     Project,
     Profile,
+    Preview,
 }
 
 pub(crate) fn open(ctx: Context, purpose: Purpose) -> mpsc::Receiver<Option<String>> {
@@ -12,7 +13,7 @@ pub(crate) fn open(ctx: Context, purpose: Purpose) -> mpsc::Receiver<Option<Stri
     panel.setCanChooseDirectories(true);
     panel.setCanChooseFiles(false);
     panel.setAllowsMultipleSelection(false);
-    if matches!(purpose, Purpose::Profile) {
+    if matches!(purpose, Purpose::Profile | Purpose::Preview) {
         panel.setCanCreateDirectories(false);
         panel.setResolvesAliases(false);
     }

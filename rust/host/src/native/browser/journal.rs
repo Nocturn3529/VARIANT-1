@@ -492,7 +492,7 @@ impl Request<'_> {
                 && !self.call.chat_id.is_empty(),
             INVALID
         );
-        let key = &self.browser.journal.as_ref().context(INVALID)?.0.key;
+        let key = &self.browser.journal.get().context(INVALID)?.0.key;
         let chat = digest(key, "chat", &self.call.chat_id)?;
         let mut owner = self.call.owner.clone();
         let work = owner["scope"].as_object_mut().context(INVALID)?;
@@ -560,7 +560,7 @@ impl Request<'_> {
     pub(super) async fn history(&self, args: &Value) -> Result<Value> {
         self.check_journal_owner()?;
         let scope = self.journal_scope()?;
-        let journal = self.browser.journal.clone().context(INVALID)?;
+        let journal = self.browser.journal.get().cloned().context(INVALID)?;
         let query = args.clone();
         let value = spawn_blocking(move || journal.history(&scope, &query)).await??;
         let value = if args["kind"] == "downloads" {
@@ -585,7 +585,7 @@ impl Request<'_> {
     ) -> Result<Operation> {
         self.check_journal_owner()?;
         let scope = self.journal_scope()?;
-        let journal = self.browser.journal.clone().context(INVALID)?;
+        let journal = self.browser.journal.get().cloned().context(INVALID)?;
         let key = &journal.0.key;
         let id = operation_id(
             key,

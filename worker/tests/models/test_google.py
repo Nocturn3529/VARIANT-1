@@ -1,17 +1,16 @@
-"""Offline Google AI profile, request ownership and legacy-account isolation checks."""
+"""Retired Antigravity connections permit only local removal, even with a former client file."""
 
 import hashlib
 import json
 import os
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from tests.host.test_host import BINARY, frame, native_session, running
+from tests.host.test_host import BINARY, ROOT, frame, native_session, running
 from tests.host.test_credentials import FIRST, MODEL, SECOND, command, options, safe, selected
 from tests.models.test_provider_setup import config, entry
-from tests.models.test_subscription import bootstrap, send
+from tests.models.test_subscription import send
 
 
 PROVIDER = "google-antigravity-native"
@@ -34,6 +33,7 @@ def _source(tmp_path, selected):
 
 def _private(reply):
     text = json.dumps(safe(reply))
+    assert CLIENT not in text
     assert all(value not in text for value in [PROJECT, SECRET, "legacy-project", "legacy-token"])
     return reply
 
@@ -41,7 +41,13 @@ def _private(reply):
 def _account(tmp_path, selected):
     from cryptography.fernet import Fernet
 
-    path, settings = bootstrap(tmp_path, selected)
+    key = Path(selected[MODEL])
+    key.parent.mkdir(mode=0o700)
+    key.touch(mode=0o600)
+    key.write_bytes(Fernet.generate_key())
+    path = tmp_path / "config/llm_config.json"
+    path.parent.mkdir()
+    settings = json.loads((ROOT / "config/llm_config.default.json").read_bytes())
     source = _source(tmp_path, selected)
     store = Fernet(Path(selected[MODEL]).read_bytes())
 
@@ -62,10 +68,10 @@ def _account(tmp_path, selected):
                              + client.encode() + b"\x00" + body.encode()).hexdigest()
     row["google_receipt"] = seal(receipt)
     cloud = settings["cloud"]
-    cloud["oauth"][PROVIDER] = row
+    cloud["oauth"] = {PROVIDER: row}
     cloud["oauth"][LEGACY] = {"client_id": "older", "project_id": "legacy-project",
                               "auth_flow": "authorization_code_pkce", "access_token": seal("legacy-token")}
-    cloud["credential_revisions"][PROVIDER] = 5
+    cloud["credential_revisions"] = {PROVIDER: 5}
     cloud["fallback_chain"] = [PROVIDER]
     settings["action_surface"] = {"support_matrix": []}
     path.write_text(json.dumps(settings))
@@ -82,92 +88,72 @@ def _choose(ws, sid, req, binding=None):
 
 
 @native
-def test_consent_requires_exact_review_and_callback_belongs_to_one_socket(tmp_path, selected):
-    source = _source(tmp_path, selected)
-    request = {"provider": PROVIDER, "open_browser": False, "expected_client_id": CLIENT,
-               "expected_revision": 0, "allow_free_enrollment": False}
-    with running(tmp_path, mode="native") as host, host.ws() as ws:
-        sid = native_session(ws)
-        snapshot = _private(config(ws))
-        item = entry(snapshot, PROVIDER)
-        status = snapshot["oauth_by_provider"][PROVIDER]
-        assert snapshot["credential_revision_by_provider"][PROVIDER] == 0
-        assert status["google_pkce"] and not status["stored"]
-        assert status["client_id"] == CLIENT and not item["configured"]
-        assert item["auth_methods"] == ["oauth"]
-        assert item["api_style"] == status["adapter"] == "google_ai.generate_content"
-        assert item["base_url"] == "https://daily-cloudcode-pa.googleapis.com"
-        for i, override in enumerate([{"expected_revision": 1}, {"open_browser": True}, {"allow_free_enrollment": 1},
-                                      {"expected_client_id": "another"}, {"client_secret": SECRET}]):
-            send(ws, "start", "error", f"bad-{i}", **{**request, **override})
-        send(ws, "start", "error", "no-explicit-choice",
-             **{k: v for k, v in request.items() if k != "allow_free_enrollment"})
-        with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as second:
-            frame(second, "hello")
-            second.send(json.dumps({**request, "type": "cloud:oauth:start", "request_id": "detached"}))
-            assert frame(second, "error", request_id="detached")["error"] == "main_deck_required"
-        pending = _private(send(ws, "start", "pending", "begin", **request))
-        assert pending["auth_flow"] == "authorization_code_pkce" and "user_code" not in pending
-        assert 0 < pending["expires_in"] <= 600
-        url = urlsplit(pending["verification_url"])
-        assert (url.scheme, url.netloc, url.path, url.fragment) == (
-            "https", "accounts.google.com", "/o/oauth2/v2/auth", "")
-        fields = parse_qs(url.query, strict_parsing=True)
-        assert fields["client_id"] == [CLIENT] and fields["code_challenge_method"] == ["S256"]
-        assert len(fields) == 9 and fields["state"] != fields["code_challenge"]
-        redirect = urlsplit(fields["redirect_uri"][0])
-        assert redirect.hostname == "127.0.0.1" and redirect.path == "/oauth-callback"
-        with host.ws() as other:
-            frame(other, "hello")
-            assert not send(other, "cancel", "cancelled", "begin", provider=PROVIDER)["cancelled"]
-            send(other, "start", "busy", "busy", **request)
-        assert send(ws, "cancel", "cancelled", "begin", provider=PROVIDER)["cancelled"]
-        assert not send(ws, "cancel", "cancelled", "begin", provider=PROVIDER)["cancelled"]
-        source.write_text(source.read_text().replace(SECRET, "changed-fixture-only"))
-        send(ws, "start", "error", "rotated", **request)
-        assert PROVIDER not in config(ws)["oauth_by_provider"]
-    for path in (tmp_path / "host.log", tmp_path / "config/llm_config.json"):
-        saved = path.read_bytes()
-        assert all(value.encode() not in saved for value in [fields["state"][0], SECRET, fields["code_challenge"][0]])
-
-
-@native
-def test_signed_account_stays_chat_bound_and_local_disconnect_preserves_legacy(tmp_path, selected):
-    path, settings, _ = _account(tmp_path, selected)
+@pytest.mark.parametrize("client", [True, False])
+def test_no_enrollment_authority_or_client_login_even_with_previous_configuration(tmp_path, selected, client):
+    path, settings, source = _account(tmp_path, selected)
+    settings["cloud"]["oauth"].pop(PROVIDER)
+    path.write_text(json.dumps(settings))
+    if not client:
+        selected.pop(CLIENT_FILE)
     before = path.read_bytes()
     with running(tmp_path, mode="native") as host, host.ws() as ws:
         sid = native_session(ws)
-        snapshot = _private(config(ws))
-        assert entry(snapshot, PROVIDER)["configured"]
-        status = snapshot["oauth_by_provider"][PROVIDER]
-        assert status["google_pkce"] and status["usable"] and status["connected"]
+        for tag, extra in [
+            ("start", {}),
+            ("full", {"expected_client_id": CLIENT, "open_browser": False,
+                      "allow_free_enrollment": True, "expected_revision": 5}),
+        ]:
+            reply = _private(send(ws, "start", "error", tag, provider=PROVIDER, **extra))
+            assert reply["error"] and "verification_url" not in reply
+        source.write_text(source.read_text().replace(SECRET, "changed-client"))
+        state = _private(config(ws))
+        assert not state["oauth_by_provider"].get(PROVIDER, {}).get("google_pkce")
+        assert not any(row["name"] == PROVIDER and row["auth_methods"] for row in state["providers"])
+        assert all(g["id"] != PROVIDER for g in _private(options(ws, sid))["providers"])
+        assert _choose(ws, sid, "rejected", "0"*64) == "rejected"
+    assert before == path.read_bytes()
+    _private((tmp_path / "host.log").read_text(errors="replace"))
+
+
+@native
+@pytest.mark.parametrize("client", [True, False])
+def test_local_disconnect_preserves_unrelated_connections_and_needs_no_client(tmp_path, selected, client):
+    path, settings, _ = _account(tmp_path, selected)
+    before = path.read_bytes()
+    if not client:
+        selected.pop(CLIENT_FILE)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        state = _private(config(ws))
+        row = entry(state, PROVIDER)
+        assert not row["configured"] and row["auth_methods"] == ["oauth"]
+        status = state["oauth_by_provider"][PROVIDER]
+        assert status["disconnect_only"] and status["stored"]
+        assert not status["connected"] and not status["usable"] and not status["needs_refresh"]
+        assert "google_pkce" not in status and "client_id" not in status
         listing = _private(options(ws, sid))
         assert (listing["default"] or {}).get("provider") != PROVIDER
-        rows = {row["id"]: row for row in listing["providers"]}
-        assert [row["id"] for row in rows[PROVIDER]["models"]] == [NAME]
-        binding = rows[PROVIDER]["account_binding"]
-        assert len(binding) == 64 and set(binding) <= set("0123456789abcdef")
+        assert all(item["id"] != PROVIDER for item in listing["providers"])
         assert _choose(ws, sid, "no-binding") == "rejected"
         assert _choose(ws, sid, "forged", "0" * 64) == "rejected"
-        assert _choose(ws, sid, "choose", binding) == "applied"
         command(ws, "set", "no-key", PROVIDER, rejected=True, key="fixture")
+        decision = {"provider": PROVIDER, "expected_revision": 5}
         with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as secondary:
             frame(secondary, "hello")
-            assert _choose(secondary, sid, "secondary", binding) == "rejected"
-    assert path.read_bytes() == before
-    with running(tmp_path, mode="native") as host, host.ws() as ws:
-        assert native_session(ws) == sid
-        assert _private(options(ws, sid))["current"]["provider"] == PROVIDER
-        decision = {"provider": PROVIDER, "expected_revision": 5, "expected_client_id": CLIENT}
-        for i, bad in enumerate([{"expected_revision": 0}, {"expected_client_id": "other"}]):
+            secondary.send(json.dumps(dict(type="cloud:oauth:disconnect", request_id="pinned", **decision)))
+            assert frame(secondary, "error", request_id="pinned")["error"] == "main_deck_required"
+        for i, bad in enumerate([{"expected_revision": 0}, {"expected_client_id": CLIENT},
+                                 {"allow_free_enrollment": False}, {"expected_revision": True}]):
             send(ws, "disconnect", "disconnect:error", f"stale-{i}", **{**decision, **bad})
+        assert path.read_bytes() == before
         _private(send(ws, "disconnect", "disconnected", "disconnect", **decision))
         send(ws, "disconnect", "disconnect:error", "duplicate", **decision)
-        assert not entry(config(ws), PROVIDER)["configured"]
+        assert not _private(config(ws))["oauth_by_provider"].get(PROVIDER, {}).get("stored")
     saved = json.loads(path.read_bytes())["cloud"]
     assert PROVIDER not in saved["oauth"]
     assert saved["credential_revisions"][PROVIDER] == 6
     assert saved["oauth"][LEGACY] == settings["cloud"]["oauth"][LEGACY]
+    _private((tmp_path / "host.log").read_text(errors="replace"))
 
 
 @native
@@ -206,16 +192,18 @@ def test_passive_failure_cannot_rebind_google_authority(tmp_path, selected, case
 
 
 @native
-def test_replacing_reviewed_client_while_the_picker_is_open_invalidates_selection(tmp_path, selected):
-    path, _, source = _account(tmp_path, selected)
+@pytest.mark.parametrize("invalid", [
+    {"provider": LEGACY}, {"managed_external": True}, {"auth_flow": "other"},
+    {"client_id": "not-a-google-client"}, {"workspace_models": []},
+])
+def test_google_foreign_or_malformed_row_cannot_be_removed(tmp_path, selected, invalid):
+    path, settings, _ = _account(tmp_path, selected)
+    settings["cloud"]["oauth"][PROVIDER].update(invalid)
+    path.write_text(json.dumps(settings))
     before = path.read_bytes()
     with running(tmp_path, mode="native") as host, host.ws() as ws:
-        sid = native_session(ws)
-        listed = _private(options(ws, sid))
-        binding = next(row["account_binding"] for row in listed["providers"] if row["id"] == PROVIDER)
-        source.write_text(source.read_text().replace(SECRET, "changed-while-open"))
-        assert _choose(ws, sid, "retired-client", binding) == "rejected"
-        after = _private(options(ws, sid))
-        assert all(row["id"] != PROVIDER for row in after["providers"])
-        assert after["current"] == listed["current"]
+        native_session(ws)
+        state = _private(config(ws))
+        assert not state["oauth_by_provider"].get(PROVIDER, {}).get("disconnect_only")
+        send(ws, "disconnect", "disconnect:error", "no", provider=PROVIDER, expected_revision=5)
     assert path.read_bytes() == before

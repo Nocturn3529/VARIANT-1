@@ -8,9 +8,11 @@
 
 ## Local inference
 
-Use **Settings → Workspace → Diagnostics → Run checks** to inspect the saved configuration from the main window. The settings check reads credential formats, the selected model route and recorded MCP status. The runtime check inspects local installation records and configuration. Neither check validates a key with a provider, starts a model or tests a network connection.
+Use **Settings → Application → Diagnostics → Run checks** to inspect the saved configuration from the main window. The settings check reads credential formats, the selected model route and recorded MCP status. The runtime check inspects local installation records and configuration. Neither check validates a key with a provider, starts a model or tests a network connection.
 
 The main window sends `doctor:run` and `inference:doctor` with separate request IDs. The replies are `doctor:result` and `inference:doctor`, each with a summary and findings. Use an empty `runtime_id` for the selected runtime and `findings_only: true` to omit the installation targets and their file paths from the runtime report.
+
+About and Diagnostics read the default model and scheduler status with `desktop:health:get`. The separate **Check for updates** action sends `desktop:release:check` with a fresh request ID and explicit confirmation. Only a regular main window can request this lookup. The host reads the latest stable release metadata from the project on GitHub and returns a version string. It accepts no alternate address and does not download an installer.
 
 ### Existing servers
 
@@ -101,7 +103,11 @@ The main window can inspect or change `provider-recovery:get` and `provider-reco
 
 When an HTTP 200 stream carries a provider failure, usage limits retain `status_code: 200` and add `stream_error: true`. A recognized error also sets `stream_status_code`. Numeric retry hints from the stream round up to whole seconds and stop at four hours. A failed or truncated response keeps any reported usage in the request ledger. Check `route.disposition` for the completion reason. A truncated or invalid tool batch executes no calls.
 
-An interactive cloud turn can show explicitly public provider summaries when both the selected route and the outgoing request allow them. On `thinking` frames, replace the previous text for the same run and `summary_id` only when `summary_revision` increases. Drop cancelled or discarded summaries. Completed summaries are display metadata in `provider_summaries`, excluded from tool counts, model history and usage records. Private reasoning and replay data stay out of these frames.
+Interactive cloud and local turns can display reasoning text and summaries returned for the client, subject to the selected route and outgoing request. The host recognizes structured reasoning fields, supported provider events and leading `<think>` or `<thinking>` blocks in Chat Completions replies. It can request thought summaries on supported Gemini API chats. It excludes encrypted and redacted blocks, signatures and private replay data.
+
+Each `thinking` frame carries a `summary_source` of `provider_reasoning` (ID prefix `thought_`) or `provider_summary` (prefix `summary_`). Accept only increasing `summary_revision` values for a page belonging to the same chat, ticket, admission, run and segment. A frame replaces the text for its `summary_id`. Group pages by segment and source, ordered by `summary_page` starting at 1. Drop cancelled or discarded passages. Successful turns save display metadata in `provider_summaries`, excluded from tool counts, model history and usage records.
+
+The host applies display redaction before splitting passages into 16,000-character pages. A turn can carry up to 200 pages and 1,024,000 characters across all steps and both sources. The existing transcript size limits still apply. The final snapshot repairs skipped live updates and marks passages shortened to fit the display budget.
 
 ## Local performance
 

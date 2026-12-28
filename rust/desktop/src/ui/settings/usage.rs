@@ -112,12 +112,14 @@ impl Panel {
         let mut performance = false;
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
                 for (days, label) in [(1, "Today"), (7, "7 days"), (30, "30 days")] {
-                    if ui.selectable_label(self.days == days, label).clicked() && self.days != days
-                    {
+                    if forms::tab(ui, label, self.days == days).clicked() && self.days != days {
                         read = Some(days);
                     }
                 }
+                ui.spacing_mut().item_spacing.x = 8.;
+                ui.add_space(6.);
                 if ui.button("Refresh").clicked() {
                     read = Some(self.days);
                 }

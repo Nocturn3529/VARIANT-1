@@ -39,6 +39,7 @@ fn append(
     head: &SessionHead,
     run: &str,
     cancelled: bool,
+    tool_status: &str,
 ) -> (SessionHead, Vec<Value>) {
     let ticket = format!("ticket-{run}");
     let user = json!({"role":"user","text":"日本語","ticket_id":ticket,"transcript_id":format!("turn:{run}")});
@@ -68,8 +69,8 @@ fn append(
     history.push(assistant.assistant_message());
     assert_eq!(history.last().unwrap()["content"], "");
     let result = json!({
-        "schema":"variant1.kernel-execution.v1","status":"ok","execution_id":execution,
-        "chat_id":head.session_id,"text":"ok"})
+        "schema":"variant1.kernel-execution.v1","status":tool_status,"execution_id":execution,
+        "chat_id":head.session_id,"text":tool_status})
     .to_string();
     history.push(
         assistant
@@ -78,6 +79,9 @@ fn append(
             .unwrap()
             .result_message(&result),
     );
+    if tool_status == "error" {
+        history.last_mut().unwrap()["is_error"] = true.into();
+    }
     profile()
         .prepare(
             &history,
@@ -88,10 +92,10 @@ fn append(
         )
         .unwrap();
     let reply = json!({"role":"assistant","run_id":run,"text":if cancelled {"Task stopped."} else {"done"},
-        "steps":[{"kind":"tool","tool":"ipython","status":"ok","call_id":execution,
+        "steps":[{"kind":"tool","tool":"ipython","status":tool_status,"call_id":execution,
             "label":"Python","result_preview":"password=sample_secret"}]});
     let receipt = json!({"run_id":run,"settled":true,"status":if cancelled {"cancelled"} else {"ok"},
-        "routes":["test"],"models":["m"],"tool_calls":1,"wall_time_s":0.125,"tool_results_by_status":{"ok":1}});
+        "routes":["test"],"models":["m"],"tool_calls":1,"wall_time_s":0.125,"tool_results_by_status":{(tool_status):1}});
     let committed = store
         .complete_reply_with_receipt(&owner, &ticket, &reply, &receipt)
         .unwrap();
@@ -100,6 +104,10 @@ fn append(
 
 impl Case {
     fn new(cancelled: bool, compact: bool) -> Self {
+        Self::with_status(cancelled, compact, "ok")
+    }
+
+    fn with_status(cancelled: bool, compact: bool, status: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let store = open(folder.path());
         let mut head = store.active().unwrap();
@@ -122,7 +130,7 @@ impl Case {
                     "variant1_compaction":true,"variant1_compaction_revision":2})
             ],&cursor,8000).unwrap());
         }
-        let (head, history) = append(&store, &head, "run-a", cancelled);
+        let (head, history) = append(&store, &head, "run-a", cancelled, status);
         Self {
             folder,
             store,
@@ -161,7 +169,7 @@ fn normal_completion_uses_canonical_history_and_receipts_survive_further_turns()
         .store
         .checkpoint_turn(&case.head, &case.route, &case.history)
         .is_err());
-    let (next, next_history) = append(&case.store, &case.head, "run-b", true);
+    let (next, next_history) = append(&case.store, &case.head, "run-b", true, "ok");
     assert_eq!(next_history.len(), 5);
     case.store
         .checkpoint_turn(&next, &case.route, &next_history)
@@ -329,6 +337,58 @@ fn compacted_history_is_bound_to_the_selected_endpoint_and_immutable_coverage() 
 }
 
 #[test]
+fn failed_tool_flags_survive_two_reopens_only_in_authorized_history() {
+    let other = ChatProfile::anthropic("https://other.invalid/", "another").unwrap();
+    let switched = other.projection_route("anthropic", "new-account");
+    for (cancelled, compact) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = Case::with_status(cancelled, compact, "error");
+        assert_eq!(case.save()["projected"], cancelled || compact);
+        drop(case.store);
+        for _ in 0..2 {
+            let store = open(case.folder.path());
+            for route in [&case.route, &switched] {
+                let view = store.provider_projection(&case.head, route).unwrap();
+                let rows = view["messages"].as_array().unwrap();
+                let tools = rows
+                    .iter()
+                    .filter(|m| m["role"] == "tool")
+                    .collect::<Vec<_>>();
+                let authorized = cancelled || (compact && route == &case.route);
+                assert_eq!(tools.len(), usize::from(authorized));
+                if authorized {
+                    assert_eq!(tools[0]["is_error"], true);
+                    assert_eq!(tools[0]["tool_call_id"], "call-run-a");
+                }
+                if cancelled || route == &switched {
+                    assert!(!view.to_string().contains("kept-only-for-this-endpoint"));
+                    assert!(!view.to_string().contains("private-reasoning"));
+                }
+                if route == &switched && cancelled {
+                    let prepared = other
+                        .prepare(
+                            rows,
+                            &ChatOptions {
+                                ipython: true,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    let blocks = prepared.payload["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|msg| msg["content"].as_array().into_iter().flatten())
+                        .filter(|item| item["type"] == "tool_result")
+                        .collect::<Vec<_>>();
+                    assert_eq!(blocks.len(), 1);
+                    assert_eq!(blocks[0]["is_error"], true);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn cancelled_evidence_crosses_provider_boundaries_without_opaque_data_and_loses_invalid_lineage() {
     let case = Case::new(true, false);
     let saved = case.save();
@@ -361,7 +421,7 @@ fn late_failure_rolls_back_both_rows_and_never_replaces_the_last_accepted_projec
     let case = Case::new(true, false);
     case.save();
     let first = case.projection();
-    let (head, history) = append(&case.store, &case.head, "run-b", true);
+    let (head, history) = append(&case.store, &case.head, "run-b", true, "ok");
     let db = Connection::open(case.file()).unwrap();
     db.execute_batch(
         "CREATE TRIGGER fail_derived BEFORE INSERT ON agent_snapshots
@@ -581,4 +641,183 @@ fn losing_the_projection_after_snapshot_commit_preserves_the_original_transcript
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn compacted_ticket_chain_is_bound_to_delivery_order_and_the_settled_admission(
+) -> anyhow::Result<()> {
+    use variant1_host::sessions::interactive::Ledger;
+    for stopped in [false, true] {
+        let case = Case::new(false, true);
+        case.save();
+        let ledger = Ledger::open(case.folder.path())?;
+        ledger.startup()?;
+        let sid = &case.head.session_id;
+        let mut history = case.store.provider_projection(&case.head, &case.route)?["messages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let root = json!({"role":"user","text":"root question","ticket_id":"root","transcript_id":"turn:new"});
+        assert!(ledger.admit(sid, &root, "new", "admit")?.is_none());
+        let head = ledger.append_input(
+            &case.store,
+            &case.head,
+            &[root],
+            "new",
+            "admit",
+            history.len(),
+        )?;
+        history.push(json!({"role":"user","content":"root question"}));
+        history.push(
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"call-b",
+            "type":"function","function":{"name":"ipython","arguments":r#"{"code":"5+5"}"#}}]}),
+        );
+        history.push(
+            json!({"role":"tool","tool_call_id":"call-b","content":json!({
+            "schema":"variant1.kernel-execution.v1","chat_id":sid,"execution_id":"execution-b",
+            "status":"ok","text":"10"}).to_string()}),
+        );
+        let index = history.len();
+        let steer = json!({"role":"user","text":"steer","ticket_id":"ticket-b","delivery":"steer","transcript_id":"turn:new:ticket-b"});
+        let active =
+            json!({"active_run_id":"new","active_admission_id":"admit","ticket_id":"root"});
+        ledger.enqueue(sid, &steer, "", &active)?;
+        assert!(ledger.claim(sid, "steer", "new", "admit")?.is_some());
+        let user = ledger.append_input(&case.store, &head, &[steer], "new", "admit", index)?;
+        history.push(json!({"role":"user","content":"steer"}));
+        let receipt = json!({"run_id":"new","status":if stopped {"cancelled"}else{"ok"},"settled":true,
+            "settled_at":13.0,"tool_calls":1,"tool_results_by_status":{"ok":1}});
+        let answer = json!({"role":"assistant","run_id":"new","text":"response",
+            "steps":[{"kind":"tool","tool":"ipython","status":"ok","call_id":"execution-b"}]});
+        let head = case
+            .store
+            .complete_reply_with_receipt(&user, "ticket-b", &answer, &receipt)?;
+        ledger.settle(sid, "new", "admit", &receipt, "response")?;
+        let checkpoint = |data: &[Value]| {
+            ledger.checkpoint_turn(&case.store, &head, &case.route, data, "new", "admit")
+        };
+        assert!(case
+            .store
+            .checkpoint_turn(&head, &case.route, &history)
+            .is_err());
+        assert!(ledger
+            .checkpoint_turn(&case.store, &head, &case.route, &history, "new", "other")
+            .is_err());
+        let mut reordered = history.clone();
+        reordered.swap(index, index - 1);
+        assert!(checkpoint(&reordered).is_err());
+        let db = Connection::open(case.folder.path().join("data/astb/astb.sqlite3"))?;
+        for column in ["initial_admission_id", "text"] {
+            let ticket = if column == "text" { "ticket-b" } else { "root" };
+            db.execute(
+                &format!("UPDATE astb_input_ticket SET {column}='wrong' WHERE ticket_id=?"),
+                [ticket],
+            )?;
+            assert!(checkpoint(&history).is_err(), "{column}");
+            let value = if column == "text" { "steer" } else { "admit" };
+            db.execute(
+                &format!("UPDATE astb_input_ticket SET {column}=? WHERE ticket_id=?"),
+                [value, ticket],
+            )?;
+        }
+        let original: String = db.query_row(
+            "SELECT proof_json FROM astb_input_ticket WHERE ticket_id='ticket-b'",
+            [],
+            |r| r.get(0),
+        )?;
+        for field in [
+            "ticket",
+            "previous.branch_id",
+            "previous.session_id",
+            "previous.conversation_id",
+            "previous.head_node_id",
+            "content",
+        ] {
+            db.execute("UPDATE astb_input_ticket SET proof_json=json_set(?1,?2,'wrong') WHERE ticket_id='ticket-b'",
+                params![original,format!("$.input.{field}")])?;
+            assert!(checkpoint(&history).is_err(), "{field}");
+        }
+        db.execute(
+            "UPDATE astb_input_ticket SET proof_json=? WHERE ticket_id='ticket-b'",
+            [original],
+        )?;
+        db.execute(
+            "UPDATE astb_run_settlement SET receipt_json=json_set(receipt_json,'$.tool_calls',2)
+             WHERE run_id='new'",
+            [],
+        )?;
+        assert!(checkpoint(&history).is_err());
+        db.execute(
+            "UPDATE astb_run_settlement SET receipt_json=json_set(receipt_json,'$.tool_calls',1)
+             WHERE run_id='new'",
+            [],
+        )?;
+        assert!(checkpoint(&history)?["projected"] == true);
+        drop(db);
+        drop(ledger);
+        drop(case.store);
+        for _ in 0..2 {
+            let reopened = open(case.folder.path());
+            let projected = reopened.provider_projection(&head, &case.route)?;
+            let messages = projected["messages"].as_array().unwrap();
+            assert_eq!(messages[index]["content"], "steer");
+            assert_eq!(messages[index - 1]["tool_call_id"], "call-b");
+            assert_eq!(messages.last().unwrap()["content"], "response");
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m["tool_call_id"] == "call-b")
+                    .count(),
+                1
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_input_may_precede_a_later_message_but_must_still_match_its_admission() -> anyhow::Result<()>
+{
+    use variant1_host::sessions::interactive::Ledger;
+    for altered in [false, true] {
+        let folder = TempDir::new()?;
+        let store = open(folder.path());
+        let head = store.active()?;
+        let sid = &head.session_id;
+        let ledger = Ledger::open(folder.path())?;
+        ledger.startup()?;
+        let db = Connection::open(folder.path().join("data/astb/astb.sqlite3"))?;
+        let user =
+            json!({"role":"user","text":"first","ticket_id":"root","transcript_id":"turn:r"});
+        assert!(ledger.admit(sid, &user, "r", "a")?.is_none());
+        db.execute_batch(
+            "CREATE TRIGGER lost BEFORE UPDATE OF transcript_committed_at ON astb_input_ticket
+            BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )?;
+        let error = ledger
+            .append_input(&store, &head, &[user], "r", "a", 0)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "ticket_receipt_unconfirmed");
+        db.execute_batch("DROP TRIGGER lost")?;
+        if altered {
+            db.execute("UPDATE astb_input_ticket SET initial_admission_id='changed' WHERE ticket_id='root'", [])?;
+        }
+        let later = store.append(&store.head(sid)?, &[json!({"role":"user","text":"later"})])?;
+        drop((db, ledger, store));
+        for _ in 0..2 {
+            let store = open(folder.path());
+            let ledger = Ledger::open(folder.path())?;
+            ledger.startup()?;
+            ledger.reconcile_inputs(&store)?;
+            let lookup = ledger.execution(
+                sid,
+                &json!({"ticket_id":"root","request_id":"proof"}),
+                &Value::Null,
+            )?;
+            assert_eq!(lookup["submission"]["status"], "unknown");
+            assert_eq!(lookup["submission"]["transcript_saved"] == true, !altered);
+            assert_eq!(store.head(sid)?, later);
+        }
+    }
+    Ok(())
 }

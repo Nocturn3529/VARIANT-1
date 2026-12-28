@@ -224,3 +224,74 @@ fn compact_settings_list_and_review_show_scope_and_allow_decline() {
     assert!(labels.keys().any(|s| s.contains("2 chat pins")));
     assert!(labels.contains_key(&"a".repeat(64)) && labels.contains_key(&"b".repeat(64)));
 }
+
+#[test]
+fn a_hidden_plugin_change_matches_the_exact_ack_once_or_expires() {
+    let now = Instant::now();
+    for mode in ["success", "timeout", "mismatch", "detached"] {
+        let (mut panel, _) = opened(now);
+        let mut d = deck();
+        panel.choose(0, Action::Enable, now);
+        let command = panel.decide(true, now).unwrap();
+        let mut settings = Settings {
+            open: true,
+            plugins: Some(Box::new(panel)),
+            ..Default::default()
+        };
+        assert!(settings.saving());
+        let mut receipts = Receipts::default();
+        receipts.leave(&mut settings, &mut d, now);
+        settings.toggle();
+        assert!(!settings.open && receipts.waiting(Page::Plugins));
+        let mut result = json!({"schema":SCHEMA,"review_id":command["review_id"],"item":item(),
+                                "action":Action::Enable.name(),"changed":true});
+        let reply = frame(&command, "confirm", result.clone());
+        let mut stale = reply.clone();
+        stale["request_id"] = "earlier".into();
+        receipts.poll(&mut d, Some(&stale), now, false);
+        assert!(receipts.pending());
+        match mode {
+            "mismatch" => {
+                result["changed"] = false.into();
+                receipts.poll(
+                    &mut d,
+                    Some(&frame(&command, "confirm", result)),
+                    now,
+                    false,
+                );
+            }
+            "timeout" => receipts.poll(&mut d, None, now + LIMIT, false),
+            _ => receipts.poll(&mut d, Some(&reply), now, mode == "detached"),
+        }
+        assert!(!receipts.pending());
+        assert_eq!(
+            d.notice.contains("Plugin enabled"),
+            mode == "success",
+            "{}",
+            d.notice
+        );
+        assert_eq!(d.notice.contains("unconfirmed"), mode != "success");
+        d.notice.clear();
+        receipts.poll(&mut d, Some(&reply), now + LIMIT, false);
+        assert!(d.notice.is_empty());
+    }
+}
+
+#[test]
+fn local_filter_uses_only_public_plugin_metadata_and_cannot_activate_a_row() {
+    let now = Instant::now();
+    let (mut panel, _) = opened(now);
+    for (term, found) in [
+        ("skill", true),
+        ("1.2.3", true),
+        ("EXAMPLE", true),
+        ("aaaaaaaa", false),
+    ] {
+        panel.filter = term.into();
+        let (labels, command) = render(&Context::default(), None, 520., |ui| {
+            panel.draw(ui, &mut sidebar::Manager::default(), now)
+        });
+        assert!(command.is_none() && panel.selection.is_none() && panel.pending.is_none());
+        assert_eq!(labels.contains_key("Review switch…"), found);
+    }
+}

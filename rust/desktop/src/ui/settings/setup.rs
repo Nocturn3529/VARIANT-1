@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::local_models::rows as model_rows;
 
 pub(super) enum Action {
     Page(Page),
@@ -55,23 +56,75 @@ fn setup_row(
     detail: &str,
     enabled: bool,
 ) -> bool {
-    ui.add_space(6.);
-    ui.separator();
-    ui.add_space(6.);
-    let mut row = |ui: &mut Ui| {
-        let hit = ui.add_enabled(enabled, Button::new(label).min_size(vec2(168., 26.)));
-        manager.watch(label, &hit);
-        ui.add(Label::new(detail).wrap());
-        hit.clicked()
+    let icon = match label {
+        "Open Accounts" => Icon::Cloud,
+        "Browse local models" => Icon::Display,
+        "Review existing server" => Icon::Plug,
+        _ => Icon::Model,
     };
-    if ui.available_width() >= 420. {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.;
-            row(ui)
-        })
-        .inner
+    let width = ui.available_width();
+    let text_width = (width - 76.).max(50.);
+    let hint = ui.painter().layout(
+        detail.into(),
+        FontId::proportional(12.),
+        Color32::from_gray(162),
+        text_width,
+    );
+    let (rect, hit) = ui.allocate_exact_size(
+        vec2(width, (hint.size().y + 44.).max(64.)),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    manager.watch(label, &hit);
+    let p = ui.painter();
+    let hover = enabled && (hit.has_focus() || hit.hovered());
+    if hover {
+        p.rect_filled(rect, 0., RAISED);
+        p.rect_filled(
+            Rect::from_min_size(rect.left_center() - vec2(0., 10.), vec2(2., 20.)),
+            0.,
+            GREEN,
+        );
+    }
+    p.hline(rect.x_range(), rect.bottom(), (1., SOFT_LINE));
+    let tint = if enabled { PAPER } else { MUTED };
+    let x = rect.left() + 44.;
+    let y = rect.center().y - (hint.size().y + 20.) * 0.5;
+    symbol_at(
+        p,
+        rect.left_center() + vec2(20., 0.),
+        icon,
+        if hover {
+            GREEN
+        } else if enabled {
+            SECONDARY
+        } else {
+            MUTED
+        },
+        17.,
+    );
+    p.text(
+        pos2(x, y),
+        Align2::LEFT_TOP,
+        label,
+        forms::strong(ui, 13.5),
+        tint,
+    );
+    p.galley(pos2(x, y + 21.), hint, MUTED);
+    symbol(
+        p,
+        rect.right_center() - vec2(18., 0.),
+        Icon::ChevronRight,
+        MUTED,
+    );
+    hit.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if enabled {
+        hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
     } else {
-        ui.vertical(row).inner
+        false
     }
 }
 
@@ -119,28 +172,32 @@ fn guide(
     detached: bool,
     manager: &mut sidebar::Manager,
 ) -> Option<Action> {
-    ui.heading("Get started");
-    ui.add_space(6.);
-    guidance(ui, deck, detached);
+    if detached || needs_setup(deck) || !matches!(selection(deck), Selection::Missing) {
+        model_rows::inset(ui, |ui| guidance(ui, deck, detached));
+    }
+    ui.add_space(8.);
+    forms::section(ui, "Model sources");
+    let previous_spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.;
     let accounts = setup_row(
         ui,
         manager,
         "Open Accounts",
-        "Review Credential access → Model providers before signing in or saving a key. Restart if access changes. Other apps’ sign-ins stay separate.",
+        "Review credential access before signing in or adding an API key.",
         Page::Accounts.enabled(deck),
     );
     let local = setup_row(
         ui,
         manager,
         "Browse local models",
-        "Check llama.cpp in Engine. Use Find models when available, or add a GGUF file to models/user and refresh.",
+        "Find a model to download or load a GGUF file from this computer.",
         !detached && Page::Local.enabled(deck),
     );
     let server = setup_row(
         ui,
         manager,
         "Review existing server",
-        "View the saved address and model without contacting the server. Confirm separately to connect this chat.",
+        "Review the address and model before connecting this chat.",
         !detached && Page::Server.enabled(deck),
     );
     let can_pick = !detached
@@ -148,6 +205,9 @@ fn guide(
         && deck
             .current()
             .is_some_and(|c| c.pending.is_none() && c.controls_idle());
+    ui.spacing_mut().item_spacing.y = previous_spacing;
+    ui.add_space(8.);
+    forms::section(ui, "Current chat");
     let choose = setup_row(
         ui,
         manager,
@@ -169,38 +229,58 @@ fn guide(
 }
 
 impl Desktop {
+    pub(in crate::ui) fn model_setup_needed(&self) -> bool {
+        matches!(
+            selection(&self.deck),
+            Selection::Missing | Selection::Unavailable
+        )
+    }
+
+    pub(in crate::ui) fn draft_needs_setup(&self) -> bool {
+        self.model_setup_needed()
+            && self.deck.current().is_some_and(|chat| {
+                crate::goals::shortcut(&chat.draft).is_none()
+                    && !chat.draft.split_whitespace().next().is_some_and(|command| {
+                        // Both commands have local host replies. /remember
+                        // only explains its retirement, so omit it in menus.
+                        command.eq_ignore_ascii_case("/system-status")
+                            || command.eq_ignore_ascii_case("/remember")
+                    })
+            })
+    }
+
+    pub(in crate::ui) fn route_to_setup(&mut self, ctx: &Context) {
+        if self.pinned || self.windows.contains(&self.deck.active) {
+            if let Some(chat) = self.deck.chats.get_mut(&self.deck.active) {
+                chat.notice = "Dock the chat to set up a model. Your draft is still here.".into();
+            }
+        } else {
+            self.open_model_onboarding(ctx);
+        }
+    }
+
+    pub(in crate::ui) fn can_open_local_setup(&self) -> bool {
+        !self.pinned && !self.windows.contains(&self.deck.active) && Page::Local.enabled(&self.deck)
+    }
+
+    pub(in crate::ui) fn open_local_setup(&mut self, ctx: &Context) {
+        if self.can_open_local_setup() {
+            let request = self.settings_page(Page::Local);
+            self.post(request);
+            ctx.request_repaint();
+        }
+    }
+
     pub(in crate::ui) fn open_setup(&mut self, ctx: &Context) {
-        if !self.pinned {
+        if !self.pinned && !self.windows.contains(&self.deck.active) {
             self.menu = false;
+            self.leave_settings();
             self.settings = Settings {
                 open: true,
                 guide: true,
                 ..Default::default()
             };
             ctx.request_repaint();
-        }
-    }
-
-    pub(in crate::ui) fn setup_hint(&mut self, ui: &mut Ui, area: Rect) {
-        if self.pinned
-            || self.menu
-            || area.width() < 216.
-            || area.height() < 216.
-            || !needs_setup(&self.deck)
-        {
-            return;
-        }
-        let center = area.center() + vec2(0., 62.);
-        let rect = Rect::from_center_size(center, vec2(149., 31.));
-        let hit = ui.put(
-            rect,
-            Button::new(RichText::new("Set up a model").color(PAPER))
-                .fill(Color32::from_gray(30))
-                .stroke((1., Color32::from_gray(60))),
-        );
-        self.manager.watch("Set up a model", &hit);
-        if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            self.open_setup(ui.ctx());
         }
     }
 
@@ -262,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn loading_busy_and_populated_chats_hide_the_setup_hint() {
+    fn loading_busy_and_populated_chats_skip_first_run_guidance() {
         let mut deck = current();
         deck.switching = Some(("next".into(), Instant::now()));
         assert!(!needs_setup(&deck));
@@ -316,7 +396,7 @@ mod tests {
     #[test]
     fn guide_only_navigates_when_clicked_and_never_selects_a_model() {
         let deck = current();
-        for width in [280., 330., 420., 580.] {
+        for width in [270., 280., 330., 420., 580., 720.] {
             let ctx = Context::default();
             let draw = |hit, detached| {
                 let mut action = None;

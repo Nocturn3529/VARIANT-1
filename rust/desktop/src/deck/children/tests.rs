@@ -41,6 +41,21 @@ fn open() -> (Deck, Value) {
     (deck, snapshot)
 }
 
+#[test]
+fn run_intervals_require_a_known_start_and_an_observed_end() {
+    let mut item = json!({"status":"completed","started_at":1.250,"completed_at":2.025});
+    assert_eq!(rows::interval(&item, 3000), Some((1250, 2025)));
+    assert_eq!(rows::interval(&item, 2000), None);
+    item["completed_at"] = 1.into();
+    assert_eq!(rows::interval(&item, 3000), None);
+    item["completed_at"] = Value::Null;
+    assert_eq!(rows::interval(&item, 3000), None);
+    item["status"] = "running".into();
+    assert_eq!(rows::interval(&item, 3000), Some((1250, 3000)));
+    item["cleanup"] = json!({"status":"retiring"});
+    assert_eq!(rows::interval(&item, 3000), None);
+}
+
 fn direct_detail() -> (Deck, Value) {
     let mut deck = ready();
     let cmd = deck.read_agents(None).unwrap();

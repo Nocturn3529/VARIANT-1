@@ -3,8 +3,12 @@ mod output;
 mod records;
 mod resize;
 pub(crate) mod screen;
+pub(crate) mod search;
+mod share;
+mod split;
 
 use crate::deck::Deck;
+pub(crate) use input::Direct;
 use output::{FRAMES, Output, PAGE};
 pub use records::{Entry, Key, Kind, Mode};
 pub use resize::Dimensions;
@@ -23,7 +27,7 @@ const INTERVAL: Duration = Duration::from_millis(180);
 enum Call {
     Scan,
     Read(Key),
-    Open,
+    Open { beside: bool },
     Send(Key),
     Input(Key),
     Resize(Key, Dimensions),
@@ -48,7 +52,7 @@ impl Call {
         match self {
             Self::Scan => ("execution", "get"),
             Self::Read(k) => (k.kind.name(), k.kind.read()),
-            Self::Open => ("terminal", "open"),
+            Self::Open { .. } => ("terminal", "open"),
             Self::Send(_) | Self::Input(_) => ("terminal", "write"),
             Self::Resize(..) => ("terminal", "resize"),
             Self::Interrupt(k) => (k.kind.name(), "signal"),
@@ -81,6 +85,7 @@ struct Review {
     until: Instant,
     resize: Option<Resize>,
     paste: Option<input::Paste>,
+    draft: Option<share::Draft>,
 }
 
 #[derive(Default)]
@@ -90,6 +95,8 @@ pub struct Console {
     epoch: u64,
     pub rows: Vec<Entry>,
     pub output: Output,
+    pub(crate) watch: Option<split::Watch>,
+    pub(crate) picking_split: bool,
     pub line: Zeroizing<String>,
     selection: Option<Key>,
     request: Option<Request>,
@@ -97,7 +104,7 @@ pub struct Console {
     guarded: bool,
     guarded_resize: bool,
     guarded_input: bool,
-    pub(crate) direct: input::Direct,
+    pub(crate) direct: Direct,
     halted: bool,
     scan: Option<Instant>,
     poll: Option<Instant>,
@@ -143,6 +150,7 @@ impl Console {
         self.review = None;
         self.line.zeroize();
         self.direct.reset();
+        self.picking_split = false;
         self.selection = key;
         self.output = Output::tail(self.selected().map_or(0, |entry| entry.end));
         self.sync_screen();
@@ -151,6 +159,10 @@ impl Console {
 
     pub fn select(&mut self, key: &Key) {
         if !self.ready() || self.writing() || !self.rows.iter().any(|r| r.key == *key) {
+            return;
+        }
+        if self.watch.as_ref().is_some_and(|w| w.key == *key) {
+            self.swap_watch();
             return;
         }
         self.request = None;
@@ -173,6 +185,7 @@ impl Console {
     fn uncertain(&mut self, effect: bool) {
         self.direct.reset();
         self.halted = true;
+        self.end_watch();
         self.review = None;
         self.request = None;
         self.note = if effect { UNKNOWN } else { INVALID };
@@ -208,12 +221,12 @@ impl Console {
         }
         match &call {
             Call::Scan => msg["limit"] = json!(1),
-            Call::Read(_) => {
-                msg["after_cursor"] = self.output.cursor.into();
+            Call::Read(key) => {
+                msg["after_cursor"] = self.read_cursor(key)?.into();
                 msg["max_bytes"] = PAGE.into();
                 msg["max_frames"] = FRAMES.into();
             }
-            Call::Open => {
+            Call::Open { .. } => {
                 msg["cols"] = 100.into();
                 msg["rows"] = 28.into();
                 if self.guarded_input {
@@ -277,12 +290,8 @@ impl Console {
         if self.scan.is_none_or(|next| now >= next) {
             return self.command(Call::Scan, now);
         }
-        let row = self.selected()?;
-        if self.output.cursor < row.end || (row.live() && self.poll.is_none_or(|next| now >= next))
-        {
-            return self.command(Call::Read(row.key.clone()), now);
-        }
-        None
+        let key = self.next_read(now)?;
+        self.command(Call::Read(key), now)
     }
 
     pub fn start(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
@@ -290,11 +299,13 @@ impl Console {
             return None;
         }
         self.note = "";
-        self.command(Call::Open, now)
+        self.command(Call::Open { beside: false }, now)
     }
 
     pub fn can_send(&self) -> bool {
         self.controls()
+            && self.output.search.is_none()
+            && !self.picking_split
             && !self.writing()
             && !self.confirming()
             && self
@@ -344,6 +355,7 @@ impl Console {
                 until: now + Duration::from_secs(30),
                 resize,
                 paste: None,
+                draft: None,
             });
             self.direct.reset();
         }
@@ -353,7 +365,11 @@ impl Console {
         now < review.until
             && self.selected().is_some_and(|row| {
                 row.key == review.target
-                    && row.running()
+                    && if review.draft.is_some() {
+                        row.key.kind == Kind::Terminal && row.chat_owned
+                    } else {
+                        row.running()
+                    }
                     && row.pid == review.pid
                     && row.revision == review.revision
                     && review
@@ -366,6 +382,7 @@ impl Console {
         let review = self.review.take()?;
         if review.resize.is_some()
             || review.paste.is_some()
+            || review.draft.is_some()
             || !self.active(deck)
             || !self.ready()
             || self.writing()
@@ -406,6 +423,7 @@ impl Console {
                     || current.mode != prev.mode
                     || current.chat_owned != prev.chat_owned
                 {
+                    self.review = None;
                     self.line.zeroize();
                     self.output = Output::tail(current.end);
                     self.poll = None;
@@ -419,8 +437,11 @@ impl Console {
             self.guarded_input = self.guarded && msg["guarded_input"] == true;
             if !self.guarded {
                 self.line.zeroize();
-                self.review = None;
+                if self.draft_review().is_none() {
+                    self.review = None;
+                }
             }
+            self.reconcile_watch(&rows)?;
             self.rows = rows;
             if self.selected().is_none() {
                 self.switch(self.rows.first().map(|r| r.key.clone()));
@@ -449,26 +470,7 @@ impl Console {
                 return None;
             }
             if let Call::Read(k) = call {
-                if self.selection.as_ref() != Some(k) {
-                    return None;
-                }
-                let row = self.rows.iter_mut().find(|r| r.key == *k)?;
-                if result["end_cursor"].as_u64()? < row.end {
-                    return None;
-                }
-                let prior = self.output.cursor;
-                let end = self.output.append(result, k.kind.name(), &k.id)?;
-                if self.output.cursor != prior {
-                    self.direct.selection = None;
-                }
-                row.end = end;
-                self.poll = Some(
-                    now + if self.direct.focused {
-                        Duration::from_millis(32)
-                    } else {
-                        INTERVAL
-                    },
-                );
+                self.read_page(k, result, now)?;
             } else {
                 let kind = call.owner().map_or(Kind::Terminal, |key| key.kind);
                 let row = Entry::parse(&self.owner, kind, result)?;
@@ -495,7 +497,7 @@ impl Console {
                     {
                         return None;
                     }
-                    if matches!(call, Call::Open)
+                    if matches!(call, Call::Open { .. })
                         || row.revision <= previous.revision
                         || (matches!(call, Call::Send(_) | Call::Interrupt(_) | Call::Resize(..))
                             && row.pid != previous.pid)
@@ -504,17 +506,22 @@ impl Console {
                         return None;
                     }
                     *previous = row;
-                } else if matches!(call, Call::Open) {
+                } else if matches!(call, Call::Open { .. }) {
                     self.rows.insert(0, row);
                 } else {
                     return None;
                 }
-                self.switch(Some(key));
+                if matches!(call, Call::Open { beside: true }) {
+                    self.watch(&key);
+                } else {
+                    self.switch(Some(key));
+                }
                 self.poll = None;
                 self.scan = Some(now + IDLE);
             }
         }
         self.sync_screen();
+        self.sync_watch();
         if !self.can_type() {
             if self.direct.focused || self.direct.pending() {
                 self.direct.reset();

@@ -329,3 +329,265 @@ fn paging_keeps_the_snapshot_and_selected_rows_and_caps_the_range() {
     repo.read(&mut h, Action::Selected);
     assert_eq!(h.comparison.unwrap().totals.added, 1);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reviewed_stage_and_unstage_restore_head_without_changing_other_staged_files() {
+    use super::super::{Side, actions::Operation};
+    use std::time::{Duration, Instant};
+    let repo = Repo::new();
+    let name = "notes Ω.md";
+    repo.write(name, "original\n");
+    repo.write("other", "one\n");
+    let head = repo.snapshot("initial", &[]);
+    repo.write("other", "two\n");
+    repo.run(&["add", "--", "other"]);
+    repo.write(name, "work\n");
+    let owner = Owner {
+        chat: "a".into(),
+        root: repo.root.clone(),
+    };
+    let mut changes = Changes {
+        open: true,
+        ..Changes::default()
+    };
+    let wait = |changes: &mut Changes| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while changes.busy() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(4));
+            changes.poll(Some(&owner), 7);
+        }
+        assert_eq!(changes.error, None);
+    };
+    changes.request(&owner, 7, None);
+    wait(&mut changes);
+    for (side, op, text) in [
+        (Side::Working, Operation::Stage, "work"),
+        (Side::Staged, Operation::Unstage, "original"),
+    ] {
+        let row = changes
+            .list
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|c| c.path == name && c.side == side)
+            .unwrap();
+        changes.request(&owner, 7, Some(row));
+        wait(&mut changes);
+        changes.review_change(Some(op));
+        assert!(changes.reviewing_change());
+        changes.confirm_change(&owner, 8);
+        assert!(!changes.busy() && changes.reviewing_change());
+        changes.confirm_change(&owner, 7);
+        wait(&mut changes);
+        assert_eq!(repo.run(&["show", &format!(":{name}")]), text);
+        assert_eq!(repo.run(&["show", ":other"]), "two");
+        assert_eq!(repo.run(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fs::read_to_string(repo.root.join(name)).unwrap(), "work\n");
+    }
+}
+
+#[test]
+fn refreshing_rechecks_both_paths_and_context_without_crossing_sides_or_chats() {
+    use super::super::Side;
+    use std::time::{Duration, Instant};
+    let repo = Repo::new();
+    let initial = (0..40)
+        .map(|i| format!("context {i}\n"))
+        .collect::<String>();
+    repo.write("one.txt", &initial);
+    repo.write("two.txt", &initial);
+    let head = repo.snapshot("initial", &[]);
+    let staged = initial.replace("context 20", "staged");
+    repo.write("one.txt", &staged);
+    repo.run(&["add", "--", "one.txt"]);
+    repo.write("one.txt", &staged.replace("staged", "unstaged"));
+    repo.write("two.txt", &initial.replace("context 15", "other"));
+    let index = fs::read(repo.root.join(".git/index")).unwrap();
+    let owner = Owner {
+        chat: "review".into(),
+        root: repo.root.clone(),
+    };
+    let mut state = Changes {
+        open: true,
+        ..Default::default()
+    };
+    let wait = |state: &mut Changes| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while state.busy() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(3));
+            state.poll(Some(&owner), 42);
+        }
+        assert_eq!(state.error, None);
+    };
+    let show = |state: &mut Changes, side| {
+        let index = state
+            .list
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|file| file.path == "one.txt" && file.side == side)
+            .unwrap();
+        state.request(&owner, 42, Some(index));
+        wait(state);
+    };
+    state.request(&owner, 42, None);
+    wait(&mut state);
+    show(&mut state, Side::Working);
+    assert!(
+        !state
+            .patch
+            .as_ref()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|s| s == " context 9")
+    );
+    state.refresh(&owner, 42, 15);
+    wait(&mut state);
+    let first = state.patch.take().unwrap();
+    assert!(first.lines.iter().any(|s| s == " context 9"));
+    state.live.hold(Some(first));
+    show(&mut state, Side::Staged);
+    assert!(
+        state
+            .patch
+            .as_ref()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|s| s == " context 9")
+    );
+    repo.write("one.txt", &staged.replace("staged", "updated"));
+    state.refresh(&owner, 41, 60);
+    assert!(!state.busy());
+    assert_eq!(state.live.context(), 15);
+    state.refresh(&owner, 42, 60);
+    wait(&mut state);
+    let current = state.patch.as_ref().unwrap();
+    assert_eq!(current.file.side, Side::Staged);
+    assert!(current.lines.iter().any(|s| s == "+staged"));
+    let held = state.live.held.as_ref().unwrap();
+    assert!(held.lines.iter().any(|s| s == "+updated"));
+    assert!(held.lines.iter().any(|s| s == " context 0"));
+    assert_eq!(state.live.context(), 60);
+    repo.write("one.txt", &staged);
+    state.refresh(&owner, 42, 60);
+    wait(&mut state);
+    assert!(state.live.held.is_none());
+    assert_eq!(state.patch.as_ref().unwrap().file.side, Side::Staged);
+    assert_eq!(fs::read(repo.root.join(".git/index")).unwrap(), index);
+    assert_eq!(repo.run(&["rev-parse", "HEAD"]), head);
+    state.poll(Some(&owner), 43);
+    assert!(state.patch.is_none() && state.list.is_none());
+    assert_eq!(state.live.context(), 3);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_single_reviewed_hunk_round_trips_with_prior_staged_and_unstaged_edits() {
+    use super::super::{Side, actions::Operation};
+    use std::time::{Duration, Instant};
+    let repo = Repo::new();
+    let name = "src/東京 [diff].txt";
+    let before = (0..90).map(|i| format!("line {i}\n")).collect::<String>();
+    repo.write(name, &before);
+    repo.write("other", "before\n");
+    let head = repo.snapshot("seed", &[]);
+    let staged = before.replace("line 15\n", "already staged\n");
+    repo.write(name, &staged);
+    repo.write("other", "keep staged\n");
+    repo.run(&["add", "--", "other", name]);
+    let work = staged
+        .replace("line 1\n", "inserted\nline 1\n")
+        .replace("line 38\n", "")
+        .replace("line 80\n", "replacement 世界\n");
+    repo.write(name, &work);
+    let owner = Owner {
+        chat: "hunks".into(),
+        root: repo.root.clone(),
+    };
+    let mut changes = Changes {
+        open: true,
+        ..Default::default()
+    };
+    let wait = |view: &mut Changes| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while view.busy() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+            view.poll(Some(&owner), 7);
+        }
+        assert_eq!(view.error, None);
+    };
+    changes.request(&owner, 7, None);
+    wait(&mut changes);
+    for side in [Side::Working, Side::Staged] {
+        let slot = changes
+            .list
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|r| r.path == name && r.side == side)
+            .unwrap();
+        changes.request(&owner, 7, Some(slot));
+        wait(&mut changes);
+        let patch = changes.patch.as_ref().unwrap();
+        let header = patch
+            .lines
+            .iter()
+            .rposition(|s| s.starts_with("@@ "))
+            .unwrap();
+        let choice = match side {
+            Side::Working => Operation::StageHunk(header),
+            _ => Operation::UnstageHunk(header),
+        };
+        assert!(header > 0);
+        let intent = patch.intent.as_ref().unwrap();
+        assert_eq!(intent.hunk(header), Some(choice));
+        assert!(
+            patch.lines[intent.hunk_lines(header).unwrap()]
+                .iter()
+                .any(|s| s == "+replacement 世界")
+        );
+        changes.review_change(Some(Operation::StageHunk(header + 1)));
+        assert!(!changes.reviewing_change());
+        let opposite = if side == Side::Working {
+            Operation::UnstageHunk(header)
+        } else {
+            Operation::StageHunk(header)
+        };
+        changes.review_change(Some(opposite));
+        assert!(!changes.reviewing_change());
+        let index = fs::read(repo.root.join(".git/index")).unwrap();
+        changes.review_change(Some(choice));
+        assert!(changes.reviewing_change());
+        changes.refresh(&owner, 7, 15);
+        changes.confirm_change(&owner, 8);
+        assert!(changes.reviewing_change() && !changes.busy());
+        changes.review_change(None);
+        changes.confirm_change(&owner, 7);
+        assert!(!changes.busy());
+        assert_eq!(fs::read(repo.root.join(".git/index")).unwrap(), index);
+        changes.review_change(Some(choice));
+        changes.confirm_change(&owner, 7);
+        wait(&mut changes);
+        let mut expected = staged.clone();
+        if side == Side::Working {
+            expected = expected.replace("line 80", "replacement 世界");
+        }
+        assert_eq!(
+            repo.run(&["show", &format!(":{name}")]),
+            expected.trim_end()
+        );
+        assert_eq!(repo.run(&["show", ":other"]), "keep staged");
+        assert_eq!(repo.run(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fs::read_to_string(repo.root.join(name)).unwrap(), work);
+        assert!(!repo.root.join(".git/index.lock").exists());
+    }
+}

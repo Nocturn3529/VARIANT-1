@@ -13,7 +13,7 @@ const META_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stamp {
-    root: disk::Node,
+    pub(super) root: disk::Node,
     admin: disk::Node,
     objects: disk::Node,
     pub branch: String,
@@ -127,6 +127,10 @@ fn reference(admin: &Path, common: &Path) -> Check<(String, Option<String>)> {
 
 impl Source {
     pub fn read(root: &Path) -> Check<Self> {
+        Self::read_index(root, false)
+    }
+
+    pub(super) fn read_index(root: &Path, locked: bool) -> Check<Self> {
         let identity = disk::identity(root).map_err(|_| UNAVAILABLE)?;
         let (admin, common) = layout(root)?;
         let dir = disk::identity(&admin).map_err(|_| UNSUPPORTED)?;
@@ -136,7 +140,7 @@ impl Source {
         let alternate = read(&objects, "info/alternates", 0)?.is_some();
         #[cfg(unix)]
         let alternate = objects.join("info/alternates").try_exists().unwrap_or(true);
-        if alternate || admin.join("index.lock").try_exists().unwrap_or(true) {
+        if alternate || (!locked && admin.join("index.lock").try_exists().unwrap_or(true)) {
             return Err(
                 "The repository is busy or uses an alternate object store. Check it and refresh.",
             );

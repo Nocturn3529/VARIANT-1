@@ -37,7 +37,7 @@ pub(super) fn reply(cmd: &Value, step: u8) -> Option<Value> {
         };
         return Some(
             json!({"type":"cloud:custom-endpoint:reviewed","operation":"review","request_id":request,
-            "items":items,"guarded_controls":true,"revision":format!("{revision:064x}"),"can_store_key":true}),
+            "items":items,"guarded_controls":true,"endpoint_options":true,"revision":format!("{revision:064x}"),"can_store_key":true}),
         );
     }
     assert_ne!(env::var("VARIANT1_NATIVE_RESTORE").as_deref(), Ok("1"));
@@ -63,8 +63,11 @@ pub(super) fn reply(cmd: &Value, step: u8) -> Option<Value> {
     }
     if step <= 4 {
         expected["endpoint"] = json!({"name":"Tea","model":MODEL,"base_url":BASE,"context_length":if step==4 {8192}else{0}});
+        expected["options"] = json!({"discover_models":false});
         if step == 4 {
             expected["endpoint"]["id"] = ID.into();
+        } else {
+            expected["options"]["provider_id"] = "".into();
         }
     } else {
         expected["id"] = ID.into();

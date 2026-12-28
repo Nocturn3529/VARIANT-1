@@ -158,7 +158,9 @@ mod tests {
         assert!(denied
             .subscription_discovery(&f.config, google::PROVIDER)
             .is_err());
-        let access = ModelAccess::with_google(&f.config, &f.key, Some(&f.source)).unwrap();
+        let access = ModelAccess::with_google(&f.config, &f.key, Some(&f.source))
+            .unwrap()
+            .inspect_fixture();
         let client = access.client().unwrap();
         assert!(access
             .subscription_discovery(&f.config, google::PROVIDER)
@@ -234,7 +236,9 @@ mod tests {
     #[test]
     fn revoked_legacy_model_and_edited_origin_invalidate_approved_google_access() {
         let f = Fixture::new();
-        let access = ModelAccess::with_google(&f.config, &f.key, Some(&f.source)).unwrap();
+        let access = ModelAccess::with_google(&f.config, &f.key, Some(&f.source))
+            .unwrap()
+            .inspect_fixture();
         let pending = access
             .catalog(&f.config)
             .unwrap()
@@ -262,7 +266,9 @@ mod tests {
     #[tokio::test]
     async fn google_tool_history_restores_private_ids_only_in_the_bound_body() {
         let f = Fixture::new();
-        let access = ModelAccess::with_google(&f.config, &f.key, Some(&f.source)).unwrap();
+        let access = ModelAccess::with_google(&f.config, &f.key, Some(&f.source))
+            .unwrap()
+            .inspect_fixture();
         let replay = ResponsesReplay::default();
         let mut history = vec![json!({"role":"user","content":"run"})];
         let options = ChatOptions {

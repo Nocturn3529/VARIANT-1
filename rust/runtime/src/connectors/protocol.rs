@@ -262,32 +262,13 @@ pub(super) fn invocation(row: &Value, args: &Value) -> Result<(&'static str, Val
         .context("MCP arguments must be an object")?;
     match (kind, op) {
         ("tool", "call") => {
-            let descriptor = &row["descriptor"];
-            let schema = descriptor
-                .get("inputSchema")
-                .unwrap_or(&descriptor["input_schema"]);
-            if let Some(names) = schema["required"].as_array() {
-                for name in names.iter().filter_map(Value::as_str) {
-                    ensure!(
-                        supplied.contains_key(name),
-                        "missing required MCP argument {name}"
-                    );
-                }
-            }
-            let additional = &schema["additionalProperties"];
-            if let Some(fields) = schema["properties"].as_object() {
-                if !additional.is_object()
-                    && additional != true
-                    && (!fields.is_empty() || additional == false)
-                {
-                    for name in supplied.keys() {
-                        ensure!(fields.contains_key(name), "unknown MCP argument {name}");
-                    }
-                }
-            }
+            super::schema::tool(&row["descriptor"], &arguments)?;
             Ok(("tools/call", json!({"name":name,"arguments":arguments})))
         }
-        ("prompt", "get_prompt") => Ok(("prompts/get", json!({"name":name,"arguments":arguments}))),
+        ("prompt", "get_prompt") => {
+            super::schema::prompt(&row["descriptor"], &arguments)?;
+            Ok(("prompts/get", json!({"name":name,"arguments":arguments})))
+        }
         ("resource" | "resource_template", "read_resource" | "subscribe" | "unsubscribe") => {
             ensure!(supplied.is_empty(), "MCP resources use their leased URI");
             let method = match op {

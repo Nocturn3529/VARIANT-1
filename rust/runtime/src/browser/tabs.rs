@@ -3,7 +3,7 @@ mod preview;
 
 use super::connect::milliseconds;
 use super::elements::{capture, stale, Observation};
-use super::protocol::{guid, Wire};
+use super::protocol::{guid, PageFailure, Wire};
 use super::{field, settings};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -104,6 +104,20 @@ impl Tabs {
         Ok(())
     }
 
+    pub async fn recover_page(&mut self, wire: &mut Wire, cmd: &Value) -> Result<()> {
+        ensure!(
+            self.options["mode"] == "managed" && cmd["owner_chat_id"] == self.chat,
+            "Browser scope changed."
+        );
+        let tab = self
+            .items
+            .get_mut(field(cmd, "tab_id"))
+            .context("Missing browser tab.")?;
+        wire.recover_page(&tab.page)?;
+        tab.observed.expire(wire).await?;
+        self.refresh(wire).await
+    }
+
     async fn close(&mut self, wire: &mut Wire, id: &str) -> Result<()> {
         let tab = self.items.get_mut(id).context("Missing browser tab.")?;
         tab.observed.clear(wire).await?;
@@ -160,7 +174,12 @@ impl Tabs {
         let frame = page.frame.clone();
         let epoch = page.epoch;
         let title = wire.call(&frame, "title", json!({})).await?;
-        if wire.page(&tab.page).is_some_and(|p| p.epoch == epoch) {
+        if wire
+            .page(&tab.page)
+            .context(PageFailure::Unconfirmed)?
+            .epoch
+            == epoch
+        {
             tab.title = field(&title, "value").chars().take(500).collect();
         }
         Ok(())
@@ -334,6 +353,12 @@ impl Tabs {
             }
             return Ok(value);
         }
+        let current = wire.page(&tab.page).context(PageFailure::Unconfirmed)?;
+        if matches!(action, "fill" | "select" | "set_viewport")
+            && cmd["document_epoch"] != current.epoch
+        {
+            anyhow::bail!(PageFailure::Unconfirmed);
+        }
         self.refresh(wire).await?;
         if matches!(
             action,
@@ -349,8 +374,7 @@ impl Tabs {
             if row["url"] != cmd["expected_url"] || value["value"]["url"] != row["url"] {
                 return Ok(stale());
             }
-        } else if (matches!(action, "wait" | "set_viewport")
-            || (action == "screenshot" && check_document))
+        } else if (action == "wait" || (action == "screenshot" && check_document))
             && row["document_epoch"] != cmd["document_epoch"]
         {
             return Ok(stale());

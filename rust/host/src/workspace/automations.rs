@@ -366,7 +366,11 @@ impl AutomationService {
                     }
                     return Ok(vec![history::list(root, msg)?]);
                 }
-                let mut value = definitions::listing(&Document::tasks(root)?, revisions)?;
+                let tasks = Document::tasks(root)?;
+                let mut value = definitions::listing(&tasks, revisions)?;
+                if msg["include_latest"] == true && !tasks.rows().is_empty() {
+                    value["latest_results"] = history::latest(root, &tasks).unwrap_or_default();
+                }
                 if msg["request_id"].is_string() && !request.is_empty() {
                     value["request_id"] = request.into();
                 }
@@ -434,7 +438,7 @@ impl AutomationService {
                     tasks.rows_mut().remove(pos);
                     admission::cancel(db, &id, "automation_deleted")?;
                 } else {
-                    definitions::update(&mut tasks.rows_mut()[pos], msg, route)?;
+                    definitions::update(&mut tasks, pos, msg, route)?;
                     if msg.get("enabled").is_some_and(empty) {
                         admission::cancel(db, &id, "automation_disabled")?;
                     }

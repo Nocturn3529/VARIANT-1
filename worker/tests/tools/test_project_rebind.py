@@ -133,9 +133,29 @@ def test_unavailable_or_legacy_native_folders_still_use_ordinary_selection(tmp_p
 
 
 @needs_host
-def test_rebind_is_only_for_the_current_main_window_and_the_exact_foreign_revision(tmp_path):
-    sid = seed(tmp_path, UNC, legacy=True)
+def test_project_change_invalidates_both_windows_plugin_reviews(tmp_path):
     inactive(tmp_path)
+    project = tmp_path / "local"
+    project.mkdir()
+    with running(tmp_path, mode="native") as host, host.ws() as main, host.ws() as other:
+        sid = native_session(main)
+        assert native_session(other) == sid
+        before = saved(tmp_path)
+        pending = [review(conn, sid) for conn in (main, other)]
+        assert choose(main, sid, project)["ok"]
+        for conn, proof in zip((main, other), pending):
+            decide(conn, sid, proof, "old", approved=True, reject=True)
+            decide(conn, sid, review(conn, sid, "fresh"), "decline", approved=False)
+        assert saved(tmp_path) == before
+        host.shutdown()
+
+
+@needs_host
+def test_rebind_is_only_for_the_current_main_window_and_the_exact_foreign_revision(tmp_path):
+    # Install on the source machine. The copied project cannot authorize
+    # an extension operation until the user has selected a local root.
+    inactive(tmp_path)
+    sid = seed(tmp_path, UNC, legacy=True)
     a, b = tmp_path / "project A", tmp_path / "project B"
     a.mkdir()
     b.mkdir()
@@ -160,7 +180,8 @@ def test_rebind_is_only_for_the_current_main_window_and_the_exact_foreign_revisi
         with host.ws() as other, ThreadPoolExecutor(max_workers=2) as pool:
             foreign(current(other), sid, 0)
             before = saved(tmp_path)
-            old = [review(conn, sid) for conn in (main, other)]
+            for conn in (main, other):
+                review(conn, sid, "foreign", reject=True)
             decisions = [pool.submit(choose, conn, sid, path, expected_project_revision=0)
                          for conn, path in [(main, a), (other, b)]]
             replies = [job.result() for job in decisions]
@@ -168,9 +189,8 @@ def test_rebind_is_only_for_the_current_main_window_and_the_exact_foreign_revisi
             target = a if replies[0]["ok"] else b
             assert not choose(other, sid, a, expected_project_revision=0)["ok"]
             assert not choose(main, sid, b, expected_project_revision=1)["ok"]
-            for conn, proof in zip((main, other), old):
-                decide(conn, sid, proof, "old", approved=False, reject=True)
-            decide(main, sid, review(main, sid, "current"), "decline", approved=False)
+            for conn in (main, other):
+                decide(conn, sid, review(conn, sid, "current"), "decline", approved=False)
             assert saved(tmp_path) == before
         host.shutdown()
     result = recorded(tmp_path, sid)

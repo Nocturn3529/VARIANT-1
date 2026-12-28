@@ -47,7 +47,7 @@ impl Location {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Snapshot {
     pub text: Text,
     pub location: Location,

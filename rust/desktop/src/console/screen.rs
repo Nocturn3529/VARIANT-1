@@ -124,6 +124,39 @@ impl Screen {
         self.primary.is_some()
     }
 
+    pub(super) fn clear_scrollback(&mut self) {
+        self.history.clear();
+        self.discarded = 0;
+    }
+
+    pub(super) fn tail(&self, limit: usize) -> String {
+        let mut lines = Vec::new();
+        let mut count = 0;
+        let rows = self.rows();
+        for y in (0..rows).rev() {
+            let Some(line) = self.line(y) else { break };
+            let mut text = String::new();
+            for cell in line.cells.iter().take(self.cols) {
+                cell.text(&mut text);
+            }
+            if lines.is_empty() || !line.wrapped {
+                text.truncate(text.trim_end_matches(' ').len());
+            }
+            if lines.is_empty() && text.is_empty() {
+                continue;
+            }
+            if !lines.is_empty() && !line.wrapped {
+                text.push('\n');
+            }
+            count += text.chars().count();
+            lines.push(text);
+            if count >= limit {
+                break;
+            }
+        }
+        lines.into_iter().rev().collect()
+    }
+
     fn history_len(&self) -> usize {
         if self.alternate_screen() {
             0

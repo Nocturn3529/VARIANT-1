@@ -435,6 +435,21 @@ async fn shared_speech_respects_model_account_policy_without_sending_a_request()
             )?;
         }
     }
+    settings["cloud"]["oauth"] = json!({});
+    settings["cloud"]["xai_credential_policy"] =
+        variant1_host::credentials::subscription::XAI_PER_CHAT.into();
+    f.save(&settings)?;
+    speech.refresh_credentials()?;
+    for capability in ["tts", "stt"] {
+        check(
+            &speech,
+            capability,
+            "xai",
+            &format!("{base}/{capability}"),
+            "authorization",
+            None,
+        )?;
+    }
     settings["cloud"]["xai_credential_policy"] = "subscription_only".into();
     f.save(&settings)?;
     check(

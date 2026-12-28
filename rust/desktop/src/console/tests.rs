@@ -1,8 +1,12 @@
 use super::*;
 use crate::deck::Deck;
 
+#[path = "share_tests.rs"]
+mod sharing;
 #[path = "resize/tests.rs"]
 mod sizing;
+#[path = "split_tests.rs"]
+mod split;
 #[path = "input_tests.rs"]
 mod typing;
 

@@ -1,5 +1,5 @@
 use super::Tab;
-use eframe::egui::{Context, Ui};
+use eframe::egui::{Context, Rect, Ui};
 use objc2::{MainThreadMarker, rc::Retained};
 use std::{
     cell::Cell,
@@ -9,6 +9,8 @@ use std::{
 };
 use transfer::{Display, Gate, Page};
 use wry::{WebView, WebViewExtMacOS};
+mod history;
+mod links;
 mod native;
 mod output;
 mod transfer;
@@ -21,6 +23,7 @@ struct Signals {
 impl Signals {
     fn invalidate(&self) {
         self.gate.bind(None);
+        self.gate.dismiss_link();
     }
 }
 
@@ -32,21 +35,34 @@ pub(super) struct Local {
 impl Drop for Local {
     fn drop(&mut self) {
         self.invalidate();
+        self.signals.gate.history.take();
     }
 }
 
 impl Local {
+    pub(super) fn observed(&self) -> bool {
+        self.delegate.is_some()
+    }
+
+    pub(super) fn dismiss_link(&self) -> bool {
+        self.signals.gate.dismiss_link()
+    }
+
+    pub(super) fn reviewing_link(&self) -> bool {
+        self.signals.gate.link.borrow().is_some()
+    }
+
     pub fn install(
         &mut self,
         view: &WebView,
-        document: Rc<Cell<u64>>,
+        navigation: super::navigation::Observer,
         ctx: &Context,
         main: MainThreadMarker,
     ) {
         self.delegate = native::Delegate::install(
             &view.webview(),
             self.signals.clone(),
-            document,
+            navigation,
             ctx.clone(),
             main,
         );
@@ -69,24 +85,27 @@ impl Local {
         self.signals.gate.display().is_some()
     }
 
+    pub(super) fn history(&self, ui: &mut Ui, area: Rect, owner: &str, id: &str) -> f32 {
+        self.signals
+            .gate
+            .history
+            .borrow_mut()
+            .show(ui, area, owner, id)
+    }
+
     pub fn controls(&self, ui: &mut Ui, view: Option<&WebView>) -> bool {
         let gate = &self.signals.gate;
         let Some(display) = gate.display() else {
             return false;
         };
-        if let Display::Notice(message) = display {
-            if ui.small_button("Done").clicked() {
-                gate.cancel()
-            }
-            ui.add(eframe::egui::Label::new(message).truncate())
-                .on_hover_text(message);
-            return true;
-        }
-        if ui.small_button("Cancel").clicked() {
+        if !matches!(display, Display::Notice(_)) && ui.small_button("Cancel").clicked() {
             gate.cancel();
             return true;
         }
         match display {
+            Display::Awaiting => {
+                ui.label("Waiting for the file…");
+            }
             Display::Review(label) => {
                 if ui
                     .small_button("Save…")
@@ -106,7 +125,13 @@ impl Local {
             Display::Saving => {
                 ui.label("Saving locally…");
             }
-            _ => {}
+            Display::Notice(message) => {
+                if ui.small_button("Done").clicked() {
+                    gate.cancel()
+                }
+                ui.add(eframe::egui::Label::new(message).truncate())
+                    .on_hover_text(message);
+            }
         }
         true
     }
@@ -115,7 +140,10 @@ impl Local {
 impl Tab {
     pub(super) fn committed_url(&self) -> Option<String> {
         let view = self.view.as_ref()?;
-        if self.downloads.converted() || self.loading.get() || unsafe { view.webview().isLoading() }
+        if self.tracker.borrow().failed()
+            || self.downloads.converted()
+            || self.loading.get()
+            || unsafe { view.webview().isLoading() }
         {
             return None;
         }
@@ -124,6 +152,9 @@ impl Tab {
 
     fn download_page(&self, owner: &str, eligible: bool) -> Option<Page> {
         if !eligible
+            || !self.valid_host()
+            || self.diagnostics.open
+            || self.outline.is_some()
             || self.popup.active()
             || self.downloads.delegate.is_none()
             || !self.meta.presented

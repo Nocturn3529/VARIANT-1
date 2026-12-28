@@ -77,25 +77,44 @@ impl Smoke {
                 }
                 ""
             }
-            (13, 7) if !cfg!(windows) || self.output.join("staged.png").exists() => {
+            (13, 7) if !cfg!(windows) || self.output.join("staged.png").exists() => "Pin diff",
+            (13, 8) if patch.is_none() && view.live.held.is_some() => "Changed path 0",
+            (13, 9 | 10) if patch.is_some() && view.live.held.is_some() => {
+                let held = view.live.held.as_ref().unwrap();
+                let current = patch.unwrap();
+                assert_eq!(held.file.side, Side::Staged);
+                assert_eq!(current.file.side, Side::Working);
+                assert_eq!(held.file.path, current.file.path);
+                assert!(held.lines.contains(&"+Ready for review.".into()));
+                assert!(current.lines.contains(&"-Ready for review.".into()));
+                if self.answer_step == 9 {
+                    "Refresh changes"
+                } else {
+                    "Unpin diff"
+                }
+            }
+            (13, 11) if view.live.held.is_none() && patch.is_some() => {
                 app.change(Some(&self.second));
                 ""
             }
-            (13, 8) if app.deck.active == self.second && !active => {
-                assert!(view.list.is_none() && patch.is_none());
+            (13, 12) if app.deck.active == self.second && !active => {
+                assert!(!view.open && view.list.is_none() && patch.is_none());
+                "Review changes"
+            }
+            (13, 13) if active && app.deck.active == self.second && view.list.is_some() => {
                 "Refresh changes"
             }
-            (13, 9) if active && app.deck.active == self.second && view.list.is_some() => {
+            (13, 14) if active && app.deck.active == self.second && view.list.is_some() => {
                 "Changed path 1"
             }
-            (13, 10) if patch.is_some() => {
+            (13, 15) if patch.is_some() => {
                 let p = patch.unwrap();
                 assert_eq!(p.lines, ["+Notebook • Δelta"]);
                 app.change(Some(&self.first));
                 ""
             }
-            (13, 11) if first && !active && patch.is_none() => "Hide changes",
-            (13, 12) | (32, 2) if !view.open => return false,
+            (13, 16) if first && !active && patch.is_none() => "Hide changes",
+            (13, 17) | (32, 2) if !view.open => return false,
             _ => return true,
         };
         if !hit.is_empty() {

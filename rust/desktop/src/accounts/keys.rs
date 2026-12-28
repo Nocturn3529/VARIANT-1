@@ -5,6 +5,70 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const KEY_LIMIT: usize = 16 * 1024;
+pub(super) const GO: &str = "opencode-go";
+pub(crate) const LABELS: [&str; 7] = [
+    "Personal",
+    "Work",
+    "Development",
+    "Testing",
+    "Production",
+    "Research",
+    "Backup",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Strategy {
+    Priority,
+    Rotate,
+}
+
+impl Strategy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Priority => "Priority",
+            Self::Rotate => "Round robin",
+        }
+    }
+    pub fn other(self) -> Self {
+        match self {
+            Self::Priority => Self::Rotate,
+            Self::Rotate => Self::Priority,
+        }
+    }
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Priority => "priority",
+            Self::Rotate => "round_robin",
+        }
+    }
+    fn parse(row: &Value, pooled: &Value) -> Option<Self> {
+        if row["api_key_review"]["pool_controls"] != true {
+            return None;
+        }
+        let strategy = row.get("credential_strategy").unwrap_or(pooled);
+        if !pooled.is_null() && pooled != strategy {
+            return None;
+        }
+        match strategy.as_str()? {
+            "priority" => Some(Self::Priority),
+            "round_robin" => Some(Self::Rotate),
+            _ => None,
+        }
+    }
+}
+
+fn valid_nickname(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    !s.is_empty()
+        && s.trim() == s
+        && s.chars().count() <= 80
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || " ._()+-".contains(c))
+        && s.split_whitespace().all(|word| word.chars().count() <= 32)
+        && !["sk-", "sk_", "bearer ", "ghp_", "xai-", "aiza"]
+            .iter()
+            .any(|prefix| lower.contains(prefix))
+}
 
 pub(super) fn valid_key(key: &str) -> bool {
     (1..=KEY_LIMIT).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic() && b != b',')
@@ -15,6 +79,9 @@ pub(crate) struct Item {
     pub id: String,
     pub status: &'static str,
     pub priority: i64,
+    pub enabled: bool,
+    pub label: Option<&'static str>,
+    pub nickname: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -23,6 +90,12 @@ pub(crate) struct Profile {
     pub name: &'static str,
     pub base: &'static str,
     pub items: Vec<Item>,
+    pub strategy: Option<Strategy>,
+    pub custom_nickname: bool,
+    pub single_key_strategy: bool,
+    pub xai_key_only: bool,
+    pub list_go: bool,
+    pub repair_go: bool,
     guard: String,
     revision: u64,
 }
@@ -42,14 +115,12 @@ fn profile(
     let credentials = config["credentials_by_provider"][id].as_array()?;
     let methods = row["auth_methods"].as_array()?;
     let oauth = &config["oauth_by_provider"][id];
+    let xai_key_only = offer["xai_key_only"] == true;
     if rows.next().is_some()
         || row["origin"] != "builtin"
         || row["custom"] != false
         || row["auth_style"] != "api_key"
-        || !methods.iter().any(|m| m == "api_key")
-        || !methods
-            .iter()
-            .all(|m| m == "api_key" || (id == "xai" && m == "oauth"))
+        || methods.as_slice() != ["api_key"]
         || row["base_url"] != base
         || row["base_url_editable"] != false
         || offer["base_url"] != base
@@ -62,14 +133,31 @@ fn profile(
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         || ((!oauth.is_null() || id == "xai")
-            && (oauth["stored"] != false
-                || oauth["connected"] != false
-                || oauth
-                    .get("policy")
-                    .is_some_and(|p| p != "subscription_first" && p != "try_both")))
+            && (oauth["stored"] != false || oauth["connected"] != false))
+        || (id != "xai" && (offer.get("xai_key_only").is_some() || oauth.get("policy").is_some()))
     {
         return None;
     }
+    // Removing an old sign-in must never make a saved key start spending.
+    // In this mode only a fresh, explicitly reviewed key can enable API use.
+    if id == "xai"
+        && (oauth
+            .get("key_after_disconnect")
+            .is_some_and(|v| v != false)
+            || (xai_key_only
+                && (oauth["policy"] != "subscription_only"
+                    || row["configured"] != false
+                    || row["api_key_configured"] != false))
+            || (!xai_key_only && oauth["policy"] != "api_key_only"))
+    {
+        return None;
+    }
+    let custom_nickname = !xai_key_only && offer["custom_nickname"] == true;
+    let strategy = if xai_key_only {
+        None
+    } else {
+        Strategy::parse(row, &config["credential_strategy_by_provider"][id])
+    };
     let mut seen = HashSet::new();
     let mut items = Vec::with_capacity(credentials.len());
     for item in credentials {
@@ -94,17 +182,47 @@ fn profile(
             "invalid" => "Invalid",
             _ => return None,
         };
+        let enabled = item["enabled"].as_bool()?;
+        // A key saved against a previous gateway must not be sent to the
+        // current Go gateway until the user has reviewed a replacement.
+        let invalid_go = id == GO && (item["base_url"] != base || status == "Invalid");
         items.push(Item {
             id: reference.to_owned(),
-            status: if item["enabled"].as_bool()? {
+            status: if invalid_go {
+                "Invalid"
+            } else if enabled {
                 status
             } else {
                 "Disabled"
             },
             priority: item["priority"].as_i64()?,
+            enabled,
+            nickname: item["reviewed_nickname"]
+                .as_str()
+                .filter(|s| custom_nickname && strategy.is_some() && valid_nickname(s))
+                .map(str::to_owned),
+            label: strategy.and_then(|_| {
+                LABELS
+                    .into_iter()
+                    .find(|label| item["local_label"] == *label)
+            }),
         });
     }
+    if strategy.is_some() {
+        items.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
+    }
+    let repair_go = id == GO && items.iter().any(|k| k.status == "Invalid");
     Some(Profile {
+        repair_go,
+        list_go: id == GO
+            && !repair_go
+            && row["api_key_configured"] == true
+            && row["configured"] == true
+            && items.iter().any(|k| k.enabled && k.status == "Ready"),
+        strategy: if repair_go { None } else { strategy },
+        custom_nickname,
+        single_key_strategy: !xai_key_only && offer["single_key_strategy"] == true,
+        xai_key_only,
         id,
         base,
         name,
@@ -127,6 +245,9 @@ pub(crate) enum Operation {
     Add,
     Clear,
     Remove,
+    Enable,
+    Priority,
+    Strategy,
 }
 
 impl Operation {
@@ -136,6 +257,9 @@ impl Operation {
             Self::Add => "add",
             Self::Clear => "clear",
             Self::Remove => "remove",
+            Self::Enable => "enable",
+            Self::Priority => "priority",
+            Self::Strategy => "strategy",
         }
     }
 
@@ -144,11 +268,28 @@ impl Operation {
     }
 
     fn permits(self, profile: &Profile, selected: Option<&str>) -> bool {
+        if (profile.xai_key_only || profile.repair_go)
+            && !matches!(self, Self::Set | Self::Clear | Self::Remove)
+        {
+            return false;
+        }
         let count = profile.items.len();
         match self {
             Self::Set => count <= 1 && selected.is_none(),
             Self::Add => count > 0 && selected.is_none(),
             Self::Clear => count == 1 && selected.is_none(),
+            Self::Strategy => {
+                (count > 1 || count == 1 && profile.single_key_strategy)
+                    && profile.strategy.is_some()
+                    && selected.is_none()
+            }
+            Self::Enable | Self::Priority => {
+                profile.strategy.is_some()
+                    && profile
+                        .items
+                        .iter()
+                        .any(|item| Some(item.id.as_str()) == selected)
+            }
             Self::Remove => {
                 count > 1
                     && profile
@@ -165,18 +306,46 @@ pub(crate) struct Review {
     pub operation: Operation,
     pub selected: Option<String>,
     pub key: Zeroizing<String>,
+    pub label: Option<&'static str>,
+    pub nickname: String,
+    pub priority: i64,
     pub(super) expires: Instant,
 }
 
 impl Review {
+    pub fn item(&self) -> Option<&Item> {
+        let id = self.selected.as_deref()?;
+        self.original.items.iter().find(|row| row.id == id)
+    }
+
     pub fn ready(&self) -> bool {
-        self.operation
+        if !self
+            .operation
             .permits(&self.original, self.selected.as_deref())
-            && if self.operation.needs_key() {
-                valid_key(&self.key)
-            } else {
-                self.key.is_empty()
-            }
+        {
+            return false;
+        }
+        if self.operation.needs_key() {
+            valid_key(&self.key)
+                && (self.nickname.is_empty()
+                    || (self.original.custom_nickname
+                        && self.original.strategy.is_some()
+                        && self.label.is_none()
+                        && valid_nickname(&self.nickname)
+                        && !self.nickname.contains(self.key.as_str())))
+                && self.label.is_none_or(|label| {
+                    self.original.strategy.is_some()
+                        && LABELS.contains(&label)
+                        && !label.contains(self.key.as_str())
+                })
+        } else {
+            self.key.is_empty()
+                && self.nickname.is_empty()
+                && self.label.is_none()
+                && (self.operation != Operation::Priority
+                    || ((-10000..=10000).contains(&self.priority)
+                        && self.item().is_some_and(|row| row.priority != self.priority)))
+        }
     }
 }
 
@@ -184,6 +353,23 @@ pub(super) struct Receipt {
     provider: &'static str,
     operation: Operation,
     revision: Option<u64>,
+    applied: Option<Value>,
+}
+
+// Compare only the reviewed public fields. Never retain a command containing a key.
+fn change_fields(op: Operation, msg: &Value) -> Option<Value> {
+    match op {
+        Operation::Priority => Some(json!([
+            msg["credential_id"].as_str()?,
+            msg["priority"].as_i64()?
+        ])),
+        Operation::Enable => Some(json!([
+            msg["credential_id"].as_str()?,
+            msg["enabled"].as_bool()?
+        ])),
+        Operation::Strategy => Some(msg["strategy"].as_str()?.into()),
+        _ => None,
+    }
 }
 
 impl Receipt {
@@ -194,6 +380,9 @@ impl Receipt {
             Operation::Add,
             Operation::Clear,
             Operation::Remove,
+            Operation::Enable,
+            Operation::Priority,
+            Operation::Strategy,
         ]
         .into_iter()
         .find(|op| frame["operation"] == op.name())?;
@@ -207,12 +396,49 @@ impl Receipt {
         Some(Self {
             provider,
             operation,
+            applied: change_fields(operation, frame),
             revision,
         })
     }
 }
 
 impl Accounts {
+    pub fn review_go(&mut self, now: Instant) {
+        if matches!(self.stage, Stage::ManageKeys(GO))
+            && let Some(profile) = self.keys.iter().find(|p| p.id == GO && p.list_go)
+        {
+            self.notice = None;
+            self.stage = Stage::ReviewGo {
+                original: Box::new(profile.clone()),
+                expires: now + Duration::from_secs(120),
+            };
+        }
+    }
+
+    pub fn list_go(&mut self, now: Instant) -> Option<Value> {
+        let Stage::ReviewGo { original, expires } = &self.stage else {
+            return None;
+        };
+        if now >= *expires
+            || !original.list_go
+            || original.id != GO
+            || !self.keys.contains(original)
+        {
+            return Some(self.refresh(
+                now,
+                Some("Go keys changed or review expired. Check your keys again."),
+            ));
+        }
+        let id = nonce();
+        let cmd = json!({"type":"cloud:provider:check","request_id":id,"provider":GO,
+            "expected_guard":original.guard,"expected_revision":original.revision});
+        self.stage = Stage::ListingGo {
+            id,
+            deadline: now + Duration::from_secs(30),
+        };
+        Some(cmd)
+    }
+
     pub fn review_key(&mut self, operation: Operation, selected: Option<String>, now: Instant) {
         let Stage::ManageKeys(id) = self.stage else {
             return;
@@ -227,10 +453,26 @@ impl Accounts {
         self.stage = Stage::ReviewKey(Box::new(Review {
             original: row.clone(),
             operation,
+            label: None,
+            nickname: String::new(),
+            priority: row
+                .items
+                .iter()
+                .find(|item| selected.as_deref() == Some(&item.id))
+                .map_or(0, |item| item.priority),
             selected,
             key: Zeroizing::new(String::new()),
             expires: now + Duration::from_secs(120),
         }));
+    }
+
+    pub fn refresh_keys(&mut self, now: Instant) -> Option<Value> {
+        let Stage::ManageKeys(id) = self.stage else {
+            return None;
+        };
+        let read = self.refresh(now, None);
+        self.key_return = Some(id);
+        Some(read)
     }
 
     pub fn confirm_key(&mut self, now: Instant) -> Option<Value> {
@@ -253,13 +495,32 @@ impl Accounts {
             "provider":row.id,"operation":operation.name(),"approved":true,
             "expected_revision":row.revision,"expected_guard":row.guard,"base_url":row.base});
         if operation.needs_key() {
+            if row.xai_key_only {
+                command["key_mode_confirmed"] = true.into();
+            }
+            if !review.nickname.is_empty() {
+                command["nickname"] = review.nickname.clone().into();
+            } else if let Some(label) = review.label {
+                command["local_label"] = label.into();
+            }
             command["key"] = std::mem::take(&mut *review.key).into();
-        } else if let Some(reference) = review.selected.take() {
-            command["credential_id"] = reference.into();
+        } else if operation == Operation::Strategy {
+            command["strategy"] = row.strategy?.other().wire().into();
+            if row.items.len() == 1 {
+                command["single_key"] = true.into();
+            }
+        } else if let Some(reference) = &review.selected {
+            command["credential_id"] = reference.clone().into();
+            match operation {
+                Operation::Enable => command["enabled"] = (!review.item()?.enabled).into(),
+                Operation::Priority => command["priority"] = review.priority.into(),
+                _ => (),
+            }
         }
         self.stage = Stage::SavingKey {
             id,
             provider: row.id,
+            expected: change_fields(operation, &command),
             operation,
             revision: row.revision,
             deadline: now + Duration::from_secs(30),
@@ -272,6 +533,7 @@ impl Accounts {
             provider,
             operation,
             revision,
+            ref expected,
             ..
         } = self.stage
         else {
@@ -281,8 +543,13 @@ impl Accounts {
             return None;
         }
         let message = match receipt.revision {
-            Some(next) if revision.checked_add(1) == Some(next) => {
-                if operation.needs_key() {
+            Some(next)
+                if revision.checked_add(1) == Some(next)
+                    && receipt.applied.as_ref() == expected.as_ref() =>
+            {
+                if expected.is_some() {
+                    "Key settings saved."
+                } else if operation.needs_key() {
                     "API key saved."
                 } else {
                     "API key removed from this profile."

@@ -189,3 +189,122 @@ fn provider_adapters_use_the_admitted_cap_and_their_own_sampling_rules() {
     assert_eq!(gateway.options.top_p, 0.95);
     assert_eq!(gateway.options.reasoning_budget, Some(1));
 }
+
+#[test]
+fn worker_and_summary_reserves_bound_each_wire_adapter() {
+    for (kind, default) in [(RequestKind::Worker, 1024), (RequestKind::Compaction, 1900)] {
+        for (window, limit) in [(65536, default), (2048, 1024), (1536, 768)] {
+            let plan = RequestPolicy::from_settings(&Value::Null)
+                .preflight(kind, false, Some(window), &[sample()], Some(32))
+                .unwrap();
+            assert_eq!(plan.options.ipython, kind == RequestKind::Worker);
+            assert_eq!(plan.output_reserve, limit);
+            for (provider, model, key) in [
+                ("openai", "gpt-5", "/max_completion_tokens"),
+                ("opencode-go", "gpt-5", "/max_output_tokens"),
+                ("anthropic", "claude-sonnet-4-6", "/max_tokens"),
+                (
+                    "gemini",
+                    "gemini-3-flash-preview",
+                    "/generationConfig/maxOutputTokens",
+                ),
+                ("nvidia", "demo", "/max_tokens"),
+            ] {
+                let profile =
+                    ChatProfile::builtin_loopback(provider, model, "http://127.0.0.1:5555")
+                        .unwrap()
+                        .with_api_key("fixture")
+                        .unwrap();
+                let payload = profile.prepare(&[sample()], &plan.options).unwrap().payload;
+                assert_eq!(payload.pointer(key).unwrap(), limit);
+                assert_eq!(payload.get("tools").is_some(), kind == RequestKind::Worker);
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_zero_reaches_off_or_minimum_without_changing_negative_or_default_budgets() {
+    for (raw, expected) in [
+        (json!(0), 0),
+        (json!("0"), 0),
+        (json!(-7), 1),
+        (json!(250), 250),
+        (Value::Null, 1024),
+    ] {
+        let settings = if raw.is_null() {
+            json!({})
+        } else {
+            json!({"sampling":{"reasoning_max_tokens":raw}})
+        };
+        let admitted = RequestPolicy::from_settings(&settings)
+            .preflight(RequestKind::Worker, false, None, &[sample()], None)
+            .unwrap();
+        let wire = |provider, model| {
+            ChatProfile::builtin_loopback(provider, model, "http://127.0.0.1:5555")
+                .unwrap()
+                .with_api_key("fixture")
+                .unwrap()
+                .prepare(&[sample()], &admitted.options)
+                .unwrap()
+                .payload
+        };
+        let nvidia = wire("nvidia", "demo");
+        assert_eq!(nvidia["reasoning_budget"], expected);
+        assert_eq!(
+            nvidia["chat_template_kwargs"]["enable_thinking"],
+            expected != 0
+        );
+        if expected == 0 {
+            assert_eq!(
+                wire("anthropic", "claude-sonnet-4-6")["thinking"]["type"],
+                "disabled"
+            );
+            assert_eq!(
+                wire("gemini", "gemini-2.5-pro")["generationConfig"]["thinkingConfig"]
+                    ["thinkingBudget"],
+                128
+            );
+            assert_eq!(
+                wire("gemini", "gemini-2.5-flash")["generationConfig"]["thinkingConfig"]
+                    ["thinkingBudget"],
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn anthropic_caches_only_the_stable_schema_on_native_tool_requests() {
+    let profile =
+        ChatProfile::builtin_loopback("anthropic", "claude-sonnet-4-6", "http://127.0.0.1:5555")
+            .unwrap()
+            .with_api_key("fixture")
+            .unwrap();
+    let generic = ChatProfile::anthropic("http://127.0.0.1:5555", "other").unwrap();
+    let prepare = |target: &ChatProfile, kind, content: &str| {
+        let messages = [
+            json!({"role":"system","content":"private context"}),
+            json!({"role":"user","content":content}),
+        ];
+        let plan = RequestPolicy::from_settings(&Value::Null)
+            .preflight(kind, false, None, &messages, None)
+            .unwrap();
+        target.prepare(&messages, &plan.options).unwrap().payload
+    };
+    let first = prepare(&profile, RequestKind::Chat, "alpha");
+    let next = prepare(&profile, RequestKind::Worker, "beta");
+    assert_eq!(first["tools"], next["tools"]);
+    assert_eq!(
+        first["tools"][0]["cache_control"],
+        json!({"type":"ephemeral"})
+    );
+    assert_eq!(first.to_string().matches("cache_control").count(), 1);
+    assert!(!first["tools"].to_string().contains("private context"));
+    assert!(!prepare(&profile, RequestKind::Compaction, "alpha")
+        .to_string()
+        .contains("cache_control"));
+    assert!(!prepare(&generic, RequestKind::Chat, "alpha")
+        .to_string()
+        .contains("cache_control"));
+}

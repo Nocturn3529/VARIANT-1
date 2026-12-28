@@ -39,8 +39,13 @@ fn kind(value: &str) -> &'static str {
 
 impl Panel {
     fn review(&self, ui: &mut Ui, m: &mut sidebar::Manager, trial: bool) -> Option<Action> {
-        ui.strong("Save a frozen view of this chat?");
-        ui.label("This saves retained messages, Python cells and snapshot metadata. These can contain private information.");
+        if self.child.is_some() {
+            forms::subheading(ui, "Save a frozen view of this agent?");
+            ui.label("Retained cells and snapshots can contain private information. No chat transcript is captured.");
+        } else {
+            forms::subheading(ui, "Save a frozen view of this chat?");
+            ui.label("This saves retained messages, Python cells and snapshot metadata. These can contain private information.");
+        }
         ui.label(if trial {
             "The new view stays in the trial copy."
         } else {
@@ -64,8 +69,8 @@ impl Panel {
         .inner
     }
 
-    fn list(&self, ui: &mut Ui, m: &mut sidebar::Manager) -> Option<Action> {
-        let mut action = None;
+    fn list(&mut self, ui: &mut Ui, m: &mut sidebar::Manager) -> Option<Action> {
+        let mut action = self.source_picker(ui);
         ui.horizontal_wrapped(|ui| {
             if button(ui, m, "Reload list") {
                 action = Some(Action::List);
@@ -77,21 +82,22 @@ impl Panel {
         let Some(views) = &self.views else {
             return action;
         };
-        ui.weak("Saved views keep the chat as it was when captured. Later messages stay outside earlier views.");
+        forms::section(ui, "Saved views");
+        ui.weak("Saved views keep the available context at capture time. Later changes stay outside earlier views.");
         if views.rows.is_empty() {
-            ui.label("No saved views for this chat.");
+            ui.label("No saved views for this source.");
         }
         for (index, (id, at)) in views.rows.iter().enumerate() {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                let hit = ui.small_button("Open");
+                let hit = ui.button("Open");
                 if index == 0 {
                     m.watch("Open saved view", &hit);
                 }
                 if hit.clicked() {
                     action = Some(Action::Open(index));
                 }
-                ui.label(age(*at));
+                ui.monospace(age(*at));
             });
             code(ui, id);
         }
@@ -108,11 +114,14 @@ impl Panel {
             if button(ui, m, "Back to entries") {
                 action = Some(Action::Back);
             }
+            if detail.offset >= CHUNK && button(ui, m, "Previous text") {
+                action = Some(Action::PreviousText);
+            }
             if detail.next.is_some() && button(ui, m, "Next text") {
                 action = Some(Action::Continue);
             }
         });
-        ui.strong(format!("{}  ·  {}", kind(row.kind), detail.part));
+        forms::subheading(ui, format!("{}  ·  {}", kind(row.kind), detail.part));
         code(ui, &row.key);
         ui.weak(if detail.total == 0 {
             "Empty text".into()
@@ -164,7 +173,10 @@ impl Panel {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             for k in std::iter::once("").chain(KINDS) {
-                changed |= ui.selectable_value(&mut self.kind, k, kind(k)).changed();
+                if forms::tab(ui, kind(k), self.kind == k).clicked() && self.kind != k {
+                    self.kind = k;
+                    changed = true;
+                }
             }
         });
         let edit = ui.add(
@@ -176,6 +188,7 @@ impl Panel {
         m.watch("External context query", &edit);
         if changed || edit.changed() {
             self.records = None;
+            self.previous.clear();
             self.notice = "";
         }
         ui.horizontal_wrapped(|ui| {
@@ -184,8 +197,18 @@ impl Panel {
             }
             let search = ui.add_enabled(data::valid_query(&self.query), Button::new("Search view"));
             m.watch("Search view", &search);
-            if search.clicked() {
+            if search.clicked()
+                || (edit.lost_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter))
+                    && search.enabled())
+            {
                 action = Some(Action::Page(true));
+            }
+            if !self.query.is_empty() && ui.button("Clear search").clicked() {
+                self.query.clear();
+                self.previous.clear();
+                self.records = None;
+                action = Some(Action::Page(false));
             }
         });
         let Some(page) = &self.records else {
@@ -228,7 +251,7 @@ impl Panel {
                         }
                     }
                 } else {
-                    let expand = ui.small_button("Expand");
+                    let expand = ui.button("Expand");
                     if index == 0 {
                         m.watch("Expand entry", &expand);
                     }
@@ -238,9 +261,14 @@ impl Panel {
                 }
             });
         }
-        if page.cursor.is_some() && button(ui, m, "Next entries") {
-            action = Some(Action::Next);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if !self.previous.is_empty() && button(ui, m, "Previous page") {
+                action = Some(Action::Previous);
+            }
+            if page.cursor.is_some() && button(ui, m, "Next entries") {
+                action = Some(Action::Next);
+            }
+        });
         action
     }
 
@@ -256,10 +284,12 @@ impl Panel {
             return None;
         }
         self.expire(now);
-        ui.horizontal(|ui| {
-            ui.strong("External context");
-            ui.add(Label::new(RichText::new(deck.title()).weak()).truncate());
-        });
+        forms::context(ui, "Chat context", deck.title());
+        if let Some(child) = &self.child {
+            ui.strong(format!("Agent · {}", child.name));
+            code(ui, &child.id);
+            ui.weak("Retained cells and snapshots only.");
+        }
         ui.separator();
         if self.export.is_some() {
             return self.draw_export(ui, deck, trial, now);

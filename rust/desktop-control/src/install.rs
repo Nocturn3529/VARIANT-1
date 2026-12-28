@@ -107,7 +107,7 @@ fn executable(file: &Path) -> bool {
     meta.is_file()
 }
 
-fn version(path: &Path) -> Option<String> {
+fn pinned_version(path: &Path) -> Option<String> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 64 {
         return None;
@@ -119,12 +119,7 @@ fn version(path: &Path) -> Option<String> {
         .read_to_string(&mut text)
         .ok()?;
     let value = text.trim();
-    (value.len() <= 64
-        && value.split('.').count() == 3
-        && value
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
-    .then(|| value.into())
+    (value == crate::DRIVER_VERSION).then(|| value.into())
 }
 
 impl Config {
@@ -254,12 +249,8 @@ impl Config {
             file.parent()
         }
         .ok_or(missing)?;
-        let stamp = directory.join("VERSION");
-        let version = if self.packaged || stamp.symlink_metadata().is_ok() {
-            version(&stamp).ok_or("The desktop driver version is missing or invalid.")?
-        } else {
-            String::new()
-        };
+        let version = pinned_version(&directory.join("VERSION"))
+            .ok_or("The desktop driver version is missing or does not match the pinned version.")?;
         Ok(Installation {
             #[cfg(unix)]
             identity: identity(&file).ok_or(missing)?,

@@ -82,6 +82,8 @@ fn main() -> eframe::Result<()> {
         "VARIANT-1",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            ui::install_quit().map_err(std::io::Error::other)?;
             let exit = cc.egui_ctx.clone();
             let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stop = signal.clone();

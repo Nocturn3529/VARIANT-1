@@ -49,7 +49,15 @@ pub(super) struct Summary {
 impl Summary {
     pub(super) fn plan(messages: &[Value]) -> Result<Self> {
         ensure!(messages.len() > KEEP + 2, UNSAFE);
-        let (mut early, tail) = messages.split_at(messages.len() - KEEP);
+        // A model-switch projection is text-only. Include every complete tool
+        // exchange in the recap, including a batch straddling the recent tail.
+        // Never pass raw arguments or provider replay data to the new model.
+        let split = messages
+            .iter()
+            .rposition(|row| row["role"] == "tool" || row.get("tool_calls").is_some())
+            .map_or(0, |i| i + 1)
+            .max(messages.len() - KEEP);
+        let (mut early, tail) = messages.split_at(split);
         let mut kept = Vec::new();
         let mut evidence = Evidence::default();
         let mut removed = 0;

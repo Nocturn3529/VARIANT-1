@@ -186,6 +186,13 @@ impl Capture {
         }
     }
 
+    pub(super) fn peaks(&self) -> Option<super::Peaks> {
+        // Both this view and the input block run on the main queue. Never
+        // wait for a buffer and never let audio bytes escape this guard.
+        let state = self.samples.try_lock().ok()?;
+        (!state.closed && !state.failed).then(|| super::recent_peaks(&state.pcm))
+    }
+
     pub(super) fn complete(&self) -> bool {
         let Ok(state) = self.samples.lock() else {
             return true;

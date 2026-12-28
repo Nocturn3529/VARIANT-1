@@ -270,3 +270,52 @@ fn receipts_commit_with_the_answer_and_stop_coverage_never_drifts() {
         .unwrap();
     assert_eq!(count, 2);
 }
+
+#[test]
+fn same_chat_context_can_read_pre_summary_sources_twice_without_expanding_the_projection() {
+    let profile = Profile::new();
+    let store = profile.open();
+    let head = store
+        .append(
+            &store.active().unwrap(),
+            &[
+                user("first task", "u1"),
+                json!({"role":"assistant","text":"canonical marker 17","run_id":"r1"}),
+                user("next task", "u2"),
+                answer("r2"),
+            ],
+        )
+        .unwrap();
+    let sid = &head.session_id;
+    let original = store.canonical_context(&head).unwrap();
+    let projection = vec![
+        original["messages"][0].clone(),
+        recap(),
+        original["messages"][2].clone(),
+    ];
+    assert!(store
+        .set_context_projection(&head, &projection, &original["cursor"], 8192)
+        .unwrap());
+    drop(store);
+    for _ in 0..2 {
+        let store = profile.open();
+        let selected = store.provider_projection(&head, &Value::Null).unwrap();
+        assert_eq!(selected["messages"], json!(projection));
+        let capture = store
+            .capture_context(sid, &json!({"action":"capture","chat_id":sid}))
+            .unwrap();
+        assert_eq!(capture["cursor"], original["cursor"]);
+        let mut source = json!({"action":"source","chat_id":sid,"head":capture["cursor"],"node_id":capture["items"][1]["node_id"]});
+        let raw = store.capture_context(sid, &source).unwrap();
+        assert!(raw["content_json"]
+            .as_str()
+            .unwrap()
+            .contains("canonical marker 17"));
+        source["chat_id"] = "foreign".into();
+        assert!(store.capture_context(sid, &source).is_err());
+        assert_eq!(
+            store.provider_projection(&head, &Value::Null).unwrap(),
+            selected
+        );
+    }
+}

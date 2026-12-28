@@ -116,7 +116,7 @@ impl Tab {
         self.popup.close();
         self.downloads.start_navigation();
         let start = if let Some(view) = &self.view {
-            view.load_url(url)
+            self.load(view, url)
         } else if blank {
             Ok(())
         } else {
@@ -127,6 +127,7 @@ impl Tab {
             self.build(frame, ctx, bounds, storage, url)
         };
         start.map_err(|_| failure("GUEST_NOT_READY", "The web page could not start loading."))?;
+        self.failure = None;
         self.address = if blank { String::new() } else { url.into() };
         if self.view.is_none() {
             self.loaded.clear();
@@ -223,7 +224,11 @@ impl Group {
                 if url.is_empty() {
                     return Err(failure("INVALID_URL", "Navigation needs an address."));
                 }
-                if command["reload"] == true || url != tab.loaded || tab.view.is_none() {
+                if command["reload"] == true
+                    || url != tab.loaded
+                    || tab.view.is_none()
+                    || tab.tracker.borrow().failed()
+                {
                     let first = tab.address_for_host() == "about:blank"
                         && !tab.meta.shown
                         && url != "about:blank";
@@ -356,6 +361,7 @@ struct Job {
     capture: Option<snapshot::Capture>,
     movement: Option<history::Movement>,
     navigated: bool,
+    navigation_serial: Option<u64>,
 }
 
 #[derive(Default)]
@@ -371,6 +377,23 @@ pub(super) struct Bridge {
 }
 
 impl Browser {
+    pub(crate) fn slow_action(&self, chat: &str, now: Instant) -> bool {
+        self.bridge
+            .queue
+            .iter()
+            .chain(self.bridge.jobs.iter().map(|job| &job.envelope))
+            .any(|request| {
+                request.owner == chat
+                    && !chat.is_empty()
+                    && !matches!(
+                        field(&request.body, "action"),
+                        "tabs" | "state" | "downloads" | "drain_downloads" | "cleanup_run"
+                    )
+                    && now.saturating_duration_since(request.received)
+                        >= Duration::from_millis(2500)
+            })
+    }
+
     pub fn registered(&self) -> bool {
         self.bridge.registered
     }
@@ -415,7 +438,9 @@ impl Browser {
     }
 
     pub fn disconnect(&mut self) {
-        for tab in self.groups.values().flat_map(|g| &g.tabs) {
+        self.local_owner = None;
+        for tab in self.groups.values_mut().flat_map(|g| &mut g.tabs) {
+            tab.retire_tools();
             tab.popup.close();
             tab.downloads.invalidate();
         }
@@ -489,7 +514,23 @@ impl Browser {
     pub fn prepare(&mut self, ctx: &Context, frame: &eframe::Frame, deck: &Deck) -> bool {
         self.bridge.foreground =
             (deck.switching.is_none() && !deck.active.is_empty()).then(|| deck.active.clone());
-        for (owner, group) in &self.groups {
+        let local =
+            (self.open && deck.ready() && !deck.active.is_empty() && !self.has_work(&deck.active))
+                .then(|| (deck.active.clone(), deck.epoch));
+        let changed = self.local_owner != local;
+        self.local_owner = local;
+        for (owner, group) in &mut self.groups {
+            // A page can navigate itself in a background tab. Reconcile it
+            // before handling tabs, close or cleanup, even with the pane shut.
+            for (index, tab) in group.tabs.iter_mut().enumerate() {
+                if changed
+                    || index != group.current
+                    || self.local_owner.as_ref().is_none_or(|(id, _)| id != owner)
+                {
+                    tab.retire_tools();
+                }
+                group.dirty |= tab.reconcile_navigation();
+            }
             if self.bridge.foreground.as_ref() != Some(owner) {
                 for tab in &group.tabs {
                     tab.popup.close();
@@ -606,8 +647,16 @@ impl Browser {
                         self.open = true;
                         reveal = true;
                     }
+                    let navigation_serial = if page.navigated || action == "new_page" {
+                        group
+                            .resolve(&page.tab)
+                            .map(|i| group.tabs[i].tracker.borrow().serial())
+                    } else {
+                        None
+                    };
                     self.bridge.jobs.push(Job {
                         envelope,
+                        navigation_serial,
                         tab: page.tab,
                         page: None,
                         capture: None,
@@ -687,6 +736,15 @@ impl Job {
             return Some(missing());
         };
         let tab = &mut group.tabs[index];
+        if self
+            .navigation_serial
+            .is_some_and(|id| tab.tracker.borrow().unsuccessful(id))
+        {
+            return Some(failure(
+                "NAVIGATION_UNCONFIRMED",
+                "Inspect this tab before navigating again.",
+            ));
+        }
         if tab.downloads.converted() && (self.navigated || action == "new_page") {
             return Some(failure("GUEST_NOT_READY", "The page did not load."));
         }
@@ -705,18 +763,8 @@ impl Job {
         {
             return None;
         }
-        if let Some(url) = tab.committed_url()
-            && (permitted(&url) || url == "about:blank")
-            && tab.address_for_host() != url
-        {
-            let url = if url == "about:blank" {
-                String::new()
-            } else {
-                url
-            };
-            tab.loaded = url.clone();
-            tab.address = url;
-            group.dirty = true;
+        if let Some(url) = tab.committed_url() {
+            group.dirty |= tab.record_commit(url, false);
         }
         let target = tab.row(owner, index == group.current);
         let shown = target["shown"] == true;

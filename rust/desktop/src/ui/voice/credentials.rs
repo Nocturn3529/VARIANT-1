@@ -22,8 +22,7 @@ pub(super) fn list(ui: &mut Ui, list: &Listing, manager: &mut sidebar::Manager) 
             continue;
         }
         ui.add_space(5.);
-        ui.strong(capability.title());
-        ui.separator();
+        forms::section(ui, capability.title());
         for row in rows {
             ui.push_id((row.capability.title(), &row.provider), |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -76,7 +75,10 @@ pub(super) fn review(
     };
     let row = &edit.target;
     let settings = panel.state()?;
-    ui.strong(format!("{} · {}", row.capability.title(), edit.action()));
+    forms::subheading(
+        ui,
+        format!("{} · {}", row.capability.title(), edit.action()),
+    );
     ui.separator();
     ui.monospace(&row.provider);
     ui.add(

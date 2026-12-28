@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the native Rust hos
 GLOBAL = "minimax-oauth"
 REGIONAL = "minimax-oauth-cn"
 CODEX = "openai-codex"
+CHATGPT = "chatgpt"
 
 
 def send(ws, kind, expected, request, *, provider=GLOBAL, **payload):
@@ -33,8 +34,9 @@ def bootstrap(tmp_path, selected):
         with host.ws() as ws:
             native_session(ws)
             state = config(ws)
+            assert entry(state, CHATGPT)["auth_methods"] == ["oauth"]
             for account in (GLOBAL, REGIONAL, CODEX):
-                assert entry(state, account)["auth_methods"] == ["oauth"]
+                assert entry(state, account)["auth_methods"] == []
                 assert not state["oauth_by_provider"][account]["stored"]
                 assert state["credential_revision_by_provider"][account] == 0
         host.shutdown()
@@ -75,11 +77,12 @@ def test_subscription_disconnect_requires_the_approved_region_owner_and_revision
             sid = native_session(ws)
             saved = config(ws)
             ids = {group["id"] for group in options(ws, sid)["providers"]}
-            assert {GLOBAL, REGIONAL} <= ids
+            assert {GLOBAL, REGIONAL}.isdisjoint(ids)
             for account in (GLOBAL, REGIONAL):
                 row = entry(saved, account)
-                assert row["configured"] and not row["api_key_configured"]
-                assert saved["oauth_by_provider"][account]["usable"]
+                assert not row["configured"] and not row["api_key_configured"]
+                assert saved["oauth_by_provider"][account]["disconnect_only"]
+                assert not saved["oauth_by_provider"][account]["usable"]
                 assert "oauth" in row["auth_methods"] and "api_key" not in row["auth_methods"]
                 command(ws, "add", f"wrong-{account}", provider=account, key=FIRST, rejected=True)
             with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as other:
@@ -99,7 +102,8 @@ def test_subscription_disconnect_requires_the_approved_region_owner_and_revision
             updated = safe(frame(ws, "config"))
             assert updated["credential_revision_by_provider"][GLOBAL] == 5
             assert updated["credential_revision_by_provider"][REGIONAL] == 6
-            assert updated["oauth_by_provider"][REGIONAL]["usable"]
+            assert updated["oauth_by_provider"][REGIONAL]["disconnect_only"]
+            assert not updated["oauth_by_provider"][REGIONAL]["usable"]
             assert not updated["oauth_by_provider"][GLOBAL]["usable"]
             assert GLOBAL not in {row["id"] for row in options(ws, sid)["providers"]}
             send(ws, "disconnect", "disconnect:error", "remove", expected_revision=4)
@@ -134,7 +138,7 @@ def test_incompatible_subscription_authority_never_enters_the_picker(tmp_path, s
             chat = native_session(ws)
             assert not entry(config(ws), GLOBAL)["auth_methods"]
             ids = {row["id"] for row in options(ws, chat)["providers"]}
-            assert GLOBAL not in ids and REGIONAL in ids
+            assert GLOBAL not in ids and REGIONAL not in ids
             send(ws, "disconnect", "disconnect:error", "denied", expected_revision=4)
         host.shutdown()
     assert path.read_bytes() == before
@@ -170,8 +174,9 @@ def test_codex_device_row_is_private_revision_bound_and_disconnectable(tmp_path,
             assert row["base_url"] == "https://chatgpt.com/backend-api/codex"
             assert row["api_style"] == status["adapter"] == "openai_codex.responses"
             assert status["transport"] == "responses" and status["auth_flow"] == "device_code"
-            assert status["stored"] and status["connected"] and status["account_id_present"]
-            assert status["needs_refresh"] is expired and status["usable"] is not expired
+            assert status["stored"] and status["disconnect_only"] and status["account_id_present"]
+            assert not status["connected"] and not status["usable"] and not status["needs_refresh"]
+            assert CODEX not in {group["id"] for group in options(ws, sid)["providers"]}
             assert not status["managed_external"] and not status["scope"]
             assert state["credential_revision_by_provider"][CODEX] == 11
             for private in ("fixture-account-private", "private-scope-value"):
@@ -214,3 +219,66 @@ def test_codex_unowned_or_overridden_rows_are_inert(tmp_path, selected, kind):
             send(ws, "disconnect", "disconnect:error", "clear", provider=CODEX, expected_revision=11)
         host.shutdown()
     assert path.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fixture uses a disposable Fernet store")
+def test_plan_sign_in_is_an_owner_only_challenge_and_denial_saves_nothing(tmp_path, selected):
+    import socket
+    from urllib.parse import parse_qs, urlsplit
+    from uuid import UUID
+
+    path, _ = bootstrap(tmp_path, selected)
+    before = path.read_bytes()
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        start = dict(provider=CHATGPT, expected_revision=0, registration_id="", open_browser=False)
+        for index, diff in enumerate([{"registration_id": "0" * 16}, {"expected_revision": 2},
+                                      {"open_browser": True}, {"client_id": "other"},
+                                      {"redirect_uri": "https://other.invalid/test"}]):
+            send(ws, "start", "error", f"bad-{index}", **{**start, **diff})
+
+        def pending(request):
+            reply = send(ws, "start", "pending", request, **start)
+            assert reply["auth_flow"] == "pkce" and 0 < reply["expires_in"] <= 300
+            url = urlsplit(reply["verification_url"])
+            assert (url.scheme, url.netloc, url.path) == (
+                "https", "auth.openai.com", "/api/accounts/authorize")
+            fields = parse_qs(url.query, strict_parsing=True)
+            assert all(len(items) == 1 for items in fields.values())
+            query = {key: items[0] for key, items in fields.items()}
+            assert query["client_id"] == "dynamic_agent_client"
+            assert query["agent_name_hint"] == "VARIANT-1"
+            assert UUID(query["ext_agent_host_id"]).version == 4
+            assert query["code_challenge_method"] == "S256"
+            assert "chatgpt.tokens.use.direct" in query["scope"].split()
+            assert query["resource"] == "https://api.openai.com/v1"
+            assert not {"client_secret", "code_verifier", "id_token_hint"} & query.keys()
+            return query
+
+        first = pending("challenge")
+        send(ws, "start", "busy", "duplicate", **start)
+        with host.ws() as other:
+            frame(other, "hello")
+            assert not send(other, "cancel", "cancelled", "challenge", provider=CHATGPT)["cancelled"]
+        assert send(ws, "cancel", "cancelled", "challenge", provider=CHATGPT)["cancelled"]
+        send(ws, "start", "error", "challenge", **start)
+        second = pending("deny")
+        assert first["ext_agent_host_id"] == second["ext_agent_host_id"]
+        for field in ("state", "code_challenge", "nonce"):
+            assert first[field] != second[field]
+        redirect = urlsplit(second["redirect_uri"])
+        assert redirect.scheme == "http" and redirect.netloc == f"127.0.0.1:{redirect.port}"
+        assert redirect.path == "/auth/callback" and not redirect.query and not redirect.fragment
+        # Exercise only the loopback denial path. No code to exchange and no browser.
+        for state, expected in [(first["state"], b"400"), (second["state"], b"200")]:
+            with socket.create_connection(("127.0.0.1", redirect.port), timeout=3) as conn:
+                conn.sendall((f"GET /auth/callback?error=access_denied&state={state} HTTP/1.1\r\n"
+                              f"Host: {redirect.netloc}\r\n\r\n").encode())
+                assert conn.recv(1024).startswith(b"HTTP/1.1 " + expected)
+        error = safe(frame(ws, "cloud:oauth:error", request_id="deny"))
+        assert error["provider"] == CHATGPT and second["state"] not in str(error)
+        assert not config(ws)["oauth_by_provider"][CHATGPT]["stored"]
+    assert path.read_bytes() == before
+    log = (tmp_path / "host.log").read_bytes()
+    for query in (first, second):
+        assert all(query[key].encode() not in log for key in ("state", "nonce", "code_challenge"))

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tool_catalog::{Change, Repair, idle};
+use crate::tool_catalog::{Change, Repair, available};
 use std::time::Instant;
 
 impl Change {
@@ -31,7 +31,7 @@ impl Desktop {
     }
 
     pub(super) fn tools_panel(&mut self, ui: &mut Ui) {
-        let ready = self.tools.active(&self.deck) && idle(&self.deck);
+        let ready = self.tools.active(&self.deck) && available(&self.deck);
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
             let hit = ui.add_enabled(
@@ -44,7 +44,13 @@ impl Desktop {
         if refresh {
             if ready {
                 self.load_tools(false);
-            } else {
+            }
+            if !ready
+                || self
+                    .deck
+                    .current()
+                    .is_some_and(|c| !c.controls.items.is_empty())
+            {
                 for cmd in self.deck.refresh_control_state() {
                     self.post(Some(cmd));
                 }
@@ -52,7 +58,16 @@ impl Desktop {
             return;
         }
         if !ready {
-            ui.weak("Tool changes are available when this chat is idle and its queue is empty.");
+            ui.weak("Wait for this chat and any active goal to finish. Only messages on hold can stay in the queue during a catalog update or repair.");
+            return;
+        }
+        if self.trial_profile
+            && self
+                .deck
+                .current()
+                .is_some_and(|c| !c.controls.items.is_empty())
+        {
+            ui.weak("Updating tools with messages on hold requires the main window of a regular profile.");
             return;
         }
         if !self.tools.note.is_empty() {
@@ -89,6 +104,22 @@ impl Desktop {
                     None=>"This chat needs a catalog update before its tools can run.",
                 },
             );
+        }
+        let parked = snapshot.parked_count();
+        if parked > 0 {
+            ui.separator();
+            ui.strong(if parked == 1 {
+                "1 message on hold".to_string()
+            } else {
+                format!("{parked} messages on hold")
+            });
+            ui.label(
+                "Messages stay in the queue. To send one, choose Continue in the message queue.",
+            );
+            if !self.tools.confirming() && ui.button("Back to message queue").clicked() {
+                self.open_control(turns::Control::Queue);
+                return;
+            }
         }
         if self.tools.confirming() {
             let Some(action) = snapshot.action() else {
@@ -160,6 +191,12 @@ impl Desktop {
                 self.load_tools(true);
                 return;
             }
+        } else if parked > 0 {
+            ui.weak(if c.rebase {
+                "This update needs a closed Python session."
+            } else {
+                "The catalog is current. Reset is available with an empty queue."
+            });
         } else if c.source == "absent" {
             ui.weak("This chat hasn’t used a tool category yet.");
         } else {

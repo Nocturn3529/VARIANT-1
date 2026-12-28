@@ -225,6 +225,7 @@ impl Proxy {
                 "clientInfo":{"name":"variant1","version":"0.1"}
             }),
             &pending,
+            &mut false,
         )?;
         let version = info["serverInfo"]["version"].as_str().unwrap_or_default();
         ensure!(
@@ -241,22 +242,31 @@ impl Proxy {
             b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}\n"
                 .to_vec(),
             &pending,
+            &mut false,
         )?;
         Ok(proxy)
     }
 
-    fn write(&mut self, frame: Vec<u8>, wait: &Wait<'_>) -> Result<()> {
+    fn write(&mut self, frame: Vec<u8>, wait: &Wait<'_>, queued: &mut bool) -> Result<()> {
         wait.check()?;
         ensure!(!self.flight.broken.load(Ordering::Acquire), CLOSED);
         let (written, done) = sync_channel(1);
         self.requests
             .try_send(Message { frame, written })
             .map_err(|_| anyhow!(CLOSED))?;
+        // From here a cancellation or lost pipe cannot prove absence of input.
+        *queued = true;
         ensure!(wait.receive(&done)?, CLOSED);
         Ok(())
     }
 
-    fn request(&mut self, name: Option<&str>, args: &Value, wait: &Wait<'_>) -> Result<Value> {
+    fn request(
+        &mut self,
+        name: Option<&str>,
+        args: &Value,
+        wait: &Wait<'_>,
+        queued: &mut bool,
+    ) -> Result<Value> {
         let result = (|| {
             wait.check()?;
             ensure!(args.is_object(), INVALID);
@@ -271,7 +281,7 @@ impl Proxy {
                     .is_ok(),
                 INVALID
             );
-            self.write(bytes, wait)?;
+            self.write(bytes, wait, queued)?;
             wait.receive(&self.responses)
         })();
         if result.is_err() {
@@ -293,6 +303,7 @@ impl Proxy {
             Some("check_permissions"),
             &json!({"prompt":false}),
             &Wait::new(shared, cancelled, INIT_TIMEOUT),
+            &mut false,
         )?;
         decode(reply)
     }
@@ -303,13 +314,14 @@ impl Proxy {
         args: &Value,
         shared: &Shared,
         cancelled: &dyn Fn() -> bool,
+        queued: &mut bool,
     ) -> Result<Value> {
         ensure!(
             self.actions && !name.contains("permission") && args.get("prompt").is_none(),
             INVALID
         );
         let wait = Wait::new(shared, cancelled, ACTION_TIMEOUT);
-        let reply = self.request(Some(name), args, &wait)?;
+        let reply = self.request(Some(name), args, &wait, queued)?;
         let result = frame::payload(reply).and_then(|value| {
             wait.check()?;
             Ok(value)

@@ -202,7 +202,7 @@ impl Browser {
             && msg["selection"]["mode"] == "managed"
             && manual::request_id(field(msg, "request_id"))
             && !host.choices.contains_key(&peer.viewed)
-            && self.journal.is_some()
+            && self.journal.get().is_some()
     }
 
     pub(super) async fn arm_trace(

@@ -292,3 +292,22 @@ fn stale_reads_and_uncertain_writes_require_a_new_operator_request() {
     assert!(p.pending.is_none() && p.review.is_none());
     assert!(p.act(Action::Confirm, now).is_none());
 }
+
+#[test]
+fn service_filter_preserves_destination_and_review_scope() {
+    let now = Instant::now();
+    let mut panel = load(now);
+    panel.filter = "EXA".into();
+    let ctx = Context::default();
+    let (labels, command) = render(&ctx, None, 400., |ui| {
+        panel.draw(ui, &mut sidebar::Manager::default(), now)
+    });
+    assert!(command.is_none() && labels.contains_key("https://api.exa.ai"));
+    assert!(!labels.contains_key("https://huggingface.co"));
+    assert!(labels.contains_key("No saved key"));
+    let (_, cmd) = render(&ctx, Some(labels["Add…"]), 400., |ui| {
+        panel.draw(ui, &mut sidebar::Manager::default(), now)
+    });
+    assert!(cmd.is_none());
+    assert_eq!(panel.edit.as_ref().unwrap().index, 2);
+}

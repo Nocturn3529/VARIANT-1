@@ -60,15 +60,15 @@ fn review(
     chosen: usize,
     row: &Choice,
 ) -> Option<bool> {
-    ui.strong("Review web search");
+    forms::subheading(ui, "Review web search");
     ui.horizontal_wrapped(|ui| {
         ui.weak("Current");
         ui.label(PROVIDERS[active].1);
     });
-    ui.separator();
-    ui.strong(PROVIDERS[chosen].1);
-    details(ui, row);
-    ui.separator();
+    forms::inset(ui, |ui| {
+        forms::subheading(ui, PROVIDERS[chosen].1);
+        details(ui, row);
+    });
     ui.label("This change applies to all chats and cancels any searches in progress.");
     ui.weak("Saving these settings does not run a search or change your keys.");
     ui.add_space(5.);
@@ -115,55 +115,66 @@ impl Panel {
         if let Some(list) = &self.list {
             ui.ctx()
                 .request_repaint_after(list.expires.saturating_duration_since(now));
+            if self.editor.is_some() {
+                return self.edit_endpoint(ui, now);
+            }
             if let Some(index) = self.chosen {
                 let answer = review(ui, manager, self.active?, index, list.rows.get(index)?)?;
                 return self.decide(answer, now);
             }
         }
         let mut selected = None;
+        forms::section(ui, "Search provider");
+        let mut status = false;
+        let mut edit = false;
         let refresh = ui
-            .horizontal(|ui| {
-                ui.strong("Web search");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let refresh = ui.button("Refresh");
-                    manager.watch("Refresh search choices", &refresh);
-                    if self.available(0) {
-                        let disable = ui.button("Disable…");
-                        manager.watch("Search provider disabled", &disable);
-                        if disable.clicked() {
-                            selected = Some(0);
-                        }
+            .horizontal_wrapped(|ui| {
+                let refresh = ui.button("Refresh");
+                manager.watch("Refresh search choices", &refresh);
+                status = self.service_available && ui.button("SearXNG status").clicked();
+                edit = self.service_available
+                    && self.list.as_ref().is_some_and(|l| l.endpoint.is_some())
+                    && ui.button("Edit SearXNG…").clicked();
+                if self.available(0) {
+                    let disable = ui.button("Disable…");
+                    manager.watch("Search provider disabled", &disable);
+                    if disable.clicked() {
+                        selected = Some(0);
                     }
-                    refresh.clicked()
-                })
-                .inner
+                }
+                refresh.clicked()
             })
             .inner;
         if refresh {
             return self.refresh(now);
         }
-        if self.service_available && ui.small_button("SearXNG status").clicked() {
+        if status {
             return self.open_service(now);
+        }
+        if edit {
+            self.open_editor()?;
+            return None;
         }
         if let Some(note) = self.notice {
             ui.label(note);
         }
         let current = self.active?;
-        ui.horizontal_wrapped(|ui| {
-            ui.weak("Current provider");
-            ui.strong(PROVIDERS[current].1);
-        });
         let list = self.list.as_ref()?;
-        details(ui, &list.rows[current]);
-        ui.separator();
+        forms::inset(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Current provider");
+                forms::subheading(ui, PROVIDERS[current].1);
+            });
+            details(ui, &list.rows[current]);
+        });
         let width = ui.available_width();
         let wide = width >= 524.;
         let area = width - 355.;
         if wide {
             ui.horizontal(|ui| {
-                column(ui, 115., RichText::new("Provider").color(MUTED));
-                column(ui, 125., RichText::new("Access").color(MUTED));
-                column(ui, area, RichText::new("Destination").color(MUTED));
+                column(ui, 115., forms::caption("Provider"));
+                column(ui, 125., forms::caption("Access"));
+                column(ui, area, forms::caption("Destination"));
             });
         } else {
             ui.weak("Review a provider to see its destinations.");

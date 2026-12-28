@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod detached_tests;
 mod paste;
 use crate::deck::attachments::{Chip, File, MAX_FILES};
 use std::{
@@ -20,6 +22,7 @@ pub(super) struct Picker {
     loading: Option<Batch>,
     #[cfg(any(windows, target_os = "linux", test))]
     local: Option<(u64, String, Box<directory::Browser>)>,
+    pub(super) inline_directory: bool,
     pub(super) directory: Option<Box<crate::deck::mentions::Directory>>,
     #[cfg(target_os = "macos")]
     pub(super) tab_mentions: Option<mentions::tabs::Picker>,
@@ -41,6 +44,36 @@ fn read_files(paths: Vec<PathBuf>, tx: Sender<Selected>, ctx: Context) {
     });
 }
 
+pub(super) fn tool_row(ui: &mut Ui, icon: Icon, title: &str, enabled: bool) -> Response {
+    let glyph = Atom::custom(IdSalt::new("tool icon"), Vec2::splat(16.));
+    let hint = match title {
+        "Mention a peer" => "@",
+        "Open Peers" => "Inbox and messages",
+        "Paste PNG image" => "⌘ V",
+        _ => "",
+    };
+    let hit = ui
+        .add_enabled(
+            enabled,
+            Button::new((
+                glyph,
+                RichText::new(title).size(13.),
+                Atom::grow(),
+                RichText::new(hint).monospace().size(11.).weak(),
+            ))
+            .gap(9.)
+            .min_size(vec2(ui.available_width(), 33.)),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    symbol(
+        ui.painter(),
+        hit.rect.left_center() + vec2(17., 0.),
+        icon,
+        if hit.enabled() { SECONDARY } else { MUTED },
+    );
+    hit
+}
+
 impl Picker {
     pub(super) fn busy(&self) -> bool {
         self.loading.is_some() || self.reviewing()
@@ -55,7 +88,7 @@ impl Picker {
         if self.local.is_some() {
             return true;
         }
-        self.managed.is_some() || self.directory.is_some()
+        self.managed.is_some() || (self.directory.is_some() && !self.inline_directory)
     }
 
     fn begin(&mut self, deck: &Deck) -> Option<Sender<Selected>> {
@@ -195,24 +228,32 @@ fn paste(tx: Sender<Selected>, ctx: Context) {
     });
 }
 
+fn file_size(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.),
+        _ => format!("{:.1} MiB", bytes as f64 / 1_048_576.),
+    }
+}
+
 pub(super) fn chips(ui: &mut Ui, items: &[Chip], width: f32, standalone: bool) {
     for item in items {
         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
             Frame::NONE
-                .fill(Color32::from_gray(27))
-                .inner_margin(Margin::symmetric(10, 5))
+                .fill(PANEL)
+                .stroke((1., EDGE))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_max_width((width * 0.8 - 20.).max(1.));
-                    let kind = if item.image { "Image" } else { "File" };
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!("{kind}  ·  {}", item.name))
-                                .size(12.5)
-                                .color(PAPER),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
+                    let kind = if item.image { "IMAGE" } else { "FILE" };
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new(kind).monospace().size(10.5).color(MUTED));
+                        ui.add(
+                            Label::new(RichText::new(&item.name).size(12.5).color(PAPER))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
                 });
         });
     }
@@ -264,15 +305,20 @@ impl Desktop {
         if !ui.is_enabled() || !self.attachments_allowed() || self.attachments.busy() {
             return;
         }
-        let dropped = ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-        if dropped.is_empty()
-            || !self
-                .drop_position(ui)
-                .map_or_else(|| !self.right_visible(), |p| rect.contains(p))
+        if ui.input(|i| i.raw.dropped_files.is_empty())
+            || !self.drop_position(ui).map_or_else(
+                || {
+                    !self.right_visible()
+                        && !self.windows.has_inline()
+                        && !(self.pinned && ui.ctx().viewport_id() == ViewportId::ROOT)
+                },
+                |p| rect.contains(p),
+            )
         {
             return;
         }
         if let Some(tx) = self.attachments.begin(&self.deck) {
+            let dropped = ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             let paths = dropped
                 .into_iter()
                 .take(MAX_FILES + 1)
@@ -283,11 +329,22 @@ impl Desktop {
     }
 
     pub(super) fn attach_button(&mut self, ui: &mut Ui, rect: Rect) -> f32 {
-        if !self
-            .deck
-            .current()
-            .is_some_and(|c| c.inline_attachments && c.pending.is_none())
-        {
+        let can_attach = self.attachments_allowed();
+        let can_compose = !self.pinned
+            && self.deck.ready()
+            && self
+                .deck
+                .current()
+                .is_some_and(|chat| !chat.history_unavailable)
+            && !self.tasks.open
+            && !self.settings.open
+            && !self.menu
+            && !self.dictating()
+            && self.reviews.pending.is_none()
+            && self.computer.pending.is_none()
+            && self.deck.library.edit.is_none()
+            && !self.deck.deletion.active();
+        if !can_compose && !self.deck.current().is_some_and(|c| c.inline_attachments) {
             return 0.;
         }
         let bounds = Rect::from_center_size(rect.left_bottom() + vec2(29., -30.), Vec2::splat(31.));
@@ -295,10 +352,10 @@ impl Desktop {
             ui.put(bounds, Spinner::new().size(15.).color(GREEN));
             return 38.;
         }
-        let allowed = self.attachments_allowed();
+        let allowed = can_compose || can_attach;
         let plus = ui.interact(
             bounds,
-            Id::unique(("attach", &self.deck.active)),
+            Id::unique(("attach", &self.deck.active, self.deck.epoch)),
             if allowed {
                 Sense::click()
             } else {
@@ -307,15 +364,24 @@ impl Desktop {
         );
         plus.widget_info(|| WidgetInfo::labeled(Role::Button, allowed, "Attach files"));
         let p = ui.painter();
-        p.circle_filled(
-            bounds.center(),
-            15.5,
-            Color32::from_gray(if plus.hovered() { 50 } else { 34 }),
-        );
-        p.circle_stroke(
-            bounds.center(),
-            15.5,
-            Stroke::new(1., Color32::from_gray(54)),
+        let opened = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&plus));
+        p.rect(
+            bounds,
+            0.,
+            if plus.hovered() || opened {
+                EDGE
+            } else {
+                SOFT_LINE
+            },
+            (
+                1.,
+                if plus.has_focus() || opened {
+                    SECONDARY
+                } else {
+                    Color32::from_gray(53)
+                },
+            ),
+            StrokeKind::Inside,
         );
         symbol(
             p,
@@ -325,37 +391,160 @@ impl Desktop {
         );
         self.manager.watch("Attach files", &plus);
         if allowed {
-            Popup::menu(&plus).show(|ui|{
-                ui.set_max_width(250.);
-                #[cfg(target_os="macos")]
-                {
-                    if ui.button("Choose files…").clicked() && let Some(tx)=self.attachments.begin(&self.deck){
-                        pick(tx,ui.ctx().clone());
+            let width = (ui.ctx().content_rect().width() - 38.).clamp(190., 268.);
+            let height = (bounds.top() - 40.).max(116.);
+            Popup::menu(&plus)
+                .align(RectAlign::TOP_START)
+                .gap(8.)
+                .width(width)
+                .frame(composer::popup_frame(6))
+                .show(|ui| {
+                    ui.set_width(width);
+                    let style = ui.style_mut();
+                    style.override_font_id = Some(FontId::proportional(13.));
+                    style.spacing.item_spacing = vec2(8., 2.);
+                    style.spacing.button_padding = vec2(9., 5.);
+                    style.spacing.interact_size.y = 33.;
+                    let widgets = &mut style.visuals.widgets;
+                    widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    widgets.hovered.weak_bg_fill = Color32::from_gray(47);
+                    for state in [
+                        &mut widgets.inactive,
+                        &mut widgets.hovered,
+                        &mut widgets.active,
+                    ] {
+                        state.bg_stroke = Stroke::NONE;
+                        state.corner_radius = CornerRadius::ZERO;
                     }
-                    if ui.button("Paste PNG image").clicked() && let Some(tx)=self.attachments.begin(&self.deck){
-                        paste(tx,ui.ctx().clone());
-                    }
-                    self.capture_tab_button(ui);
-                    self.managed_tab_button(ui);
-                    ui.separator();
-                }
-                #[cfg(any(windows,target_os="linux",test))]
-                if !cfg!(target_os="macos") {
-                    let capacity=self.deck.current().map_or(0,|chat|MAX_FILES.saturating_sub(chat.files.items().len()));
-                    if ui.add_enabled(capacity>0, eframe::egui::Button::new("Choose files…")).clicked() {
-                        ui.close();
-                        let start=self.deck.sessions.iter().find(|item|item.id==self.deck.active && !item.root.is_empty()).map(|item|item.root.clone())
-                            .or_else(||std::env::var(if cfg!(windows) {"USERPROFILE"}else{"HOME"}).ok()).unwrap_or_default();
-                        self.attachments.local=Some((self.deck.epoch,self.deck.active.clone(),Box::new(directory::Browser::files(&start,capacity))));
-                    }
-                }
-                self.mention_button(ui);
-                ui.weak("Drop text, PNG or JPEG files into this chat. You can attach up to eight files, including four images.");
-            });
+                    ScrollArea::vertical()
+                        .id_salt("message-tools")
+                        .max_height(height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                                self.message_tools(ui, can_attach, can_compose)
+                            });
+                        });
+                });
             plus.on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text("Attach files");
         }
         38.
+    }
+
+    fn message_tools(&mut self, ui: &mut Ui, can_attach: bool, can_compose: bool) {
+        let chat = self.deck.current();
+        let goal = chat.is_some_and(|c| crate::goals::shortcut(&c.draft).is_some());
+        let count = chat.map_or(0, |c| c.files.items().len());
+        let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+        ui.painter()
+            .hline(header.x_range(), header.bottom(), (1., EDGE));
+        ui.painter().text(
+            header.left_center() + vec2(9., -1.),
+            Align2::LEFT_CENTER,
+            if can_attach && !goal {
+                "ADD TO MESSAGE"
+            } else {
+                "MESSAGE TOOLS"
+            },
+            FontId::monospace(11.),
+            SECONDARY,
+        );
+        if can_attach && !goal {
+            if count > 0 {
+                ui.painter().text(
+                    header.right_center() - vec2(9., 0.),
+                    Align2::RIGHT_CENTER,
+                    format!("{count} / {MAX_FILES}"),
+                    FontId::monospace(11.),
+                    MUTED,
+                );
+            }
+            let capacity = MAX_FILES.saturating_sub(count);
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            if tool_row(ui, Icon::Clip, "Attach files", capacity > 0)
+                .on_hover_text(
+                    "Choose text, PNG or JPEG files. Up to eight files, including four images.",
+                )
+                .on_disabled_hover_text("Remove an attachment to make room.")
+                .clicked()
+            {
+                ui.close();
+                #[cfg(target_os = "macos")]
+                if let Some(tx) = self.attachments.begin(&self.deck) {
+                    pick(tx, ui.ctx().clone());
+                }
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    let start = self
+                        .deck
+                        .sessions
+                        .iter()
+                        .find(|item| item.id == self.deck.active && !item.root.is_empty())
+                        .map(|item| item.root.clone())
+                        .or_else(|| {
+                            std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok()
+                        })
+                        .unwrap_or_default();
+                    let chooser = directory::Browser::files(&start, capacity);
+                    self.attachments.local =
+                        Some((self.deck.epoch, self.deck.active.clone(), Box::new(chooser)));
+                }
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            if tool_row(
+                ui,
+                Icon::Folder,
+                "Add folder reference",
+                self.project_owner(),
+            )
+            .on_hover_text("Choose a folder in this project to insert its relative path.")
+            .on_disabled_hover_text("Open a project folder first.")
+            .clicked()
+            {
+                ui.close();
+                self.choose_folder_reference();
+            }
+            #[cfg(target_os = "macos")]
+            if tool_row(ui, Icon::Image, "Paste PNG image", capacity > 0).clicked()
+                && let Some(tx) = self.attachments.begin(&self.deck)
+            {
+                ui.close();
+                paste(tx, ui.ctx().clone());
+            }
+            self.mention_button(ui);
+            #[cfg(target_os = "macos")]
+            {
+                self.capture_tab_button(ui);
+                self.managed_tab_button(ui);
+            }
+        } else {
+            ui.add(
+                Label::new(
+                    RichText::new(if goal {
+                        "Leave goal mode to attach context."
+                    } else {
+                        "Files and mentions need an idle chat."
+                    })
+                    .small()
+                    .weak(),
+                )
+                .wrap(),
+            );
+        }
+        if can_compose {
+            self.command_tools(ui);
+            if !self.pinned
+                && !self.trial_profile
+                && !self.windows.contains(&self.deck.active)
+                && settings::Page::Peers.enabled(&self.deck)
+                && tool_row(ui, Icon::People, "Open Peers", true).clicked()
+            {
+                ui.close();
+                let query = self.settings_page(settings::Page::Peers);
+                self.post(query);
+            }
+        }
     }
 
     #[cfg(any(windows, target_os = "linux", test))]
@@ -391,16 +580,16 @@ impl Desktop {
         let Some(chat) = self.deck.chats.get_mut(&self.deck.active) else {
             return;
         };
-        let area = Rect::from_min_size(rect.min + vec2(13., 7.), vec2(rect.width() - 26., 50.));
+        let area = Rect::from_min_size(rect.min + vec2(14., 8.), vec2(rect.width() - 28., 56.));
         let mut strip = sub(ui, area, ("attachments", &self.deck.active));
-        if chat.history_unavailable {
+        if chat.history_unavailable || self.attachments.busy() {
             strip.disable();
         }
         let mut remove = None;
         let mut row = sub(
             &mut strip,
-            Rect::from_min_size(area.min, vec2(area.width(), 29.)),
-            "chips",
+            Rect::from_min_size(area.min, vec2(area.width(), 38.)),
+            ("chips", &self.deck.active),
         );
         ScrollArea::horizontal()
             .id_salt("files")
@@ -418,24 +607,81 @@ impl Desktop {
                         .iter()
                         .map(|item| (&item.label, Some(&item.detail)));
                     for (index, (name, detail)) in files.chain(mentions).enumerate() {
-                        let width = (name.chars().count() as f32 * 7. + 34.)
-                            .clamp(80., 188.)
+                        let file = chat.files.items().get(index);
+                        let thumbnail = file
+                            .and_then(|f| f.thumbnail.as_ref())
+                            .map(|t| t.texture(ui.ctx()));
+                        let info = file.map_or_else(
+                            || "MENTION".into(),
+                            |f| {
+                                format!("{}  {}", f.kind().to_ascii_uppercase(), file_size(f.bytes))
+                            },
+                        );
+                        let title_font = semibold(12.);
+                        let width = (ui
+                            .painter()
+                            .layout_no_wrap(name.clone(), title_font.clone(), PAPER)
+                            .size()
+                            .x
+                            + 67.)
+                            .clamp(154., 224.)
                             .min(area.width());
-                        let (tile, hit) = ui.allocate_exact_size(vec2(width, 26.), Sense::click());
+                        let (tile, hit) = ui.allocate_exact_size(vec2(width, 37.), Sense::click());
                         let p = ui.painter();
-                        p.rect_filled(
+                        let on = hit.hovered() || hit.has_focus();
+                        p.rect(
                             tile,
-                            6.,
-                            Color32::from_gray(if hit.hovered() { 57 } else { 39 }),
+                            0.,
+                            if on { RAISED } else { INK },
+                            (
+                                1.,
+                                if on {
+                                    SECONDARY
+                                } else {
+                                    Color32::from_gray(54)
+                                },
+                            ),
+                            StrokeKind::Inside,
                         );
-                        fit(
+                        let at = tile.left_center() + vec2(19., 0.);
+                        if let Some(t) = thumbnail {
+                            let size = t.resolution_vec2();
+                            p.image(
+                                t.id(),
+                                Rect::from_center_size(at, size * (28. / size.max_elem())),
+                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                Color32::WHITE,
+                            );
+                        } else if file.is_some() {
+                            symbol_at(p, at, Icon::Clip, SECONDARY, 16.);
+                        } else {
+                            p.text(
+                                at,
+                                Align2::CENTER_CENTER,
+                                "@",
+                                FontId::monospace(16.),
+                                SECONDARY,
+                            );
+                        }
+                        let title_area = Rect::from_min_max(
+                            tile.min + vec2(38., 2.),
+                            tile.right_center() - vec2(24., 0.),
+                        );
+                        fit_font(p, title_area, name, title_font, PAPER);
+                        fit_font(
                             p,
-                            Rect::from_min_max(tile.min + vec2(8., 0.), tile.max - vec2(24., 0.)),
-                            name,
-                            12.,
-                            PAPER,
+                            title_area.translate(vec2(0., 15.)),
+                            &info,
+                            FontId::monospace(10.5),
+                            MUTED,
                         );
-                        symbol(p, tile.right_center() - vec2(13., 0.), Icon::Close, MUTED);
+                        symbol_at(
+                            p,
+                            tile.right_center() - vec2(13., 0.),
+                            Icon::Close,
+                            if on { PAPER } else { MUTED },
+                            14.,
+                        );
                         let title = match detail {
                             Some(id) => format!("Remove {name}\n{id}"),
                             None => format!("Remove {name}"),
@@ -463,7 +709,7 @@ impl Desktop {
         };
         fit(
             strip.painter(),
-            Rect::from_min_max(area.min + vec2(0., 30.), area.max),
+            Rect::from_min_max(area.min + vec2(0., 39.), area.max),
             hint,
             11.5,
             MUTED,
@@ -511,6 +757,53 @@ mod tests {
     }
 
     #[test]
+    fn preparing_another_attachment_blocks_keyboard_chip_removal() {
+        let ctx = Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = Desktop::surface(
+            Config::fixture(tmp.path()),
+            Link::disconnected(),
+            logo(&ctx),
+            false,
+        );
+        app.deck = attachment_deck();
+        let file = |name| File::from_bytes(name, b"contents".to_vec()).unwrap();
+        app.deck
+            .chats
+            .get_mut("a")
+            .unwrap()
+            .files
+            .add(vec![file("first.txt")])
+            .unwrap();
+        let tx = app.attachments.begin(&app.deck).unwrap();
+        ctx.memory_mut(|m| m.request_focus(Id::unique(("draft", "a"))));
+        let mut frame = ctx.run_ui(
+            RawInput {
+                events: vec![Event::Key {
+                    key: Key::Backspace,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.render_composer(
+                    ui,
+                    Rect::from_min_size(pos2(16., 120.), vec2(530., 164.)),
+                    56.,
+                );
+            },
+        );
+        frame.textures_delta.clear();
+        assert_eq!(app.deck.chats["a"].files.items().len(), 1);
+        assert!(tx.send(Ok(vec![file("second.txt")])).is_ok());
+        app.attachments.poll(&mut app.deck);
+        assert_eq!(app.deck.chats["a"].files.items().len(), 2);
+    }
+
+    #[test]
     fn delayed_picker_results_cannot_land_after_a_switch_or_reconnect() {
         let mut deck = attachment_deck();
         let switch = |deck: &mut Deck, id: &str| {
@@ -542,7 +835,7 @@ mod tests {
         }
     }
 
-    fn attachment_deck() -> Deck {
+    pub(super) fn attachment_deck() -> Deck {
         let mut deck = Deck::default();
         deck.recovery.native = true;
         deck.online(1);

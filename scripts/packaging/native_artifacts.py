@@ -44,8 +44,8 @@ def manifest_name(os_name):
     return f"native-{os_name}.json"
 
 
-def msi_identity():
-    return runpy.run_path(str(ROOT / "packaging/windows/build-native-windows.py"))["identity"](MSI, "")
+def msi_identity(version=MSI):
+    return runpy.run_path(str(ROOT / "packaging/windows/build-native-windows.py"))["identity"](version, "")
 
 
 def asset_names(os_name, stage):

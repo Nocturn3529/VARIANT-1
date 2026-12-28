@@ -1,6 +1,7 @@
 pub mod credentials;
 #[cfg(target_os = "macos")]
 pub mod dictation;
+pub mod options;
 #[cfg(target_os = "macos")]
 pub(crate) mod reply;
 #[cfg(target_os = "macos")]
@@ -148,6 +149,9 @@ pub struct Settings {
     #[cfg(target_os = "macos")]
     #[serde(skip)]
     sample: Option<Value>,
+    #[serde(default)]
+    pub provider_options: bool,
+    pub editor: Option<options::Options>,
     pub stt: Channel,
     pub tts: Playback,
     #[serde(skip)]
@@ -160,6 +164,7 @@ impl Settings {
         v.credentials = credentials::Listing::parse(&value["credentials"], &v);
         (v.tts.channel.valid()
             && v.stt.valid()
+            && v.editor.as_ref().is_none_or(|o| o.valid(&v))
             && label(&v.tts.voice)
             && (0.25..=4.).contains(&v.tts.speed))
         .then_some(v)
@@ -174,6 +179,7 @@ pub enum Change {
     Speaker(String),
     Transcriber(String),
     Credential(credentials::Edit),
+    Options(options::Options),
 }
 
 impl Change {
@@ -185,6 +191,7 @@ impl Change {
             Self::Speaker(id) => ("tts_provider", json!(id)),
             Self::Transcriber(id) => ("stt_provider", json!(id)),
             Self::Credential(_) => return None,
+            Self::Options(edit) => edit.command(),
         })
     }
 
@@ -196,11 +203,14 @@ impl Change {
             Self::Speaker(id) => s.tts.channel.provider == *id,
             Self::Transcriber(id) => s.stt.provider == *id,
             Self::Credential(edit) => edit.applied(s),
+            Self::Options(edit) => edit.applied(s),
         }
     }
 
     pub fn allowed(&self, s: &Settings) -> bool {
-        if !matches!(self, Self::Credential(_)) && self.applied(s) {
+        if s.editor.is_some() != matches!(self, Self::Options(_))
+            || (!matches!(self, Self::Credential(_)) && self.applied(s))
+        {
             return false;
         }
         match self {
@@ -214,6 +224,7 @@ impl Change {
             Self::Speaker(id) => s.tts.channel.lookup(id).is_some_and(|p| p.available),
             Self::Transcriber(id) => s.stt.lookup(id).is_some_and(|p| p.available),
             Self::Credential(edit) => edit.allowed(s),
+            Self::Options(edit) => edit.allowed(s),
         }
     }
 }
@@ -238,6 +249,9 @@ pub struct Panel {
     state: Option<Settings>,
     pub speed: f64,
     pub show_keys: bool,
+    pub show_options: bool,
+    target: Option<options::Target>,
+    pub draft: Option<options::Options>,
     pub key: Zeroizing<String>,
     pub notice: &'static str,
 }
@@ -254,6 +268,9 @@ impl Panel {
             state: None,
             speed: 1.,
             show_keys: false,
+            show_options: false,
+            target: None,
+            draft: None,
             key: Zeroizing::default(),
             notice: "",
         });
@@ -267,13 +284,16 @@ impl Panel {
         self.request = Uuid::new_v4().to_string();
         self.deadline = now + TIMEOUT;
         self.state = None;
+        self.draft = None;
         self.notice = "";
     }
 
     fn read(&mut self, now: Instant, verify: Option<Change>) -> Value {
         self.request(now);
         self.stage = Stage::Loading(verify);
-        json!({"type":"speech:settings:get","request_id":self.request,"session_id":self.chat})
+        self.query(
+            json!({"type":"speech:settings:get","request_id":self.request,"session_id":self.chat}),
+        )
     }
 
     pub fn busy(&self) -> bool {
@@ -359,9 +379,11 @@ impl Panel {
             Stage::Loading(None) => UNAVAILABLE,
             _ => EXPIRED,
         };
+        self.target = None;
         self.stage = Stage::Failed;
         self.revision = Zeroizing::default();
         self.state = None;
+        self.draft = None;
         self.request.clear();
     }
 
@@ -421,6 +443,12 @@ impl Panel {
                     self.fail();
                     return None;
                 };
+                if settings.editor.as_ref().map(options::Options::target) != self.target {
+                    self.fail();
+                    return None;
+                }
+                self.draft = settings.editor.clone();
+                self.show_options &= settings.provider_options;
                 self.notice = match expected {
                     Some(change) if !change.applied(&settings) => UNCONFIRMED,
                     Some(Change::Credential(edit)) if edit.clear => "Dedicated speech key cleared.",

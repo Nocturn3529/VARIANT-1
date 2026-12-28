@@ -31,24 +31,11 @@ impl Extensions {
             .to_str()
             .context("invalid extension executable path")?
             .to_owned()];
-        let mut env: BTreeMap<String, String> = variant1_execution_hosts::inherited_environment()
-            .filter(|(key, _)| {
-                let key = key.to_ascii_uppercase();
-                !(key.starts_with("VARIANT1_KERNEL_")
-                    || key.starts_with("_PYI_")
-                    || matches!(
-                        key.as_str(),
-                        "PYTHONHOME" | "PYTHONPATH" | "VIRTUAL_ENV" | "PYTHONUSERBASE"
-                    )
-                    || ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
-                        .iter()
-                        .any(|marker| key.contains(marker)))
-            })
-            .collect();
+        let mut env: BTreeMap<String, String> =
+            variant1_execution_hosts::inherited_environment().collect();
         if self.packaged {
             env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
         } else {
-            crate::worker_gate::isolate_checkout_python(&mut env, program, None);
             argv.extend(["-I".into(), "-B".into()]);
         }
         let gate = if self.packaged && !matches!(action, Action::Version) {

@@ -423,10 +423,6 @@ impl Issuer {
     }
 }
 
-pub(super) async fn request() -> Result<Grant> {
-    Issuer::new()?.request().await
-}
-
 pub(super) async fn poll(grant: Grant) -> Result<Tokens> {
     timeout_at(grant.deadline, async {
         let mut interval = grant.interval;
@@ -452,14 +448,6 @@ pub(super) async fn poll(grant: Grant) -> Result<Tokens> {
     })
     .await
     .map_err(|_| anyhow!(EXPIRED))?
-}
-
-pub(super) async fn refresh(refresh_token: &str, expected_org: Option<&str>) -> Result<Tokens> {
-    Issuer::new()?.refresh(refresh_token, expected_org).await
-}
-
-pub(super) async fn revoke(refresh_token: &str) -> Result<()> {
-    Issuer::new()?.revoke(refresh_token).await
 }
 
 #[cfg(test)]

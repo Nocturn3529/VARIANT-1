@@ -360,3 +360,148 @@ fn changing_just_the_repair_reason_invalidates_consent() {
         assert!(!t.confirming() && t.confirm(&d, now).is_none());
     }
 }
+
+fn held(d: &mut Deck, revision: u64, state: &str) {
+    d.bind_origin("attach_queue");
+    d.ingest(json!({"type":"chat:queue_snapshot","schema":"variant1.input-queue.v1",
+        "session_id":"a","revision":revision,"items":[
+            {"ticket_id":"first","text":"Private steer","state":"parked","chat_id":"a","delivery":"steer"},
+            {"ticket_id":"later","text":"Private follow-up","state":state,"chat_id":"a","delivery":"follow_up"}
+        ]}));
+}
+
+fn parked_review(d: &mut Deck, now: Instant, reason: &str, proof: Value) -> Tools {
+    let mut tools = Tools::default();
+    held(d, 8, "parked");
+    assert!(available(d) && !idle(d));
+    let responses = |commands: &[Value]| {
+        if reason == "stale_catalog_release" {
+            pair(commands, false, true, 3)
+        } else {
+            repair_pair(commands, reason)
+        }
+    };
+    let commands = tools.update(d, true, now);
+    assert!(commands[0].get("parked_queue").is_none());
+    receive(&mut tools, d, responses(&commands), now);
+    assert_eq!(tools.snapshot.as_ref().unwrap().parked_count(), 2);
+    let commands = tools.load(d, true, now);
+    assert_eq!(commands[0]["chat_id"], "a");
+    assert_eq!(
+        commands[0]["parked_queue"],
+        json!({"revision":8,"tickets":["first","later"]})
+    );
+    assert!(!json!(commands).to_string().contains("Private"));
+    let [mut a, b] = responses(&commands);
+    if !proof.is_null() {
+        a["parked_review"] = proof;
+    }
+    receive(&mut tools, d, [b, a], now);
+    tools
+}
+
+fn proof() -> Value {
+    json!({"review_id":"once", "mutation_revision":10,
+        "queue":{"revision":8,"tickets":["first","later"]}})
+}
+
+#[test]
+fn parked_rebase_only_sends_the_approved_repair_and_keeps_continue_separate() {
+    let now = Instant::now();
+    for reason in [
+        "stale_catalog_release",
+        "legacy_catalog_changed",
+        "stale_mutation_overlay",
+    ] {
+        let mut d = deck();
+        let mut tools = parked_review(&mut d, now, reason, proof());
+        let command = tools.confirm(&d, now).unwrap();
+        assert_eq!(command["type"], "chat:runtime:catalog:rebase");
+        assert_eq!(command["expected_rebase_reason"], reason);
+        assert_eq!(command["parked_review"], proof());
+        assert_eq!(command["confirmed"], true);
+        assert!(!command.to_string().contains("Private"));
+        assert!(tools.confirm(&d, now).is_none());
+        let repair = reason != "stale_catalog_release";
+        let receipt = json!({"type":"chat:runtime:catalog:rebase:done","id":"a","request_id":command["request_id"],
+            "result":{"chat_id":"a","changed":true,"mount_revision":4,"catalog_release_id":"now",
+            "rebased_from":command["expected_release_id"], "mutation_evidence_preserved":repair,
+            "mutation_state_discarded":!repair,(reason):true,"parked_review":proof()}});
+        assert!(tools.receive(&d, &receipt, now));
+        assert!(
+            tools
+                .note
+                .contains(if repair { "repaired" } else { "current" })
+        );
+        assert!(tools.update(&mut d, true, now).iter().all(|cmd| {
+            matches!(
+                cmd["type"].as_str(),
+                Some("tools:get" | "chat:runtime:get" | "chat:context" | "kernel:inventory:get")
+            )
+        }));
+        assert!(d.chats["a"].pending.is_none());
+        assert_eq!(d.chats["a"].controls.items.len(), 2);
+        let cmd = d
+            .turn_action(crate::deck::turns::Action::Continue("later".into()))
+            .unwrap();
+        assert_eq!(cmd["type"], "chat:queue:continue");
+        assert_eq!(cmd["expected_revision"], 8);
+    }
+}
+
+#[test]
+fn parked_repair_requires_current_review_revision_queue_and_owner() {
+    let now = Instant::now();
+    for path in [
+        "/queue/revision",
+        "/queue/tickets/1",
+        "/mutation_revision",
+        "/review_id",
+        "",
+    ] {
+        let mut d = deck();
+        let mut forged = proof();
+        *forged.pointer_mut(path).unwrap() = Value::Null;
+        let mut tools = parked_review(&mut d, now, "stale_catalog_release", forged);
+        assert!(!tools.confirming() && tools.confirm(&d, now).is_none());
+    }
+    for change in ["queue", "refresh", "owner", "goal", "window"] {
+        let mut d = deck();
+        let mut tools = parked_review(&mut d, now, "stale_catalog_release", proof());
+        assert!(tools.confirming());
+        match change {
+            "queue" => held(&mut d, 9, "parked"),
+            "refresh" => assert!(!d.refresh_control_state().is_empty()),
+            "owner" => d.epoch += 1,
+            event => {
+                let kind = if event == "goal" {
+                    "goal:updated"
+                } else {
+                    "chat:window:state"
+                };
+                tools.receive(&d, &json!({"type":kind,"session_id":"a"}), now);
+            }
+        }
+        assert!(tools.confirm(&d, now).is_none());
+    }
+}
+
+#[test]
+fn parked_eligibility_does_not_relax_reset_live_kernel_or_mixed_queue_guards() {
+    let now = Instant::now();
+    for (python, stale) in [(true, true), (true, false), (false, false)] {
+        let mut d = deck();
+        held(&mut d, 8, "parked");
+        let mut tools = Tools::default();
+        let frames = pair(&tools.update(&mut d, true, now), python, stale, 3);
+        receive(&mut tools, &d, frames, now);
+        assert!(tools.snapshot.as_ref().unwrap().action().is_none());
+        assert!(tools.load(&d, true, now).is_empty());
+    }
+    for state in ["queued", "resume_queued", "preparing", "selected"] {
+        let mut d = deck();
+        held(&mut d, 8, state);
+        assert!(!available(&d));
+        assert!(Tools::default().update(&mut d, true, now).is_empty());
+    }
+}

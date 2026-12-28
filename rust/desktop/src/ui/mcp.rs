@@ -40,6 +40,7 @@ enum Review {
     Remove,
 }
 struct Check {
+    review_id: Option<String>,
     server: String,
     expires: Instant,
     review: Review,
@@ -230,6 +231,7 @@ impl Panel {
         };
         self.check = Some(Check {
             server,
+            review_id: None,
             review,
             expires: now + Duration::from_secs(60),
         });
@@ -254,6 +256,8 @@ impl Panel {
                     return None;
                 }
                 let mut cmd = self.issue(Action::Connect, check.server, now);
+                cmd["review_id"] = check.review_id?.into();
+                cmd["approved"] = true.into();
                 plan.attach(&mut cmd);
                 cmd
             }
@@ -322,10 +326,25 @@ impl Panel {
                     self.fail("Server details changed. Review them again.");
                     return;
                 }
+                let Some(id) = data["review_id"]
+                    .as_str()
+                    .filter(|id| id.len() == 48 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                else {
+                    self.fail(BAD);
+                    return;
+                };
+                let Some(ms) = data["remaining_ms"]
+                    .as_u64()
+                    .filter(|ms| (1..=120_000).contains(ms))
+                else {
+                    self.fail(BAD);
+                    return;
+                };
                 self.check = Some(Check {
                     server: req.server.clone(),
+                    review_id: Some(id.into()),
                     review: Review::Connect(plan),
-                    expires: now + Duration::from_secs(120),
+                    expires: now + Duration::from_millis(ms),
                 });
                 ""
             }

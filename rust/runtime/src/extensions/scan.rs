@@ -219,3 +219,48 @@ impl Extensions {
         Ok(())
     }
 }
+
+impl PluginSources {
+    /// A batch rescan can only touch the exact static folders in its preview.
+    pub fn rescan_plan(&self) -> Value {
+        let mut plan = self.result();
+        for item in plan["items"].as_array_mut().unwrap() {
+            let current = self
+                .installed
+                .items()
+                .iter()
+                .find(|row| row["package_id"] == item["package_id"]);
+            item["activate"] = json!(current.is_none_or(|row| row["active_digest"] != ""));
+            item["update"] = json!(current.is_some());
+        }
+        plan
+    }
+}
+
+impl Extensions {
+    pub fn rescan_reviewed(&self, expected: &Value, cancelled: &dyn Fn() -> bool) -> Result<Value> {
+        let review = self.review_sources(cancelled)?;
+        ensure!(review.rescan_plan() == *expected, STALE);
+        let mut updated = 0;
+        for item in expected["items"].as_array().context(STALE)? {
+            let folder = item["folder"]
+                .as_str()
+                .filter(|s| folder_name(s))
+                .context(STALE)?;
+            let hash = item["package_digest"].as_str().context(STALE)?;
+            self.install_checked(
+                &review.root.join(folder),
+                item["activate"] == true,
+                cancelled,
+                Some(hash),
+                false,
+            )?;
+            updated += usize::from(item["update"] == true);
+        }
+        Ok(
+            json!({"discovered":review.items.len()+review.skipped+review.unchanged,
+            "skipped":review.skipped,"unchanged":review.unchanged,"updated":updated,
+            "installed":review.items.len()-updated,"errors":[]}),
+        )
+    }
+}

@@ -177,6 +177,40 @@ fn explicit_adoption_is_only_for_a_plain_managed_profile() {
 }
 
 #[test]
+fn copy_picker_checks_ownership_scope_marker_identity_and_ambiguity() {
+    let f = Fixture::new(
+        json!({"mode":"personal","browser_id":"browser_A","profile_id":"personal_B","headed":false,"click_timeout_s":3}),
+    );
+    let scope = json!({"chat_id":CHAT});
+    let list = || copies(&f.db, &f.profiles, CHAT, &scope).unwrap();
+    assert_eq!(list(), vec![f.selection.clone()]);
+    assert!(copies(&f.db, &f.profiles, "other", &scope).is_err());
+    assert!(
+        copies(&f.db, &f.profiles, "other", &json!({"chat_id":"other"}))
+            .unwrap()
+            .is_empty()
+    );
+    let marker = f.dir.join(SNAPSHOT);
+    let bytes = fs::read(&marker).unwrap();
+    fs::write(&marker, "{}").unwrap();
+    assert!(list().is_empty());
+    fs::write(&marker, bytes).unwrap();
+    f.open()
+        .execute(
+            "UPDATE browser_session SET scope_json=json_set(scope_json,'$.branch_id','old')",
+            [],
+        )
+        .unwrap();
+    assert!(list().is_empty());
+    let current = json!({"chat_id":CHAT,"branch_id":"old"});
+    assert_eq!(copies(&f.db, &f.profiles, CHAT, &current).unwrap().len(), 1);
+    f.insert(CHAT, OTH_ID, OTH_SESSION);
+    assert!(copies(&f.db, &f.profiles, CHAT, &current)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn personal_snapshot_requires_matching_owner_marker_and_existing_default() {
     let f =
         Fixture::new(json!({"mode":"personal","browser_id":"browser_A","profile_id":"personal_B"}));

@@ -1,20 +1,35 @@
-use super::{console, secret, valid_login, workspace, Account, Change, DEVICE, INVALID, WORKSPACE};
+#[cfg(test)]
+use super::{console, secret, Account, Change, INVALID};
+use super::{valid_login, workspace, DEVICE, WORKSPACE};
+#[cfg(test)]
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use zeroize::Zeroizing;
+
+const CLIENT_ID: &str = "opencode-console-cli";
+
+fn valid_id(id: &str) -> bool {
+    (1..=256).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.as_bytes()[id.len() - 1].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
+}
 
 pub(super) fn owned(record: &Value) -> bool {
     record["provider"] == WORKSPACE
         && record["auth_flow"] == DEVICE
-        && record["client_id"] == console::CLIENT_ID
+        && record["client_id"] == CLIENT_ID
         && record.get("console_profile").is_none()
         && record["subject"].as_str().is_some_and(valid_login)
         && matches!(
             record.get("org_id"),
             Some(Value::Null) | Some(Value::String(_))
         )
-        && record["org_id"].as_str().is_none_or(console::valid_id)
+        && record["org_id"].as_str().is_none_or(valid_id)
         && workspace::valid(&record["workspace_models"])
 }
 
@@ -29,6 +44,7 @@ pub(super) fn principal(login: &str, record: &Value) -> Option<String> {
     Some(format!("{:x}", digest.finalize()))
 }
 
+#[cfg(test)]
 fn subject(id: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(b"variant1.opencode.user.v1\0");
@@ -36,16 +52,9 @@ fn subject(id: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
-pub struct Revocation(Zeroizing<String>);
-
-impl Revocation {
-    pub async fn revoke(self) -> Result<()> {
-        console::revoke(&self.0).await
-    }
-}
-
+#[cfg(test)]
 impl Account {
-    pub fn revocation(&self, row: &Value) -> Result<Revocation> {
+    fn revocation(&self, row: &Value) -> Result<Zeroizing<String>> {
         ensure!(
             self.provider == WORKSPACE && super::owned(WORKSPACE, row),
             INVALID
@@ -55,7 +64,7 @@ impl Account {
             Zeroizing::new(token.to_owned())
         })?;
         ensure!(!token.is_empty(), INVALID);
-        Ok(Revocation(token))
+        Ok(token)
     }
 
     pub(super) fn workspace_change(
@@ -65,13 +74,13 @@ impl Account {
         models: Option<Vec<Value>>,
     ) -> Result<Change> {
         ensure!(
-            self.provider == WORKSPACE && console::valid_id(&tokens.user_id),
+            self.provider == WORKSPACE && valid_id(&tokens.user_id),
             INVALID
         );
         let owner = subject(&tokens.user_id);
         if let Some(models) = models {
             row["auth_flow"] = DEVICE.into();
-            row["client_id"] = console::CLIENT_ID.into();
+            row["client_id"] = CLIENT_ID.into();
             row["subject"] = owner.into();
             row["org_id"] = tokens.org_id.into();
             row["workspace_models"] = models.into();
@@ -107,7 +116,7 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::subscription::{principal, status, with_access};
+    use crate::credentials::subscription::{inspect_token, principal, status};
     use serde_json::json;
     use std::path::Path;
 
@@ -189,7 +198,7 @@ mod tests {
             .workspace_change(tokens("user-1", "org-1", "two-access"), row, None)?
             .finish(WORKSPACE)?;
         assert_eq!(principal(WORKSPACE, &row).unwrap(), owner);
-        assert!(with_access(
+        assert!(inspect_token(
             &next()?.store,
             WORKSPACE,
             &row,
@@ -200,7 +209,7 @@ mod tests {
         let mut wrong = row.clone();
         wrong["provider"] = "opencode-go".into();
         assert!(next()?.revocation(&wrong).is_err());
-        assert!(with_access(&next()?.store, "opencode-go", &row, 1, |_| ()).is_err());
+        assert!(inspect_token(&next()?.store, "opencode-go", &row, 1, |_| ()).is_err());
         Ok(())
     }
 }

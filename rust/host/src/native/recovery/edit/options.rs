@@ -1,5 +1,5 @@
 use super::{ensure, json, policy, Catalog, Invalid, ModelCatalog, Policy, Result, Value};
-use variant1_host::models::ChatProfile;
+use variant1_host::{credentials::subscription, models::ChatProfile};
 
 const LIMIT: usize = 2048;
 const INVALID: Invalid = Invalid("Review the complete recovery settings and choose listed models.");
@@ -72,7 +72,7 @@ pub(super) fn read(settings: &Value) -> Result<Policy> {
     Ok(policy)
 }
 
-pub(super) fn choices(models: &ModelCatalog) -> (Vec<Value>, bool) {
+pub(super) fn choices(settings: &Value, models: &ModelCatalog) -> (Vec<Value>, bool) {
     let mut choices = Vec::new();
     for group in models.providers.as_array().into_iter().flatten() {
         let Some(provider) = group["id"].as_str() else {
@@ -81,6 +81,7 @@ pub(super) fn choices(models: &ModelCatalog) -> (Vec<Value>, bool) {
         if group["mode"] != "cloud"
             || group["configured"] != true
             || ChatProfile::subscription_base(provider).is_some()
+            || subscription::xai_restricted(&settings["cloud"], provider)
             || !visible(provider, 200)
         {
             continue;
@@ -130,11 +131,65 @@ fn listed(choices: &[Value], row: &Value) -> bool {
         })
 }
 
+// An explicit route is a saved preference. Only an available, resolved
+// model can later be offered for a turn, with a separate confirmation.
+pub(super) fn providers(settings: &Value) -> Vec<String> {
+    let mut names = ChatProfile::builtin_providers()
+        .filter(|id| {
+            ChatProfile::subscription_base(id).is_none()
+                && !subscription::xai_restricted(&settings["cloud"], id)
+                && variant1_host::models::DesktopProvider::named(id).is_none()
+                && *id != variant1_host::models::foundry::ID
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for item in settings["cloud"]["custom_endpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+    {
+        if let Some(id) = item["id"].as_str().filter(|id| {
+            id.starts_with("custom-")
+                && (8..=80).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+        }) {
+            names.push(id.into());
+        }
+    }
+    names.push("local".into());
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn explicit(ids: &[String], row: &Value) -> bool {
+    let Some(id) = row["provider"].as_str() else {
+        return false;
+    };
+    let Some(model) = row["model"].as_str() else {
+        return false;
+    };
+    row.as_object().is_some_and(|o| o.len() == 3)
+        && ids.iter().any(|s| s == id)
+        && row["mode"] == if id == "local" { "local" } else { "cloud" }
+        && !model.contains("://")
+        && !model.starts_with('/')
+        && !model.contains('\\')
+        && model.split('/').all(|s| !matches!(s, "." | ".." | ""))
+        && !["sk-", "ghp_", "github_pat_", "hf_", "AIza", "Bearer "]
+            .iter()
+            .any(|s| model.starts_with(s))
+}
+
 pub(super) fn review(
     catalog: &Catalog,
     settings: &Value,
     models: &ModelCatalog,
     config: &Value,
+    accept_explicit: bool,
 ) -> Result<Policy> {
     let before = read(settings)?.config;
     let next = Policy::normalize(config)?;
@@ -146,7 +201,8 @@ pub(super) fn review(
             && *after != before,
         INVALID
     );
-    let (available, _) = choices(models);
+    let (available, _) = choices(settings, models);
+    let ids = providers(settings);
     let verify = |old: &Value, new: &Value| -> Result<()> {
         let rows = new.as_array().ok_or(INVALID)?;
         for row in rows {
@@ -154,7 +210,8 @@ pub(super) fn review(
                 continue;
             }
             ensure!(
-                listed(&available, row) && rows.iter().filter(|v| matches(v, row)).count() == 1,
+                (listed(&available, row) || (accept_explicit && explicit(&ids, row)))
+                    && rows.iter().filter(|v| matches(v, row)).count() == 1,
                 INVALID
             );
             policy::validate(catalog, settings, row)?;

@@ -1,45 +1,20 @@
 'use strict';
 
-
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const {execFileSync, spawnSync} = require('child_process');
+const child = require('node:child_process');
 const {downloadPinnedAsset} = require('./download-pinned-asset');
 
-const VERSION = '0.57.0';
-const TAG = 'cua-driver-rs-v0.57.0';
+const {PREFIX, assetsFor, versionAt} = require('./cua-pins');
+const VERSION = versionAt(__dirname);
+const TAG = PREFIX + VERSION;
 const BASE = 'https://github.com/trycua/cua/releases/download/' + TAG + '/';
 const APP_NAME = 'CuaDriver.app';
 const BUNDLE_ID = 'com.trycua.driver';
 const TEAM_IDS = ['4YEC26S9KF', 'YCK386LBJ7'];
 
-const ASSETS = {
-  'win32-x64': {
-    name: 'cua-driver-rs-0.57.0-windows-x86_64-binary.zip',
-    sha256: '7b811a6c5f5f94ed9292a64d4c875ab176b806b4582e923cf7e5d4498e19199f',
-  },
-  'win32-arm64': {
-    name: 'cua-driver-rs-0.57.0-windows-arm64-binary.zip',
-    sha256: 'f853bc57262ce2d9c8e759441b153204fc4880e5a4f956244f0832773d6b2334',
-  },
-  'linux-x64': {
-    name: 'cua-driver-rs-0.57.0-linux-x86_64-binary.tar.gz',
-    sha256: '941fb984efd804516b850ba5734a33ee73a7c2132655c740d915d153e82a1949',
-  },
-  'linux-arm64': {
-    name: 'cua-driver-rs-0.57.0-linux-arm64-binary.tar.gz',
-    sha256: 'e67bee6c5e6024ebc5c38b6eb38ed24c1233b43874a43896d76e6ad04b8cc47e',
-  },
-  'darwin-x64': {
-    name: 'cua-driver-rs-0.57.0-darwin-universal.tar.gz',
-    sha256: 'e0a95a437dd6f6f0774886052646e62f61a5e77bc511d4a6f5a83efadaad117d',
-  },
-  'darwin-arm64': {
-    name: 'cua-driver-rs-0.57.0-darwin-universal.tar.gz',
-    sha256: 'e0a95a437dd6f6f0774886052646e62f61a5e77bc511d4a6f5a83efadaad117d',
-  },
-};
+const ASSETS = assetsFor(VERSION, require('./cua-driver-sha256.json'));
 
 function assetFor(platform, arch) {
   return ASSETS[platform + '-' + arch] || null;
@@ -56,7 +31,14 @@ function driverEntry(platform) {
 
 function sha256(file) {
   const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(file));
+  const fd = fs.openSync(file, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(256 * 1024);
+    let bytes;
+    while ((bytes = fs.readSync(fd, chunk))) hash.update(chunk.subarray(0, bytes));
+  } finally {
+    fs.closeSync(fd);
+  }
   return hash.digest('hex');
 }
 
@@ -64,7 +46,7 @@ function findBinary(directory, name, wantDirectory = false) {
   const entries = fs.readdirSync(directory, {withFileTypes: true});
   for (const entry of entries) {
     const full = path.join(directory, entry.name);
-    if (entry.name === name && entry.isDirectory() === wantDirectory) return full;
+    if (entry.name === name && (wantDirectory ? entry.isDirectory() : entry.isFile())) return full;
     if (entry.isDirectory() && !entry.name.endsWith('.app')) {
       const nested = findBinary(full, name, wantDirectory);
       if (nested) return nested;
@@ -83,8 +65,8 @@ function tarCommand() {
 
 function verifyMacApp(app) {
   const codesign = '/usr/bin/codesign';
-  execFileSync(codesign, ['--verify', '--deep', '--strict', app], {stdio: 'pipe', timeout: 30000});
-  const shown = spawnSync(codesign, ['-dv', app], {encoding: 'utf8', timeout: 15000});
+  child.execFileSync(codesign, ['--verify', '--deep', '--strict', app], {stdio: 'pipe', timeout: 30000});
+  const shown = child.spawnSync(codesign, ['-dv', app], {encoding: 'utf8', timeout: 15000});
   const fields = {};
   for (const line of String(shown.stderr || '').split(/\r?\n/)) {
     const at = line.indexOf('=');
@@ -96,65 +78,145 @@ function verifyMacApp(app) {
   }
 }
 
+function entry(file) {
+  return fs.lstatSync(file, {throwIfNoEntry: false});
+}
+
+// Keep one archive per target outside the packaged directory. Neither the cache
+// nor VERSION is a trust anchor. Hash the private copy that tar will actually read.
+function copyPinned(sources, archive, digest) {
+  for (const source of sources) {
+    if (!entry(source)?.isFile()) continue;
+    fs.copyFileSync(source, archive, fs.constants.COPYFILE_FICLONE);
+    if (sha256(archive) === digest) return source;
+    fs.unlinkSync(archive);
+  }
+}
+
+async function extractPinned(asset, cache, directory, work) {
+  const archive = path.join(work, asset.name);
+  const source = copyPinned([cache, path.join(directory, asset.name)], archive, asset.sha256);
+  if (!source) {
+    console.log('downloading cua-driver ' + VERSION + ' (' + asset.name + ')');
+    await downloadPinnedAsset(BASE + asset.name, archive, {
+      onRetry: ({attempt, attempts, delayMs, error}) => console.warn(
+        `cua-driver download attempt ${attempt}/${attempts} failed (${error.code || error.message}); retrying in ${delayMs}ms`,
+      ),
+    });
+    if (sha256(archive) !== asset.sha256) throw new Error('cua-driver checksum mismatch');
+  }
+  const extracted = path.join(work, 'extract');
+  fs.mkdirSync(extracted);
+  child.execFileSync(tarCommand(), ['-xf', archive, '-C', extracted], {stdio: 'inherit'});
+  if (source !== cache) fs.renameSync(archive, cache);
+  return extracted;
+}
+
+// Compare the complete signed bundle, including resource names and link targets.
+// Never follow a link while walking the installed copy.
+function fingerprint(file) {
+  const info = fs.lstatSync(file);
+  if (info.isSymbolicLink()) return ['link', fs.readlinkSync(file)];
+  if (info.isDirectory()) {
+    return ['directory', fs.readdirSync(file).sort().map(name => [name, fingerprint(path.join(file, name))])];
+  }
+  if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o6000)) {
+    throw new Error('Unexpected cua-driver file: ' + file);
+  }
+  return ['file', info.mode & 0o111, sha256(file)];
+}
+
+function inspect(payload, platform) {
+  const mac = platform === 'darwin';
+  const binary = mac ? path.join(payload, 'Contents', 'MacOS', 'cua-driver') : payload;
+  if (mac && !fs.lstatSync(payload).isDirectory()) throw new Error('Expected CuaDriver.app');
+  const info = fs.lstatSync(binary);
+  if (!info.isFile() || !info.size || (platform !== 'win32' && !(info.mode & 0o100))) {
+    throw new Error('Expected an executable cua-driver');
+  }
+  if (mac) verifyMacApp(payload);
+  return JSON.stringify(fingerprint(payload));
+}
+
+function matches(target, platform, expected) {
+  try {
+    return inspect(target, platform) === expected;
+  } catch {
+    return false;
+  }
+}
+
+function publish({candidate, target, platform, expected, previous, nextStamp, stamp}) {
+  // File replacement is one rename. macOS needs a second move for a nonempty
+  // bundle. Keep the old app until the replacement passes its final inspection.
+  const swap = platform === 'darwin' && entry(target);
+  if (swap) fs.renameSync(target, previous);
+  let moved = false;
+  try {
+    fs.renameSync(candidate, target);
+    moved = true;
+    if (inspect(target, platform) !== expected) throw new Error('Installed cua-driver changed');
+    fs.renameSync(nextStamp, stamp);
+  } catch (error) {
+    if (platform === 'darwin' && moved) fs.renameSync(target, candidate);
+    if (swap) {
+      if (entry(target)) {
+        throw new Error('CuaDriver.app is occupied, previous app retained at ' + previous, {cause: error});
+      }
+      fs.renameSync(previous, target);
+    }
+    throw error;
+  }
+}
+
 async function installCuaDriver(options = {}) {
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const root = options.root || path.resolve(__dirname, '..', '..');
   const asset = assetFor(platform, arch);
-  if (!asset) {
-    throw new Error('no pinned cua-driver build for ' + platform + '/' + arch);
-  }
-  const destinationDir = path.join(root, 'bin', 'cua-driver');
-  const binary = path.join(destinationDir, driverEntry(platform));
-  const stamp = path.join(destinationDir, 'VERSION');
-  if (fs.existsSync(binary) && fs.existsSync(stamp) &&
-      fs.readFileSync(stamp, 'utf8').trim() === VERSION) {
-    console.log('cua-driver ' + VERSION + ' already installed.');
+  if (!asset) throw new Error('no pinned cua-driver build for ' + platform + '/' + arch);
+
+  const bin = path.join(root, 'bin');
+  const directory = path.join(bin, 'cua-driver');
+  fs.mkdirSync(bin, {recursive: true});
+  if (!fs.lstatSync(bin).isDirectory()) throw new Error('Expected a real bin directory');
+  fs.mkdirSync(directory, {recursive: true});
+  if (!fs.lstatSync(directory).isDirectory()) throw new Error('Expected a real cua-driver directory');
+  const binary = path.join(directory, driverEntry(platform));
+  const name = platform === 'darwin' ? APP_NAME : binaryName(platform);
+  const target = path.join(directory, name);
+  const stamp = path.join(directory, 'VERSION');
+  const cache = path.join(bin, `.cua-driver-${platform}-${arch}.archive`);
+  const work = fs.mkdtempSync(path.join(bin, '.cua-install-'));
+  const previous = path.join(work, 'previous.app');
+  let complete = false;
+  try {
+    const extracted = await extractPinned(asset, cache, directory, work);
+    const candidate = findBinary(extracted, name, platform === 'darwin');
+    if (!candidate) throw new Error('cua-driver archive did not contain ' + name);
+    if (platform === 'linux') fs.chmodSync(candidate, 0o755);
+    const expected = inspect(candidate, platform);
+    const installed = matches(target, platform, expected);
+    const version = entry(stamp);
+    if (version?.isDirectory()) throw new Error('Expected a VERSION file');
+    const stampText = VERSION + '\n';
+    if (installed && version?.isFile() && version.nlink === 1 && version.size === stampText.length &&
+        fs.readFileSync(stamp, 'utf8') === stampText) {
+      console.log('cua-driver ' + VERSION + ' already installed and verified.');
+      return binary;
+    }
+
+    const nextStamp = path.join(work, 'VERSION');
+    fs.writeFileSync(nextStamp, stampText, {flag: 'wx'});
+    if (installed) fs.renameSync(nextStamp, stamp);
+    else publish({candidate, target, platform, expected, previous, nextStamp, stamp});
+    complete = true;
+    console.log('installed ' + binary);
     return binary;
+  } finally {
+    // A second filesystem failure during rollback must never destroy the backup.
+    if (complete || !entry(previous)) fs.rmSync(work, {recursive: true, force: true});
   }
-  fs.mkdirSync(destinationDir, {recursive: true});
-  const archive = path.join(destinationDir, asset.name);
-  const url = BASE + asset.name;
-  if (!fs.existsSync(archive) || sha256(archive) !== asset.sha256) {
-    console.log('downloading cua-driver ' + VERSION + ' (' + asset.name + ')');
-    await downloadPinnedAsset(url, archive, {
-      onRetry: ({attempt, attempts, delayMs, error}) => console.warn(
-        `cua-driver download attempt ${attempt}/${attempts} failed (${error.code || error.message}); retrying in ${delayMs}ms`,
-      ),
-    });
-  }
-  const digest = sha256(archive);
-  if (digest !== asset.sha256) {
-    fs.rmSync(archive, {force: true});
-    throw new Error('cua-driver checksum mismatch');
-  }
-  const extractDir = path.join(destinationDir, 'extract');
-  if (path.dirname(path.resolve(extractDir)) !== path.resolve(destinationDir)) {
-    throw new Error('cua-driver extraction path escaped its install directory');
-  }
-  fs.rmSync(extractDir, {recursive: true, force: true});
-  fs.mkdirSync(extractDir, {recursive: true});
-  execFileSync(tarCommand(), ['-xf', archive, '-C', extractDir], {stdio: 'inherit'});
-  if (platform === 'darwin') {
-    const app = findBinary(extractDir, APP_NAME, true);
-    if (!app) throw new Error('cua-driver archive did not contain ' + APP_NAME);
-    verifyMacApp(app);
-    const target = path.join(destinationDir, APP_NAME);
-    fs.rmSync(target, {recursive: true, force: true});
-    execFileSync('ditto', [app, target], {stdio: 'inherit'});
-    verifyMacApp(target);
-    fs.rmSync(path.join(destinationDir, 'cua-driver'), {force: true});
-  } else {
-    const extracted = findBinary(extractDir, binaryName(platform));
-    if (!extracted) throw new Error('cua-driver archive did not contain ' + binaryName(platform));
-    fs.copyFileSync(extracted, binary);
-    if (platform !== 'win32') fs.chmodSync(binary, 0o755);
-  }
-  fs.writeFileSync(stamp, VERSION + '\n');
-  fs.rmSync(extractDir, {recursive: true, force: true});
-  fs.rmSync(archive, {force: true});
-  console.log('installed ' + binary);
-  return binary;
 }
 
 module.exports = {

@@ -145,6 +145,8 @@ pub(crate) struct Driver {
     pub(super) chromium: Option<String>,
     pending: VecDeque<u8>,
     failed: bool,
+    #[cfg(test)]
+    pub(super) sent: Option<Vec<Value>>,
 }
 
 impl Drop for Driver {
@@ -210,11 +212,34 @@ impl Driver {
             chromium: None,
             pending: VecDeque::new(),
             failed: false,
+            #[cfg(test)]
+            sent: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn scripted(frames: Vec<Value>) -> Result<Self> {
+        let mut pending = VecDeque::new();
+        for frame in frames {
+            pending.extend(encode(&frame, MAX)?);
+        }
+        Ok(Self {
+            session: None,
+            #[cfg(windows)]
+            chromium: None,
+            pending,
+            failed: false,
+            sent: Some(Vec::new()),
         })
     }
 
     pub(crate) async fn send(&mut self, message: &Value) -> Result<()> {
         ensure!(!self.failed, CLOSED);
+        #[cfg(test)]
+        if let Some(sent) = &mut self.sent {
+            sent.push(message.clone());
+            return Ok(());
+        }
         let process = &self.session.as_ref().context(CLOSED)?.process;
         let frame = encode(message, MAX)?;
         self.failed = true;
@@ -239,6 +264,10 @@ impl Driver {
 
     pub(crate) async fn recv(&mut self) -> Result<Value> {
         ensure!(!self.failed, CLOSED);
+        #[cfg(test)]
+        if self.sent.is_some() {
+            return decode(&mut self.pending)?.context(CLOSED);
+        }
         let process = &self.session.as_ref().context(CLOSED)?.process;
         loop {
             task::consume_budget().await;

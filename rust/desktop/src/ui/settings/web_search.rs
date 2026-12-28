@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::time::Duration;
 
 mod display;
+mod endpoint;
 mod searxng;
 #[cfg(test)]
 mod tests;
@@ -72,6 +73,8 @@ impl Choice {
 }
 
 struct List {
+    endpoint: Option<endpoint::Endpoint>,
+    running: bool,
     proof: String,
     rows: Vec<Choice>,
     expires: Instant,
@@ -101,6 +104,8 @@ impl List {
         }
         Some((
             Self {
+                endpoint: endpoint::Endpoint::parse(&msg["searxng_config"], &rows),
+                running: msg["searxng_running"] == true,
                 proof: proof.into(),
                 rows,
                 expires,
@@ -111,6 +116,7 @@ impl List {
 }
 
 struct Pending {
+    endpoint: Option<endpoint::Endpoint>,
     sent: Instant,
     id: String,
     selection: Option<(usize, String)>,
@@ -121,6 +127,7 @@ pub(super) struct Panel {
     viewer: String,
     service_available: bool,
     service: Option<Box<searxng::Service>>,
+    editor: Option<endpoint::Editor>,
     active: Option<usize>,
     list: Option<List>,
     chosen: Option<usize>,
@@ -130,6 +137,26 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn show_keys_link(&self) -> bool {
+        self.list.is_some()
+            && self.chosen.is_none()
+            && self.editor.is_none()
+            && self.service.is_none()
+    }
+
+    pub(super) fn saving(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.selection.is_some())
+            || self.service.as_ref().is_some_and(|s| s.saving())
+    }
+
+    pub(super) fn background(&mut self, now: Instant) -> Option<&'static str> {
+        if let Some(service) = self.service.as_mut() {
+            return service.background(now);
+        }
+        self.tick(now);
+        (!self.saving()).then_some(self.notice.unwrap_or(UNCONFIRMED))
+    }
+
     pub(super) fn open(deck: &Deck, now: Instant) -> Option<(Self, Value)> {
         if !Page::WebSearch.enabled(deck) {
             return None;
@@ -139,6 +166,7 @@ impl Panel {
             viewer: deck.active.clone(),
             service_available: deck.searxng_review,
             service: None,
+            editor: None,
             active: None,
             list: None,
             chosen: None,
@@ -158,6 +186,7 @@ impl Panel {
     }
 
     fn invalidate(&mut self, notice: &'static str) {
+        self.editor = None;
         self.service = None;
         self.pending = None;
         self.chosen = None;
@@ -168,8 +197,10 @@ impl Panel {
     }
 
     fn begin(&mut self, now: Instant, selection: Option<(usize, String)>) -> String {
+        self.editor = None;
         let id = Uuid::new_v4().to_string();
         self.pending = Some(Pending {
+            endpoint: None,
             sent: now,
             id: id.clone(),
             selection,
@@ -271,6 +302,7 @@ impl Panel {
                 if msg["operation"] == "select"
                     && msg["review_id"] == proof
                     && msg["provider"] == PROVIDERS[index].0
+                    && msg["searxng"] == json!(p.endpoint)
                 {
                     self.active = Some(index);
                     self.notice = Some("Search settings saved. Refresh to review another change.");

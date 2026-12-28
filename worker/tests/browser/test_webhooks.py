@@ -72,3 +72,32 @@ def test_webhook_without_key_is_a_new_occurrence_each_time(tmp_path, provider):
         for reply in replies:
             assert automation_result(ws, task["id"], reply["work_job_id"])["status"] == "ok"
         assert len(provider.calls) == 2
+
+
+def test_webhook_edit_rotation_and_request_identity(tmp_path, provider):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        task = create(ws)
+        token = task["webhook_token"]
+        assert len(token) == 32
+
+        def edit(request, **fields):
+            ws.send(json.dumps({"type": "automation:update", "request_id": request, "id": task["id"], **fields}))
+            frame(ws, "automation:accepted", action="update", request_id=request)
+            return frame(ws, "automations")["items"][0]["webhook_token"]
+
+        assert edit("rename", name="Renamed") == token
+        assert edit("preserve", trigger={"type": "webhook"}) == token
+        for key, invalid in [("weak", "short"), ("duplicate", token)]:
+            ws.send(json.dumps({"type": "automation:add", "request_id": key, "create_request_id": key,
+                                "trigger": {"type": "webhook", "token": invalid}}))
+            result = frame(ws, "automation:error", action="add", request_id=key)
+            assert result["error"] == ("invalid_webhook_token" if key == "weak" else "duplicate_webhook_token")
+        rotated = edit("rotate", trigger={"type": "webhook", "token": ""})
+        assert rotated and rotated != token
+        assert host.call("POST", f"/hook/{token}").status_code == 404
+        prefix = "x" * 200
+        for key in (prefix + "1", prefix + "2"):
+            assert host.call("POST", f"/hook/{rotated}", headers={"Idempotency-Key": key}).status_code == 400
+        assert not provider.calls
+        assert host.call("POST", f"/hook/{rotated}", headers={"Idempotency-Key": prefix}).status_code == 202

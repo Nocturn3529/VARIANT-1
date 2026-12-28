@@ -39,6 +39,29 @@ fn start(deck: &mut Deck, cmd: &Value) {
         "run_id":"r","admission_id":"m","ticket_id":cmd["ticket_id"]}));
 }
 
+#[test]
+fn partial_persistence_notice_survives_durable_status_without_resubmission() {
+    for durable in [true, false] {
+        let (mut deck, _) = ready();
+        let cmd = send(&mut deck, "Run once");
+        start(&mut deck, &cmd);
+        let warning = "Checkpoint missing. Check history.";
+        let mut msg = json!({"type":"done","session_id":"a","admission_id":"m",
+            "ticket_id":cmd["ticket_id"],"run_id":"other","text":"Saved result",
+            "status":"ok","durable":durable,"persistence_warning":warning});
+        assert!(deck.ingest(msg.clone()).is_empty());
+        assert!(!deck.chats["a"].notice.contains(warning));
+        msg["run_id"] = "r".into();
+        assert!(deck.ingest(msg.clone()).is_empty());
+        assert!(deck.ingest(msg).is_empty());
+        let chat = &deck.chats["a"];
+        assert_eq!(chat.notice.matches(warning).count(), 1);
+        assert_eq!(chat.notice.contains("could not be confirmed"), !durable);
+        assert!(chat.pending.is_none() && chat.draft.is_empty());
+        assert_eq!(chat.lines.last().unwrap().text, "Saved result");
+    }
+}
+
 fn navigate(deck: &mut Deck, id: &str) {
     let cmd = deck.navigate(Some(id)).unwrap();
     let mut msg = session(id);
@@ -574,4 +597,83 @@ fn first_load_failure_offers_a_read_without_creating_a_turn() {
     assert_eq!(deck.reload_history().unwrap()["id"], "a");
     deck.ingest(session("a"));
     assert!(deck.ready() && deck.history_error().is_none());
+}
+
+#[test]
+fn only_an_exact_saved_append_receipt_completes_the_new_response() {
+    use transcript::Save;
+    let (mut deck, _) = ready();
+    let cmd = send(&mut deck, "question");
+    start(&mut deck, &cmd);
+    let done = json!({"type":"done","session_id":"a","ticket_id":cmd["ticket_id"],
+        "run_id":"r","admission_id":"m","status":"ok","durable":true,"text":"Answer"});
+    assert!(deck.ingest(done).is_empty());
+    let user = json!({"role":"user","text":"question","ticket_id":cmd["ticket_id"],
+        "node_id":"q1","ts":1700000222.125,"origin":{"kind":"goal","event":"submission"}});
+    let assistant = json!({"role":"assistant","text":"Answer","run_id":"r",
+        "node_id":"a1","ts":1700000223.75});
+    let saved = json!({"type":"chat:appended","session_id":"a","meta":{"id":"a"},
+        "run_id":"r","admission_id":"m","ticket_id":cmd["ticket_id"],"user":user,
+        "assistant":assistant,"messages":[user,assistant]});
+    for bad in 0..8 {
+        let mut conflict = saved.clone();
+        match bad {
+            0 => conflict["ticket_id"] = "foreign".into(),
+            1 => conflict["session_id"] = "b".into(),
+            2 => conflict["meta"]["id"] = "b".into(),
+            3 => conflict["admission_id"] = "foreign".into(),
+            4 => conflict["messages"][1]["node_id"] = "different".into(),
+            5 => conflict["assistant"]["text"] = "other".into(),
+            6 => conflict["assistant"]["run_id"] = "other".into(),
+            _ => conflict["assistant"]["node_id"] = "q1".into(),
+        }
+        if bad >= 5 {
+            conflict["messages"][1] = conflict["assistant"].clone();
+        }
+        assert!(deck.ingest(conflict).is_empty());
+        let row = &deck.chats["a"].lines[1];
+        assert_eq!(row.meta.seconds, None);
+        #[cfg(target_os = "macos")]
+        assert!(row.speech_node.is_none());
+    }
+    assert!(deck.ingest(saved).is_empty());
+    let rows = &deck.chats["a"].lines;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].meta.origin, Some("Goal"));
+    assert_eq!(rows[1].meta.seconds, Some(1700000223));
+    assert_eq!(rows[1].meta.save, Save::Saved);
+    #[cfg(target_os = "macos")]
+    assert_eq!(rows[1].speech_node.as_deref(), Some("a1"));
+}
+
+#[test]
+fn unknown_save_and_delivery_are_not_guessed_on_history_rows() {
+    use transcript::Save;
+    let (mut deck, _) = ready();
+    let cmd = send(&mut deck, "Question");
+    start(&mut deck, &cmd);
+    deck.ingest(
+        json!({"type":"chat:queue_progress","session_id":"a","state":"delivered",
+        "admission_id":"m","run_id":"r","delivery":"steer","id":"steering",
+        "input":{"chat_id":"a","ticket_id":"steering","delivery":"steer"}}),
+    );
+    deck.ingest(
+        json!({"type":"done","session_id":"a","ticket_id":cmd["ticket_id"],
+        "run_id":"r","admission_id":"m","status":"ok","durable":false,"text":"Answer"}),
+    );
+    assert_eq!(
+        deck.chats["a"].lines.last().unwrap().meta.save,
+        Save::Unconfirmed
+    );
+    let mut reopen = session("a");
+    reopen["session"]["messages"] = json!([
+        {"role":"user","text":"Earlier","delivery":"unknown","ts":-2},
+        {"role":"user","ticket_id":"steering","text":"Change"},
+        {"role":"assistant","node_id":"a1","text":"Answer","run_id":"r"}
+    ]);
+    deck.ingest(reopen);
+    let rows = &deck.chats["a"].lines;
+    assert!(rows[0].meta.seconds.is_none() && rows[0].meta.delivery.is_none());
+    assert_eq!(rows[1].meta.delivery, Some("Steered"));
+    assert_eq!(rows[2].meta.save, Save::Unconfirmed);
 }

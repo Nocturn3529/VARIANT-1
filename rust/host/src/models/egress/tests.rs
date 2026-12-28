@@ -290,3 +290,79 @@ fn defensive_limits_reject_excessive_growth_and_depth() {
         Err(ResponseError::SecretEgress)
     );
 }
+
+#[test]
+fn structured_tool_masks_are_limited_to_completed_history_and_preserve_signatures() {
+    let secret = "password='SyntheticCredential98765'";
+    let large = format!("{} {secret}", "x".repeat(600_000));
+    for (mut body, key, args, result, id) in [
+        (
+            json!({"messages":[
+                {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"ipython","input":{"code":secret}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":large,"is_error":true}]}]}),
+            "messages",
+            "/messages/0/content/0/input/code",
+            "/messages/1/content/0/content",
+            "/messages/1/content/0/tool_use_id",
+        ),
+        (
+            json!({"contents":[
+                {"role":"model","parts":[{"functionCall":{"id":"a","name":"ipython","args":{"code":secret}},"thoughtSignature":"opaque"}]},
+                {"role":"user","parts":[{"functionResponse":{"id":"a","name":"ipython","response":{"result":large}}}]}]}),
+            "contents",
+            "/contents/0/parts/0/functionCall/args/code",
+            "/contents/1/parts/0/functionResponse/response/result",
+            "/contents/1/parts/0/functionResponse/id",
+        ),
+    ] {
+        let before = body.clone();
+        protect(&mut body, &known()).unwrap();
+        assert_eq!(body.pointer(args).unwrap(), &json!(format!("# {WITHHELD}")));
+        assert_eq!(body.pointer(result).unwrap(), WITHHELD);
+        assert_eq!(body.pointer(id).unwrap(), "a");
+        assert_eq!(
+            body.pointer("/contents/0/parts/0/thoughtSignature"),
+            before.pointer("/contents/0/parts/0/thoughtSignature")
+        );
+        assert_eq!(
+            body.pointer("/messages/1/content/0/is_error"),
+            before.pointer("/messages/1/content/0/is_error")
+        );
+        assert!(!body.to_string().contains("SyntheticCredential"));
+        let mut wrong = before.clone();
+        *wrong.pointer_mut(id).unwrap() = json!("other");
+        blocked(wrong);
+        let mut reversed = before.clone();
+        reversed[key].as_array_mut().unwrap().reverse();
+        blocked(reversed);
+        let mut extra = before.clone();
+        extra[key]
+            .as_array_mut()
+            .unwrap()
+            .push(before[key][1].clone());
+        blocked(extra);
+        let mut incomplete = before.clone();
+        incomplete[key][1]["status"] = json!("pending");
+        blocked(incomplete);
+        let mut ordinary = before.clone();
+        *ordinary.pointer_mut(args).unwrap() =
+            json!("password=local_config.get('server_password')");
+        *ordinary.pointer_mut(result).unwrap() = json!("ok");
+        let copy = ordinary.clone();
+        protect(&mut ordinary, &[]).unwrap();
+        assert_eq!(ordinary, copy);
+    }
+}
+
+#[test]
+fn different_wire_formats_cannot_authorize_each_others_masks() {
+    let secret = "password='SyntheticCredential98765'";
+    blocked(json!({"messages":[
+        {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"ipython","input":{"code":secret}}]},
+        {"role":"tool","tool_call_id":"a","content":"ok"}
+    ]}));
+    blocked(json!({"messages":[
+        {"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"ipython","arguments":"{}"}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":secret}]}
+    ]}));
+}

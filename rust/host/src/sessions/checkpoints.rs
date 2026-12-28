@@ -363,6 +363,10 @@ fn portable(item: &Value) -> Result<Value> {
         }
     } else if role == "tool" {
         portable["tool_call_id"] = item["tool_call_id"].clone();
+        if let Some(failed) = item.get("is_error") {
+            ensure!(failed.is_boolean(), "invalid portable failure flag");
+            portable["is_error"] = failed.clone();
+        }
     }
     Ok(portable)
 }
@@ -457,6 +461,21 @@ mod tests {
     use super::*;
     use flate2::{write::ZlibEncoder, Compression};
     use std::io::Write;
+
+    #[test]
+    fn portable_tool_errors_survive_repeated_projection_without_provider_private_fields() {
+        let call = json!({"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"ipython","arguments":r#"{"code":"f()"}"#},"provider_replay":{"signature":"secret"}}]});
+        let result = json!({"role":"tool","tool_call_id":"c1","is_error":true,"content":"failed","provider_replay":{"signature":"secret"}});
+        let mut rows = vec![call, result];
+        for _ in 0..2 {
+            rows = rows.iter().map(portable).collect::<Result<_>>().unwrap();
+            assert!(crate::models::validate_messages(&rows));
+            assert_eq!(rows[1]["is_error"], true);
+            assert!(!serde_json::to_string(&rows).unwrap().contains("secret"));
+        }
+        rows[1]["is_error"] = "yes".into();
+        assert!(portable(&rows[1]).is_err());
+    }
 
     #[test]
     fn zlib_stream_ends_exactly_at_declared_budget_or_fails_closed() {

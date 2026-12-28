@@ -146,6 +146,8 @@ pub struct Choice {
     pub managed: Option<&'static str>,
     pub disabled_reason: Option<String>,
     pub detail: String,
+    pub context_length: Option<u64>,
+    pub vision: Option<bool>,
     name: String,
     id: String,
     words: String,
@@ -161,10 +163,20 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
         let Some(mode @ ("cloud" | "local")) = provider["mode"].as_str() else {
             continue;
         };
-        let scoped = matches!(
+        // Older hosts can still advertise accounts registered to other clients.
+        // Keep their disconnect controls in Accounts, never offer them for chat.
+        if matches!(
             source,
-            "google-antigravity-native" | "opencode-go-workspace"
-        );
+            "google-antigravity-native"
+                | "opencode-go-workspace"
+                | "openai-codex"
+                | "minimax-oauth"
+                | "minimax-oauth-cn"
+        ) {
+            continue;
+        }
+        let scoped =
+            source == "chatgpt" || (source == "xai" && provider.get("account_binding").is_some());
         if scoped
             && (mode != "cloud"
                 || provider["configured"] != true
@@ -172,9 +184,6 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
                     .as_array()
                     .is_none_or(|groups| groups.iter().filter(|g| g["id"] == source).count() != 1))
         {
-            continue;
-        }
-        if source == "google-antigravity-native" && !cfg!(all(unix, not(feature = "bundled"))) {
             continue;
         }
         let binding = if scoped {
@@ -190,10 +199,16 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
         } else {
             None
         };
-        let provider_name = provider["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(source);
+        let provider_name = match source {
+            "chatgpt" => "ChatGPT plan",
+            "openai" => "OpenAI API",
+            "xai" => "xAI API",
+            "gemini" => "Gemini API",
+            _ => provider["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(source),
+        };
         let terms = format!("{} {}", normalize(provider_name), normalize(source));
         for model in provider["models"].as_array().into_iter().flatten() {
             let Some(value) = model["id"].as_str().filter(|s| !s.is_empty()) else {
@@ -255,6 +270,10 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
                 provider_name: provider_name.into(),
                 label: label.into(),
                 detail: detail.into(),
+                context_length: model["context_length"]
+                    .as_u64()
+                    .filter(|n| (1..=i32::MAX as u64).contains(n)),
+                vision: model["vision"].as_bool(),
                 default_effort: model["default_reasoning_effort"]
                     .as_str()
                     .unwrap_or("")
@@ -283,6 +302,7 @@ pub enum Pick {
 
 pub struct Change {
     pub owner: String,
+    pub operation: &'static str,
     pub request: String,
     pub sent: Instant,
     pub target: ModelKey,
@@ -307,6 +327,17 @@ impl Change {
 }
 
 impl Choice {
+    pub(crate) fn access(&self) -> Option<&'static str> {
+        match self.key.provider.as_str() {
+            "chatgpt" => Some("ChatGPT plan"),
+            "opencode-go" => Some("Go workspace key"),
+            "minimax" | "minimax-cn" => Some("M Plan or API key"),
+            "openai" | "xai" | "gemini" | "anthropic" | "opencode-zen" => Some("API key"),
+            "local" if self.key.mode == "local" => Some("Local"),
+            _ => None,
+        }
+    }
+
     pub fn unavailable(&self, future: bool, local: &str) -> Option<&str> {
         if future && self.account_binding.is_some() {
             Some("Available for individual chats only")
@@ -348,6 +379,7 @@ impl Choice {
         Some((
             Change {
                 owner: owner.into(),
+                operation: "mode:set",
                 request,
                 sent: Instant::now(),
                 target: self.key.clone(),

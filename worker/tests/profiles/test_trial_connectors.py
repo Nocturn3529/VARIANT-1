@@ -8,7 +8,7 @@ import pytest
 from tests.host.test_host import BINARY, finish, frame, native_session, provider, running, submit, worker_reply
 from tests.chat.test_conclusion import effects
 from tests.tools.test_extensions import command
-from tests.integrations.test_mcp import SERVER
+from tests.integrations.test_mcp import SERVER, approval
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
 
@@ -63,8 +63,9 @@ def test_trial_preserves_saved_mcp_configuration_without_live_actions(tmp_path):
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             sid = native_session(ws)
-            digest = server("preview", spec=spec)["spec_digest"]
-            owner = {"spec": spec, "approved_spec_digest": digest}
+            preview = server("preview", spec=spec)
+            digest = preview["spec_digest"]
+            owner = {"spec": spec, **approval(preview)}
             assert not pid.exists()
             assert server("connect", **owner)["status"] == "connected"
             assert pid.exists()
@@ -98,8 +99,9 @@ def test_trial_preserves_saved_mcp_configuration_without_live_actions(tmp_path):
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             assert native_session(ws) == sid
-            assert server("preview")["spec_digest"] == digest and not pid.exists()
-            assert server("reconnect", approved_spec_digest=digest)["status"] == "connected"
+            preview = server("preview")
+            assert preview["spec_digest"] == digest and not pid.exists()
+            assert server("reconnect", **approval(preview))["status"] == "connected"
             assert pid.exists()
             assert server("remove")["removed"]
         host.shutdown()

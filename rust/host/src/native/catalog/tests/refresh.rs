@@ -213,6 +213,21 @@ fn new_chat_priority_uses_exact_qualified_choices_without_changing_the_configure
         fixture.open(&settings).new_chat_route()["provider"],
         "gemini"
     );
+    for selected in [
+        "xai",
+        "google-antigravity-native",
+        "google-antigravity",
+        "chatgpt",
+        " OpenAI-Codex ",
+        "minimax-oauth",
+        "minimax-oauth-cn",
+        "opencode-go-workspace",
+    ] {
+        let mut denied = settings.clone();
+        denied["cloud"]["provider"] = selected.into();
+        denied["cloud"]["xai_credential_policy"] = "try_both".into();
+        assert!(fixture.open(&denied).new_chat_route().is_null());
+    }
     settings["cloud"]["provider"] = json!("missing");
     assert_eq!(
         fixture.open(&settings).new_chat_route()["provider"],

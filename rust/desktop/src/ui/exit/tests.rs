@@ -4,6 +4,58 @@ use serde_json::json;
 use uuid::Uuid;
 
 #[test]
+fn hidden_account_save_blocks_idle_exit_until_a_reply_or_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    for success in [true, false] {
+        let ctx = Context::default();
+        let mut app = Desktop::surface(
+            Config::fixture(tmp.path()),
+            Link::disconnected(),
+            logo(&ctx),
+            false,
+        );
+        app.deck.online(1);
+        let (mut panel, _) = crate::accounts::Accounts::open(now);
+        let id = format!("native-accounts-{}", Uuid::new_v4());
+        panel.stage = crate::accounts::Stage::SavingAccess {
+            id: id.clone(),
+            deadline: now + Duration::from_secs(15),
+            next: Default::default(),
+        };
+        app.accounts = Some(panel);
+        app.sync_accounts(&ctx, false);
+        assert!(app.accounts.is_none());
+        let risks = app.exit_risk();
+        assert_eq!(risks.pending, 1);
+        app.exit.state.begin(1, "", risks, Some(false), now);
+        assert!(app.exit.state.report().is_some() && !app.exit.state.send_close());
+        app.exit.state.cancel();
+        let reply = |id: &str| {
+            crate::accounts::parse(
+                json!({"type":"credentials:access:saved","ok":true,"request_id":id}),
+                now,
+            )
+        };
+        app.settings_receipts.account_reply(
+            &mut app.deck,
+            reply(&format!("native-accounts-{}", Uuid::new_v4())),
+            now,
+        );
+        assert_eq!(app.exit_risk().pending, 1);
+        let later = now + Duration::from_secs(if success { 2 } else { 20 });
+        app.settings_receipts
+            .account_reply(&mut app.deck, reply(&id), later);
+        assert_eq!(app.exit_risk().pending, 0);
+        assert_eq!(app.deck.notice.contains("unconfirmed"), !success);
+        app.deck.notice.clear();
+        app.settings_receipts
+            .account_reply(&mut app.deck, reply(&id), later);
+        assert!(app.deck.notice.is_empty());
+    }
+}
+
+#[test]
 fn settings_reads_stay_idle_and_an_open_edit_survives_the_quit_check() {
     let mut settings = settings::Settings::default();
     let now = Instant::now();

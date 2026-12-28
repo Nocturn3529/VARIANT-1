@@ -351,6 +351,7 @@ impl Deck {
                     && msg["settled"] == true
                     && msg.get("error").is_none()
                 {
+                    chat.timeline.confirmed(&task.run, &mut chat.lines);
                     chat.notice = if task.phase == Phase::Confirmation {
                         "Completion status refreshed."
                     } else {

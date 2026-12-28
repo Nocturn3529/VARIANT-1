@@ -1,5 +1,6 @@
 use super::*;
 use crate::deck::children::{Agent, Detail, Inspection, Snapshot};
+mod timeline;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -21,38 +22,93 @@ fn roster(ui: &mut Ui, snapshot: &Snapshot) -> Option<Action> {
         ui.weak("No child agents in this chat.");
         return None;
     }
-    ui.label(format!(
-        "{} total   ·   {} active   ·   {} blocked",
-        snapshot.total, snapshot.active, snapshot.blocked
-    ));
+    ui.label(
+        RichText::new(format!(
+            "{} total   ·   {} active   ·   {} blocked",
+            snapshot.total, snapshot.active, snapshot.blocked
+        ))
+        .monospace()
+        .size(11.5)
+        .color(SECONDARY),
+    );
     if snapshot.total > snapshot.rows.len() as u64 {
         ui.weak(format!("Partial list · {} shown. Nested agents are hidden when their parent falls outside this list.",snapshot.rows.len()));
     }
-    let mut action = None;
+    let mut action = timeline::lanes(ui, snapshot);
     for (index, row) in snapshot.rows.iter().enumerate() {
         ui.separator();
         ui.push_id(&row.id, |ui| {
+            let wide = ui.available_width() >= 362.;
+            let status = |ui: &mut Ui| {
+                let (r, hit) = ui.allocate_exact_size(vec2(80., 20.), Sense::hover());
+                fit_font(
+                    ui.painter(),
+                    r,
+                    &row.status,
+                    FontId::monospace(11.5),
+                    timeline::color(row),
+                );
+                hit.widget_info(|| WidgetInfo::labeled(Role::Label, hit.enabled(), &row.status));
+                hit.on_hover_text(&row.status);
+                ui.add(
+                    Label::new(RichText::new(format!("Run {}", row.generation)).weak()).truncate(),
+                );
+            };
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [(ui.available_width() - 80.).max(1.), 20.],
-                    Label::new(RichText::new(label(row)).strong()).truncate(),
-                )
-                .on_hover_text(&row.id);
-                if row.cleanup.is_none() && ui.add(Button::new("Inspect")).clicked() {
-                    action = Some(Action::Detail(index));
+                let (number, _) = ui.allocate_exact_size(vec2(22., 20.), Sense::hover());
+                ui.painter().text(
+                    number.left_center(),
+                    Align2::LEFT_CENTER,
+                    format!("{:02}", index + 1),
+                    FontId::monospace(11.),
+                    timeline::color(row),
+                );
+                let reserved = if wide { 236. } else { 83. };
+                let w = (ui.available_width() - reserved).max(1.);
+                ui.allocate_ui_with_layout(
+                    vec2(w, 20.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_width(w);
+                        ui.add(
+                            Label::new(RichText::new(label(row)).font(forms::strong(ui, 13.)))
+                                .truncate(),
+                        )
+                        .on_hover_text(&row.id);
+                    },
+                );
+                if row.cleanup.is_none() {
+                    if wide {
+                        ui.allocate_ui_with_layout(
+                            vec2(142., 20.),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_width(142.);
+                                status(ui);
+                            },
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Inspect").clicked() {
+                            action = Some(Action::Detail(index));
+                        }
+                    });
                 }
             });
             if let Some(status) = &row.cleanup {
                 ui.weak(format!("Cleanup · {status}"));
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(&row.status);
-                ui.weak(format!("Run {}", row.generation));
-                if row.outcome == "blocked" {
-                    ui.label("Reported blocked");
-                }
-            });
+            if !wide || row.outcome == "blocked" {
+                ui.horizontal_wrapped(|ui| {
+                    if !wide {
+                        status(ui);
+                    }
+                    if row.outcome == "blocked" {
+                        ui.colored_label(timeline::color(row), "Reported blocked");
+                    }
+                });
+            }
             if let Some(parent) = row
                 .parent
                 .as_ref()
@@ -64,7 +120,8 @@ fn roster(ui: &mut Ui, snapshot: &Snapshot) -> Option<Action> {
                 );
             }
             if !row.task.is_empty() {
-                ui.add(Label::new(&row.task).truncate());
+                ui.add(Label::new(&row.task).truncate())
+                    .on_hover_text(&row.task);
             }
         });
     }
@@ -72,7 +129,7 @@ fn roster(ui: &mut Ui, snapshot: &Snapshot) -> Option<Action> {
 }
 
 fn detail(ui: &mut Ui, agent: &Agent, d: &Detail) {
-    ui.strong(label(agent));
+    ui.label(RichText::new(label(agent)).font(forms::strong(ui, 16.)));
     ui.monospace(&agent.id);
     ui.label(format!("Run {} · {}", agent.generation, agent.status));
     if !agent.task.is_empty() {
@@ -245,6 +302,7 @@ fn compact_agent_and_report_views_label_unverified_text_and_skip_hidden_fields()
     let mut child = json!({"child_id":"alpha","child_chat_id":"childchat_agent","parent_chat_id":"here",
         "run_id":"c".repeat(48),
         "run_generation":3,"name":"Plan","status":"completed","task":"Find options","cleanup":null,
+        "started_at":1710032841.6,"completed_at":1710032844.2,
         "outcome":{"status":"blocked","independently_verified":false},"project_roots":["HIDDEN"]});
     let req = deck.read_agents(None).unwrap();
     deck.ingest(json!({"type":"children:snapshot","schema":"variant1.children-snapshot.v1","session_id":"here",
@@ -274,6 +332,7 @@ fn compact_agent_and_report_views_label_unverified_text_and_skip_hidden_fields()
         let text = inspect(&deck, width);
         assert!(
             text.contains("Inspect")
+                && text.contains("2.6 s")
                 && text.contains("Reported blocked")
                 && !text.contains("HIDDEN")
         );

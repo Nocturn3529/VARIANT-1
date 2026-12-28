@@ -280,10 +280,6 @@ pub(super) fn equivalent(a: &Value, b: &Value) -> bool {
                     .iter()
                     .all(|(k, v)| ys.get(k).is_some_and(|y| equivalent(v, y)))
         }
-        (Value::Bool(x), Value::Number(_)) => {
-            compare(&json!(u8::from(*x)), b) == Some(Ordering::Equal)
-        }
-        (Value::Number(_), Value::Bool(_)) => equivalent(b, a),
         _ => a == b,
     }
 }
@@ -391,9 +387,8 @@ fn validate(spec: &Value, value: &Value, path: &str) -> Result<()> {
             if let Some(properties) = properties.as_object() {
                 for (field, child) in properties {
                     if let Some(item) = fields.get(field) {
-                        if item.is_null() {
-                            return Err(fail(&format!("property {field} may not be null")));
-                        }
+                        // A supplied null is a value. Apply the child's type and
+                        // enum, just as for array items. Only omission skips them.
                         validate(child, item, &format!("{path}.{field}"))?;
                     } else if child["required"] == true {
                         return Err(fail(&format!("missing required property {field}")));
@@ -409,4 +404,47 @@ fn validate(spec: &Value, value: &Value, path: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omitted_and_explicit_null_follow_the_declared_type() -> Result<()> {
+        let (schema, _) = public_schema(&json!({
+            "type": "object",
+            "properties": {
+                "flag": {"type": "boolean", "default": false},
+                "value": {"type": "any", "enum": [null, "sample"]},
+                "nested": {"type": "object", "required": ["field"],
+                           "properties": {"field": {"type": "any"}}}
+            }
+        }))?;
+        for valid in [json!({}), json!({"value": null, "nested": {"field": null}})] {
+            assert_eq!(normalize_arguments(&schema, &valid)?, valid);
+        }
+        for invalid in [
+            json!({"flag": null}),
+            json!({"nested": {}}),
+            json!({"value": 0}),
+        ] {
+            assert!(normalize_arguments(&schema, &invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enums_and_example_results_keep_booleans_distinct_from_numbers() {
+        for (flag, number) in [(false, 0), (true, 1)] {
+            let flags = json!({"rows": [{"value": flag}]});
+            let numbers = json!({"rows": [{"value": number}]});
+            let floats = json!({"rows": [{"value": f64::from(number)}]});
+            let spec = json!({"type": "any", "enum": [numbers]});
+            assert!(!equivalent(&flags, &numbers));
+            assert!(!equivalent(&numbers, &flags));
+            assert!(validate(&spec, &flags, "value").is_err());
+            assert!(validate(&spec, &floats, "value").is_ok());
+        }
+    }
 }

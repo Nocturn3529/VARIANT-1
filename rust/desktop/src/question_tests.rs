@@ -28,6 +28,7 @@ fn ownership_correlation_and_delayed_snapshot() {
     let list = q.refresh("a").unwrap();
     let response = fill(&mut q);
     q.ingest(&ask("b"));
+    assert_eq!(q.pending_chats(), 2);
     q.ingest(&json!({"type":"clarification:snapshot","chat_id":"a","request_id":list["request_id"],"pending":[]}));
     let mut ack = json!({"type":"clarification:response:ack","chat_id":"a","id":"question","status":"resolved","request_id":"late"});
     q.ingest(&ack);

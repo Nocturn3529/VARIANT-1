@@ -138,7 +138,7 @@ impl Snapshot<'_> {
     }
 
     pub(super) fn binding(&self, chat: &str, provider: &str) -> Option<String> {
-        if chat.is_empty() || !subscription::chat_scoped(provider) {
+        if chat.is_empty() || !self.state.chat_scoped(provider) {
             return None;
         }
         let stamp = self.state.stamps.get(provider)?;
@@ -149,9 +149,9 @@ impl Snapshot<'_> {
         Some(format!("{:x}", hash.finalize()))
     }
 
-    fn check_choice(&self, chat: &str, request: &Value) -> Result<()> {
+    pub(in crate::native) fn check_choice(&self, chat: &str, request: &Value) -> Result<()> {
         let provider = field(request, "provider");
-        if subscription::chat_scoped(provider) {
+        if self.state.chat_scoped(provider) {
             let expected = self.binding(chat, provider).context(STALE)?;
             ensure!(request["expected_account_binding"] == expected, STALE);
         } else {
@@ -166,7 +166,7 @@ impl Snapshot<'_> {
             return None;
         }
         let stamp = self.state.stamps.get(provider)?;
-        if subscription::chat_scoped(provider) {
+        if self.state.chat_scoped(provider) {
             self.provider_profile(provider)?;
             let projection = self.projection_route(route)?;
             return Some(
@@ -194,7 +194,7 @@ impl Snapshot<'_> {
         let options = &settings["cloud"]["provider_options"][provider];
         ensure!(
             route["mode"] == "cloud"
-                && !subscription::chat_scoped(provider)
+                && !self.state.chat_scoped(provider)
                 && !provider.starts_with("custom-")
                 && (options.get("models").is_none() || DesktopProvider::named(provider).is_some())
                 && self
@@ -233,12 +233,14 @@ impl Catalog {
             ensure!(route["mode"] == "local", "local_attachment_required");
             view.attachment_required = true;
             view.server = self.attached(id, route, None).ok();
-        } else if route["mode"] == "cloud" && subscription::chat_scoped(field(route, "provider")) {
+        } else if route["mode"] == "cloud" && view.state.chat_scoped(field(route, "provider")) {
             let evidence = view.evidence(route).context(STALE)?;
             ensure!(
                 s.model_receipt(id, route)?.as_ref() == Some(&evidence),
                 STALE
             );
+            view.owner = Some(id.into());
+            view.reviewed_route = Some(route.clone());
         } else if route["mode"] == "cloud" && view.resolve(route).is_none() {
             if let Some(receipt) = s.model_receipt(id, route)? {
                 self.inspect_cloud(|settings| {
@@ -285,8 +287,12 @@ impl Catalog {
         let view = match session {
             Some((s, id)) => self.for_session(s, id, route)?,
             None => {
-                ensure!(Self::delegable(route), STALE);
-                self.snapshot()
+                let view = self.snapshot();
+                ensure!(
+                    Self::delegable(route) && !view.state.chat_scoped(field(route, "provider")),
+                    STALE
+                );
+                view
             }
         };
         ensure!(!view.attachment_required, "local_attachment_required");
@@ -361,10 +367,14 @@ impl Catalog {
             view.projection_route(route).as_ref() == Some(&pin.projection)
                 && view.checked_controls(route)? == pin.controls
                 && ((DesktopProvider::named(provider).is_none()
-                    && !subscription::chat_scoped(provider))
+                    && !view.state.chat_scoped(provider))
                     || view.evidence(route) == pin.receipt),
             STALE
         );
+        if view.state.chat_scoped(provider) {
+            view.owner = Some(pin.chat.clone().context(STALE)?);
+            view.reviewed_route = Some(route.clone());
+        }
         Ok(view)
     }
 
@@ -375,13 +385,15 @@ impl Catalog {
         request: &Value,
     ) -> Result<Value> {
         let old = s.model_route(id)?.unwrap_or(Value::Null);
+        let candidate = self.snapshot();
         let view = if request["mode"] == "cloud"
+            && !candidate.state.chat_scoped(field(request, "provider"))
             && request["provider"] == old["provider"]
             && request["model"] == old["model"]
         {
             self.for_session(s, id, &old)?
         } else {
-            self.snapshot()
+            candidate
         };
         let _writer = self.writer.lock().ok().context(STALE)?;
         ensure!(Arc::ptr_eq(&view.listing, &self.snapshot().listing), STALE);
@@ -405,7 +417,7 @@ impl Catalog {
             let provider = field(&route, "provider");
             let evidence = view.evidence(&route).filter(|_| {
                 DesktopProvider::named(provider).is_some()
-                    || subscription::chat_scoped(provider)
+                    || view.state.chat_scoped(provider)
                     || settings["cloud"]["provider_options"][provider]
                         .get("models")
                         .is_none()

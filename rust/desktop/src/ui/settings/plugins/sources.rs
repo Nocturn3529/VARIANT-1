@@ -78,6 +78,7 @@ impl Stats {
         ui: &mut Ui,
         manager: &mut sidebar::Manager,
         rows: &[Value],
+        query: &str,
     ) -> Option<usize> {
         ui.monospace("config/plugins");
         ui.weak(format!(
@@ -90,7 +91,12 @@ impl Stats {
             ui.weak("Unsupported or ambiguous folders are skipped.");
         }
         let mut selected = None;
+        let mut found = false;
         for (index, row) in rows.iter().enumerate() {
+            if !matches_filter(row, query) {
+                continue;
+            }
+            found = true;
             ui.separator();
             ui.monospace(string(&row["package_id"]));
             describe(ui, row);
@@ -101,6 +107,9 @@ impl Stats {
             if button.clicked() {
                 selected = Some(index);
             }
+        }
+        if !found && !rows.is_empty() {
+            ui.weak("No matching packages in config/plugins.");
         }
         selected
     }

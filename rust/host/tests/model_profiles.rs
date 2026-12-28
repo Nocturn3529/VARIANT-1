@@ -67,17 +67,17 @@ fn python_projection_routes_bind_base_account_and_wire_separately_from_model() {
         (
             "opencode-go",
             "qwen3.8-max",
-            "b195c930fb544d0fa78fc0cd5c850dc07e74acfc2f601b1e097274d3d203c50a",
+            "7a8c02a189602edc8ead0d7c79ad80e0f087a7d35b90f4644f9110c99dc54a7e",
         ),
         (
             "opencode-go",
             "glm-5.4",
-            "a75ec123502557bb92af0064e607fec0fc8587f7abdccd0c04ee9c80998eff5e",
+            "fbc468a5fc4a27647e88d14c3bdf5b8015f82888bdd9e997e1769b55120ce3f3",
         ),
         (
             "opencode-go",
             "gemini-4-argon",
-            "172b2b5fd84ff0a0e3c9f0cd6924f941b9c0d14ceed9e2c98abc4e6daa50c00c",
+            "dfe58059caf121f632dfd38a58fd47cd01ff3a8479e68590ce18c48fdfb2bf39",
         ),
     ] {
         assert_eq!(

@@ -98,6 +98,26 @@ tooling checks. It verifies each job's manifest digest again, requires one
 worker contract, and attaches the native files and `SHA256SUMS` to the draft.
 Preview versions are marked as prereleases. Existing releases are never replaced.
 
+Before creating a draft the tag job checks the Windows upgrade order across
+all published releases of this repository, including prereleases. It skips
+drafts and legacy releases without a Windows MSI. For every native Windows
+release the job verifies the published digest of `windows-package.json`,
+the application tag, production MSI family and registration, and the MSI
+name, size and digest. Missing or inconsistent evidence blocks the draft.
+The first native Windows release establishes the baseline. Later releases
+must have a `nativeMsiVersion` numerically higher than every published MSI.
+
+Immediately before manual publication, rerun this read-only check from the
+exact tag using the GitHub CLI authenticated for the release repository.
+Replace `OWNER/REPOSITORY` with the destination of the draft.
+
+```sh
+python3.13 -IB scripts/packaging/native-release.py check-msi --repository OWNER/REPOSITORY
+```
+
+If another draft was published first and the number is now stale, stop.
+Choose a higher MSI version and rebuild and qualify a new candidate.
+
 Before publishing, compare the **tag build's** hashes with the tested files and
 repeat on-device checks for different bytes. Review signatures, platform
 warnings, installation instructions and rollback steps. The builds do not have
@@ -111,10 +131,43 @@ Keep the previous installer and a stopped profile backup for
 
 ## Keep cua-driver current
 
-The `cua-driver bump` workflow runs every Monday. When trycua/cua has a newer
-`cua-driver-rs` release, it pins that version in `scripts/driver/install-cua-driver.js`
-from GitHub's published digests, checks that the Linux binary reports the version,
-and opens or refreshes one draft pull request. Run it by hand from the Actions
-tab to pin an exact version. It needs the repository setting that lets GitHub
-Actions create pull requests, and pull requests it opens do not start CI on their
-own: run CI on the branch, check desktop control on each platform, then merge.
+The [driver workflow](../.github/workflows/cua-driver-bump.yml) checks
+[upstream releases](https://github.com/trycua/cua/releases) at minute 17
+of each hour on `main`. It picks the highest published `cua-driver-rs-vX.Y.Z`
+among the latest 300 releases, including numeric tags marked as prereleases.
+It skips drafts and suffixes such as `-rc.1`. Several upstream releases
+between checks produce one proposal for the newest version.
+
+The installer, Rust host and Python checks share
+[`cua-driver.version`](../scripts/driver/cua-driver.version).
+The [checksum file](../scripts/driver/cua-driver-sha256.json) covers two
+architectures each on Windows and Linux and the universal macOS archive.
+The read-only job requires all five published digests and verifies the
+Linux x64 download and reported version. A fresh job recreates those pins
+and checks that they match before writing to `automation/cua-driver-bump`.
+An unchanged draft needs no push. Marking the PR ready for review pauses
+automatic refresh while the PR is open.
+
+Setup keeps one archive per target in `bin/.cua-driver-<platform>-<arch>.archive`.
+Each run checks the archive against the pinned SHA-256 and compares the installed
+driver with a fresh extraction. On macOS it also checks the bundle signature,
+team and identifier. The first run after upgrading from a stamp-only install
+may need a download. For offline setup, place the pinned archive under its
+original release filename in `bin/cua-driver/`.
+
+If setup stops during replacement, rerun it before using desktop control.
+Setup can repair the payload from the verified archive and writes `VERSION`
+last. The archive stays outside the packaged driver.
+
+1. To check immediately, run **Actions → cua-driver bump → Run workflow**
+   on `main`. Leave the version blank for discovery. For a rollback, enter a
+   known-good exact version. Mark the rollback draft ready before the next
+   scheduled check and pause the schedule if the newer version must stay out.
+2. Enable GitHub Actions PR creation in the repository's workflow permissions.
+   The workflow can open and refresh a draft. A maintainer with write access
+   may need to [approve the CI run](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
+   from the PR banner. Review the asset names and hashes against the upstream tag.
+3. Check the three platform jobs, the signed Mac bundle, the MCP handshake
+   and the disposable-window tests before merging manually. A merge changes
+   future builds. For an existing checkout, run `node scripts/driver/install-cua-driver.js`
+   after pulling and rebuild the host. Installed packages keep their bundled copy.

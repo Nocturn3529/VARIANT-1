@@ -88,8 +88,15 @@ async fn webhook(native: &super::Native, token: &str, request: Request) -> Respo
         .get("idempotency-key")
         .or_else(|| headers.get("x-request-id"));
     let key = match key.map(|v| v.to_str()).transpose() {
-        Ok(value) => value.unwrap_or_default().trim().chars().take(200).collect(),
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid request key"),
+        Ok(None) => String::new(),
+        Ok(Some(value))
+            if !value.trim().is_empty()
+                && value.len() <= 200
+                && !value.chars().any(char::is_control) =>
+        {
+            value.trim().to_owned()
+        }
+        _ => return error(StatusCode::BAD_REQUEST, "invalid request key"),
     };
     let body = match timeout(
         Duration::from_secs(5),

@@ -52,11 +52,18 @@ fn items(v: &Value) -> Option<&[Value]> {
 
 pub(super) struct Views {
     pub rows: Vec<(String, f64)>,
+    source: Option<String>,
     pub cursor: Option<String>,
 }
 
 impl Views {
-    pub fn parse(v: &Value, chat: &str, prior: Option<&Views>) -> Option<Self> {
+    pub fn parse(
+        v: &Value,
+        chat: &str,
+        child: Option<&owners::Child>,
+        prior: Option<&Views>,
+    ) -> Option<Self> {
+        let mut source = prior.and_then(|p| p.source.clone());
         let mut rows = Vec::new();
         let mut ids = HashSet::new();
         let mut last = prior
@@ -67,9 +74,19 @@ impl Views {
             let at = row["created_at"]
                 .as_f64()
                 .filter(|n| n.is_finite() && *n >= 0.)?;
-            if !owned(row, chat)
-                || row["child_id"] != ""
-                || !ids.insert(id)
+            if let Some(agent) = child {
+                let owner = child_source(&row["source_chat_id"], chat)?;
+                if row["child_id"] != agent.id
+                    || row.get("chat_id").is_some_and(|id| id != chat)
+                    || source.as_deref().is_some_and(|prior| prior != owner)
+                {
+                    return None;
+                }
+                source = Some(owner.to_owned());
+            } else if !owned(row, chat) || row["child_id"] != "" {
+                return None;
+            }
+            if !ids.insert(id)
                 || last.is_some_and(|pair| pair <= (at, id))
                 || prior.is_some_and(|p| p.rows.iter().any(|(old, _)| old == id))
             {
@@ -89,24 +106,58 @@ impl Views {
             }
             _ => return None,
         };
-        Some(Self { rows, cursor })
+        Some(Self {
+            rows,
+            cursor,
+            source,
+        })
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Status {
     pub id: String,
+    pub source: String,
+    pub child: Option<owners::Child>,
     pub counts: [u64; 3],
     pub total: u64,
 }
 
 pub(super) const KINDS: [&str; 3] = ["message", "cell", "snapshot"];
 
-impl Status {
-    pub fn parse(v: &Value, id: &str) -> Option<Self> {
+fn child_source<'a>(v: &'a Value, owner: &str) -> Option<&'a str> {
+    identifier(v, 512).filter(|s| {
+        *s != owner
+            && s.strip_prefix("childchat_")
+                .is_some_and(|id| !id.is_empty())
+    })
+}
+
+impl Panel {
+    pub(super) fn parse_status(&self, v: &Value, id: &str) -> Option<Status> {
         if v["schema"] != SCHEMA || v["view_id"] != id {
             return None;
         }
+        let marked = v["watermarks"].get("source_chat_id");
+        let source = if self.child.is_some() {
+            let source = child_source(marked?, &self.owner)?;
+            if self
+                .views
+                .as_ref()?
+                .source
+                .as_deref()
+                .is_some_and(|s| s != source)
+                || self.selected.as_ref().is_some_and(|s| s.source != source)
+            {
+                return None;
+            }
+            source.to_owned()
+        } else {
+            if marked.is_some_and(|s| s != &self.owner) {
+                return None;
+            }
+            self.owner.clone()
+        };
         let mut counts = [0; 3];
         let mut total = 0u64;
         for (name, value) in v["counts"].as_object()? {
@@ -114,8 +165,10 @@ impl Status {
             counts[i] = value.as_u64()?;
             total = total.checked_add(counts[i])?;
         }
-        Some(Self {
+        Some(Status {
             id: id.into(),
+            source,
+            child: self.child.clone(),
             counts,
             total,
         })
@@ -137,6 +190,7 @@ pub(super) struct Record {
 }
 
 pub(super) struct Page {
+    pub start: u64,
     pub filter: Filter,
     pub records: Vec<Record>,
     pub cursor: Option<u64>,
@@ -202,6 +256,7 @@ impl Page {
             0
         };
         Some(Self {
+            start: after,
             filter,
             records,
             cursor: next,

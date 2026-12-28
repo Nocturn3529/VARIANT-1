@@ -53,6 +53,8 @@ impl File {
             return Err(INVALID);
         }
         let mut combined = Patch {
+            #[cfg(target_os = "macos")]
+            intent: None,
             file: self.change.clone(),
             lines: Vec::new(),
             numbers: Vec::new(),

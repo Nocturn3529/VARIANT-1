@@ -1,4 +1,6 @@
+#[cfg(test)]
 mod enrollment;
+#[cfg(test)]
 pub use enrollment::Enrollment;
 mod oauth;
 mod project;
@@ -6,7 +8,9 @@ mod source;
 #[cfg(all(unix, test))]
 pub(crate) mod tests;
 
-use super::{now, secret, valid_login, Account, Change, Grant, Pending, INVALID};
+#[cfg(test)]
+use super::{now, Account, Change, Grant, Pending};
+use super::{secret, valid_login, INVALID};
 use crate::credentials::CredentialStore;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
@@ -14,7 +18,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use zeroize::Zeroizing;
 
-pub use project::EnrollmentUnconfirmed;
 pub use source::Source;
 pub const PROVIDER: &str = "google-antigravity-native";
 pub const BASE: &str = "https://daily-cloudcode-pa.googleapis.com";
@@ -165,12 +168,14 @@ fn no_reflection(row: &Value, value: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 pub(super) struct Authorization {
     source: Source,
     grant: oauth::Grant,
     enroll: Enrollment,
 }
 
+#[cfg(test)]
 impl Authorization {
     pub(super) fn verification(&self) -> (&str, &str, u64) {
         (self.grant.url(), "", self.grant.expires())
@@ -204,8 +209,14 @@ impl Authorization {
     }
 }
 
+#[cfg(test)]
 impl Account {
     pub async fn start_google(self, source: &Source, enroll: Enrollment) -> Result<Pending> {
+        ensure!(!super::legacy_only(PROVIDER), INVALID);
+        self.google_handshake(source, enroll).await
+    }
+
+    async fn google_handshake(self, source: &Source, enroll: Enrollment) -> Result<Pending> {
         ensure!(self.provider == PROVIDER && source.current(), INVALID);
         self.verify()?;
         let grant = source.client.clone().start().await?;
@@ -221,6 +232,16 @@ impl Account {
     }
 
     pub async fn refresh_google(
+        self,
+        source: &Source,
+        row: Value,
+        current: impl Fn() -> bool + Send + Sync,
+    ) -> Result<Change> {
+        ensure!(!super::legacy_only(PROVIDER), INVALID);
+        self.google_renew(source, row, current).await
+    }
+
+    async fn google_renew(
         self,
         source: &Source,
         row: Value,

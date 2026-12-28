@@ -3,9 +3,51 @@ use crate::workspace::{integer, records, text};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 
 const MAX: usize = 500;
+
+// Project only a status and completion time. Loading the library must not
+// reconcile jobs, expose run output or depend on a readable history file.
+pub(super) fn latest(root: &Path, tasks: &Document) -> Result<Value> {
+    let history = Document::history(root)?;
+    let mut newest: HashMap<&str, (f64, &str)> = HashMap::new();
+    for row in history.rows().iter().rev().take(MAX) {
+        let (Some(id), Some(at)) = (row["automation_id"].as_str(), row["finished_at"].as_f64())
+        else {
+            continue;
+        };
+        if at <= 0.0 || newest.get(id).is_some_and(|(previous, _)| *previous >= at) {
+            continue;
+        }
+        let status = row["status"]
+            .as_str()
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "ok" | "succeeded"
+                        | "skipped"
+                        | "cancelled"
+                        | "interrupted"
+                        | "unknown_effect"
+                        | "failed"
+                        | "error"
+                )
+            })
+            .unwrap_or("unknown");
+        newest.insert(id, (at, status));
+    }
+    let mut results = json!({});
+    for task in tasks.rows() {
+        if let Some(id) = task["id"].as_str() {
+            if let Some(&(at, status)) = newest.get(id) {
+                results[id] = json!({"finished_at":at,"status":status});
+            }
+        }
+    }
+    Ok(results)
+}
 
 pub(super) fn summary(value: &Value) -> String {
     let content = text(value).split_whitespace().collect::<Vec<_>>().join(" ");

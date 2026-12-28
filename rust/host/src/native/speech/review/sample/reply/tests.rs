@@ -111,7 +111,7 @@ async fn reviewed_reply_requires_one_unchanged_voice_message_revision_and_owner(
     let id = identity(&command(), "chat")?;
     let issue = || -> Result<Value> {
         let (revision, voice) =
-            review.issue_for("chat", READ_ID, scope.clone(), true, Some(id.clone()))?;
+            review.issue_for("chat", READ_ID, scope.clone(), true, Some(id.clone()), None)?;
         Ok(approve(&revision, &voice))
     };
     let decision = |msg: &Value| review.reply_decision(msg, &scope, &identity(msg, "chat")?);

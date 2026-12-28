@@ -3,7 +3,7 @@ use super::{
     Target,
 };
 use crate::artifacts::{canonical, files::Directory};
-use crate::files::{hex, inside_journal, missing, name, review_diff, signature};
+use crate::files::{hex, missing, name, path_within, review_diff, signature};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -91,7 +91,7 @@ impl Guard {
                 && !relative
                     .components()
                     .any(|s| s.as_os_str().eq_ignore_ascii_case(".git"))
-                && !inside_journal(path, data),
+                && !path_within(path, data),
             "unsafe patch review path"
         );
         let parent = crate::files::directory(path, false)
@@ -201,7 +201,7 @@ impl Files {
         auth: PatchAuthorization,
         mut preview: Value,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(PreparedPatch, Value)> {
+    ) -> Result<(Option<PreparedPatch>, Value)> {
         check_cancelled(cancelled)?;
         ensure!(
             auth.operation["chat_id"] == self.chat_id
@@ -212,11 +212,11 @@ impl Files {
         );
         let project = identity(&Directory::open(&self.cwd, false)?)?;
         let (targets, reply) = {
-            let journal = Journal::open(&auth.root, cancelled)?;
-            ensure!(
-                journal.previous(&auth.operation, &self.cwd)?.is_none(),
-                "patch operation already committed"
-            );
+            let mut journal = Journal::open(&auth.root, cancelled)?;
+            journal.recover()?;
+            if let Some(prior) = journal.previous(&auth.operation, &self.cwd)? {
+                return Ok((None, prior));
+            }
             self.prepare(args, &auth, &journal, cancelled, true)?
         };
         let mut budget = MAX_PREVIEW;
@@ -266,7 +266,7 @@ impl Files {
             "patch review too large"
         );
         Ok((
-            PreparedPatch {
+            Some(PreparedPatch {
                 cwd: self.cwd.clone(),
                 project,
                 auth,
@@ -274,7 +274,7 @@ impl Files {
                 reply,
                 approval_id,
                 digest,
-            },
+            }),
             preview,
         ))
     }
@@ -294,7 +294,7 @@ impl PreparedPatch {
                 "File patch approval was missing or stale.",
             ));
         }
-        let journal = Journal::open(&self.auth.root, cancelled)?;
+        let mut journal = Journal::open(&self.auth.root, cancelled)?;
         ensure!(
             self.project == identity(&Directory::open(&self.cwd, false)?)?,
             "project changed during review"

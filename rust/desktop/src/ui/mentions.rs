@@ -103,12 +103,46 @@ impl Desktop {
         true
     }
 
-    fn mentions_allowed(&self) -> bool {
+    pub(super) fn mentions_allowed(&self) -> bool {
         !self.pinned
             && !self.trial_profile
             && !self.windows.contains(&self.deck.active)
             && self.deck.can_mention()
             && self.attachments_allowed()
+    }
+
+    pub(super) fn close_inline_peers(&mut self) {
+        if std::mem::take(&mut self.attachments.inline_directory) {
+            self.attachments.directory = None;
+        }
+    }
+
+    pub(super) fn inline_peers(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        if self.attachments.inline_directory
+            && self
+                .attachments
+                .directory
+                .as_ref()
+                .is_none_or(|d| !d.current(&self.deck))
+        {
+            self.close_inline_peers();
+        }
+        // Read the same local directory as the explicit picker. Do not send any
+        // surrounding draft text or keystrokes as a search query.
+        if self.attachments.directory.is_none()
+            && let Some((directory, read)) = Directory::open(&self.deck, now)
+        {
+            self.attachments.directory = Some(Box::new(directory));
+            self.attachments.inline_directory = true;
+            self.post(Some(read));
+        }
+        if let Some(panel) = self.attachments.directory.as_mut() {
+            panel.tick(now);
+            if panel.loading() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
     }
 
     pub(super) fn mention_button(&mut self, ui: &mut Ui) {
@@ -117,10 +151,11 @@ impl Desktop {
         }
         #[cfg(target_os = "macos")]
         self.tab_mention_button(ui);
-        if ui.button("Mention a peer…").clicked()
+        if attachments::tool_row(ui, Icon::Chat, "Mention a peer", true).clicked()
             && let Some((panel, read)) = Directory::open(&self.deck, Instant::now())
         {
             ui.close();
+            self.attachments.inline_directory = false;
             self.attachments.directory = Some(Box::new(panel));
             self.post(Some(read));
         }
@@ -129,6 +164,19 @@ impl Desktop {
     pub(super) fn mention_modal(&mut self, ctx: &Context, blocked: bool) {
         #[cfg(target_os = "macos")]
         self.tab_mention_modal(ctx, blocked);
+        if self.attachments.inline_directory {
+            if blocked
+                || !self.mentions_allowed()
+                || !self
+                    .attachments
+                    .directory
+                    .as_ref()
+                    .is_some_and(|d| d.current(&self.deck))
+            {
+                self.close_inline_peers();
+            }
+            return;
+        }
         let Some(mut panel) = self.attachments.directory.take() else {
             return;
         };
@@ -139,7 +187,7 @@ impl Desktop {
             return;
         };
         panel.tick(Instant::now());
-        let modal = Modal::new(Id::unique("mention-directory"))
+        let modal = Modal::new(Id::unique(("mention-directory", &self.deck.active)))
             .frame(Frame::new().fill(PANEL).inner_margin(16).stroke((1., EDGE)))
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.).clamp(248., 480.));

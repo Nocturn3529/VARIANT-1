@@ -7,7 +7,7 @@ mod tests;
 
 pub const KEY_LIMIT: usize = 8192;
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     Stt,
@@ -29,7 +29,7 @@ impl Capability {
     }
 }
 
-pub(super) fn fixed(provider: &str) -> Option<&'static str> {
+pub(crate) fn fixed(provider: &str) -> Option<&'static str> {
     Some(match provider {
         "openai" => "https://api.openai.com/v1",
         "groq" => "https://api.groq.com/openai/v1",

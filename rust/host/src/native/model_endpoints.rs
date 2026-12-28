@@ -202,7 +202,7 @@ impl Native {
         }
         let action = match request.parse(msg) {
             Ok(Action::Validate(draft)) if draft.discover => {
-                return self.discover_models(peer, request, draft).await
+                return self.discover_models(peer, request, draft, msg).await
             }
             Ok(action) => action,
             Err(error) => return send(&peer.out, request.reject(&error)).await,

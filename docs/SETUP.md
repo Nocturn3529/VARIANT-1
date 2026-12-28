@@ -232,23 +232,15 @@ committed to this repository.
 
 ## Claude and Google accounts in native chat
 
-**Claude.** In Settings → Providers → API keys, add a Claude Console API key. Max, Ultra and Team subscribers with the developer-credit benefit can claim their monthly credits in Claude, link the Console organization and use a key from that organization. Anthropic currently lists Free, Pro and Enterprise as ineligible for this benefit. Ordinary Console usage follows the organization’s billing settings. Claude Code subscription sign-in belongs to that agent. Claude Platform OAuth is a separate organization-linked billing product. [Anthropic subscriber credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) · [Claude authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) · [Platform OAuth](https://platform.claude.com/docs/en/manage-claude/oauth-apps/overview)
+For ChatGPT, OpenCode Go and MiniMax, follow [Connect a subscription](desktop/accounts.md#connect-a-subscription). The native host never imports another app’s login.
 
-**Gemini.** Add a Google AI Studio key under **Settings → API keys → Google Gemini**, then choose a Gemini model in the chat. Eligible Google AI Pro and Ultra subscribers can apply developer credits to eligible Gemini API usage. [Google AI Studio](https://aistudio.google.com/) · [Developer credit benefits](https://developers.google.com/profile/help/benefits)
+**Claude.** Use a Claude Console API key in **Settings → Accounts → API keys**. [Anthropic developer credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) may cover eligible API usage. Check the Console organization’s billing settings. Claude Code sign-in stays with that agent.
 
-If a chat used an older Google sign-in, select a model for that chat. You can remove the saved Gemini project connection under **Settings → Providers → Using a Claude or Google plan in VARIANT-1 chat**.
+**Gemini.** Use a [Google AI Studio](https://aistudio.google.com/) key in **Settings → Accounts → API keys**. Check the project’s billing settings and [developer credit benefits](https://developers.google.com/profile/help/benefits). Choose the model separately for a chat that used an older Google sign-in.
 
 ## Google subscription OAuth limitation
 
-This public source build does not bundle a third-party Google OAuth client
-identity. Google AI subscription (Antigravity) login and token refresh require an
-authorized client configured through `VARIANT1_GOOGLE_OAUTH_CLIENT_ID` and
-`VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET` before app startup.
-
-An arbitrary Google Cloud client is not guaranteed access to the subscription
-service. Without an authorized configuration, use another supported inference
-connection. Do not commit client credentials or copy another application's
-credentials into source.
+[Google AI Ultra’s coding agent pilot](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) is limited to listed partners, including OpenCode and Hermes Agent. Google has not listed VARIANT-1. Supplying a Google Cloud project or another application’s client ID cannot enroll an app in that program. An old Google Antigravity sign-in can be removed locally from **Settings → Accounts**.
 
 ## Optional speech
 

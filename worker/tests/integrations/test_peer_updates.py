@@ -112,3 +112,38 @@ print(one.id)
             check(source, first, [row])
             check(recipient, second, [])
     assert len(provider.calls) == 2
+
+
+def test_desktop_inbox_receipt_lookup_and_reply_are_read_only_on_reopen(tmp_path, provider):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sender = native_session(ws)
+        recipient = new_chat(ws, "new-recipient")
+        select(ws, sender)
+        message = dict(peer_id="chat:" + recipient, delivery="follow_up",
+                       message_kind="notice", text="A notice for the other chat.")
+        sent, _ = request(ws, "send", sender, "one", **message)
+        assert sent["ok"] and sent["chat_id"] == sender
+        saved = sent["result"]
+        assert saved["state"] == "queued" and saved["delivery"] == "follow_up"
+        assert saved["content"] == message["text"] and saved["request_id"] == "one"
+        assert "sender_invocation" not in saved["evidence"]
+        assert saved["evidence"]["sender_kind"] == "variant_chat"
+        duplicate, events = request(ws, "send", sender, "one", **message)
+        assert duplicate["result"]["message_id"] == saved["message_id"] and not events
+        select(ws, recipient)
+        received, _ = request(ws, "inbox", recipient, "read")
+        assert [row["message_id"] for row in received["result"]["messages"]] == [saved["message_id"]]
+        reply, _ = request(ws, "reply", recipient, "two", message_id=saved["message_id"],
+                           text="Confirmed", message_kind="result", delivery="follow_up")
+        assert reply["result"]["in_reply_to"] == saved["message_id"]
+        assert reply["result"]["target_peer_id"] == "chat:" + sender
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        frame(ws, "hello")
+        select(ws, sender)
+        lookup, events = request(ws, "inspect", sender, "look-up", lookup_request_id="one")
+        assert not events and lookup["result"]["state"] == "replied"
+        history, events = request(ws, "inbox", sender, "outbox", direction="outgoing",
+                                  newest=True, limit=20, before=0)
+        assert not events and history["result"]["direction"] == "outgoing"
+        assert [row["request_id"] for row in history["result"]["messages"]] == ["one"]
+    assert not provider.calls

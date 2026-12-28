@@ -51,7 +51,10 @@ fn preview(d: &Deck, now: Instant) -> (Panel, Value) {
     );
     assert!(req.get("credential_values").is_none() && p.check.is_none());
     let hash = p.form.plan().unwrap().digest;
-    let ack = accepted(&req, json!({"server_id":"sample","spec_digest":hash}));
+    let ack = accepted(
+        &req,
+        json!({"server_id":"sample","spec_digest":hash,"review_id":"a".repeat(48),"remaining_ms":120_000}),
+    );
     p.receive(d, &ack, now);
     let Review::Connect(plan) = &mut p.check.as_mut().unwrap().review else {
         panic!()
@@ -69,6 +72,8 @@ fn grant_requires_review_and_delivers_each_value_once() {
     let cmd = p.confirm(&d, now).unwrap();
     assert_ne!(cmd["request_id"], msg["request_id"]);
     assert_eq!(cmd["action"], "connect");
+    assert_eq!(cmd["review_id"], "a".repeat(48));
+    assert_eq!(cmd["approved"], true);
     assert!(p.saving());
     assert_eq!(cmd["server_id"], msg["server_id"]);
     assert_eq!(cmd["spec"], msg["spec"]);
@@ -250,7 +255,7 @@ fn credential_values_do_not_appear_in_paint_or_reopen() {
     let hash = p.form.plan().unwrap().digest;
     p.receive(
         &d,
-        &accepted(&req, json!({"server_id":"sample","spec_digest":hash})),
+        &accepted(&req, json!({"server_id":"sample","spec_digest":hash,"review_id":"a".repeat(48),"remaining_ms":120_000})),
         now,
     );
     let Review::Connect(plan) = &p.check.as_ref().unwrap().review else {
@@ -357,4 +362,23 @@ fn a_pending_connection_review_cannot_be_used_in_trial() {
     panel.trial = true;
     assert!(panel.confirm(&d, now).is_none());
     assert!(panel.check.is_none() && panel.pending.is_none());
+}
+
+#[test]
+fn missing_server_ticket_or_invalid_expiry_never_opens_confirmation() {
+    let d = active();
+    let now = Instant::now();
+    for (ticket, expiry) in [
+        (Value::Null, 120000),
+        (json!("bad"), 120000),
+        (json!("a".repeat(48)), 0),
+        (json!("a".repeat(48)), 120001),
+    ] {
+        let mut p = Panel::open(&d, false).unwrap();
+        p.form = form();
+        let req = p.prepare(&d, Action::Preview, now).unwrap();
+        let data = json!({"server_id":"sample","spec_digest":p.form.plan().unwrap().digest,"review_id":ticket,"remaining_ms":expiry});
+        p.receive(&d, &accepted(&req, data), now);
+        assert!(p.check.is_none() && p.confirm(&d, now).is_none());
+    }
 }

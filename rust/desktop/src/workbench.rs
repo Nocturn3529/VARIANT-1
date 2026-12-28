@@ -4,6 +4,10 @@ mod disk;
 #[cfg(windows)]
 #[path = "workbench/windows.rs"]
 mod disk;
+mod live;
+#[cfg(test)]
+mod retention_tests;
+pub(crate) mod search;
 #[cfg(all(test, not(windows)))]
 mod tests;
 #[cfg(all(unix, any(test, target_os = "linux")))]
@@ -17,7 +21,7 @@ mod windows_tests;
 use crate::deck::Summary;
 use disk::{Listing, Location, Node, Snapshot};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Error},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, channel},
@@ -43,6 +47,13 @@ pub(crate) struct Owner {
 }
 
 impl Owner {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn preview(chat: &str, root: PathBuf) -> Option<Self> {
+        (!chat.is_empty() && root.is_absolute()).then(|| Self {
+            chat: chat.into(),
+            root,
+        })
+    }
     pub fn from_chat(item: &Summary) -> Option<Self> {
         (!item.archived && !item.id.is_empty() && Path::new(&item.root).is_absolute()).then(|| {
             Self {
@@ -53,10 +64,19 @@ impl Owner {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct FileFind {
+    pub query: String,
+    pub index: usize,
+}
+
 pub(crate) struct Tab {
     pub id: Uuid,
     pub path: PathBuf,
     pub draft: String,
+    pub conflict: bool,
+    pub jump: Option<u32>,
+    pub find: Option<FileFind>,
     saved: Snapshot,
 }
 
@@ -70,6 +90,9 @@ impl Tab {
 pub(crate) struct Workspace {
     pub listing: Option<Listing>,
     pub tree: tree::Tree,
+    // Selection follows the path across a refresh, never the row number.
+    pub selected: Option<PathBuf>,
+    pub search: Option<search::Search>,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
     pub confirming: bool,
@@ -78,11 +101,15 @@ pub(crate) struct Workspace {
 
 pub(crate) enum Action {
     Refresh,
+    SearchHit(Box<search::Hit>),
+    Jump(changes::Jump),
     Up,
     Open(usize),
     Tree(Option<usize>, usize),
     #[cfg(target_os = "macos")]
     Rename(Box<Selection>, String),
+    #[cfg(target_os = "macos")]
+    Trash(Box<Selection>),
     Collapse,
     Select(Option<usize>),
     Reload,
@@ -93,7 +120,10 @@ pub(crate) enum Action {
 }
 
 enum Task {
+    SearchHit(Box<search::Hit>),
     List(PathBuf, Option<Node>),
+    Refresh(live::Scan),
+    Jump(changes::Jump),
     #[cfg(windows)]
     Enter(PathBuf, Node, Node),
     Expand(PathBuf, Node, #[cfg(windows)] Node),
@@ -101,10 +131,14 @@ enum Task {
     Save(PathBuf, Box<Snapshot>, String),
     #[cfg(target_os = "macos")]
     Rename(Box<Selection>, String, PathBuf, Node),
+    #[cfg(target_os = "macos")]
+    Trash(Box<Selection>, PathBuf, Node),
 }
 
 enum Done {
     List(Listing),
+    Refreshed(live::Update),
+    Jump(PathBuf, Snapshot, u32, Box<Listing>),
     Expanded(Listing),
     #[cfg(target_os = "macos")]
     Renamed(Option<Listing>),
@@ -118,6 +152,14 @@ impl Task {
             #[cfg(target_os = "macos")]
             Self::Rename(selected, name, base, node) => {
                 selected.rename(root, &name)?;
+                Ok(Done::Renamed(disk::list(root, &base, Some(node)).ok()))
+            }
+            Self::Refresh(scan) => scan.run(root).map(Done::Refreshed),
+            Self::Jump(jump) => jump.open(root),
+            Self::SearchHit(hit) => hit.open(root),
+            #[cfg(target_os = "macos")]
+            Self::Trash(selected, base, node) => {
+                selected.trash(root)?;
                 Ok(Done::Renamed(disk::list(root, &base, Some(node)).ok()))
             }
             Self::List(path, pin) => disk::list(root, &path, pin).map(Done::List),
@@ -154,21 +196,43 @@ impl Workspace {
         self.error = None;
         let confirmed = std::mem::take(&mut self.confirming);
         match action {
-            Action::Refresh => {
-                #[cfg(windows)]
-                if let Some(current) = &self.listing {
-                    return Some(Task::Enter(
-                        current.path.clone(),
-                        current.location.root,
-                        current.location.parent,
-                    ));
+            Action::SearchHit(hit) => {
+                let existing = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.path == hit.file.relative());
+                if let Some(i) = existing
+                    && self.tabs[i].dirty()
+                {
+                    if hit.line.is_some() {
+                        self.error = Some(
+                            "Save or discard your draft before opening a line from disk.".into(),
+                        );
+                    } else {
+                        self.active = Some(i);
+                    }
+                } else if self.tabs.len() >= 16 && existing.is_none() {
+                    self.error = Some("Close a tab before opening more files in this chat.".into());
+                } else {
+                    return Some(Task::SearchHit(hit));
                 }
-                let path = self
-                    .listing
-                    .as_ref()
-                    .map(|s| s.path.clone())
-                    .unwrap_or_default();
-                return Some(Task::List(path, None));
+            }
+            Action::Jump(jump) => {
+                if self.tabs.iter().any(|t| t.path == jump.path && t.dirty()) {
+                    self.error = Some(
+                        "Save or discard the open draft before jumping to the line on disk.".into(),
+                    );
+                } else if self.tabs.len() >= 16 && !self.tabs.iter().any(|t| t.path == jump.path) {
+                    self.error = Some("Close a tab before opening more files in this chat.".into());
+                } else {
+                    return Some(Task::Jump(jump));
+                }
+            }
+            Action::Refresh => {
+                return Some(
+                    live::Scan::capture(self)
+                        .map_or_else(|| Task::List(PathBuf::new(), None), Task::Refresh),
+                );
             }
             Action::Up => {
                 let listing = self.listing.as_ref()?;
@@ -183,6 +247,15 @@ impl Workspace {
                 return Some(Task::Rename(
                     selected,
                     name,
+                    listing.path.clone(),
+                    listing.location.root,
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            Action::Trash(selected) => {
+                let listing = self.listing.as_ref()?;
+                return Some(Task::Trash(
+                    selected,
                     listing.path.clone(),
                     listing.location.root,
                 ));
@@ -274,6 +347,21 @@ impl Workspace {
 
     fn complete(&mut self, result: io::Result<Done>) {
         match result {
+            Ok(Done::Refreshed(update)) => update.apply(self),
+            Ok(Done::Jump(path, saved, line, directory)) => {
+                if self.listing.is_none() {
+                    self.complete(Ok(Done::List(*directory)));
+                }
+                if self.tabs.iter().any(|t| t.path == path && t.dirty()) {
+                    self.error =
+                        Some("Save or discard the draft before opening the line on disk.".into());
+                    return;
+                }
+                self.complete(Ok(Done::File(path, saved)));
+                if let Some(index) = self.active {
+                    self.tabs[index].jump = Some(line);
+                }
+            }
             Ok(Done::Expanded(listing)) => {
                 if let Some(root) = self.listing.as_ref()
                     && !self.tree.add(root, listing)
@@ -290,10 +378,12 @@ impl Workspace {
                     self.complete(Ok(Done::List(listing)));
                 } else {
                     self.listing = None;
-                    self.error = Some("Renamed on disk. Refresh Files to see the new name.".into());
+                    self.error =
+                        Some("The change completed on disk. Refresh Files to see it.".into());
                 }
             }
             Ok(Done::List(listing)) => {
+                self.selected = None;
                 self.tree.reset(&listing);
                 self.listing = Some(listing);
                 self.active = None;
@@ -308,6 +398,7 @@ impl Workspace {
                     }
                     tab.draft.clone_from(&saved.text.body);
                     tab.saved = saved;
+                    tab.conflict = false;
                 }
             }
             Ok(Done::File(path, saved)) => {
@@ -319,6 +410,9 @@ impl Workspace {
                 let tab = Tab {
                     path,
                     draft: saved.text.body.clone(),
+                    jump: None,
+                    find: None,
+                    conflict: false,
                     saved,
                     id: Uuid::new_v4(),
                 };
@@ -339,17 +433,45 @@ struct Pending {
     rx: Receiver<io::Result<Done>>,
 }
 
+// A single workspace can retain sixteen pairs of 512 KiB editor buffers.
+// Keep recent owners in addition to any drafts and outstanding file work.
+const RECENT_WORKSPACES: usize = 8;
+
 #[derive(Default)]
 pub(crate) struct Files {
     pub changes: changes::Changes,
     pub open: bool,
     workspaces: HashMap<Owner, Workspace>,
+    recent: VecDeque<Owner>,
     pending: Option<Pending>,
+    watch: live::Watch,
 }
 
 impl Files {
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.changes.write_chat().is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn locks_review(&self, owner: &Owner) -> bool {
+        if self.busy() || self.dirty_count() != 0 {
+            return true;
+        }
+        let Some(patch) = &self.changes.patch else {
+            return true;
+        };
+        let target = owner.root.join(&patch.file.path);
+        self.workspaces.iter().any(|(root, ws)| {
+            ws.tabs.iter().any(|tab| {
+                let open = root.root.join(&tab.path);
+                open == target
+                    || open.as_os_str().eq_ignore_ascii_case(target.as_os_str())
+                    || patch
+                        .intent
+                        .as_ref()
+                        .is_some_and(|intent| intent.matches_snapshot(&tab.saved))
+            })
+        })
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -361,7 +483,8 @@ impl Files {
     }
 
     pub fn locked(&self, chat: &str) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.owner.chat == chat)
+        self.changes.write_chat() == Some(chat)
+            || self.pending.as_ref().is_some_and(|p| p.owner.chat == chat)
             || self
                 .workspaces
                 .iter()
@@ -370,8 +493,46 @@ impl Files {
 
     pub(crate) fn forget_project(&mut self, chat: &str) {
         if !self.locked(chat) {
+            self.watch.cancel();
             self.workspaces.retain(|owner, _| owner.chat != chat);
+            self.recent.retain(|owner| owner.chat != chat);
         }
+    }
+
+    fn trim(&mut self) {
+        if self.recent.len() <= RECENT_WORKSPACES {
+            return;
+        }
+        let mut rank = 0;
+        self.recent.retain(|owner| {
+            rank += 1;
+            if rank <= RECENT_WORKSPACES
+                || self.pending.as_ref().is_some_and(|p| p.owner == *owner)
+                || self
+                    .workspaces
+                    .get(owner)
+                    .is_some_and(|w| w.tabs.iter().any(Tab::dirty))
+            {
+                return true;
+            }
+            self.workspaces.remove(owner);
+            false
+        });
+    }
+
+    fn visit(&mut self, owner: &Owner) -> &mut Workspace {
+        if self.recent.front() != Some(owner) {
+            self.recent.retain(|o| o != owner);
+            self.recent.push_front(owner.clone());
+            self.trim();
+        }
+        self.workspaces.entry(owner.clone()).or_default()
+    }
+
+    pub fn has_tabs(&self, owner: &Owner) -> bool {
+        self.workspaces
+            .get(owner)
+            .is_some_and(|w| !w.tabs.is_empty())
     }
 
     pub fn workspace(&mut self, owner: &Owner) -> &mut Workspace {
@@ -383,7 +544,7 @@ impl Files {
         {
             self.start(owner, Action::Refresh);
         }
-        self.workspaces.entry(owner.clone()).or_default()
+        self.visit(owner)
     }
 
     pub fn file_view(
@@ -409,6 +570,22 @@ impl Files {
         if self.busy() {
             return;
         }
+        self.watch.cancel();
+        if let Action::SearchHit(hit) = &action
+            && hit.file.owner != *owner
+        {
+            self.visit(owner).error = Some("The search belongs to another project.".into());
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Action::Trash(selected) = &action
+            && (selected.owner != *owner
+                || self.changes.busy()
+                || !selected.can_rename(&self.workspaces, selected.name()))
+        {
+            self.visit(owner).error=Some("Close open tabs for this item, check the project and wait for Review to finish. Project roots cannot be trashed here.".into());
+            return;
+        }
         #[cfg(target_os = "macos")]
         if let Action::Rename(selected, name) = &action {
             let warning = if selected.owner != *owner || self.changes.busy() {
@@ -421,11 +598,11 @@ impl Files {
                 None
             };
             if let Some(message) = warning {
-                self.workspaces.entry(owner.clone()).or_default().error = Some(message.into());
+                self.visit(owner).error = Some(message.into());
                 return;
             }
         }
-        let state = self.workspaces.entry(owner.clone()).or_default();
+        let state = self.visit(owner);
         let Some(task) = state.request(action) else {
             return;
         };
@@ -465,5 +642,6 @@ impl Files {
             state.complete(done);
         }
         self.pending = None;
+        self.trim();
     }
 }

@@ -18,6 +18,15 @@ mod tests;
 
 #[cfg(test)]
 impl Browser {
+    pub(super) fn one_selected_file(path: &str) -> Self {
+        let mut browser = Self::files(path, 1);
+        let page = disk::scan(path, None, true).unwrap();
+        assert_eq!(page.files.len(), 1);
+        browser.page = Some(page);
+        browser.selection = vec![0];
+        browser
+    }
+
     pub(crate) fn verified(path: &str) -> Self {
         let (tx, result) = mpsc::channel();
         assert!(tx.send(Ok(Reply::Verified)).is_ok());

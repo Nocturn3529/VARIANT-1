@@ -18,30 +18,90 @@ fn status(changes: Option<&List>, path: &Path) -> Option<(&'static str, Color32)
 pub(super) enum Intent {
     Browse(Action),
     ChangeProject,
+    Toggle,
+    Search,
+    Submit,
     #[cfg(target_os = "macos")]
     Rename(Option<usize>, usize),
     #[cfg(target_os = "macos")]
     Reveal(Option<usize>, usize),
+    #[cfg(target_os = "macos")]
+    Trash(Option<usize>, usize),
     Preview(Option<usize>, usize),
     Attach(Option<usize>, usize),
 }
 
-fn image_path(path: &Path) -> bool {
+pub(super) fn media(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
-        ["png", "jpg", "jpeg"]
+        ["png", "jpg", "jpeg", "bmp", "ico", "pdf"]
             .iter()
             .any(|ext| s.eq_ignore_ascii_case(ext))
     })
 }
 
+pub(super) enum Access<'a> {
+    Project {
+        manager: &'a mut Manager,
+        changes: Option<&'a List>,
+        attach: bool,
+    },
+    #[cfg(target_os = "macos")]
+    ReadOnly,
+}
+
+pub(super) fn navigation(action: &Action, state: &Workspace) -> bool {
+    match *action {
+        Action::Collapse | Action::Refresh | Action::Up => true,
+        Action::Open(i) | Action::Tree(None, i) => state
+            .listing
+            .as_ref()
+            .and_then(|l| l.entries.get(i))
+            .is_some_and(|e| e.folder),
+        Action::Tree(Some(branch), i) => state
+            .tree
+            .child(branch)
+            .and_then(|l| l.entries.get(i))
+            .is_some_and(|e| e.folder),
+        _ => false,
+    }
+}
+
 pub(super) fn show(
     ui: &mut Ui,
-    manager: &mut Manager,
     state: &mut Workspace,
     project: &Path,
-    changes: Option<&List>,
-    attach: bool,
+    access: Access<'_>,
+    reader: Option<&mut reader::Reader>,
 ) -> Option<Intent> {
+    let (mut manager, changes, attach) = match access {
+        Access::Project {
+            manager,
+            changes,
+            attach,
+        } => (Some(manager), changes, attach),
+        #[cfg(target_os = "macos")]
+        Access::ReadOnly => (None, None, false),
+    };
+    let editable = manager.is_some();
+    let showing = reader.is_some();
+    let mut viewed = None;
+    let mut area = ui.available_rect_before_wrap();
+    if let Some(reader) = reader {
+        let (tree, preview) = reader.split(ui);
+        let mut pane = sub(ui, preview, "preview pane");
+        if let Some(intent) = reader.show(&mut pane, state, manager.as_deref_mut()) {
+            return Some(intent);
+        }
+        viewed = reader.selected();
+        area = tree?;
+    }
+    let mut tree = sub(ui, area, "project tree");
+    let ui = &mut tree;
+    if let Some(manager) = manager.as_deref_mut()
+        && let Some(search) = &mut state.search
+    {
+        return search::show(ui, manager, search);
+    }
     let mut intent = None;
     let root = state.listing.as_ref();
     let base = root
@@ -60,24 +120,39 @@ pub(super) fn show(
             Vec2::splat(24.),
         )
     };
-    if tool(ui, "Collapse folders", button(0.), Icon::Collapse, false).clicked()
+    let toggle = tool(ui, "Toggle preview", button(0.), Icon::Dock, showing)
+        .on_hover_text("Space on a file to preview it");
+    if let Some(manager) = manager.as_deref_mut() {
+        manager.watch("Toggle preview", &toggle);
+    }
+    if toggle.clicked() {
+        return Some(Intent::Toggle);
+    }
+    if tool(ui, "Collapse folders", button(1.), Icon::Collapse, false).clicked()
         && state.tree.expanded()
     {
         intent = Some(Intent::Browse(Action::Collapse));
     }
-    if tool(ui, "Refresh files", button(1.), Icon::Refresh, false).clicked() {
+    if tool(ui, "Refresh files", button(2.), Icon::Refresh, false).clicked() {
         intent = Some(Intent::Browse(Action::Refresh));
     }
     let mut focus = false;
-    if tool(
+    let filter = tool(
         ui,
         "Filter loaded files",
-        button(2.),
+        button(3.),
         Icon::Search,
         state.tree.filter.is_some(),
     )
-    .clicked()
-    {
+    .on_hover_text(if editable {
+        "Filter loaded files or search the entire project"
+    } else {
+        "Filter loaded files"
+    });
+    if let Some(m) = manager.as_deref_mut() {
+        m.watch("Filter loaded files", &filter);
+    }
+    if filter.clicked() {
         if state.tree.filter.is_some() {
             state.tree.filter = None;
         } else {
@@ -102,17 +177,23 @@ pub(super) fn show(
     }
     let project_rect = Rect::from_min_max(
         pos2(start, bar.top()),
-        pos2(button(2.).left() - 3., bar.bottom()),
+        pos2((button(3.).left() - 3.).max(start), bar.bottom()),
     );
     let folder = ui.interact(
         project_rect,
         ui.make_persistent_id("project name"),
-        Sense::click(),
+        if editable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
-    if folder.hovered() || folder.has_focus() {
+    if editable && (folder.hovered() || folder.has_focus()) {
         p.rect_filled(project_rect, 0., RAISED);
     }
-    symbol(&p, pos2(start + 10., bar.center().y), Icon::Folder, MUTED);
+    if project_rect.width() >= 20. {
+        symbol(&p, pos2(start + 10., bar.center().y), Icon::Folder, MUTED);
+    }
     fit(
         &p,
         Rect::from_min_max(project_rect.min + vec2(23., 0.), project_rect.max),
@@ -120,15 +201,30 @@ pub(super) fn show(
         11.5,
         SECONDARY,
     );
-    folder.widget_info(|| {
-        WidgetInfo::labeled(Role::Button, folder.enabled(), "Choose project folder")
-    });
-    if folder
-        .on_hover_text(format!("{}\nChoose project folder", directory.display()))
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
+    if editable {
+        folder.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, folder.enabled(), "Choose project folder")
+        });
+        if folder
+            .on_hover_text(format!("{}\nChoose project folder", directory.display()))
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+        {
+            intent = Some(Intent::ChangeProject);
+        }
+    } else {
+        folder.on_hover_text(directory.display().to_string());
+    }
+    let rows_id = ui.make_persistent_id("file rows");
+    if ui.is_enabled()
+        && state
+            .selected
+            .as_ref()
+            .is_some_and(|p| ui.memory(|m| m.has_focus(rows_id.with(p))))
+        && ui.input_mut(|input| take_key(input, Modifiers::COMMAND, Key::F))
     {
-        intent = Some(Intent::ChangeProject);
+        state.tree.filter.get_or_insert_default();
+        focus = true;
     }
     if let Some(query) = &mut state.tree.filter {
         let input = ui.add(
@@ -139,6 +235,13 @@ pub(super) fn show(
         );
         if focus {
             input.request_focus();
+        }
+        if let Some(manager) = manager.as_deref_mut() {
+            let search = ui.add_enabled(root.is_some(), Button::new("Search project…"));
+            manager.watch("Search project", &search);
+            if search.clicked() {
+                return Some(Intent::Search);
+            }
         }
     }
     let Some(root) = root else {
@@ -163,8 +266,11 @@ pub(super) fn show(
             .rows
             .iter()
             .filter(|r| {
-                listing(r.parent).entries[r.index]
-                    .name
+                let dir = listing(r.parent);
+                let entry = &dir.entries[r.index];
+                dir.path
+                    .join(&entry.name)
+                    .to_string_lossy()
                     .to_lowercase()
                     .contains(&query)
             })
@@ -183,32 +289,78 @@ pub(super) fn show(
         });
         return intent;
     }
+    let at = |i: usize| {
+        if query.is_empty() {
+            &state.tree.rows[i]
+        } else {
+            filtered[i]
+        }
+    };
+    let path_at = |i| {
+        let r = at(i);
+        let parent = listing(r.parent);
+        parent.path.join(&parent.entries[r.index].name)
+    };
+    let row_height = if query.is_empty() { 25. } else { 38. };
+    let page = ((ui.available_height() / row_height).floor() as usize).max(1);
     ui.spacing_mut().item_spacing.y = 0.;
     ScrollArea::vertical()
         .id_salt(("file tree", base, &query))
-        .show_rows(ui, 25., count, |ui, range| {
+        // Home and End must render the newly focused row by the next frame.
+        .animated(false)
+        .min_scrolled_height(1.)
+        .show_rows(ui, row_height, count, |ui, range| {
             for i in range {
-                let row = if query.is_empty() {
-                    &state.tree.rows[i]
-                } else {
-                    filtered[i]
-                };
+                let row = at(i);
                 let parent = listing(row.parent);
                 let entry = &parent.entries[row.index];
                 let path = parent.path.join(&entry.name);
                 let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 25.), Sense::hover());
-                let hit = ui.interact(rect, ui.make_persistent_id(("file", &path)), Sense::click());
-                if row.parent.is_none() {
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
+                let id = rows_id.with(&path);
+                let hit = ui.interact(rect, id, Sense::click());
+                if row.parent.is_none()
+                    && let Some(manager) = manager.as_deref_mut()
+                {
                     manager.watch(&format!("File row {}", row.index), &hit);
+                }
+                if hit.clicked() || hit.gained_focus() || hit.secondary_clicked() {
+                    state.selected = Some(path.clone());
                 }
                 let p = ui.painter_at(rect);
                 let tab = state.tabs.iter().find(|tab| tab.path == path);
-                if hit.hovered() || hit.has_focus() {
-                    p.rect_filled(rect, 0., RAISED);
+                let active = viewed == Some(path.as_path());
+                let selected = state.selected.as_ref() == Some(&path);
+                if hit.hovered() || hit.has_focus() || selected {
+                    p.rect_filled(rect, 0., if selected { RAISED } else { PANEL });
                 }
-                let depth = (row.depth as f32 * 14.).min((rect.width() - 132.).max(0.));
-                let left = rect.left_center() + vec2(depth, 0.);
+                if active {
+                    p.rect_filled(
+                        rect.with_max_x(rect.left() + 2.).shrink2(vec2(0., 4.)),
+                        0.,
+                        GREEN,
+                    );
+                }
+                let depth = if query.is_empty() {
+                    (row.depth as f32 * 14.).min((rect.width() - 132.).max(0.))
+                } else {
+                    0.
+                };
+                let left = rect.left_top() + vec2(depth, 12.5);
+                if !query.is_empty() {
+                    let dir = if parent.path.as_os_str().is_empty() {
+                        ".".into()
+                    } else {
+                        parent.path.to_string_lossy()
+                    };
+                    fit(
+                        &p,
+                        Rect::from_min_max(rect.min + vec2(37., 20.), rect.max - vec2(4., 1.)),
+                        &dir,
+                        10.5,
+                        MUTED,
+                    );
+                }
                 if entry.folder {
                     symbol(
                         &p,
@@ -260,13 +412,15 @@ pub(super) fn show(
                 }
                 fit(
                     &p,
-                    Rect::from_min_max(pos2(left.x + 37., rect.top()), pos2(end, rect.bottom())),
+                    Rect::from_min_max(pos2(left.x + 37., rect.top()), pos2(end, rect.top() + 25.)),
                     &entry.name,
                     12.,
                     if tab.is_some() { PAPER } else { SECONDARY },
                 );
-                hit.widget_info(|| WidgetInfo::labeled(Role::Button, hit.enabled(), &entry.name));
-                let view_image = !entry.folder && image_path(&path);
+                hit.widget_info(|| {
+                    WidgetInfo::selected(Role::Button, hit.enabled(), selected, &entry.name)
+                });
+                let view_image = !entry.folder && (!editable || media(&path));
                 let open = || {
                     if view_image {
                         Intent::Preview(row.parent, row.index)
@@ -287,7 +441,10 @@ pub(super) fn show(
                     "Open file"
                 };
                 #[cfg(target_os = "macos")]
-                if hit.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)) {
+                if editable
+                    && hit.has_focus()
+                    && ui.input_mut(|i| take_key(i, Modifiers::NONE, Key::F2))
+                {
                     intent = Some(Intent::Rename(row.parent, row.index));
                 }
                 hit.context_menu(|ui| {
@@ -295,10 +452,25 @@ pub(super) fn show(
                         intent = Some(open());
                         ui.close();
                     }
-                    if !entry.folder
+                    if !entry.folder && !view_image && ui.button("Open preview").clicked() {
+                        intent = Some(Intent::Preview(row.parent, row.index));
+                        ui.close();
+                    }
+                    if editable
                         && ui
-                            .add_enabled(attach, Button::new("Attach to chat"))
-                            .on_hover_text("Attach the saved file from disk")
+                            .add_enabled(
+                                attach,
+                                Button::new(if entry.folder {
+                                    "Add folder path to draft"
+                                } else {
+                                    "Attach to chat"
+                                }),
+                            )
+                            .on_hover_text(if entry.folder {
+                                "Add only the project-relative path. No files are attached."
+                            } else {
+                                "Attach the saved file from disk"
+                            })
                             .clicked()
                     {
                         intent = Some(attachment());
@@ -320,7 +492,11 @@ pub(super) fn show(
                         }
                     }
                     #[cfg(target_os = "macos")]
-                    {
+                    if editable {
+                        if ui.button("Move to Trash…").clicked() {
+                            intent = Some(Intent::Trash(row.parent, row.index));
+                            ui.close();
+                        }
                         if ui.button("Reveal in Finder").clicked() {
                             intent = Some(Intent::Reveal(row.parent, row.index));
                             ui.close();
@@ -332,20 +508,102 @@ pub(super) fn show(
                         }
                     }
                 });
-                let tip = if !entry.folder && attach {
+                let tip = if entry.folder && attach {
+                    format!(
+                        "{}\nShift-click to add only the folder path to the draft",
+                        path.display()
+                    )
+                } else if attach {
                     format!("{}\nShift-click to attach the saved file", path.display())
                 } else {
                     path.display().to_string()
                 };
-                if hit
+                let hit = hit
                     .on_hover_text(tip)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    if !entry.folder && ui.input(|i| i.modifiers.shift) {
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let key = if hit.has_focus() && ui.is_enabled() && !Popup::is_any_open(ui.ctx()) {
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            id,
+                            EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    ui.input_mut(|input| {
+                        [
+                            Key::ArrowUp,
+                            Key::ArrowDown,
+                            Key::ArrowLeft,
+                            Key::ArrowRight,
+                            Key::Home,
+                            Key::End,
+                            Key::PageUp,
+                            Key::PageDown,
+                            Key::Space,
+                            Key::Enter,
+                        ]
+                        .into_iter()
+                        .find(|&k| take_key(input, Modifiers::NONE, k))
+                    })
+                } else {
+                    None
+                };
+                if let Some(key) = key {
+                    let target = match key {
+                        Key::ArrowUp => i.checked_sub(1),
+                        Key::ArrowDown => Some(i + 1),
+                        Key::Home => Some(0),
+                        Key::End => Some(count - 1),
+                        Key::PageUp => Some(i.saturating_sub(page)),
+                        Key::PageDown => Some((i + page).min(count - 1)),
+                        Key::ArrowLeft if row.children.is_none() => {
+                            (0..i).rev().find(|&j| path_at(j) == parent.path)
+                        }
+                        Key::ArrowRight if row.children.is_some() => {
+                            (i + 1 < count && at(i + 1).parent == row.children).then_some(i + 1)
+                        }
+                        Key::ArrowLeft | Key::ArrowRight | Key::Space if entry.folder => {
+                            intent = Some(open());
+                            None
+                        }
+                        Key::Space => {
+                            intent = Some(if active {
+                                Intent::Toggle
+                            } else {
+                                Intent::Preview(row.parent, row.index)
+                            });
+                            None
+                        }
+                        Key::Enter => {
+                            intent = Some(open());
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(next) = target.filter(|&j| j < count && j != i) {
+                        let path = path_at(next);
+                        ui.memory_mut(|m| m.request_focus(rows_id.with(&path)));
+                        state.selected = Some(path);
+                        ui.scroll_to_rect(
+                            rect.translate(vec2(0., (next as f32 - i as f32) * row_height)),
+                            None,
+                        );
+                        let dest = at(next);
+                        if showing && !listing(dest.parent).entries[dest.index].folder {
+                            intent = Some(Intent::Preview(dest.parent, dest.index));
+                        }
+                    }
+                } else if hit.clicked() {
+                    hit.request_focus();
+                    if ui.input(|i| i.modifiers.shift) {
                         if attach {
                             intent = Some(attachment());
                         }
+                    } else if showing && !entry.folder && !hit.double_clicked() {
+                        intent = Some(Intent::Preview(row.parent, row.index));
                     } else {
                         intent = Some(open());
                     }

@@ -88,6 +88,7 @@ pub(super) struct Request<'a> {
     pub(super) run_id: &'a str,
     pub(super) goal_id: &'a str,
     pub(super) source: &'a str,
+    pub(super) correction: bool,
     pub(super) route: &'a Value,
     pub(super) profile: &'a ChatProfile,
     pub(super) history: &'a [Value],
@@ -161,6 +162,7 @@ pub(super) struct Recording {
     receipt: watch::Receiver<Value>,
     first_token_ms: Option<f64>,
     pub(super) output_started: bool,
+    pub(super) generated_content: bool,
     state: Arc<Mutex<State>>,
     published: Option<Instant>,
 }
@@ -296,6 +298,7 @@ impl Telemetry {
             receipt,
             first_token_ms: None,
             output_started: false,
+            generated_content: false,
             state: self.state.clone(),
             published: None,
         }
@@ -306,7 +309,7 @@ impl Telemetry {
         mut record: Recording,
         measured: &Usage,
         disposition: super::driver::Outcome,
-    ) -> Value {
+    ) -> (Value, bool) {
         let duration = record.created.elapsed().as_secs_f64();
         let outcome = disposition.status();
         let mut observed = record.receipt.borrow().clone();
@@ -346,16 +349,15 @@ impl Telemetry {
         frame["duration_s"] = duration.into();
         let completed = frame.clone();
         let config = self.config.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let confirmed = tokio::task::spawn_blocking(move || {
             let id = field(&completed, "manifest_id");
+            let mut confirmed = false;
             if let Ok(mut state) = record.state.lock() {
                 state.unconfirmed_aggregates = state.unconfirmed_aggregates.saturating_add(1);
                 if let (Some(ledger), Some(ordinal)) = (&mut state.ledger, record.ordinal) {
-                    if ledger
-                        .patch(ordinal, id, &counts, Some((outcome, duration, &identity)))
-                        .is_err()
-                    {
-                        state.failures += 1;
+                    match ledger.patch(ordinal, id, &counts, Some((outcome, duration, &identity))) {
+                        Ok(updated) => confirmed = updated,
+                        Err(_) => state.failures += 1,
                     }
                 }
                 if let Some(old) = state
@@ -377,9 +379,11 @@ impl Telemetry {
             } else if let Ok(mut state) = record.state.lock() {
                 state.unconfirmed_aggregates = state.unconfirmed_aggregates.saturating_sub(1);
             }
+            confirmed
         })
-        .await;
-        frame
+        .await
+        .unwrap_or(false);
+        (frame, confirmed)
     }
 
     pub(super) async fn forget(&self, owner: &str) {

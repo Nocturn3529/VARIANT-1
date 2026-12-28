@@ -4,6 +4,7 @@ mod attachments;
 mod budget;
 mod builtin;
 mod catalog;
+pub mod chatgpt;
 mod client;
 mod desktop;
 mod discovery;
@@ -294,12 +295,22 @@ impl ChatStream {
         if let Some(raw) = choice.get_mut("delta").and_then(Value::as_object_mut) {
             delta.content = take_text(raw.remove("content"));
             delta.refusal = take_text(raw.remove("refusal"));
-            delta.reasoning = ["reasoning_content", "reasoning", "thinking"]
+            if !["redacted", "encrypted", "private"]
+                .iter()
+                .any(|k| raw.get(*k) == Some(&Value::Bool(true)))
+            {
+                delta.reasoning = [
+                    "reasoning_content",
+                    "reasoning",
+                    "reasoning_text",
+                    "thinking",
+                ]
                 .into_iter()
                 .map(|key| take_text(raw.remove(key)))
                 .find(|text| !text.is_empty())
                 .unwrap_or_default();
-            delta.reasoning_details = raw.remove("reasoning_details").unwrap_or_default();
+                delta.reasoning_details = raw.remove("reasoning_details").unwrap_or_default();
+            }
             delta.tool_calls = raw.remove("tool_calls").unwrap_or_default();
         }
         if !delta.tool_calls.is_null() && !delta.tool_calls.is_array() {

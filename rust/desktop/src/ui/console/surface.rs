@@ -79,8 +79,8 @@ fn paint(
     canvas: Rect,
     step: Vec2,
     screen: &Screen,
-    selection: Option<[(usize, usize); 2]>,
-    focused: bool,
+    direct: &crate::console::Direct,
+    search: Option<&crate::console::search::Search>,
     font: &FontId,
 ) {
     let clip = ui.clip_rect().intersect(canvas);
@@ -91,7 +91,7 @@ fn paint(
     let right = ((visible.right() / step.x).ceil() as usize).min(screen.columns());
     let p = ui.painter();
     let cursor = screen.cursor();
-    let selection = selection.map(|[a, b]| a.min(b)..=a.max(b));
+    let selection = direct.selection.map(|[a, b]| a.min(b)..=a.max(b));
     for y in start..end {
         let Some(row) = screen.line(y) else { continue };
         for x in left..right {
@@ -104,6 +104,10 @@ fn paint(
             let (mut fg, mut bg) = colors(style, screen.reverse);
             let pos = canvas.min + vec2(x as f32 * step.x, y as f32 * step.y);
             let rect = Rect::from_min_size(pos, vec2(step.x * f32::from(width), step.y));
+            if let Some(active) = search.and_then(|s| s.highlight((y, x))) {
+                fg = if active { INK } else { PAPER };
+                bg = find::highlight(active);
+            }
             if selection.as_ref().is_some_and(|range| {
                 range.contains(&(y, x)) || width == 2 && range.contains(&(y, x + 1))
             }) {
@@ -114,7 +118,7 @@ fn paint(
                 p.rect_filled(rect, 0., bg);
             }
             if cursor == Some((x, y)) || (width == 2 && cursor == Some((x + 1, y))) {
-                if !focused {
+                if !direct.focused {
                     p.rect_stroke(rect, 0., (1., MUTED), StrokeKind::Inside);
                 } else {
                     match screen.shape {
@@ -151,21 +155,53 @@ fn paint(
     }
 }
 
+fn cell_size(ui: &Ui, font: &FontId) -> Vec2 {
+    let measure = ui
+        .painter()
+        .layout_no_wrap("M".into(), font.clone(), PAPER)
+        .size();
+    vec2(measure.x.max(6.), (measure.y + 2.).ceil().max(15.))
+}
+
+fn grid_fit(bounds: Vec2, step: Vec2, lines: usize, bar: f32) -> Option<Dimensions> {
+    if !bounds.is_finite() || !step.is_finite() || step.x <= 0. || step.y <= 0. {
+        return None;
+    }
+    let rows = ((bounds.y / step.y).floor() as u16).min(500);
+    let width = bounds.x - if lines > usize::from(rows) { bar } else { 0. };
+    let cols = ((width / step.x).floor() as u16).min(1000);
+    (rows >= 1 && cols >= 2).then_some(Dimensions { cols, rows })
+}
+
+pub(super) fn fit(ui: &Ui, bounds: Rect, screen: &Screen) -> Option<Dimensions> {
+    grid_fit(
+        bounds.intersect(ui.clip_rect()).size(),
+        cell_size(ui, &FontId::monospace(12.)),
+        if screen.alternate_screen() {
+            0
+        } else {
+            screen.rows()
+        },
+        ui.spacing().scroll.allocated_width(),
+    )
+}
+
 pub(super) fn show(ui: &mut Ui, console: &mut Console, deck: &Deck, manager: &mut Manager) {
     let Some(id) = keys::screen_id(console, deck) else {
         return;
     };
-    let live = console.can_type() && !console.confirming() && ui.is_enabled();
+    let live = console.can_type()
+        && !console.confirming()
+        && console.output.search.is_none()
+        && ui.is_enabled();
+    let jump = console.output.search.as_mut().and_then(|s| s.take_jump());
+    let latest = std::mem::take(&mut console.output.jump_bottom);
     let Some(screen) = console.output.screen.as_ref() else {
         return;
     };
     let direct = &mut console.direct;
     let font = FontId::monospace(12.);
-    let measure = ui
-        .painter()
-        .layout_no_wrap("M".into(), font.clone(), PAPER)
-        .size();
-    let step = vec2(measure.x.max(6.), (measure.y + 2.).ceil().max(15.));
+    let step = cell_size(ui, &font);
     let dims = vec2(
         step.x * screen.columns() as f32,
         step.y * screen.rows() as f32,
@@ -175,9 +211,23 @@ pub(super) fn show(ui: &mut Ui, console: &mut Console, deck: &Deck, manager: &mu
     ScrollArea::both()
         .id_salt(("terminal screen", id, screen.alternate_screen()))
         .auto_shrink([false, false])
-        .stick_to_bottom(!screen.alternate_screen())
+        .stick_to_bottom(!screen.alternate_screen() && console.output.search.is_none())
         .show_viewport(ui, |ui, view| {
             let canvas = ui.allocate_space(dims.max(view.size())).1;
+            if latest {
+                ui.scroll_to_rect(
+                    Rect::from_min_size(canvas.left_bottom() - vec2(0., step.y), step),
+                    Some(Align::BOTTOM),
+                );
+            } else if let Some((y, x)) = jump {
+                ui.scroll_to_rect(
+                    Rect::from_min_size(
+                        canvas.min + vec2(x as f32 * step.x, y as f32 * step.y),
+                        step,
+                    ),
+                    Some(Align::Center),
+                );
+            }
             let hit = ui.interact(
                 canvas.intersect(ui.clip_rect()),
                 id,
@@ -209,8 +259,10 @@ pub(super) fn show(ui: &mut Ui, console: &mut Console, deck: &Deck, manager: &mu
                 };
                 direct.selection = Some([clamp(cell_at(a)), clamp(cell_at(b))]);
             }
-            if !hit.has_focus() || !ui.is_enabled() {
+            if !ui.is_enabled() {
                 direct.reset();
+            } else if !hit.has_focus() {
+                direct.blur();
             } else if !live
                 && let Some([a, b]) = direct.selection
                 && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)))
@@ -265,17 +317,75 @@ pub(super) fn show(ui: &mut Ui, console: &mut Console, deck: &Deck, manager: &mu
                 canvas,
                 step,
                 screen,
-                direct.selection,
-                direct.focused,
+                direct,
+                console.output.search.as_ref(),
                 &font,
             );
             hit.on_hover_cursor(CursorIcon::Text);
         });
 }
 
+pub(super) fn watch(ui: &mut Ui, screen: &Screen) {
+    let font = FontId::monospace(12.);
+    let step = cell_size(ui, &font);
+    let dims = vec2(
+        step.x * screen.columns() as f32,
+        step.y * screen.rows() as f32,
+    );
+    ui.painter().rect_filled(ui.max_rect(), 0., INK);
+    ScrollArea::both()
+        .auto_shrink([false, false])
+        .stick_to_bottom(!screen.alternate_screen())
+        .show_viewport(ui, |ui, view| {
+            let canvas = ui.allocate_space(dims.max(view.size())).1;
+            paint(
+                ui,
+                canvas,
+                step,
+                screen,
+                &crate::console::Direct::default(),
+                None,
+                &font,
+            );
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_counts_complete_cells_and_reserves_only_the_needed_scrollbar() {
+        let step = vec2(7.5, 17.);
+        let full = vec2(600., 340.);
+        assert_eq!(
+            grid_fit(full, step, 20, 10.),
+            Some(Dimensions { cols: 80, rows: 20 })
+        );
+        assert_eq!(
+            grid_fit(full, step, 21, 10.),
+            Some(Dimensions { cols: 78, rows: 20 })
+        );
+        assert_eq!(
+            grid_fit(vec2(299., 339.), step, 21, 0.),
+            Some(Dimensions { cols: 39, rows: 19 })
+        );
+        assert_eq!(
+            grid_fit(vec2(10_000., 20_000.), step, 0, 0.),
+            Some(Dimensions {
+                cols: 1000,
+                rows: 500
+            })
+        );
+        for tiny in [
+            vec2(14., 17.),
+            vec2(15., 16.),
+            Vec2::ZERO,
+            Vec2::splat(f32::NAN),
+        ] {
+            assert!(grid_fit(tiny, step, 0, 0.).is_none());
+        }
+    }
 
     #[test]
     fn palette_inversion_and_truecolor_preserve_declared_cell_attributes() {

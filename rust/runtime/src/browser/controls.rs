@@ -1,7 +1,7 @@
 use super::{
     elements::{stale, Observation},
     field,
-    protocol::Wire,
+    protocol::{PageFailure, Wire},
     settings,
 };
 use anyhow::{ensure, Context, Result};
@@ -288,7 +288,7 @@ pub(super) async fn navigate(
             json!({"waitUntil":"domcontentloaded","timeout":timeout}),
         )
         .await?;
-    let current = wire.page(page).context("Missing browser tab.")?;
+    let current = wire.page(page).context(PageFailure::Unconfirmed)?;
     Ok(
         json!({"navigated":action=="reload" || current.epoch!=epoch || result["response"].is_object()}),
     )
@@ -363,9 +363,6 @@ pub(super) async fn select(
     let mut expected = chosen;
     expected.sort_by_key(|c| c.0);
     let expected: Vec<_> = expected.into_iter().map(|(_, value, _)| value).collect();
-    ensure!(
-        selected == json!(expected),
-        "Browser selection was not confirmed."
-    );
+    ensure!(selected == json!(expected), PageFailure::Unconfirmed);
     Ok(json!({"value":selected}))
 }

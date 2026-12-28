@@ -1,6 +1,6 @@
 use super::{
     field,
-    protocol::{guid, Wire},
+    protocol::{guid, PageFailure, Wire},
 };
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -231,7 +231,7 @@ impl Observation {
             .context("Missing browser targets.")?;
         ensure!(
             wire.page(page).is_some_and(|p| p.epoch == epoch),
-            "Document changed."
+            PageFailure::Stale
         );
         let elements = self.bind(epoch, properties, rows, managed, |handle| {
             wire.element(handle)
@@ -418,7 +418,7 @@ pub(super) async fn capture(wire: &mut Wire, page: &str, timeout: u64) -> Result
         .context("Invalid screenshot.")?;
     ensure!(
         wire.page(page).is_some_and(|p| p.epoch == epoch),
-        "Document changed during capture."
+        PageFailure::Stale
     );
     let raw = STANDARD.decode(data)?;
     let image = image::ImageReader::with_format(std::io::Cursor::new(raw), image::ImageFormat::Png);

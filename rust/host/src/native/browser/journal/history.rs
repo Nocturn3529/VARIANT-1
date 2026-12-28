@@ -99,7 +99,7 @@ impl Request<'_> {
         &self,
         operation: &Operation,
     ) -> Result<Value> {
-        let journal = self.browser.journal.clone().context(INVALID)?;
+        let journal = self.browser.journal.get().cloned().context(INVALID)?;
         let scope = self.journal_scope()?;
         let (target, epoch) = (operation.target().to_owned(), operation.record.epoch);
         ensure!(epoch > 0 && operation.record.action == "read", INVALID);

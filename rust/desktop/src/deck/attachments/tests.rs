@@ -103,7 +103,50 @@ fn rejected_messages_restore_the_reviewed_draft_without_silent_resubmission() {
     deck.chats.get_mut("a").unwrap().draft = "A new, unrelated draft".into();
     deck.failed_send(&last);
     assert!(deck.current().unwrap().files.is_empty());
-    assert!(deck.current().unwrap().notice.contains("Reselect"));
+    let chat = deck.chats.get_mut("a").unwrap();
+    assert_eq!(chat.draft, "A new, unrelated draft");
+    assert_eq!(chat.rejected.first().unwrap().text, "Read this");
+    assert_eq!(chat.rejected.first().unwrap().files.items().len(), 2);
+    chat.resolve_held(true);
+    assert!(chat.files.is_empty(), "explicit review required");
+    chat.rejected.reviewing = true;
+    chat.resolve_held(true);
+    assert_eq!(chat.files.items().len(), 2);
+    assert_eq!(chat.draft, "Read this");
+    assert!(chat.pending.is_none());
+    let saved = chat.rejected.first().unwrap();
+    assert_eq!(saved.text, "A new, unrelated draft");
+    assert!(saved.files.is_empty());
+    chat.rejected.reviewing = true;
+    chat.resolve_held(true);
+    assert!(chat.files.is_empty());
+    assert_eq!(chat.draft, "A new, unrelated draft");
+    chat.rejected.reviewing = true;
+    chat.resolve_held(false);
+    assert!(!chat.has_rejected());
+    assert!(chat.pending.is_none());
+}
+
+#[test]
+fn held_attachments_do_not_cross_chats_or_automatically_send_after_reconnection() {
+    let mut deck = ready();
+    let chat = deck.chats.get_mut("a").unwrap();
+    chat.files.add(pair()).unwrap();
+    chat.draft = "Original".into();
+    let sent = deck.submit().unwrap();
+    deck.chats.get_mut("a").unwrap().draft = "Next".into();
+    let replies =
+        deck.ingest(json!({"type":"chat:rejected","session_id":"a","ticket_id":sent["ticket_id"]}));
+    assert!(replies.iter().all(|r| r["type"] != "chat"));
+    deck.offline();
+    assert!(deck.chats["a"].has_rejected());
+    assert!(!deck.chats.entry("b".into()).or_default().has_rejected());
+    let mut detached = Chat::default();
+    detached.take_rejected(deck.chats.get_mut("a").unwrap());
+    assert!(!deck.chats["a"].has_rejected());
+    assert_eq!(detached.rejected.first().unwrap().files.items().len(), 2);
+    assert!(!detached.rejected.reviewing);
+    assert!(detached.pending.is_none());
 }
 
 #[test]

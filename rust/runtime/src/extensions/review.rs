@@ -56,6 +56,10 @@ fn revision(db: &Connection) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
+pub(super) fn current_revision(db: &Connection) -> Result<String> {
+    Ok(super::sha(&revision(db)?))
+}
+
 impl PluginInventory {
     pub fn items(&self) -> &[Value] {
         &self.items
@@ -123,6 +127,21 @@ impl PluginInventory {
 }
 
 impl Extensions {
+    /// Scope one approved operation to its reviewed catalog, including any
+    /// transactions after staging a package or building its environment.
+    pub fn at_reviewed_revision(&self, expected: &str) -> Result<Self> {
+        ensure!(
+            self.reviewed_revision.is_none()
+                && self.review_installed()?.activation_revision() == expected,
+            CHANGED
+        );
+        let mut scoped = self.clone();
+        scoped.reviewed_revision = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            expected.to_owned(),
+        )));
+        Ok(scoped)
+    }
+
     pub fn review_installed(&self) -> Result<PluginInventory> {
         let mut db = catalog::connect(&self.root, false)?;
         let tx = db.transaction()?;
@@ -131,7 +150,7 @@ impl Extensions {
         Ok(result)
     }
 
-    fn verify_installed(
+    pub(super) fn verify_installed(
         &self,
         db: &Connection,
         id: &str,

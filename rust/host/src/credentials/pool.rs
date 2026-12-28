@@ -3,6 +3,7 @@ use super::{
     Lease, Result,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
@@ -94,6 +95,17 @@ impl Entry {
         })
     }
 
+    // Process-only scope. Neither the plaintext key nor this digest belongs in a
+    // request, session identity, log, or usage receipt. Rotating a slot breaks the tie.
+    fn cooldown_slot(&self) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"variant1.credential.slot.v1\0");
+        digest.update(self.id.as_bytes());
+        digest.update([0]);
+        digest.update(self.token.as_bytes());
+        digest.finalize().into()
+    }
+
     fn eligible(&self, now: u64) -> bool {
         self.enabled && self.cooldown_until <= now && self.expires_at.is_none_or(|end| now < end)
     }
@@ -161,6 +173,19 @@ impl Pool {
         })
     }
 
+    fn next(&self, now: u64) -> Option<(&Entry, usize)> {
+        let mut ready = self.records.iter().filter(|row| row.eligible(now));
+        let count = ready.clone().count();
+        if count == 0 {
+            return None;
+        }
+        let offset = match self.strategy {
+            Strategy::Priority => 0,
+            Strategy::RoundRobin => self.cursor % count,
+        };
+        Some((ready.nth(offset)?, (offset + 1) % count))
+    }
+
     fn resolve(
         &mut self,
         store: &CredentialStore,
@@ -169,16 +194,9 @@ impl Pool {
         now: u64,
         source: Option<CredentialSource>,
     ) -> Result<Option<Lease>> {
-        let mut ready = self.records.iter().filter(|row| row.eligible(now));
-        let count = ready.clone().count();
-        if count == 0 {
+        let Some((row, next)) = self.next(now) else {
             return Ok(None);
-        }
-        let offset = match self.strategy {
-            Strategy::Priority => 0,
-            Strategy::RoundRobin => self.cursor % count,
         };
-        let row = ready.nth(offset).ok_or(INVALID)?;
         let bound = row.destination.as_ref().or(self.base.as_ref());
         if bound.is_some_and(|value| value != approved)
             || (source == Some(CredentialSource::Inference) && bound.is_none())
@@ -189,6 +207,7 @@ impl Pool {
         let lease = Lease {
             provider: key.to_owned(),
             credential_id: row.id.clone(),
+            cooldown_slot: row.cooldown_slot(),
             source: source.unwrap_or(row.source),
             destination: approved.clone(),
             secret,
@@ -198,7 +217,7 @@ impl Pool {
             self.base = Some(approved.clone());
         }
         if self.strategy == Strategy::RoundRobin {
-            self.cursor = (offset + 1) % count;
+            self.cursor = next;
         }
         Ok(Some(lease))
     }
@@ -303,6 +322,11 @@ impl CredentialPools {
             return Err(INVALID);
         }
         self.resolve(provider, &Destination::new(base_url)?, now, None)
+    }
+
+    pub(crate) fn next_model_slot(&self, provider: &str, now: u64) -> Option<[u8; 32]> {
+        let pools = self.pools.lock().ok()?;
+        Some(pools.get(provider)?.next(now)?.0.cooldown_slot())
     }
 
     pub(crate) fn admits_model(

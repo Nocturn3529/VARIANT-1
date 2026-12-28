@@ -362,6 +362,11 @@ impl Admission {
             .as_ref()
             .map(|row| field(row, "content").to_owned());
         let ledger = self.native.ledger.clone();
+        let index = history
+            .len()
+            .checked_sub(1)
+            .context("missing system prompt")?
+            + usize::from(assistant.as_ref().is_some_and(|s| !s.is_empty()));
         let result=self.native.db(move|store|{
             let pending=ledger.claim(&chat,"steer",&run.id,&run.admission)?;
             let pending=if pending.is_none() && terminal {ledger.claim(&chat,"follow_up",&run.id,&run.admission)?} else {pending};
@@ -373,8 +378,7 @@ impl Admission {
             }
             rows.push(json!({"role":"user","text":input["text"],"ticket_id":ticket,
                 "delivery":input["delivery"],"transcript_id":format!("turn:{}:{}",run.id,ticket)}));
-            let current=store.append(&head,&rows)?;
-            ledger.committed(&chat,&ticket,&run.id,&run.admission)?;
+            let current=ledger.append_input(&store,&head,&rows,&run.id,&run.admission,index)?;
             input["state"]="running".into();
             input["run_id"]=run.id.into();
             let queue=ledger.snapshot(&chat)?;

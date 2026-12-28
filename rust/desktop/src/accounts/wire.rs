@@ -18,15 +18,14 @@ pub(super) enum Body {
     Key(super::keys::Receipt),
     Foundry(super::foundry::Receipt),
     HelperChecked(Helper, Connection),
-    #[cfg(all(unix, not(feature = "bundled")))]
-    GoogleChecked(bool),
+    AccountChecked(bool),
+    GoListed(bool),
     Challenge(Verification),
     Complete,
     Disconnected,
     RevocationUnconfirmed,
     Canceled(bool),
-    #[cfg(all(unix, not(feature = "bundled")))]
-    EnrollmentUnconfirmed,
+    PlanRequired,
     Busy,
     Error,
     Invalid,
@@ -58,59 +57,37 @@ fn status(frame: &Value, provider: Provider) -> Option<Status> {
         .iter()
         .filter(|row| row["name"] == id);
     let row = providers.next()?;
-    if providers.next().is_some()
-        || row.get("custom").is_some_and(|v| v != false)
-        || row.get("origin").is_some_and(|v| v != "builtin")
-    {
-        return None;
-    }
     let methods = row["auth_methods"].as_array()?;
     let view = &frame["oauth_by_provider"][id];
-    if view.get("provider").is_some_and(|v| v != id) {
-        return None;
-    }
-    if view.get("managed_external").is_some_and(|v| v != false) {
-        return None;
-    }
-    if provider == Provider::Workspace && !super::workspace::supported(row, view) {
-        return None;
-    }
-    if provider == Provider::Codex
-        && (row["api_style"] != "openai_codex.responses"
-            || view["adapter"] != "openai_codex.responses"
-            || view["transport"] != "responses"
-            || view["managed_external"] != false
-            || (view["stored"] == true && view["auth_flow"] != "device_code"))
+    if providers.next().is_some()
+        || row["custom"] != false
+        || row["origin"] != "builtin"
+        || !(methods.is_empty() || methods.as_slice() == ["oauth"])
+        || view["provider"] != id
+        || view["managed_external"] != false
     {
         return None;
     }
-    match provider {
-        #[cfg(not(feature = "bundled"))]
-        Provider::Xai => {}
-        _ if row.get("auth_style").is_some_and(|v| v != "oauth") => return None,
-        _ => {}
-    }
-    let status = Status {
-        #[cfg(all(unix, not(feature = "bundled")))]
-        google_client: if provider == Provider::Google {
-            Some(super::google::client(row, view)?)
-        } else {
-            None
-        },
-        #[cfg(not(feature = "bundled"))]
-        personal: if provider == Provider::Xai {
-            Some(super::personal::Personal::parse(row, view)?)
-        } else {
-            None
-        },
+    let mut status = Status {
+        registrations: Vec::new(),
         revision: frame["credential_revision_by_provider"][id].as_u64()?,
-        available: methods.iter().any(|method| method == "oauth"),
+        available: !methods.is_empty(),
+        local_removal_only: false,
         stored: view["stored"].as_bool()?,
         connected: view["connected"].as_bool()?,
         usable: view["usable"].as_bool()?,
         needs_refresh: view["needs_refresh"].as_bool()?,
     };
-    if !status.stored && (status.connected || status.usable || status.needs_refresh) {
+    if provider == Provider::ChatGpt {
+        super::chatgpt::read(row, view, &mut status)?;
+    } else if view["disconnect_only"] != true
+        || !status.stored
+        || status.connected
+        || status.usable
+        || status.needs_refresh
+        || (provider == Provider::Xai
+            && view.get("key_after_disconnect").is_some_and(|v| v != false))
+    {
         return None;
     }
     Some(status)
@@ -124,82 +101,17 @@ fn take_string(frame: &mut Value, key: &str) -> Option<Zeroizing<String>> {
 }
 
 fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Verification> {
-    let address = take_string(frame, "verification_url");
-    #[cfg(not(feature = "bundled"))]
-    let has_code = frame.get("user_code").is_some();
-    let code = take_string(frame, "user_code");
-    let address = address?;
+    let address = take_string(frame, "verification_url")?;
     let seconds = frame["expires_in"].as_u64()?;
-    #[cfg(not(feature = "bundled"))]
-    if provider == Provider::Xai {
-        if has_code
-            || frame["auth_flow"] != "pkce"
-            || !(1..=300).contains(&seconds)
-            || !super::personal::valid_address(&address)
-        {
-            return None;
-        }
-        return Some(Verification {
-            code: None,
-            address,
-            expires: now + Duration::from_secs(seconds),
-        });
-    }
-    #[cfg(all(unix, not(feature = "bundled")))]
-    if provider == Provider::Google {
-        if has_code
-            || frame["auth_flow"] != super::google::FLOW
-            || !(1..=600).contains(&seconds)
-            || address.len() > 2048
-        {
-            return None;
-        }
-        return Some(Verification {
-            code: None,
-            address,
-            expires: now + Duration::from_secs(seconds),
-        });
-    }
-    let code = code?;
-    if !(1..=86400).contains(&seconds)
-        || !(1..=64).contains(&code.len())
-        || !code
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        || address.len() > 2048
+    if provider != Provider::ChatGpt
+        || frame.as_object()?.len() != 6
+        || frame["auth_flow"] != "pkce"
+        || !(1..=300).contains(&seconds)
     {
         return None;
     }
-    if provider == Provider::Workspace {
-        if !super::workspace::valid_challenge(&address, &code, seconds) {
-            return None;
-        }
-    } else if provider == Provider::Codex {
-        if address.as_str() != "https://auth.openai.com/codex/device" {
-            return None;
-        }
-    } else {
-        let path = address
-            .strip_prefix("https://")?
-            .strip_prefix(provider.domain())?
-            .strip_prefix('/')?;
-        let path = match path.split_once('?') {
-            Some((path, query)) if query.strip_prefix("user_code=") == Some(code.as_str()) => path,
-            Some(_) => return None,
-            None => path,
-        };
-        if path.starts_with('/')
-            || path.contains("//")
-            || path.split('/').any(|p| matches!(p, "." | ".."))
-            || !path
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
-        {
-            return None;
-        }
-    }
     Some(Verification {
-        code: Some(code),
+        new_registration: super::chatgpt::new_registration(&address)?,
         address,
         expires: now + Duration::from_secs(seconds),
     })
@@ -246,15 +158,18 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         "cloud:foundry:saved" | "cloud:credential:accepted" | "cloud:credential:rejected" => {
             Body::Foundry(super::foundry::Receipt::parse(&frame)?)
         }
-        #[cfg(all(unix, not(feature = "bundled")))]
-        "cloud:provider:checked" if provider == Some(Provider::Google) => {
+        "cloud:provider:checked" if provider.is_some() || frame["provider"] == super::keys::GO => {
             let status = &frame["connection"];
-            Body::GoogleChecked(
-                status["state"] == "ready"
-                    && status["checked_at"]
-                        .as_f64()
-                        .is_some_and(|time| time.is_finite() && time > 0.),
-            )
+            let listed = frame.get("error").is_none()
+                && status["state"] == "ready"
+                && status["checked_at"]
+                    .as_f64()
+                    .is_some_and(|time| time.is_finite() && time > 0.);
+            if frame["provider"] == super::keys::GO {
+                Body::GoListed(listed)
+            } else {
+                Body::AccountChecked(listed)
+            }
         }
         "cloud:provider:checked" => {
             let helper = Helper::ALL
@@ -275,18 +190,18 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         }
         "cloud:oauth:complete" => Body::Complete,
         "cloud:oauth:disconnected"
-            if provider == Some(Provider::Workspace) && frame["revoked"] != true =>
+            if matches!(provider, Some(Provider::Workspace | Provider::ChatGpt))
+                && frame["revoked"] != true =>
         {
             Body::RevocationUnconfirmed
         }
         "cloud:oauth:disconnected" => Body::Disconnected,
-        #[cfg(all(unix, not(feature = "bundled")))]
-        "cloud:oauth:cancelled" | "cloud:oauth:error"
-            if provider == Some(Provider::Google) && frame["may_have_applied"] == true =>
-        {
-            Body::EnrollmentUnconfirmed
-        }
         "cloud:oauth:cancelled" => Body::Canceled(frame["cancelled"].as_bool()?),
+        "cloud:oauth:error"
+            if provider == Some(Provider::ChatGpt) && frame["code"] == "plan_required" =>
+        {
+            Body::PlanRequired
+        }
         "cloud:oauth:busy" => Body::Busy,
         "cloud:oauth:error" | "cloud:oauth:disconnect:error" => Body::Error,
         _ => return None,

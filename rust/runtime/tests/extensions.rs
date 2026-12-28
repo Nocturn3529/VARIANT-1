@@ -92,6 +92,82 @@ fn active_and_pinned_resolution_rollback_and_deactivation() -> Result<()> {
 }
 
 #[test]
+fn a_later_disable_wins_over_staging_and_existing_package_activation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    package(&source, "1.0.0")?;
+    service.install(&source, true, &|| false)?;
+    let revision = service.review_installed()?.activation_revision();
+    let staged = service.at_reviewed_revision(&revision)?;
+    let existing = service.at_reviewed_revision(&revision)?;
+    package(&source, "2.0.0")?;
+    let identity = service.source_identity(&source)?;
+    let disabled = std::cell::Cell::new(false);
+    let disable_during_copy = || {
+        if !disabled.get()
+            && fs::read_dir(tmp.path().join("extensions"))
+                .unwrap()
+                .any(|item| {
+                    item.unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("extension-")
+                })
+        {
+            service.deactivate(ID, false).unwrap();
+            disabled.set(true);
+        }
+        false
+    };
+    let failure = staged
+        .install_checked(
+            &source,
+            true,
+            &disable_during_copy,
+            identity["package_digest"].as_str(),
+            true,
+        )
+        .unwrap_err();
+    assert!(disabled.get());
+    assert_eq!(failure.to_string(), "plugin catalog changed");
+    assert!(service.inspect(ID, "2.0.0", "").is_err());
+    package(&source, "1.0.0")?;
+    assert!(existing.install(&source, true, &|| false).is_err());
+    assert_eq!(service.inspect(ID, "1.0.0", "")?["active"], false);
+    let reopened = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    assert!(reopened.at_reviewed_revision(&revision).is_err());
+    assert!(reopened.resolved_plugins("other")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn reviewed_rescan_advances_only_across_its_own_installs() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let plugins = tmp.path().join("plugins");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![plugins.clone()])?;
+    package(&plugins.join("first"), "1.0.0")?;
+    let second = plugins.join("second");
+    let mut manifest = package(&second, "1.0.0")?;
+    manifest["id"] = "com.example.second".into();
+    manifest["entrypoints"]["mcp_servers"][0]["id"] = "second-mcp".into();
+    manifest["contributes"]["skills"][0]["id"] = "second".into();
+    manifest["contributes"]["capabilities"][0]["id"] = "second.echo".into();
+    fs::write(second.join(MANIFEST), manifest.to_string())?;
+    let reviewed =
+        service.at_reviewed_revision(&service.review_installed()?.activation_revision())?;
+    let plan = service.review_sources(&|| false)?.rescan_plan();
+    assert_eq!(reviewed.rescan_reviewed(&plan, &|| false)?["installed"], 2);
+    assert_eq!(service.list_packages("", true, 10)?.len(), 2);
+    service.deactivate(ID, false)?;
+    assert!(reviewed
+        .install(plugins.join("first"), true, &|| false)
+        .is_err());
+    assert_eq!(service.inspect(ID, "1.0.0", "")?["active"], false);
+    Ok(())
+}
+
+#[test]
 fn rescans_isolate_bad_sources_and_remember_disablement() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let plugins = tmp.path().join("plugins");

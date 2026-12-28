@@ -6,7 +6,7 @@ use super::{field, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use variant1_host::credentials::CredentialStore;
+use variant1_host::credentials::{subscription, CredentialStore};
 use zeroize::Zeroizing;
 
 const INVALID: &str = "Invalid model credential change.";
@@ -24,6 +24,7 @@ enum Change {
     Save {
         secret: Zeroizing<String>,
         label: String,
+        local_label: Option<String>,
         priority: Option<i64>,
         base: Option<String>,
         replace: bool,
@@ -137,6 +138,7 @@ impl Request {
                 Change::Save {
                     secret: Zeroizing::new(secret.to_owned()),
                     label: label.to_owned(),
+                    local_label: review::requested_label(msg)?,
                     priority,
                     base,
                     replace,
@@ -215,6 +217,7 @@ pub(super) fn replace_endpoint_key(
     let change = Change::Save {
         secret,
         label: String::new(),
+        local_label: None,
         priority: Some(0),
         base: None,
         replace: true,
@@ -246,10 +249,26 @@ impl Native {
         let key = key.context(FAILED)?;
         let (mut accepted, items) = catalog.update_cloud(|settings| {
             let store = CredentialStore::open(key)?;
+            let cloud = &settings["cloud"];
+            let dormant = subscription::xai_key_setup(cloud, &request.provider);
+            if request.provider == "xai" {
+                ensure!(
+                    !subscription::xai_has_record(cloud)
+                        && (subscription::permits_key(cloud, "xai") || dormant && review.is_some()),
+                    FAILED
+                );
+            }
             if let Some(review) = review {
                 review.verify(settings, key, request, change)?;
             }
-            pool::edit(settings, request, change, &store)
+            let result = pool::edit(settings, request, change, &store)?;
+            if dormant && matches!(change, Change::Save { replace: true, .. }) {
+                if let Some(records) = settings["cloud"]["oauth"].as_object_mut() {
+                    records.remove("xai");
+                }
+                settings["cloud"]["xai_credential_policy"] = subscription::XAI_PER_CHAT.into();
+            }
+            Ok(result)
         })?;
         if self.speech.refresh_credentials().is_err() {
             accepted["speech_refresh"] = "unavailable".into();

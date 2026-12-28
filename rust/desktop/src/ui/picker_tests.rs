@@ -32,7 +32,7 @@ fn frame(
     let profile = tempfile::tempdir().unwrap();
     let mut pick = None;
     let mut output = ctx.run_ui(input, |ui| {
-        if let Some(event) = picker.show(ui, deck, 410., profile.path()) {
+        if let Some(event) = picker.show(ui, deck, 410., profile.path(), None) {
             pick = Some(event);
         }
     });
@@ -101,8 +101,37 @@ fn deck() -> Deck {
 }
 
 #[test]
+fn provider_and_favorites_filters_work_in_both_layouts_without_selecting_a_model() {
+    for (width, provider) in [(340., "Provider"), (580., "Providers")] {
+        let ctx = Context::default();
+        let mut picker = Picker::default();
+        let deck = deck();
+        picker.prefs.toggle(&deck.catalog[0].key);
+        let (labels, _) = frame(&ctx, &mut picker, &deck, None, width);
+        assert_eq!(labels.contains_key("All models"), width > 460.);
+        let (_, chosen) = frame(&ctx, &mut picker, &deck, Some(labels[provider]), width);
+        assert!(chosen.is_none() && matches!(picker.page, Page::Providers));
+        let (providers, _) = frame(&ctx, &mut picker, &deck, None, width);
+        let (_, chosen) = frame(
+            &ctx,
+            &mut picker,
+            &deck,
+            Some(providers["OpenCode Go"]),
+            width,
+        );
+        assert!(chosen.is_none());
+        assert_eq!(picker.group, Filter::Provider("go".into()));
+        let (models, _) = frame(&ctx, &mut picker, &deck, None, width);
+        let (_, chosen) = frame(&ctx, &mut picker, &deck, Some(models["Favorites"]), width);
+        assert!(chosen.is_none() && picker.group == Filter::Favorites);
+        let (saved, _) = frame(&ctx, &mut picker, &deck, None, width);
+        assert!(saved.contains_key("Kimi") && !saved.contains_key("Switch"));
+    }
+}
+
+#[test]
 fn clicking_reasoning_controls_selects_exactly_the_chosen_model_and_option() {
-    for width in [274., 440.] {
+    for width in [274., 440., 580.] {
         for (label, option, index, expected) in [
             ("Effort", "High", 0, Pick::Effort("high".into())),
             ("Reasoning", "Off", 1, Pick::Toggle(false)),
@@ -194,9 +223,9 @@ fn a_replaced_subscription_cannot_receive_a_click_from_an_old_reasoning_menu() {
     let mut d = Deck::default();
     let options = |value: &str| {
         crate::models::catalog(&json!({"providers":[{
-            "id":"opencode-go-workspace","name":"Workspace","mode":"cloud","configured":true,
+            "id":"chatgpt","name":"ChatGPT","mode":"cloud","configured":true,
             "account_binding":value.repeat(64),
-            "models":[{"id":"Kimi","reasoning_efforts":["high","max"],"default_reasoning_effort":"max"}]
+            "models":[{"id":"gpt-test","reasoning_efforts":["high","max"],"default_reasoning_effort":"max"}]
         }]}))
     };
     d.catalog = options("1");
@@ -213,4 +242,124 @@ fn a_replaced_subscription_cannot_receive_a_click_from_an_old_reasoning_menu() {
         now.keys()
             .any(|label| label.contains("account list changed"))
     );
+}
+
+#[test]
+fn walkthrough_resumes_without_persisting_a_chat_or_mutating_model_preferences() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut picker = Picker::load(profile.path());
+    assert_eq!(picker.walkthrough, Walkthrough::Start);
+    for step in [
+        Walkthrough::Later,
+        Walkthrough::Cloud,
+        Walkthrough::Local,
+        Walkthrough::Done,
+    ] {
+        picker.walkthrough.store(profile.path(), step).unwrap();
+        picker = Picker::load(profile.path());
+        assert_eq!(picker.walkthrough, step);
+        assert!(picker.prefs.favorites.is_empty() && picker.prefs.recent.is_empty());
+    }
+    picker.open_defaults();
+    assert!(picker.future);
+    picker.open();
+    assert!(!picker.future);
+}
+
+#[test]
+fn refresh_and_pending_changes_keep_the_query_and_distinguish_future_from_current() {
+    let mut deck = Deck::default();
+    deck.online(1);
+    deck.active = "live".into();
+    let initial = deck.ingest(json!({"type":"chat:session","session":{"id":"live","messages":[]}}));
+    let catalog = |request: &Value, route: Value| {
+        json!({
+        "type":"model:options","request_id":request["request_id"],"session_id":"live",
+        "current":route,"providers":[{"id":"garden","mode":"cloud","configured":true,
+        "models":[{"id":"oak"},{"id":"elm"}]}]})
+    };
+    deck.ingest(catalog(&initial[0], json!({})));
+    let mut picker = Picker::default();
+    picker.open();
+    picker.query = "oak".to_owned();
+    let refresh = picker.refresh(&mut deck);
+    assert_eq!(refresh["type"], "model:options");
+    assert_eq!(picker.query, "oak");
+    assert!(deck.models_loading());
+    deck.ingest(catalog(&refresh, json!({})));
+    let route = json!({"mode":"cloud","provider":"garden","model":"oak"});
+    deck.chats.get_mut("live").unwrap().draft = "keep".into();
+    let change = deck.select(0, picker.pick()).unwrap();
+    assert_eq!(change["scope"], "session");
+    assert!(!deck.ready() && deck.submit().is_none() && deck.select(1, Pick::Session).is_none());
+    let mut applied = json!({"type":"session:settings:ack","operation":"mode:set","request_id":change["request_id"],
+        "status":"applied","session_id":"another","route":route});
+    deck.ingest(applied.clone());
+    assert!(!deck.ready() && deck.default_model.is_null());
+    applied["session_id"] = "live".into();
+    let refresh = deck.ingest(applied);
+    assert_eq!(deck.current().unwrap().route["model"], "oak");
+    assert!(deck.default_model.is_null());
+    deck.ingest(catalog(&refresh[0], route));
+    picker.open_defaults();
+    let future = deck.select(1, picker.pick()).unwrap();
+    assert!(!deck.ready());
+    deck.ingest(
+        json!({"type":"mode:ack","request_id":future["request_id"],"status":"applied",
+        "route":{"provider":"garden","mode":"cloud","model":"elm"}}),
+    );
+    assert_eq!(deck.default_model["model"], "elm");
+    assert_eq!(deck.current().unwrap().route["model"], "oak");
+    assert_eq!(deck.current().unwrap().draft, "keep");
+}
+#[test]
+fn inspect_and_search_for_a_second_model_never_selects_or_changes_filters() {
+    for width in [274., 340., 580.] {
+        let ctx = Context::default();
+        desktop_style(&ctx);
+        let mut picker = Picker::default();
+        let mut deck = deck();
+        picker.query = "Kimi".into();
+        let (_, chosen) = frame(&ctx, &mut picker, &deck, None, width);
+        assert!(chosen.is_none());
+        let hit = Id::unique((
+            "model-choice",
+            &deck.active,
+            &deck.catalog[0].key,
+            None::<u64>,
+        ))
+        .with(("info", deck.catalog_revision));
+        let position = ctx
+            .read_response(hit)
+            .expect("model information")
+            .rect
+            .center();
+        let (_, chosen) = frame(&ctx, &mut picker, &deck, Some(position), width);
+        assert!(chosen.is_none() && matches!(picker.page, Page::Inspect(_)));
+        let (labels, chosen) = frame(&ctx, &mut picker, &deck, None, width);
+        assert!(chosen.is_none() && labels.contains_key("Kimi"));
+        let (_, chosen) = frame(
+            &ctx,
+            &mut picker,
+            &deck,
+            Some(labels["Compare with…"]),
+            width,
+        );
+        assert!(chosen.is_none());
+        let (choices, _) = frame(&ctx, &mut picker, &deck, None, width);
+        assert!(!choices.contains_key("Kimi"));
+        let (_, chosen) = frame(&ctx, &mut picker, &deck, Some(choices["Switch"]), width);
+        assert!(chosen.is_none());
+        let (pair, chosen) = frame(&ctx, &mut picker, &deck, None, width);
+        assert!(chosen.is_none() && pair.contains_key("Kimi") && pair.contains_key("Switch"));
+        assert!(pair["Kimi"].x < pair["Switch"].x);
+        assert!(pair.contains_key("Clear"));
+        deck.catalog_revision += 1;
+        let (stale, chosen) = frame(&ctx, &mut picker, &deck, None, width);
+        assert!(chosen.is_none() && !stale.contains_key("Kimi") && !stale.contains_key("Switch"));
+        let (_, chosen) = frame(&ctx, &mut picker, &deck, Some(stale["Back"]), width);
+        assert!(chosen.is_none() && matches!(picker.page, Page::Models));
+        assert_eq!(picker.query, "Kimi");
+        assert!(picker.prefs.favorites.is_empty() && picker.prefs.recent.is_empty());
+    }
 }

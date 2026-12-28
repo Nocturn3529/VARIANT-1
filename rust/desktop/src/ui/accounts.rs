@@ -2,8 +2,12 @@ mod access;
 mod endpoints;
 mod foundry;
 mod keys;
+mod links;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::accounts::{Accounts, Action, Connection, Helper, Provider, Stage, Status};
+use crate::ui::local_models::rows as model_rows;
 use std::time::Instant;
 
 fn button(ui: &mut Ui, m: &mut sidebar::Manager, name: &str, enabled: bool) -> bool {
@@ -31,21 +35,27 @@ fn desktop_service(
     uses_key: bool,
 ) -> bool {
     let mut check = false;
-    ui.add_space(5.);
     ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(helper.label()).on_hover_text(helper.endpoint());
-        if state != Connection::Disabled {
-            let label = if uses_key {
-                "Review key use…"
-            } else {
-                "Check models"
-            };
-            let button = ui.button(label).on_hover_text(helper.endpoint());
-            manager.watch(helper.label(), &button);
-            check = button.clicked();
-        }
-    });
+    model_rows::split(
+        ui,
+        156.,
+        |ui| {
+            ui.strong(helper.label()).on_hover_text(helper.endpoint());
+            model_rows::meta(ui, helper.endpoint());
+        },
+        |ui| {
+            if state != Connection::Disabled {
+                let label = if uses_key {
+                    "Review key use…"
+                } else {
+                    "Check models"
+                };
+                let button = ui.button(label).on_hover_text(helper.endpoint());
+                manager.watch(helper.label(), &button);
+                check = button.clicked();
+            }
+        },
+    );
     match state {
         Connection::Unchecked => {
             ui.weak(match helper {
@@ -91,15 +101,37 @@ fn rows(
     manager: &mut sidebar::Manager,
     now: Instant,
 ) -> Option<Value> {
+    if panel.welcome {
+        model_rows::inset(ui, |ui| {
+            ui.strong("You’re using your ChatGPT plan");
+            ui.label("Choose a ChatGPT model to send requests directly to OpenAI. Usage can draw on your plan or available credits.");
+            ui.horizontal_wrapped(|ui| {
+                links::usage(ui);
+                if button(ui, manager, "Got it", true) {
+                    panel.welcome = false;
+                }
+            });
+        });
+        return None;
+    }
+    forms::section(ui, "Manage access");
     let (access, keys, custom, refresh) = ui
         .horizontal_wrapped(|ui| {
-            ui.weak("Shared by chats in this profile.");
-            (
-                button(ui, manager, "Credential access…", true),
-                button(ui, manager, "Provider API keys…", !panel.keys.is_empty()),
-                button(ui, manager, "Custom endpoints…", true),
-                button(ui, manager, "Refresh accounts", true),
-            )
+            ui.spacing_mut().item_spacing.x = 8.;
+            let mut link = |ui: &mut Ui, caption: &str, watch: &str, enabled: bool| {
+                let r = ui
+                    .add_enabled(enabled, Button::new(caption))
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                manager.watch(watch, &r);
+                r.clicked()
+            };
+            let access = link(ui, "Credential access", "Credential access…", true);
+            let keys = link(ui, "API keys", "Provider API keys…", !panel.keys.is_empty());
+            let custom = link(ui, "Custom endpoints", "Custom endpoints…", true);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(28.), Sense::hover());
+            let reload = tool(ui, "Refresh accounts", r, Icon::Refresh, false);
+            manager.watch("Refresh accounts", &reload);
+            (access, keys, custom, reload.clicked())
         })
         .inner;
     if access {
@@ -116,11 +148,37 @@ fn rows(
     if refresh {
         return panel.reload(now);
     }
+    subscription(ui, panel, manager, now);
+    legacy(ui, panel, manager, now);
     if panel.keys.is_empty() {
-        ui.weak("For provider keys, check Credential access → Model providers. Reopen VARIANT-1 after changing access.");
+        ui.weak("For API keys, enable Model providers in Credential access and restart VARIANT-1.");
+    } else if panel
+        .keys
+        .iter()
+        .any(|profile| matches!(profile.id, "opencode-go" | "minimax" | "minimax-cn"))
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Plan keys").color(SECONDARY));
+            for id in ["opencode-go", "minimax", "minimax-cn"] {
+                if let Some(profile) = panel.keys.iter().find(|profile| profile.id == id)
+                    && button(ui, manager, profile.name, true)
+                {
+                    panel.notice = None;
+                    panel.stage = Stage::ManageKeys(profile.id);
+                }
+            }
+        });
+        ui.weak("The provider decides what your plan covers. Keys can also spend credits or incur charges.");
+    }
+    links::plans(ui);
+    if panel.foundry.is_some() {
+        forms::section(ui, "Azure deployment");
     }
     if panel.foundry.is_some() && foundry::row(ui, panel, manager, now) {
         return None;
+    }
+    if Helper::ALL.into_iter().any(|h| panel.helper(h).is_some()) {
+        forms::section(ui, "Desktop connections");
     }
     for helper in Helper::ALL {
         if let Some(state) = panel.helper(helper)
@@ -129,147 +187,192 @@ fn rows(
             return panel.check_helper(helper, now);
         }
     }
-    let mut disabled = false;
-    for provider in Provider::ALL {
-        let status = panel.status(provider);
-        #[cfg(all(unix, not(feature = "bundled")))]
-        if provider == Provider::Google && status.is_none() {
-            continue;
-        }
-        if provider == Provider::Workspace && status.is_none() {
-            continue;
-        }
-        #[cfg(not(feature = "bundled"))]
-        if provider == Provider::Xai && status.is_none() {
-            continue;
-        }
-        let (label, color) = status_text(status);
-        ui.add_space(5.);
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(provider.label());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.colored_label(color, label);
-            });
-        });
-        if let Some(status) = status.filter(|s| s.available) {
-            let stored = status.stored;
-            #[cfg(all(unix, not(feature = "bundled")))]
-            let can_check = provider == Provider::Google && stored && status.connected;
-            let buttons = |ui: &mut Ui| {
-                let connect = ui.button(if stored {
-                    "Sign in again…"
-                } else {
-                    "Connect…"
-                });
-                manager.watch(provider.label(), &connect);
-                if connect.clicked() {
-                    panel.review(provider, Action::Connect, now);
-                }
-                #[cfg(all(unix, not(feature = "bundled")))]
-                if can_check && button(ui, manager, "Check Google AI…", true) {
-                    panel.review(provider, Action::CheckGoogle, now);
-                }
-                if stored {
-                    let disconnect = ui.button("Disconnect…");
-                    manager.watch(&format!("Disconnect {}", provider.label()), &disconnect);
-                    if disconnect.clicked() {
-                        panel.review(provider, Action::Disconnect, now);
-                    }
-                }
-            };
-            let wide = ui.available_width() >= 480.;
-            #[cfg(all(unix, not(feature = "bundled")))]
-            let wide = wide && (!can_check || ui.available_width() >= 620.);
-            if wide {
-                ui.horizontal(|ui| {
-                    ui.small(provider.domain());
-                    ui.with_layout(Layout::right_to_left(Align::Center), buttons);
-                });
-            } else {
-                ui.small(provider.domain());
-                ui.horizontal_wrapped(buttons);
-            }
-        } else {
-            ui.small(provider.domain());
-            disabled = true;
-        }
-    }
-    ui.add_space(4.);
-    ui.separator();
-    if disabled {
-        ui.weak(
-            "Sign-in requires a supported host and credential storage enabled for this profile.",
-        );
-    }
     None
 }
 
-fn review_text(ui: &mut Ui, review: &crate::accounts::Review) -> &'static str {
-    let disconnect = review.action == Action::Disconnect;
-    #[cfg(not(feature = "bundled"))]
-    if let Some(personal) = review.status.personal {
-        ui.label("For personal use only. This affects all chats using xAI in this profile.");
-        ui.label(personal.description());
-        if disconnect {
-            ui.label("Remove your saved xAI subscription sign-in from this profile.");
-            if personal.key_after_disconnect {
-                ui.colored_label(Color32::LIGHT_RED, "After disconnecting, xAI requests can use your saved API key and incur charges.");
-                return "Disconnect and allow API key";
+pub(in crate::ui) fn chatgpt_usage(ui: &mut Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        ui.spacing_mut().interact_size.y = 26.;
+        ui.set_min_height(26.);
+        ui.label(RichText::new("Using ChatGPT plan").size(12.).color(PAPER));
+        links::usage(ui);
+    });
+}
+
+fn subscription(ui: &mut Ui, panel: &mut Accounts, manager: &mut sidebar::Manager, now: Instant) {
+    forms::section(ui, "Subscription sign-in");
+    let provider = Provider::ChatGpt;
+    let status = panel.status(provider);
+    let (label, color) = status_text(status);
+    let available = status.is_some_and(|s| s.available);
+    let stored = status.is_some_and(|s| s.stored);
+    let can_check = status.is_some_and(|s| s.available && s.connected);
+    let active = status.and_then(|s| s.registrations.iter().find(|r| r.active));
+    let mut action = None;
+    model_rows::split(
+        ui,
+        207.,
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("ChatGPT")
+                        .font(forms::strong(ui, 14.))
+                        .color(PAPER),
+                );
+                ui.label(RichText::new(label).monospace().size(11.5).color(color));
+            });
+            if let Some(active) = active {
+                model_rows::meta(ui, format!("VARIANT-1 · {}", active.id));
+            } else {
+                model_rows::meta(ui, "VARIANT-1 → OpenAI");
             }
-            return "Disconnect subscription";
+        },
+        |ui| {
+            if !stored && button(ui, manager, "Continue with ChatGPT", available) {
+                action = Some(Action::Connect);
+            }
+            if stored {
+                let off = ui.add_enabled(available, Button::new("Disconnect…"));
+                manager.watch("Disconnect ChatGPT", &off);
+                if off.clicked() {
+                    action = Some(Action::Disconnect);
+                }
+                if can_check {
+                    let check = ui.button("Check…");
+                    manager.watch("Check ChatGPT…", &check);
+                    if check.clicked() {
+                        action = Some(Action::Check);
+                    }
+                }
+            }
+        },
+    );
+    if !available {
+        ui.weak("Requires a compatible host. Enable Model providers in Credential access and restart VARIANT-1.");
+    } else if stored && !can_check {
+        ui.label("This sign-in is inactive. Disconnect it before signing in again.");
+        links::usage(ui);
+    } else if stored {
+        if status.is_some_and(|s| s.usable) {
+            chatgpt_usage(ui);
+        } else {
+            links::usage(ui);
         }
-        ui.label("Request a private link and complete sign-in on this computer. The app will listen for the reply on this computer for up to five minutes.");
-        if review.status.stored {
-            ui.label("Signing in will replace the saved subscription.");
-        }
-        return "Get my personal sign-in link";
-    }
-    #[cfg(all(unix, not(feature = "bundled")))]
-    if let Some(client) = &review.status.google_client {
-        ui.small("OAuth client");
-        ui.add(Label::new(RichText::new(client).monospace()).wrap());
-        if review.action == Action::CheckGoogle {
-            ui.label("Use this account to check available models at daily-cloudcode-pa.googleapis.com. This may refresh the saved sign-in. No chat messages are sent.");
-            return "Check available models";
-        }
-        if disconnect {
-            ui.label("Remove this sign-in from the profile. Chats using this Google AI account will need a new sign-in. Manage Google permissions and enrollment separately in your Google account.");
-            return "Disconnect Google AI";
-        }
-        ui.label("Sign in with the configured Google client on this computer. Google will ask for offline access to your Cloud Platform resources, email and profile, plus logging and experiment settings.");
-        ui.label("Use the private link within ten minutes. The app listens on a local port for your reply.");
-        if review.status.stored {
-            ui.label("Completing sign-in replaces this profile’s saved Google AI account.");
-        }
-        return "Get private sign-in link";
-    }
-    if review.provider == Provider::Workspace {
-        ui.add(Label::new(RichText::new(crate::accounts::workspace::BASE).monospace()).wrap());
-        ui.label("This sign-in is separate from your CLI account and OpenCode API keys.");
-        if disconnect {
-            ui.label("Remove this workspace from this profile and ask OpenCode to revoke its token. Chats using the workspace will need a new sign-in.");
-            return "Disconnect workspace";
-        }
-        ui.label("Request a device code from OpenCode Console. Verify the workspace in your browser. Only supported models appear for individual chats.");
-        if review.status.stored {
-            ui.label("Signing in again replaces the saved workspace sign-in.");
-        }
-        return "Request code";
-    }
-    if disconnect {
-        ui.label("This removes the saved sign-in from this profile. All chats using this account will need to sign in again.");
-        return "Disconnect account";
-    }
-    if review.provider == Provider::Codex {
-        ui.label("Request a code from OpenAI to sign in with ChatGPT. This sign-in is shared by chats in this profile. Your Codex CLI sign-in stays separate.");
+        ui.weak("ChatGPT models use your plan or credits. Disconnect to switch accounts.");
     } else {
-        ui.label("Request a device code from MiniMax. Use the address and code in your browser to save the sign-in for all chats in this profile.");
+        ui.weak("For eligible Plus and Pro accounts. ChatGPT models use your plan or credits. OpenAI API keys have separate billing.");
     }
-    if review.status.stored {
-        ui.label("Signing in will replace the saved account for this provider.");
+    if let Some(action) = action {
+        panel.review(provider, action, now);
     }
-    "Request code"
+}
+
+fn legacy(ui: &mut Ui, panel: &mut Accounts, manager: &mut sidebar::Manager, now: Instant) {
+    let mut first = true;
+    for provider in Provider::ALL {
+        if provider == Provider::ChatGpt {
+            continue;
+        }
+        let Some(status) = panel.status(provider) else {
+            continue;
+        };
+        if first {
+            forms::section(ui, "Previous sign-ins");
+            ui.weak("These saved connections are inactive. You can remove their credentials from this profile.");
+            first = false;
+        }
+        if model_rows::split(
+            ui,
+            126.,
+            |ui| {
+                ui.strong(provider.label());
+            },
+            |ui| {
+                let response = ui.add_enabled(status.available, Button::new("Disconnect…"));
+                manager.watch(&format!("Disconnect {}", provider.label()), &response);
+                response.clicked()
+            },
+        ) {
+            panel.review(provider, Action::Disconnect, now);
+        }
+    }
+}
+
+fn review_text(ui: &mut Ui, review: &mut crate::accounts::Review) -> &'static str {
+    match review.action {
+        Action::Check => {
+            ui.label("Request the model list from OpenAI with this ChatGPT sign-in. This check sends no chat messages and runs no inference.");
+            "Check models"
+        }
+        Action::Disconnect => {
+            ui.label("Remove this sign-in from all chats in this profile. This does not cancel a subscription.");
+            match review.provider {
+                Provider::ChatGpt if review.status.local_removal_only => {
+                    ui.label("VARIANT-1 can’t verify this sign-in. This only removes the local grant. Nothing will be sent to OpenAI.");
+                    ui.weak("Verified registrations stay available. Review remaining app access in ChatGPT settings.");
+                    return "Remove locally";
+                }
+                Provider::ChatGpt => {
+                    ui.label("VARIANT-1 asks OpenAI to revoke access only for a verified sign-in with a refresh token. A damaged sign-in is removed locally only.");
+                    ui.weak("Remote revocation may be unconfirmed. Check app access in ChatGPT settings. Verified app registrations stay available for signing in again.");
+                }
+                Provider::Workspace => {
+                    ui.weak("This removes the local connection only. Revoke remote access in OpenCode Console. Go and Zen API keys stay separate.");
+                }
+                Provider::Xai => {
+                    ui.weak("This removes the local connection only. Dormant keys stay inactive. An explicitly selected paid API key remains separate.");
+                }
+                _ => {
+                    ui.weak("Check your account at the provider to revoke any remaining access.");
+                }
+            }
+            "Disconnect account"
+        }
+        Action::Connect => {
+            model_rows::inset(ui, |ui| {
+                model_rows::value(ui, "App", "VARIANT-1");
+                model_rows::value(ui, "Sign in", "auth.openai.com");
+                model_rows::value(ui, "Inference", "api.openai.com/v1");
+            });
+            ui.label("OpenAI will ask to share your profile and email, and to allow ongoing use of your ChatGPT plan or credits. VARIANT-1 uses an installation ID for this profile. Chats in the profile share the sign-in.");
+            ui.weak("Only ChatGPT models use this connection. A separate API key is never needed for this sign-in.");
+            if !review.status.registrations.is_empty() {
+                ui.label("App registration");
+                let label = if review.registration_id.is_empty() {
+                    "New registration".to_owned()
+                } else {
+                    format!("Saved · {}", review.registration_id)
+                };
+                ComboBox::from_id_salt("chatgpt-registration")
+                    .selected_text(label)
+                    .width(ui.available_width().min(242.))
+                    .show_ui(ui, |ui| {
+                        for r in &review.status.registrations {
+                            ui.selectable_value(
+                                &mut review.registration_id,
+                                r.id.clone(),
+                                format!("Saved · {}", r.id),
+                            );
+                        }
+                        if review.status.registrations.len() < crate::accounts::MAX_REGISTRATIONS {
+                            ui.selectable_value(
+                                &mut review.registration_id,
+                                String::new(),
+                                "New registration",
+                            );
+                        }
+                    });
+                ui.weak(if review.status.registrations.len()>=crate::accounts::MAX_REGISTRATIONS {
+                    "This profile has 32 registrations. Sign in with a previously registered account."
+                } else {
+                    "Use the same ChatGPT account for a saved registration. For another account, choose New registration."
+                });
+            }
+            ui.label("Next, open a private link in your default browser on this computer.");
+            "Request private link"
+        }
+    }
 }
 
 fn actions(
@@ -280,10 +383,13 @@ fn actions(
 ) -> Option<Value> {
     if let Some(note) = panel.notice {
         ui.colored_label(PAPER, note);
+        if note == crate::accounts::PLAN_REQUIRED {
+            links::usage(ui);
+        }
         ui.add_space(4.);
     }
     let mut command = None;
-    match &panel.stage {
+    match &mut panel.stage {
         Stage::Checking { .. } => {
             ui.weak("Checking accounts…");
         }
@@ -300,7 +406,12 @@ fn actions(
         | Stage::AccessUnavailable => {
             return access::actions(ui, panel, manager, now);
         }
-        Stage::Keys(_) | Stage::ManageKeys(_) | Stage::ReviewKey(_) | Stage::SavingKey { .. } => {
+        Stage::Keys(_)
+        | Stage::ManageKeys(_)
+        | Stage::ReviewKey(_)
+        | Stage::SavingKey { .. }
+        | Stage::ReviewGo { .. }
+        | Stage::ListingGo { .. } => {
             return keys::actions(ui, panel, manager, now);
         }
         Stage::EditFoundry(_) | Stage::ReviewFoundry(_) | Stage::SavingFoundry { .. } => {
@@ -308,7 +419,9 @@ fn actions(
         }
         Stage::ReviewLmStudio { .. } => {
             ui.strong("Use your saved LM Studio key?");
-            ui.monospace(Helper::LmStudio.endpoint());
+            model_rows::inset(ui, |ui| {
+                model_rows::value(ui, "Server", Helper::LmStudio.endpoint())
+            });
             ui.add_space(6.);
             ui.label("Verify that the LM Studio server you control is listening at this address. VARIANT-1 can’t verify which app is listening.");
             ui.label("VARIANT-1 will send your saved LM Studio API key to this server to list models. Chats using these models will send the key and their requests to the same server.");
@@ -333,36 +446,15 @@ fn actions(
             }
         }
         Stage::Review(review) => {
-            let provider = review.provider;
             let disconnect = review.action == Action::Disconnect;
-            let title = if disconnect {
-                "Disconnect"
-            } else {
-                "Connect to"
+            let title = match review.action {
+                Action::Connect => "Continue with",
+                Action::Disconnect => "Disconnect",
+                Action::Check => "Check",
             };
-            #[cfg(all(unix, not(feature = "bundled")))]
-            let title = if review.action == Action::CheckGoogle {
-                "Check"
-            } else {
-                title
-            };
-            ui.strong(format!("{title} {}?", provider.label()));
-            ui.small(provider.domain());
+            ui.strong(format!("{title} {}?", review.provider.label()));
             ui.add_space(6.);
             let confirm_text = review_text(ui, review);
-            #[cfg(all(unix, not(feature = "bundled")))]
-            if provider == Provider::Google
-                && review.action == Action::Connect
-                && let Stage::Review(choice) = &mut panel.stage
-            {
-                ui.add_space(6.);
-                let enroll = ui.checkbox(
-                    &mut choice.allow_free_enrollment,
-                    "Allow free-tier enrollment if this Google account is eligible",
-                );
-                manager.watch("Google free enrollment", &enroll);
-                ui.small("Optional. Canceling sign-in won’t undo enrollment that Google has already accepted.");
-            }
             ui.add_space(10.);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -390,9 +482,8 @@ fn actions(
             ..
         } => {
             ui.strong(review.provider.label());
-            #[cfg(all(unix, not(feature = "bundled")))]
-            if review.action == Action::CheckGoogle {
-                ui.weak("Checking Google AI models…");
+            if review.action == Action::Check {
+                ui.weak("Checking available models…");
                 return None;
             }
             if review.action == Action::Disconnect {
@@ -400,29 +491,18 @@ fn actions(
                 return None;
             }
             if let Some(verification) = verification {
-                ui.label(if verification.code.is_some() {
-                    "Open this address in your browser and verify the code."
-                } else {
-                    "Select the full link and open it in a browser on this computer. Keep the link private."
-                });
-                ui.add_space(4.);
-                ui.add(
-                    Label::new(
-                        RichText::new(verification.address.as_str())
-                            .monospace()
-                            .color(PAPER),
-                    )
-                    .wrap()
-                    .selectable(true),
-                );
+                ui.label("Sign in at auth.openai.com on this computer. Approve access only if you see VARIANT-1.");
                 ui.add_space(6.);
-                if let Some(code) = &verification.code {
-                    Frame::new().fill(INK).inner_margin(10).show(ui, |ui| {
-                        ui.add(
-                            Label::new(RichText::new(code.as_str()).monospace().size(20.).strong())
-                                .wrap()
-                                .selectable(true),
-                        );
+                if button(
+                    ui,
+                    manager,
+                    "Open ChatGPT sign-in ↗",
+                    verification.expires > now,
+                ) {
+                    panel.notice = Some(if links::authorization(verification) {
+                        "Finish signing in with OpenAI, then return here."
+                    } else {
+                        "Couldn’t open the default browser. Check your browser settings and try again."
                     });
                 }
                 let left = deadline
@@ -460,6 +540,13 @@ impl Desktop {
         if let Some(command) = panel.tick(now) {
             return Some(command);
         }
+        if self.settings.credential_access && matches!(panel.stage, Stage::Ready | Stage::Uncertain)
+        {
+            self.settings.credential_access = false;
+            if let Some(read) = panel.open_access(now) {
+                return Some(read);
+            }
+        }
         actions(ui, panel, &mut self.manager, now)
     }
 
@@ -468,7 +555,9 @@ impl Desktop {
         if !visible || !self.settings.open || !self.settings.accounts || self.deck.epoch == 0 {
             self.settings.accounts = false;
             if let Some(mut panel) = self.accounts.take() {
-                self.post(panel.cancel(now));
+                let cancel = panel.cancel(now);
+                self.settings_receipts.hold_account(panel, self.deck.epoch);
+                self.post(cancel);
             }
         } else if let Some(panel) = &self.accounts {
             if !matches!(
