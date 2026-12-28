@@ -51,6 +51,66 @@ fn frame(
 }
 
 #[test]
+fn go_hint_is_bound_to_the_current_catalog_and_only_opens_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    for width in [274., 580.] {
+        let ctx = Context::default();
+        desktop_style(&ctx);
+        let mut app = Desktop::surface(
+            Config::fixture(dir.path()),
+            Link::disconnected(),
+            logo(&ctx),
+            false,
+        );
+        app.deck.online(1);
+        app.deck.active = "here".into();
+        let first = app
+            .deck
+            .ingest(json!({"type":"chat:session","session":{"id":"here","messages":[]}}));
+        app.deck.chats.get_mut("here").unwrap().draft = "keep my draft".into();
+        let options = |request: &Value| {
+            json!({"type":"model:options","session_id":"here",
+            "request_id":request["request_id"],"providers":[],"current":null,"go_listing_needed":true})
+        };
+        let request = app.deck.refresh_models();
+        app.deck.ingest(options(&first[0]));
+        assert!(!app.deck.go_listing_needed);
+        app.deck.ingest(options(&request));
+        assert!(needs_go_list(&app.deck));
+        app.menu = true;
+        app.models.open();
+        let mut click = None;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input_at(click, width), |ui| {
+                assert!(app.model_choices(ui, 410.).is_none());
+            });
+            out.textures_delta.clear();
+            if click.is_none() {
+                assert!(!app.settings.open && app.accounts.is_none());
+                click = out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == "List OpenCode Go models…" => {
+                        let at = t.visual_bounding_rect().center();
+                        assert!(s.clip_rect.contains(at), "{width} pt");
+                        Some(at)
+                    }
+                    _ => None,
+                });
+                assert!(click.is_some());
+            }
+        }
+        assert!(app.settings.accounts && app.settings.go_models && !app.menu);
+        assert!(app.accounts.is_none() && app.deck.setting.is_none());
+        assert_eq!(app.deck.current().unwrap().draft, "keep my draft");
+        let next = app.deck.refresh_models();
+        assert!(!needs_go_list(&app.deck));
+        let mut missing = options(&next);
+        missing.as_object_mut().unwrap().remove("go_listing_needed");
+        app.deck.ingest(missing);
+        assert!(!needs_go_list(&app.deck));
+    }
+}
+
+#[test]
 fn reload_in_the_picker_only_reads_the_current_chat_once() {
     let ctx = Context::default();
     let mut picker = Picker::default();

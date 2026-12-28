@@ -45,9 +45,21 @@ To work in two chats in the same window, open **…** beside another idle chat a
 
 On a native host that supports chat windows, open the left sidebar, select **…** beside an idle chat’s name and choose **Detach chat**. The chat, draft and unsent attachments move together. Selecting that conversation again brings its existing window forward. You can open another chat in the main window or detach a different conversation.
 
-Use **Dock chat** in the chat window or its sidebar menu, or close the chat window when idle to return it. If a reply is running, let it finish or stop it first. Dock the chat to change models, use dictation or manage turn controls.
+Use **Dock chat** in the chat window or its sidebar menu, or close the chat window when idle to return it. You can [steer, queue, pause, resume or stop a turn](chat.md#control-a-running-chat) in the window that owns it. Choose **Activity** there to inspect the queue, agents or goal. Finish or stop the turn before docking to change models, use dictation or edit a goal.
 
 If ownership is uncertain, choose **Check status**. A connection loss returns unsent text and attachments to the main window when possible. Check the conversation before sending anything again. The app never automatically resends a message or reopens detached windows after a restart. Unsent drafts live in memory until you quit.
+
+## Project notes and tasks
+
+Choose a local folder for the chat. In the main window, open **Project notes** above the conversation list. **Find** searches messages in unarchived chats currently assigned to that folder. Select a result to read the matching message in context. Your ordinary **Chats** search and your unsent draft stay separate.
+
+Use **Handoff** for progress and unanswered questions, **Decision** to record an outcome and its rationale, or **Instructions** for guidance you want to reuse. **Task** also has space for named checks. For example, save a task called *Reconcile refunds* with the checks *Compare the total to the source* and *List any duplicate IDs*. **Use last request** can fill an empty body from a visible prompt. Review the text, then choose **Save note**.
+
+Saved notes stay in the local profile. Other chats assigned to this folder can read them. Only the originating chat can edit or remove one. Archiving the source or changing its folder hides its notes. Restoring the chat to the original folder makes them visible again. Deleting the source removes them from the list. Each chat can keep 32 notes across its folders.
+
+Expand a note and choose **Use in draft** in an idle chat with an empty composer. Check the draft, destination and any billing information before sending. Notes never enter a model request automatically. Running a task still uses the normal tools and approval settings. Saved checks are instructions, never a claim that a test ran.
+
+If a save is unconfirmed, use **Refresh** before trying again. A changed revision blocks the old draft from overwriting newer notes. Unsaved note drafts are kept in memory for their original chat and folder until you quit.
 
 ## Project files
 

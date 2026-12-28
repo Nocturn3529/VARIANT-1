@@ -24,8 +24,9 @@ The `chat:history:window` response includes the matched message and up to two me
 ### Search the current project
 
 A regular main connection advertising `hello.project_search_version = 1`
-can request a read-only search. This is a host API. The desktop's existing
-chat search keeps its ordinary scope. Get a fresh `chat:session` for the
+can request a read-only search. The desktop offers this search under
+[Project notes](../desktop/workspace.md#project-notes-and-tasks).
+The ordinary chat search retains its existing scope. Get a fresh `chat:session` for the
 chat in this window. When it has a project, use its `id`, `branch_id` and
 `project_revision` in the request.
 
@@ -56,6 +57,34 @@ request. If the capability is missing or the read fails, stop. Ask the user
 before broadening to ordinary chat search. The host does not add search
 results or repository instructions to a prompt. Inspect project guidance in
 Files, then select what to include and review any actions separately.
+
+### Save and reuse project notes
+
+A regular main window advertising `hello.project_notes_version = 1` can use
+`chat:project:notes`. Send the same version and identity fields as project
+search with a new request ID. Replace the search terms and pagination fields
+with an `operation` object.
+
+| Action | Operation fields |
+| --- | --- |
+| `list` | `action` and `offset`, starting at zero |
+| `save` | `action`, `revision`, `id` (empty for new) and `entry` |
+| `remove` | `action`, `revision` and the saved `id` |
+
+Each entry has a `kind` of `decision`, `handoff`, `instruction` or `task`, a
+single-line `title` (up to 80 characters), a `body` (up to 4,000) and
+`checks` (up to 1,000, empty for other kinds). Store user-reviewed text
+only. This API never runs a command or sends text to a provider.
+
+`chat:project:notebook` returns the request ID, session, branch, project
+revision, the source chat's notebook `revision` and `full` flag, and a page
+of up to 16 items with `offset` and `next_offset`. A write returns the first
+page and advances the revision once. Only the originating chat can update
+its own notes, with a matching revision. A chat can store up to 32 notes
+in its session state. The list requires both the recorded and current
+project to match the viewing chat. Archived and deleted sources are omitted.
+On a stale binding or an uncertain write, request fresh state before any
+new decision. Never resend the write automatically.
 
 ## Current boundaries
 
@@ -190,6 +219,32 @@ It omits referenced binary files.
   `outcome_unconfirmed: true` means the file may already exist. Inspect
   the destination before making another choice. Never retry automatically
   or fall back to the older export route.
+
+### Inspect what changed in one turn
+
+When `hello.turn_changes_version` is `1`, the current chat owner can inspect a run from the displayed branch. Open the session first. Keep its `id`, `branch_id` and `project_revision` together, including revision zero for a new chat without a project. An attached window owns this read until the chat returns to the main window. Trial profiles and gateway chats cannot use it.
+
+Send exactly four fields. Use the saved assistant’s `run_id` and a fresh `request_id` of 1–128 ASCII letters, digits, underscores, hyphens, dots or colons.
+
+```json
+{"type":"chat:changes:get","session_id":"chat_example","run_id":"run_example","request_id":"inspect-1"}
+```
+
+Match the `chat:changes` reply by session, run and request. A successful reply has `ok: true`, the current `branch_id` and `project_revision`, `items` and `truncated`. Discard replies for a previous connection, window owner, chat, branch or project revision. A rejected read returns no evidence. Reload the session on `changes_unavailable`. Reading this report never submits a user message, runs a cell or repeats a tool.
+
+Each item has a stable opaque `id`, `kind`, short `label` and `status`. Unconfirmed effects (`unknown_effect`) and pending dispatches come first. Other statuses are `ok`, `error` and `cancelled`. Status describes the recorded operation. The separate `verification` field describes a fresh read when available.
+
+| Kind | What the host can show |
+| --- | --- |
+| `patch` | A reviewed patch with a matching committed journal receipt. Each file has an `action` of `add`, `update` or `delete` and may have a project-relative `path`. Approval alone cannot establish a write. |
+| `cell` | The ledger `sequence`, `generation` and available `execution_count`. The host returns the result `artifact_ref` after checking its chat grant, digest and execution identity. A `result_preview` of up to 800 characters must match both the public step and the redacted cell result. |
+| `artifact` | A recorded output or explicit artifact save. A verified `artifact_ref` uses `artifact://sha256/` followed by 64 lowercase hexadecimal digits. For an export with a path, verification describes the saved file. |
+| `check` | An observed command exit with `exit_code`. The label distinguishes an explicit command check from an ordinary exit. Even a zero exit cannot certify later file contents or the correctness of a calculation. |
+| `tool` | A dispatch or failure with limited evidence. No arguments, command text, source, raw output or private error details are returned. |
+
+`current` means the bytes matched the recorded digest at read time. For a deletion it means the filename was absent in the same verified parent. A different result or a reappearing file is `changed`. An expected file absent from a verified parent is `missing`. An older project binding or a superseded result for the same path is `earlier`. An unsafe, oversized or insufficiently documented target is `unverified`. The host checks project and parent identity and refuses links. Switching away from a project and back changes its revision.
+
+The report returns at most 64 items. Project reads share a 16 MiB budget and scoped artifact checks share 8 MiB, with 512 KiB per cell result. A partial list sets `truncated`. Older history may have no usable evidence. An empty report cannot exclude side effects. Ordinary Python writes, terminal edits and unrelated workspace changes are never attributed to a run by timing alone. Inspect uncertain effects before choosing any further action.
 
 ### Python results and continuation checks
 

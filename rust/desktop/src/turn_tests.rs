@@ -761,3 +761,143 @@ fn goal_shortcut_replacement_clears_only_on_the_reviewed_acknowledgement() {
     assert!(d.goal_action(GoalAction::Replace).is_none());
     assert_eq!(d.chats["a"].draft, raw);
 }
+
+#[test]
+fn a_detached_write_must_match_the_live_intent_origin_owner_and_epoch() {
+    for action in [
+        Action::Steer,
+        Action::FollowUp,
+        Action::Pause,
+        Action::Resume,
+    ] {
+        let mut d = active();
+        if matches!(action, Action::Resume) {
+            d.ingest(json!({"type":"chat:pause_state","session_id":"a","run_id":"r","admission_id":"m","state":"paused","pause_revision":1}));
+        }
+        d.chats.get_mut("a").unwrap().draft = "  Keep this  ".into();
+        let cmd = d.turn_action(action).unwrap();
+        assert!(d.permits_window_turn(&cmd));
+        for field in [
+            "session_id",
+            "chat_id",
+            "run_id",
+            "admission_id",
+            "request_id",
+            "ticket_id",
+            "type",
+            "delivery",
+            "text",
+            "client_id",
+            "attachments",
+            "resume",
+        ] {
+            let mut changed = cmd.clone();
+            changed[field] = if field == "type" {
+                "cancel"
+            } else {
+                "different"
+            }
+            .into();
+            assert!(!d.permits_window_turn(&changed), "{field}");
+        }
+        d.epoch += 1;
+        assert!(!d.permits_window_turn(&cmd));
+        d.epoch -= 1;
+        d.bind_origin("next");
+        assert!(!d.permits_window_turn(&cmd));
+        d.bind_origin("");
+        assert!(!d.permits_window_turn(&cmd));
+        d.bind_origin("attach_demo");
+        let cancel = d.cancel().unwrap();
+        assert!(!d.permits_window_turn(&cmd));
+        assert!(d.permits_window_turn(&cancel));
+        let mut bad = cancel.clone();
+        bad["admission_id"] = "old".into();
+        assert!(!d.permits_window_turn(&bad));
+        d.offline();
+        assert!(!d.permits_window_turn(&cancel));
+    }
+}
+
+#[test]
+fn detached_queue_changes_require_the_same_ticket_and_snapshot() {
+    for action in [
+        Action::Remove("later".into()),
+        Action::Continue("later".into()),
+    ] {
+        let mut d = controls(Value::Null);
+        d.ingest(queue(3, vec![item("later", "parked")]));
+        let cmd = d.turn_action(action).unwrap();
+        assert!(d.permits_window_turn(&cmd));
+        for field in [
+            "expected_revision",
+            "session_id",
+            "request_id",
+            "ticket_id",
+            "type",
+            "text",
+        ] {
+            let mut changed = cmd.clone();
+            changed[field] = if field == "type" {
+                "chat:resume"
+            } else {
+                "wrong"
+            }
+            .into();
+            assert!(!d.permits_window_turn(&changed), "{field}");
+        }
+        d.ingest(queue(4, vec![item("later", "parked")]));
+        assert!(!d.permits_window_turn(&cmd));
+        let mut stale = cmd.clone();
+        stale["expected_revision"] = 4.into();
+        assert!(!d.permits_window_turn(&stale));
+        let read = tick(&mut d);
+        assert!(d.permits_window_turn(&read));
+        let mut bad = read.clone();
+        bad["ticket_id"] = "another".into();
+        assert!(!d.permits_window_turn(&bad));
+        d.ingest(observed(
+            &read,
+            "queued",
+            queue(4, vec![item("later", "parked")]),
+        ));
+        assert!(!d.permits_window_turn(&read));
+        assert!(d.chats["a"].controls.ready());
+    }
+}
+
+#[test]
+fn a_missing_continue_receipt_checks_the_parked_ticket_and_never_replays_it() {
+    for held in [false, true] {
+        let mut d = controls(Value::Null);
+        d.ingest(queue(1, vec![item("later", "parked")]));
+        d.chats.get_mut("a").unwrap().draft = "Separate draft".into();
+        let cmd = d.turn_action(Action::Continue("later".into())).unwrap();
+        let read = tick(&mut d);
+        assert_eq!(read["type"], "chat:execution:get");
+        assert_eq!(read["ticket_id"], "later");
+        assert!(d.permits_window_turn(&read));
+        assert!(!d.permits_window_turn(&cmd));
+        assert!(d.turn_action(Action::Continue("later".into())).is_none());
+        assert!(d.submit().is_none());
+        let mut wrong = observed(&read, "settled", queue(4, vec![]));
+        wrong["ticket_id"] = "other".into();
+        assert!(d.ingest(wrong).is_empty());
+        assert!(d.chats["a"].controls.resuming());
+        let after = if held {
+            observed(&read, "queued", queue(1, vec![item("later", "parked")]))
+        } else {
+            observed(&read, "settled", queue(5, vec![]))
+        };
+        let follow = d.ingest(after);
+        if held {
+            assert!(follow.is_empty());
+            assert!(d.chats["a"].controls.error.contains("hold"));
+        } else {
+            assert_eq!(follow, [json!({"type":"chat:session:get","id":"a"})]);
+        }
+        assert!(d.chats["a"].controls.ready());
+        assert_eq!(d.chats["a"].draft, "Separate draft");
+        assert_eq!(d.chats["a"].controls.items.len(), usize::from(held));
+    }
+}

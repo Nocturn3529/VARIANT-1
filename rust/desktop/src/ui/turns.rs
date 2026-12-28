@@ -34,20 +34,28 @@ fn delivery_tabs(
     manager: &mut sidebar::Manager,
     delivery: &mut composer::Delivery,
     ready: bool,
+    compact: bool,
 ) {
-    let width = (ui.available_width() - 88.).clamp(100., 148.);
-    let (bar, _) = ui.allocate_exact_size(vec2(width, 27.), Sense::hover());
+    let width = (ui.available_width() - 102.).clamp(126., if compact { 170. } else { 248. });
+    let (bar, _) =
+        ui.allocate_exact_size(vec2(width, if compact { 39. } else { 27. }), Sense::hover());
     let p = ui.painter();
     p.rect(bar, 0., PANEL, (1., EDGE), StrokeKind::Inside);
     let half = width / 2.;
     let enabled = ready && ui.is_enabled();
-    for (queue, label, description) in [
+    for (queue, label, timing, description) in [
         (
             false,
             "Steer",
-            "Guide the current reply with your next message",
+            "Next step",
+            "Guide the current turn at its next step",
         ),
-        (true, "Queue", "Send your next message as a follow-up"),
+        (
+            true,
+            "Queue",
+            "After reply",
+            "Send a follow-up after the current reply",
+        ),
     ] {
         let r = Rect::from_min_size(
             if queue { bar.center_top() } else { bar.min },
@@ -63,7 +71,9 @@ fn delivery_tabs(
             },
         );
         let selected = delivery.queued == queue;
-        response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, selected, label));
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::Tab, enabled, selected, format!("{label} · {timing}"))
+        });
         if selected || response.has_focus() || (enabled && response.hovered()) {
             p.rect_filled(r.shrink(1.), 0., if selected { RAISED } else { SOFT_LINE });
         }
@@ -75,7 +85,12 @@ fn delivery_tabs(
             MUTED
         };
         p.text(
-            r.center(),
+            r.center()
+                + if compact {
+                    vec2(0., -7.)
+                } else {
+                    vec2(-29., 0.)
+                },
             Align2::CENTER_CENTER,
             label,
             if selected {
@@ -84,6 +99,17 @@ fn delivery_tabs(
                 FontId::proportional(12.5)
             },
             text,
+        );
+        p.text(
+            r.center() + if compact { vec2(0., 8.) } else { vec2(21., 0.) },
+            Align2::CENTER_CENTER,
+            timing,
+            FontId::proportional(10.5),
+            if selected && enabled {
+                SECONDARY
+            } else {
+                MUTED
+            },
         );
         if enabled {
             manager.watch(label, &response);
@@ -128,6 +154,14 @@ impl Desktop {
             .as_ref()
             .is_some_and(|p| !p.run.is_empty() && !p.admission.is_empty() && !p.stopping);
         let count = controls.items.len();
+        let held = controls
+            .items
+            .iter()
+            .filter(|i| i.state == "parked")
+            .count();
+        let uncertain = controls.pending_text().is_some()
+            || controls.resuming()
+            || !controls.synced && !controls.error.is_empty();
         let goal = chat.goals.current.as_ref();
         let agents = self.deck.agent_count();
         let processes = if self.console.active(&self.deck) && self.console.ready() {
@@ -139,17 +173,18 @@ impl Desktop {
         } else {
             Vec::new()
         };
-        if (!active || !controls.synced)
+        if !active
             && count == 0
             && goal.is_none()
-            && !controls.uncertain()
+            && !uncertain
             && processes.is_empty()
             && agents.unwrap_or_default() == 0
         {
             return top;
         }
+        let narrow = active && composer.width() < 540.;
         let rect = Rect::from_min_max(
-            pos2(composer.left(), top - 30.),
+            pos2(composer.left(), top - if narrow { 42. } else { 30. }),
             pos2(composer.right(), top),
         );
         let mut row = sub(ui, rect, ("turn-strip", &self.deck.active));
@@ -161,7 +196,7 @@ impl Desktop {
         row.spacing_mut().button_padding = vec2(7., 4.);
         row.spacing_mut().item_spacing.x = 5.;
         row.horizontal_centered(|row| {
-            if active && controls.synced {
+            if active {
                 let running = controls.pause == Pause::Running;
                 let title = if running { "Pause" } else { "Resume" };
                 if button(row, &mut self.manager, title, ready) {
@@ -171,23 +206,46 @@ impl Desktop {
                         Action::Resume
                     });
                 }
-                delivery_tabs(row, &mut self.manager, &mut self.compose.delivery, ready);
+                delivery_tabs(
+                    row,
+                    &mut self.manager,
+                    &mut self.compose.delivery,
+                    ready,
+                    narrow,
+                );
             }
             let compact = row.available_width() < 187.;
-            if !compact && (count > 0 || controls.uncertain() || active) {
+            if (self.pinned || !compact) && (count > 0 || uncertain || active) {
                 let title = format!("Queue · {count}");
+                let label = if uncertain && controls.checking() {
+                    "Checking…".into()
+                } else if uncertain {
+                    "Check".into()
+                } else if held != 0 {
+                    format!("On hold {held}")
+                } else {
+                    format!("Pending {count}")
+                };
                 let pending = row.add(
-                    Button::new(
-                        RichText::new(format!("Pending {count}"))
-                            .monospace()
-                            .size(11.),
-                    )
-                    .frame(false),
+                    Button::new(RichText::new(label).monospace().size(11.))
+                        .frame(false)
+                        .truncate(),
                 );
                 self.manager.watch(&title, &pending);
                 if pending.on_hover_text("Open the message queue").clicked() {
                     control = Some(Control::Queue)
                 }
+            }
+            if self.pinned {
+                if let Some(g) = goal
+                    && row.available_width() > 145.
+                {
+                    let title = format!("Goal · {}", g.status.label());
+                    if button(row, &mut self.manager, &title, true) {
+                        control = Some(Control::Goal);
+                    }
+                }
+                return;
             }
             let title = if compact {
                 format!("Work · {count}")
@@ -257,7 +315,11 @@ impl Desktop {
             }
         }
         if let Some(kind) = control {
-            self.open_control(kind)
+            if self.pinned {
+                self.inspect_window(kind);
+            } else {
+                self.open_control(kind);
+            }
         }
         if let Some(action) = action {
             let cmd = self.deck.turn_action(action);
@@ -274,7 +336,8 @@ impl Desktop {
             Control::Goal | Control::Queue => (),
         }
         let available = self.deck.ready() && !self.deck.questions.pending(&self.deck.active);
-        let catalog_ready = crate::tool_catalog::available(&self.deck) && !self.trial_profile;
+        let catalog_ready =
+            !self.pinned && crate::tool_catalog::available(&self.deck) && !self.trial_profile;
         let Some(chat) = self.deck.chats.get_mut(&self.deck.active) else {
             return;
         };
@@ -286,10 +349,30 @@ impl Desktop {
         let mut open_tools = false;
         if control == Control::Goal {
             let editable = idle && state.items.is_empty() && state.ready();
-            change = goals(ui, &mut self.manager, &mut chat.goals, available, editable);
+            change = goals(
+                ui,
+                &mut self.manager,
+                &mut chat.goals,
+                available,
+                editable,
+                self.pinned,
+            );
         } else {
             let ready = state.ready() && available && !chat.goals.writing();
-            ui.weak("Steering takes priority at the next step. Follow-ups wait for the current response.");
+            ui.weak("Steer takes priority at the next step. Queue waits until after the reply.");
+            if let Some(text) = state.pending_text() {
+                ui.add_space(5.);
+                ui.strong(if state.uncertain() {
+                    "Delivery unconfirmed"
+                } else {
+                    "Checking delivery…"
+                });
+                ui.add(Label::new(text).truncate());
+                ui.weak("Status checks use the original ticket. The message won’t be sent again.");
+            } else if state.resuming() {
+                ui.strong("Continuation unconfirmed");
+                ui.weak("Refresh status to check the held message. Continue won’t run again automatically.");
+            }
             if state.items.is_empty() {
                 ui.add_space(12.);
                 ui.label(if state.synced {
@@ -332,6 +415,9 @@ impl Desktop {
             }
             if !state.error.is_empty() {
                 ui.colored_label(Color32::LIGHT_RED, state.error);
+                if self.pinned && !state.items.is_empty() {
+                    ui.weak("Dock this chat to review tools or change models.");
+                }
             }
             if catalog_ready && !state.items.is_empty() {
                 open_tools = button(ui, &mut self.manager, "Review tools", true);
@@ -344,13 +430,17 @@ impl Desktop {
             }
         }
         ui.add_space(12.);
-        if ui
-            .add_enabled(
-                available && !chat.goals.waiting(),
-                Button::new("Refresh status").small(),
-            )
-            .clicked()
-        {
+        let can_refresh = if control == Control::Queue {
+            !state.checking()
+        } else {
+            !chat.goals.waiting()
+        };
+        if button(
+            ui,
+            &mut self.manager,
+            "Refresh status",
+            available && can_refresh,
+        ) {
             refresh = true;
         }
         if let Some(action) = action {
@@ -375,6 +465,7 @@ fn goals(
     goals: &mut Goals,
     available: bool,
     idle: bool,
+    read_only: bool,
 ) -> Option<Change> {
     let mut change = None;
     let ready = available && goals.synced && !goals.waiting();
@@ -396,11 +487,11 @@ fn goals(
         if !g.reason.is_empty() {
             ui.weak(&g.reason);
         }
-        if g.status == Status::Active && !idle {
+        if !read_only && g.status == Status::Active && !idle {
             ui.weak("Pausing the goal stops future turns. Use Pause above the composer to pause this turn.");
         }
         ui.add_space(6.);
-        if goals.editor.is_none() {
+        if !read_only && goals.editor.is_none() {
             ui.horizontal_wrapped(|ui| {
                 if g.status == Status::Active && button(ui, manager, "Pause goal", ready) {
                     change = Some(Change::Pause);
@@ -424,6 +515,17 @@ fn goals(
                 }
             });
         }
+    }
+    if read_only {
+        if goals.waiting() {
+            ui.weak("Checking the current goal…");
+        } else if !goals.error.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, goals.error);
+        } else if goals.synced && goals.current.is_none() {
+            ui.weak("This chat has no goal.");
+        }
+        ui.weak("Dock this chat to manage its goal.");
+        return None;
     }
     if let Some(action) = edit {
         goals.begin(action)

@@ -1,10 +1,14 @@
 use super::*;
 use crate::deck::attachments::File;
+mod controls;
 
 impl Smoke {
     pub(super) fn chat_windows(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
         if self.step == 32 {
             assert_eq!(app.windows.count(), 0);
+            if app.deck.ready() && app.deck.active == self.first {
+                controls::verify(app);
+            }
             assert!(
                 app.deck
                     .chats
@@ -181,8 +185,9 @@ impl Smoke {
                     let c = app.deck.chats.get_mut(first).unwrap();
                     c.draft.clear();
                     c.files.remove(0);
-                    return false;
+                    app.detach(ctx);
                 }
+                10.. => return self.window_controls(app, ctx),
                 _ => return true,
             }
         }

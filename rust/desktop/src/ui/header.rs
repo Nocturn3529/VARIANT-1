@@ -367,9 +367,13 @@ impl Desktop {
                     ui.weak("Chat windows");
                     first = false;
                 }
-                if ui.add(Button::new(&session.title).truncate()).clicked() {
-                    self.windows.focus(&session.id);
+                if self
+                    .windows
+                    .chat_menu_entry(ui, &session.id, &session.title, self.deck.epoch)
+                {
                     ui.close();
+                    ui.ctx().request_repaint();
+                    return;
                 }
             }
         }
@@ -391,6 +395,19 @@ impl Desktop {
                 self.manager.watch(control.label(), &action);
                 if action.clicked() {
                     self.open_control(control);
+                    ui.close();
+                    return;
+                }
+            }
+            if settings::Page::Peers.enabled(&self.deck) && !self.settings.open {
+                let peers = ui.button("Peers");
+                self.manager.watch("Open peer inbox", &peers);
+                if peers
+                    .on_hover_text("Inbox and directory for this chat")
+                    .clicked()
+                {
+                    let query = self.settings_page(settings::Page::Peers);
+                    self.post(query);
                     ui.close();
                     return;
                 }

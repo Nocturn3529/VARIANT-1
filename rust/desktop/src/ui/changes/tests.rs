@@ -9,6 +9,31 @@ fn file(path: &str, side: Side) -> Change {
 }
 
 #[test]
+fn evidence_filter_is_literal_and_leaves_selection_to_review() {
+    let rows = [
+        file("src/X.csv.bak", Side::Working),
+        file("src/X.csv", Side::Staged),
+        file("other/src/X.csv", Side::Working),
+        file("src/x.csv", Side::Working),
+        file("src/X.csv", Side::Working),
+    ];
+    let lifetime = std::sync::Arc::new(());
+    let mut review = Review {
+        exact: Some(ReviewTarget {
+            path: "src/X.csv".into(),
+            lifetime: std::sync::Arc::downgrade(&lifetime),
+        }),
+        ..Default::default()
+    };
+    review.expire_target();
+    assert_eq!(review.sequence(&rows, None), [4, 1]);
+    assert!(review.paths(&rows[..4], Side::Working).is_empty());
+    drop(lifetime);
+    review.expire_target();
+    assert!(review.exact.is_none());
+}
+
+#[test]
 fn scopes_and_search_keep_the_original_index_for_each_side() {
     let rows = [
         file("src/東京.rs", Side::Working),

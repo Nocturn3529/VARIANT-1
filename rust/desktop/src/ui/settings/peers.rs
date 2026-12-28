@@ -453,11 +453,22 @@ fn sessions(ui: &mut Ui, state: &Sessions, now: Instant) -> Option<Action> {
     action
 }
 
+fn local_chat<'a>(deck: &Deck, peer: &'a str) -> Option<&'a str> {
+    let id = peer.strip_prefix("chat:")?;
+    (!id.is_empty()
+        && id != deck.active
+        && !id.starts_with("childchat_")
+        && !id.starts_with("worker:")
+        && deck.sessions.iter().any(|s| s.id == id && !s.archived))
+    .then_some(id)
+}
+
 fn page(
     ui: &mut Ui,
     panel: &mut Panel,
     deck: &Deck,
     manager: &mut sidebar::Manager,
+    jump: &mut Option<String>,
 ) -> Option<Action> {
     let mut action = None;
     let history = matches!(panel.page, Query::History { .. });
@@ -586,6 +597,19 @@ fn page(
                         });
                         ui.label(&row.status);
                         if !current {
+                            if !row.external
+                                && !row.archived
+                                && !panel.changed
+                                && let Some(id) = local_chat(deck, &row.peer)
+                            {
+                                let open = ui
+                                    .small_button("Open chat")
+                                    .on_hover_text("Switch to this chat or focus its window");
+                                manager.watch("Open peer chat", &open);
+                                if open.clicked() {
+                                    *jump = Some(id.to_owned());
+                                }
+                            }
                             if panel.messaging && !row.external && !row.archived {
                                 let compose = ui.small_button("Message…");
                                 manager.watch("Compose peer message", &compose);
@@ -681,6 +705,7 @@ pub(super) fn draw(
     panel: &mut Panel,
     deck: &Deck,
     manager: &mut sidebar::Manager,
+    jump: &mut Option<String>,
 ) -> Option<Value> {
     let now = Instant::now();
     panel.tick(deck, now);
@@ -721,7 +746,7 @@ pub(super) fn draw(
         sessions(ui, state, now)
     } else {
         let waiting = panel.waiting();
-        ui.add_enabled_ui(!waiting, |ui| page(ui, panel, deck, manager))
+        ui.add_enabled_ui(!waiting, |ui| page(ui, panel, deck, manager, jump))
             .inner
     };
     panel.act(deck, action?, Instant::now())

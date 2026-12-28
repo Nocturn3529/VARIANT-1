@@ -136,10 +136,14 @@ impl Native {
             }
             "model:options" => {
                 let (default, source) = catalog.new_chat();
-                json!({"type":"model:options","schema":"variant1.model-options.v1",
+                let mut result = json!({"type":"model:options","schema":"variant1.model-options.v1",
                 "session_id":id,"request_id":request,"current":current,"default":default,
                 "local_default_guard":peer.pinned.is_none(),
-                "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current, peer.pinned.is_none().then_some(id))})
+                "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current, peer.pinned.is_none().then_some(id))});
+                if !self.trial && peer.pinned.is_none() && catalog.go_listing_needed() {
+                    result["go_listing_needed"] = true.into();
+                }
+                result
             }
             _ => self.input_meter(id, request, &current, &catalog).await?,
         };

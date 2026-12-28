@@ -1,6 +1,7 @@
 mod browser;
 mod capabilities;
 mod catalog;
+mod changes;
 mod child_inspection;
 mod children;
 mod clarification;
@@ -740,8 +741,12 @@ impl Native {
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"});
             hello["speech_reply"] = hello["speech_sample"].clone();
+            if !self.trial && (peer.pinned.is_none() || handoff) {
+                hello["turn_changes_version"] = 1.into();
+            }
             if peer.pinned.is_none() && !self.trial {
                 hello["project_search_version"] = 1.into();
+                hello["project_notes_version"] = 1.into();
             }
             send(&peer.out, hello).await?;
             while let Some(Ok(message)) = source.next().await {
@@ -921,6 +926,24 @@ impl Native {
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
         }
+        if kind == "chat:project:notes" {
+            let refused = || {
+                json!({"type":"error","error":"project_notes_unavailable",
+                    "request_id":request,"session_id":peer.viewed})
+            };
+            if self.trial || pinned.is_some() || sid != peer.viewed || self.deletions.blocked(sid) {
+                return send(out, refused()).await;
+            }
+            let Some(_owner) = self.claim_window(sid, &peer.id) else {
+                return send(out, refused()).await;
+            };
+            let command = msg.clone();
+            let reply = self
+                .db(move |s| s.project_notes(command))
+                .await
+                .unwrap_or_else(|_| refused());
+            return send(out, reply).await;
+        }
         if kind == "chat:search:project" {
             let denied = || {
                 json!({"type":"error", "error":"project_search_unavailable",
@@ -939,6 +962,9 @@ impl Native {
                 .await
                 .unwrap_or_else(|_| denied());
             return send(out, reply).await;
+        }
+        if kind == "chat:changes:get" {
+            return self.turn_changes(peer, msg).await;
         }
         if kind == "chat:history:before" {
             return self.earlier_messages(peer, msg).await;

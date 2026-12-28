@@ -1,3 +1,4 @@
+mod activity;
 mod inline;
 mod transfer;
 use super::*;
@@ -94,7 +95,22 @@ pub(super) fn allowed(owner: &str, cmd: &Value) -> bool {
                 && cmd.get("resume").is_none()
                 && cmd.get("references").is_none()
         }
-        Some("cancel" | "chat:execution:get") => cmd["session_id"] == owner,
+        Some(
+            "cancel"
+            | "chat:execution:get"
+            | "chat:pause"
+            | "chat:resume"
+            | "chat:queue:remove"
+            | "chat:queue:continue",
+        ) => cmd["session_id"] == owner,
+        Some("goal:current:get") => {
+            cmd["session_id"] == owner
+                && cmd.as_object().is_some_and(|obj| obj.len() == 3)
+                && cmd["request_id"]
+                    .as_str()
+                    .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+        }
+        Some("chat:changes:get") => crate::deck::evidence::pinned_read(owner, cmd),
         Some("chat:session:get" | "chat:context") => cmd["id"] == owner,
         Some("children:snapshot:get" | "children:detail:get") => {
             crate::deck::children::pinned_read(owner, cmd)
@@ -138,11 +154,13 @@ fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
         source.agents.clear();
         source.suggestions.clear();
         source.history.clear();
+        source.evidence.clear();
     }
     if dest.active == chat {
         dest.agents.clear();
         dest.suggestions.clear();
         dest.history.clear();
+        dest.evidence.clear();
     }
     let Some(from) = source.chats.get_mut(chat) else {
         return;
@@ -247,11 +265,32 @@ impl Windows {
 }
 
 impl Window {
+    fn live(&self) -> bool {
+        self.handoff.phase == Phase::Live
+            && self.view.pinned
+            && self.draft_moved
+            && self.view.link.is_some()
+            && self.handoff.epoch != 0
+            && self.handoff.epoch == self.view.deck.epoch
+            && self.handoff.owner == self.view.deck.active
+            && self.view.deck.owns_origin(&self.handoff.id)
+    }
+
     fn restore(&mut self, main: &mut Deck) {
         let id = &self.handoff.owner;
         if self.draft_moved {
             move_draft(&mut self.view.deck, main, id);
             if let Some(chat) = main.chats.get_mut(id) {
+                // A dropped acknowledgement belongs to the original ticket, even
+                // when its socket is gone. Retire the socket's reads and writes
+                // before the main view queries that ticket on its next hydration.
+                if let Some(from) = self.view.deck.chats.get_mut(id) {
+                    from.controls.disconnect();
+                    chat.controls = std::mem::take(&mut from.controls);
+                    if from.pending.is_some() {
+                        chat.pending = from.pending.take();
+                    }
+                }
                 chat.loaded = false;
                 chat.inline_attachments = false;
                 chat.draft_mentions = false;
@@ -289,7 +328,11 @@ impl Window {
             self.handoff.receive(&frame);
             return;
         }
-        if !scoped(&self.handoff.owner, &frame) {
+        if !scoped(&self.handoff.owner, &frame)
+            || self.view.deck.epoch != self.handoff.epoch
+            || self.view.deck.active != self.handoff.owner
+            || !self.view.deck.owns_origin(&self.handoff.id)
+        {
             return;
         }
         let session = frame["type"] == "chat:session";
@@ -307,11 +350,7 @@ impl Window {
             self.handoff.phase = Phase::Live;
             self.handoff.notice = "";
         }
-        if !matches!(
-            self.handoff.phase,
-            Phase::Live | Phase::Returning | Phase::Checking | Phase::Unconfirmed
-        ) || !self.draft_moved
-        {
+        if !self.live() {
             return;
         }
         if session
@@ -365,6 +404,8 @@ impl Window {
                     kernel_release_review: false,
                     kernel_recent: false,
                     kernel_cell_review: false,
+                    project_notebook: false,
+                    turn_changes,
                     session_delete_review: false,
                     provider_recovery_edit: false,
                     automation_revision: false,
@@ -378,6 +419,7 @@ impl Window {
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;
                     self.view.deck.online(epoch);
+                    self.view.deck.turn_changes = turn_changes && !trial_profile;
                     self.view.deck.bind_origin(&id);
                     self.view.deck.recovery.native = true;
                     self.view.post(Some(self.handoff.session()));
@@ -411,11 +453,10 @@ impl Window {
                 self.view.post(Some(self.handoff.session()));
             }
         }
-        if self.handoff.phase == Phase::Live
-            && self.view.link.is_some()
-            && self.view.deck.active == self.handoff.owner
-            && self.view.deck.epoch == self.handoff.epoch
-        {
+        if self.handoff.phase == Phase::Live && !self.live() {
+            self.handoff.uncertain();
+        }
+        if self.live() {
             self.view.attachments.poll(&mut self.view.deck);
         } else {
             // Never apply a read from a previous handoff, even after returning
@@ -436,8 +477,9 @@ impl Window {
         if let Some(cmd) = self.handoff.expire(Instant::now()) {
             self.send(main, cmd)
         }
-        if self.handoff.phase == Phase::Live
+        if self.live()
             && (self.view.deck.questions.waiting()
+                || self.view.deck.evidence.waiting()
                 || self.view.deck.agents.waiting()
                 || self
                     .view
@@ -460,9 +502,8 @@ impl Window {
 
     fn escape(&mut self, ctx: &Context) {
         if self.dock
-            || self.handoff.phase != Phase::Live
-            || self.view.deck.epoch != self.handoff.epoch
-            || self.view.deck.active != self.handoff.owner
+            || !self.live()
+            || self.view.pinned_panel.is_some()
             || !self.view.draft_had_focus(ctx)
             || self.view.attachments.reviewing()
             || self.view.footer_ui.blocking()
@@ -486,6 +527,8 @@ impl Window {
         );
         ctx.show_viewport_immediate(id, builder, |ui, _| {
             let ctx = ui.ctx().clone();
+            #[cfg(feature = "smoke")]
+            self.view.manager.targets.clear();
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dock = true;
@@ -533,7 +576,7 @@ impl Window {
             };
             fit(ui.painter(), title, &name, 14., PAPER);
             let mut body = Rect::from_min_max(top.left_bottom(), rect.max);
-            if self.handoff.phase == Phase::Live {
+            if self.live() {
                 body.min.y = self.view.trial_banner(ui, body.min, body.width());
                 let dock = ui.put(back, Button::new("Dock chat"));
                 self.view.manager.watch("Dock chat", &dock);
@@ -556,7 +599,7 @@ impl Window {
                 }
                 let foot = Rect::from_min_max(body.left_bottom() - vec2(0., 25.), body.max);
                 body.max.y = foot.top();
-                if !self.view.pinned_agents(ui, agents, body) {
+                if !self.view.window_activity(ui, agents, body) {
                     if ui.is_enabled()
                         && self.view.draft_had_focus(&ctx)
                         && !self.view.attachments.reviewing()
@@ -810,10 +853,17 @@ impl Desktop {
                 ui.weak("Opening chat window…");
             } else {
                 ui.heading("This chat is open in another window");
+                ui.weak(w.activity_summary());
                 ui.add_space(5.);
                 let focus = ui.button("Focus window");
                 self.manager.watch("Focus window", &focus);
                 w.focus |= focus.clicked();
+                if ui
+                    .add_enabled(w.can_show_activity(), Button::new("View activity"))
+                    .clicked()
+                {
+                    w.show_activity();
+                }
                 let dock = ui.add_enabled(w.handoff.phase == Phase::Live, Button::new("Dock chat"));
                 self.manager.watch("Dock chat", &dock);
                 w.dock |= dock.clicked();
@@ -837,9 +887,15 @@ impl Desktop {
 
 #[cfg(feature = "smoke")]
 impl Windows {
+    pub(crate) fn input_id(&self, owner: &str) -> Option<ViewportId> {
+        self.entries
+            .get(owner)
+            .filter(|w| w.live() && self.detached(owner))
+            .map(Window::viewport)
+    }
     pub(crate) fn active(&mut self, owner: &str) -> Option<&mut Desktop> {
         let w = self.entries.get_mut(owner)?;
-        if w.handoff.phase == Phase::Live && w.view.deck.ready() {
+        if w.live() && w.view.deck.ready() {
             assert_eq!(w.view.deck.active, owner);
             assert!(w.view.pinned && w.draft_moved);
             Some(&mut w.view)

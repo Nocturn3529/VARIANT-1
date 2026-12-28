@@ -2,6 +2,7 @@ use super::*;
 use crate::library::{Action, Edit, project::Folder};
 
 mod deletion;
+mod notebook;
 mod project;
 use project::FolderAction;
 
@@ -209,7 +210,15 @@ impl Desktop {
             self.menu = false;
             self.manager.focus_path = true;
         }
-        let search = area(122., 28.);
+        let tabs = self.project_owner() && self.deck.has_notebook();
+        if tabs && self.project_tabs(ui, area(122., 26.)) {
+            self.project_notes(
+                ui,
+                Rect::from_min_max(r.min + vec2(10., 154.), r.max - vec2(10., 6.)),
+            );
+            return;
+        }
+        let search = area(if tabs { 152. } else { 122. }, 28.);
         p.rect_filled(search, 0., INK);
         symbol(
             &p,

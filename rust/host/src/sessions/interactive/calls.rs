@@ -3,6 +3,7 @@ use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use variant1_runtime::broker::changes::{TurnCall, MAX_ITEMS};
 
 pub struct CallPermit {
     instance: String,
@@ -16,6 +17,62 @@ pub struct CallPermit {
 }
 
 impl Ledger {
+    pub(in crate::sessions) fn turn_calls(
+        &self,
+        chat: &str,
+        run: &str,
+    ) -> Result<Option<(super::Delivery, Vec<TurnCall>)>> {
+        validate(chat, 256)?;
+        validate(run, 512)?;
+        self.transaction(false, |db| {
+            let mut tickets = db.prepare_cached(
+                "SELECT ticket_id,proof_json FROM astb_input_ticket
+                 WHERE chat_id=? AND run_id=? AND state IN ('running','completed')
+                   AND transcript_committed_at IS NOT NULL AND json_extract(proof_json,'$.root')=1
+                   AND length(CAST(proof_json AS BLOB))<=16384 LIMIT 2"
+            )?;
+            let mut rows = tickets.query([chat, run])?;
+            let Some(row) = rows.next()? else { return Ok(None) };
+            super::schema::writable(db, chat)?;
+            let mut proof: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            let root: super::Delivery = serde_json::from_value(proof["input"].take())?;
+            ensure!(root.root && root.run == run && root.ticket == row.get_ref(0)?.as_str()?
+                && proof["run_id"] == run && proof["ticket_id"] == root.ticket
+                && proof["chat_id"] == chat && proof["delivered_at"].is_number()
+                && rows.next()?.is_none(), "ambiguous input receipt");
+            let mut query = db.prepare_cached(
+                "SELECT call_id, state, outcome_json, tool_name FROM astb_outer_tool_call
+                 WHERE chat_id=? AND run_id=?
+                 ORDER BY state='unknown_effect' DESC,state='dispatched' DESC,created_at,call_id LIMIT ?"
+            )?;
+            let mut rows = query.query(params![chat,run, MAX_ITEMS+1])?;
+            let mut calls = Vec::new();
+            let mut ids = BTreeSet::new();
+            while let Some(row) = rows.next()? {
+                let call = row.get_ref(0)?.as_str()?;
+                validate(call, 512)?;
+                let raw = row.get_ref(2)?.as_str()?;
+                ensure!(raw.len()<=8192, "oversized outer call");
+                let data: Value = serde_json::from_str(raw)?;
+                let execution = data["execution_id"].as_str().unwrap_or_default();
+                ensure!(data["call_id"] == call && data["tool"] == row.get_ref(3)?.as_str()?
+                    && ids.insert(call.to_owned())
+                    && (execution.is_empty() || (execution.len()<=512 && ids.insert(execution.to_owned()))),
+                    "conflicting call identity");
+                let status = match row.get_ref(1)?.as_str()? {
+                    "dispatched" => "pending",
+                    "succeeded" if data["ok"] == true => "ok",
+                    "failed" if data["status"] == "cancelled" => "cancelled",
+                    "failed" => "error",
+                    _ => "unknown_effect",
+                };
+                calls.push(TurnCall { call:call.into(), execution:execution.into(),
+                    python:data["tool"]=="ipython",status,preview:None });
+            }
+            Ok(Some((root,calls)))
+        })
+    }
+
     pub fn reserve_call(
         &self,
         sid: &str,

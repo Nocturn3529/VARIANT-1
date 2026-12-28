@@ -6,6 +6,7 @@ import pytest
 
 from tests import REPO_ROOT
 from tests.chat.test_media import request, saved
+from tests.chat.test_turn_changes import changes
 from tests.host.test_host import BINARY, finish, frame, native_session, provider, running, worker_reply
 
 
@@ -53,6 +54,18 @@ print(json.dumps([original, revised]))
             assert reply["status"] == "ok"
             assert json.loads(reply["text"]) == [original, {"A17": [2, 48]}]
             assert SAMPLE not in provider.calls[-2]["messages"][-1]["content"]
+            runs = [item["run_id"] for item in saved(ws, chat) if item["role"] == "assistant"]
+            assert len(set(runs)) == len(runs) == 2
+            evidence = []
+            for i, run in enumerate(runs, start=1):
+                cell, = changes(ws, chat, run, f"read{i}")["items"]
+                assert cell["kind"] == "cell" and cell["status"] == "ok"
+                assert cell["sequence"] == i and cell["verification"] == "current"
+                assert cell["execution_count"] == i
+                assert "A17" in cell["result_preview"] and "B42" in cell["result_preview"]
+                evidence.append(cell)
+            assert evidence[0]["generation"] == evidence[1]["generation"]
+            assert evidence[0]["id"] != evidence[1]["id"]
             host.shutdown()
 
     # Reopening the saved conversation is a read, even if the last receipt
@@ -61,6 +74,8 @@ print(json.dumps([original, revised]))
         assert native_session(ws) == chat
         history = saved(ws, chat)
         assert [item["text"] for item in history if item["role"] == "user"] == [QUESTION, REVISION]
+        for index, run in enumerate(runs):
+            assert changes(ws, chat, run, f"revisit{index}")["items"] == [evidence[index]]
         request(ws, chat, "revision", REVISION)
         assert frame(ws, "chat:execution", ticket_id="revision")["submission"]["status"] == "settled"
         assert saved(ws, chat) == history

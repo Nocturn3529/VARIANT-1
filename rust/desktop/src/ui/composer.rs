@@ -189,9 +189,8 @@ impl Desktop {
         let editor_clicked = self.goal_header(ui, box_rect, input, header);
         let ready = self.deck.ready();
         let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
-        let show_delivery = !self.pinned
-            && self.deck.supports_turn_controls()
-            && self.compose.delivery.owner.is_some();
+        let show_delivery =
+            self.deck.supports_turn_controls() && self.compose.delivery.owner.is_some();
         let enabled = ui.is_enabled()
             && ready
             && !self.voice_modal_active()
@@ -252,11 +251,11 @@ impl Desktop {
                             .desired_rows((input.height() / 20.).floor().max(2.) as usize)
                             .frame(Frame::NONE)
                             .hint_text(
-                                RichText::new(if waiting && !self.pinned && chat.controls.synced {
+                                RichText::new(if show_delivery && chat.controls.synced {
                                     if self.compose.delivery.queued {
-                                        "Queue a follow-up with Enter…"
+                                        "Queue after this reply…"
                                     } else {
-                                        "Steer the current turn with Enter…"
+                                        "Steer at the next step…"
                                     }
                                 } else {
                                     "Ask VARIANT-1 anything…"
@@ -451,6 +450,7 @@ impl Desktop {
             self.manager.watch("Review goal draft", &hit);
         }
         if waiting {
+            self.manager.watch("Stop", &hit);
             hit.clone().on_hover_text("Stop current turn");
         } else if needs_setup {
             hit.clone()
@@ -463,7 +463,7 @@ impl Desktop {
             self.post(cmd);
         } else if needs_setup && (enter || hit.clicked() && send_enabled) {
             self.route_to_setup(ui.ctx());
-        } else if goal_shortcut && (enter || hit.clicked() && send_enabled) {
+        } else if !waiting && goal_shortcut && (enter || hit.clicked() && send_enabled) {
             if self.can_open_control(turns::Control::Goal) {
                 let cmd = self.deck.submit();
                 self.post(cmd);

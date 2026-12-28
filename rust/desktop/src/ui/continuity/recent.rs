@@ -51,7 +51,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn recent_available(&self) -> bool {
+    pub(in crate::ui) fn recent_available(&self) -> bool {
         !self.pinned
             && !self.trial_profile
             && !self.windows.contains(&self.deck.active)
@@ -63,7 +63,7 @@ impl Desktop {
             && Recent::available(&self.deck)
     }
 
-    pub(super) fn request_recent(&mut self) {
+    pub(in crate::ui) fn request_recent(&mut self) {
         if self.recent_available()
             && let Some((panel, cmd)) = Recent::open(&self.deck, Instant::now())
         {

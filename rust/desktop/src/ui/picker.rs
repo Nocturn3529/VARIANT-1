@@ -112,6 +112,18 @@ enum RowAction {
     None,
 }
 
+fn needs_go_list(deck: &Deck) -> bool {
+    deck.go_listing_needed
+        || (deck
+            .current()
+            .is_some_and(|chat| chat.route["provider"] == "opencode-go")
+            && !deck.models_loading()
+            && !deck
+                .catalog
+                .iter()
+                .any(|c| c.key.provider == "opencode-go" && c.disabled_reason.is_none()))
+}
+
 #[derive(Default)]
 enum Page {
     #[default]
@@ -1147,6 +1159,49 @@ fn star_icon(p: &Painter, center: Pos2, on: bool, hover: bool) {
 }
 
 impl Desktop {
+    fn open_go_listing(&mut self, ctx: &Context) {
+        if self.pinned
+            || self.trial_profile
+            || self.windows.contains(&self.deck.active)
+            || !self.deck.ready()
+            || self.settings.open
+        {
+            return;
+        }
+        // The picker never has a key or authority to contact OpenCode.
+        // Accounts reads the current offer before showing its confirmation.
+        let command = self.settings_page(settings::Page::Accounts);
+        if self.settings.open && self.settings.accounts {
+            self.settings.go_models = true;
+        }
+        self.post(command);
+        ctx.request_repaint();
+    }
+
+    fn go_listing_button(&mut self, ui: &mut Ui) -> bool {
+        let button = ui.add_enabled(
+            self.deck.ready(),
+            Button::new((
+                RichText::new("List OpenCode Go models…").size(12.5),
+                Atom::grow(),
+                RichText::new("›").size(17.),
+            ))
+            .min_size(vec2(ui.available_width(), 29.))
+            .fill(RAISED),
+        );
+        self.manager.watch("List OpenCode Go models…", &button);
+        if button
+            .on_hover_text(
+                "Review in Accounts. After restarting, you may need to list Go models again.",
+            )
+            .clicked()
+        {
+            self.open_go_listing(ui.ctx());
+            return true;
+        }
+        false
+    }
+
     pub(super) fn picker(&mut self, ui: &mut Ui) {
         if self.pinned
             || self.windows.contains(&self.deck.active)
@@ -1218,6 +1273,9 @@ impl Desktop {
                         if !self.deck.catalog_loaded {
                             let request = self.models.list_status(ui, &mut self.deck);
                             self.post(request);
+                            if !self.trial_profile && needs_go_list(&self.deck) {
+                                self.go_listing_button(ui);
+                            }
                             return;
                         }
                         choose = self.model_choices(ui, height);
@@ -1282,7 +1340,17 @@ impl Desktop {
                 return None;
             }
         }
-        let reserved = if setup { 36. } else { 0. } + if recap { 44. } else { 0. };
+        let offer_go = list
+            && !self.trial_profile
+            && (needs_go_list(&self.deck)
+                || matches!(
+                    self.models.query.trim().to_ascii_lowercase().as_str(),
+                    "opencode-go" | "opencode go" | "opencode" | "go"
+                )
+                || matches!(&self.models.group, Filter::Provider(id) if id == "opencode-go"));
+        let reserved = if setup { 36. } else { 0. }
+            + if recap { 44. } else { 0. }
+            + if offer_go { 36. } else { 0. };
         let usage = if !self.trial_profile
             && !self.pinned
             && matches!(self.models.page, Page::Inspect(_))
@@ -1294,6 +1362,9 @@ impl Desktop {
         let choice = self
             .models
             .show(ui, &self.deck, height - reserved, &self.config.data, usage);
+        if offer_go && self.go_listing_button(ui) {
+            return None;
+        }
         if setup {
             let button = ui.add(
                 Button::new((

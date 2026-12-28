@@ -1250,10 +1250,10 @@ print(json.dumps({"adapters":adapters}))
   return result;
 }
 
-function turnChecks(out, calls) {
+function turnChecks(out, calls, detached = false) {
   const amber = scenarios[0].model;
   const orders = [...scenarios.map(s => s.message), 'Hold the first answer.', 'Prioritize amber.', 'Follow with indigo.',
-    'Hold until stopped.', 'Continue this note.', 'Check the notes.'];
+    'Hold until stopped.', 'Continue this note.', ...(detached ? [] : ['Check the notes.'])];
   const entries = [];
   let error;
   return {
@@ -1274,6 +1274,7 @@ function turnChecks(out, calls) {
             await delay(20);
           }
         }
+        if (detached && index === 0) await delay(400);
         if (index < 2) return {content: scenarios[index].answer};
         return {content: ['Ready to prioritize.', 'Amber first.', 'Indigo next.', 'Stopped.', 'Continued once.', 'All checked.'][index-2]};
       } catch (err) {
@@ -1540,6 +1541,7 @@ async function main() {
   let provider, child, exit;
   const calls = [];
   const turns = values.turns ? turnChecks(out, calls) : null;
+  const windowTurns = values['chat-windows'] ? turnChecks(out, calls, true) : null;
   const automationModels = [];
   const pages = [];
   const nonce = randomUUID();
@@ -1796,13 +1798,9 @@ async function main() {
       completionFor(body) {
         if (checkpointRestore) return checkpointTool(out, calls, body);
         patches?.private(body);
-        if (values['chat-windows']) {
-          const index = calls.length;
-          assert.equal(body.model, scenarios[index]?.model, 'Unexpected request from a detached chat');
+        if (windowTurns) {
           assert.ok(!JSON.stringify(body).includes('NEVER-SEND'));
-          calls.push(body.model);
-          if (index === 0) return new Promise(resolve => setTimeout(resolve, 400));
-          return;
+          return windowTurns.reply(body);
         }
         if (values.attachments) {
           const index = calls.length;
@@ -2059,6 +2057,7 @@ async function main() {
       }
       if (preparing || setup || existingServer) assert.deepEqual(calls, []);
       else if (turns) turns.verify();
+      else if (windowTurns) windowTurns.verify();
       else if (!tools && !checkpointRestore)
         assert.deepEqual(
           calls,
@@ -2110,7 +2109,7 @@ async function main() {
           ...(voiceSettings ? ['voice.png', 'voice-review.png'] : []),
           ...(voiceSettings ? ['speech-keys.png', 'service-keys.png'] : []),
           ...(voiceSettings && !bundleBin ? ['speech-key-review.png', 'service-key-review.png'] : []),
-          ...(values['chat-windows'] ? ['chat-window.png', 'window-owner.png'] : []),
+          ...(windowTurns ? ['chat-window.png', 'window-owner.png', 'window-controls.png', 'window-queue.png'] : []),
           ...(values['chat-actions'] ? ['agents.png', 'empty-queue.png'] : []),
           ...(panel ? ['browser-tabs.png', 'download-progress.png', 'download-finished.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
@@ -2268,7 +2267,7 @@ async function main() {
         workerReview: !!values['worker-review'],
         desktopStatus: !!values['desktop-status'],
         runtime: !!values.runtime,
-        controls: !!turns,
+        controls: !!turns || !!windowTurns,
         patchReview: review,
         desktopReview,
         toolCatalog,
@@ -2312,7 +2311,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
           Number(!!values['local-models']) + Number(checkpointRestore) + (panel ? 3 : 0) +
-          3 + fileImages.length + Number(tabImage) + Number(!!values.terminal) + Number(!!values['worker-review']) + (values['chat-windows'] || values['chat-actions'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 5 : 0) + Number(!!values.lmstudio) + 3 * Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 5 : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + fileImages.length + Number(tabImage) + Number(!!values.terminal) + Number(!!values['worker-review']) + (windowTurns ? 4 : values['chat-actions'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 5 : 0) + Number(!!values.lmstudio) + 3 * Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 5 : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

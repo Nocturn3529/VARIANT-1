@@ -208,7 +208,7 @@ pub(crate) enum Stage {
 pub(crate) struct Accounts {
     pub stage: Stage,
     pub keys: Vec<keys::Profile>,
-    key_return: Option<&'static str>,
+    key_return: Option<keys::Destination>,
     pub foundry: Option<foundry::Foundry>,
     helpers: [Option<helper::Service>; Helper::ALL.len()],
     refresh_models: bool,
@@ -480,11 +480,7 @@ impl Accounts {
                         self.notice = None;
                     }
                     self.keys = snapshot.keys;
-                    self.stage = self
-                        .key_return
-                        .take()
-                        .filter(|id| self.keys.iter().any(|p| p.id == *id))
-                        .map_or(Stage::Ready, Stage::ManageKeys);
+                    self.resume_keys(now);
                 } else {
                     self.uncertain();
                 }
@@ -528,7 +524,7 @@ impl Accounts {
                     self.stage = Stage::ManageKeys(keys::GO);
                     self.refresh_models = listed;
                     self.notice = Some(if listed {
-                        "Go models listed. This doesn’t verify your key, remaining quota or billing. Choose a model in the picker."
+                        "Go models listed. Open the model picker and search for OpenCode Go. Listing doesn’t verify your key, remaining quota or billing."
                     } else {
                         "Couldn’t list Go models. Check your key and workspace in OpenCode Console."
                     });

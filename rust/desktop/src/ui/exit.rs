@@ -59,6 +59,8 @@ impl Local {
 
     fn count(&mut self, app: &Desktop) {
         self.count_chats(&app.deck);
+        self.edits += app.deck.notebook.dirty_count();
+        self.pending += usize::from(app.deck.notebook.writing());
         self.count_settings(&app.settings, app.accounts.as_ref());
         self.pending += usize::from(app.settings_receipts.pending());
         if app.exit.available != Some(true)

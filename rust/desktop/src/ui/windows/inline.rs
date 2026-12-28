@@ -208,9 +208,10 @@ impl Desktop {
         let bar = Rect::from_min_size(secondary.min, vec2(secondary.width(), 32.));
         pane.painter().rect_filled(bar, 0., PANEL);
         let button = Rect::from_center_size(bar.right_center() - vec2(45., 0.), vec2(82., 24.));
-        let title = Rect::from_min_max(bar.min + vec2(8., 0.), bar.max - vec2(95., 0.));
+        let activity = button.translate(vec2(-86., 0.));
+        let title = Rect::from_min_max(bar.min + vec2(8., 0.), bar.max - vec2(183., 0.));
         fit(pane.painter(), title, window.view.deck.title(), 13., PAPER);
-        if window.handoff.phase == Phase::Live {
+        if window.live() {
             window.dock |= pane.put(button, Button::new("Dock chat")).clicked();
             if window.dock || !pane.is_enabled() {
                 pane.disable();
@@ -239,9 +240,7 @@ impl Desktop {
                 }
                 if !window.dock
                     && pane.is_enabled()
-                    && window.view.link.is_some()
-                    && window.view.deck.active == split.owner
-                    && window.view.deck.epoch == window.handoff.epoch
+                    && !window.view.window_activity(&mut pane, activity, body)
                 {
                     window.view.conversation(&mut pane, body, split.secondary);
                 }

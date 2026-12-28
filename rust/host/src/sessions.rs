@@ -1,6 +1,7 @@
 mod annotations;
 mod append;
 mod attachments;
+mod changes;
 mod checkpoints;
 mod context;
 mod context_view;
@@ -9,6 +10,7 @@ mod gateway;
 mod history;
 pub mod interactive;
 mod metadata;
+mod notebook;
 mod peer;
 mod project;
 mod projection;

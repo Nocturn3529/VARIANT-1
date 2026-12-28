@@ -146,10 +146,35 @@ pub(super) struct Generation {
     pub(super) lmstudio: Option<DesktopSession>,
     pub(super) configured: Value,
     xai_per_chat: bool,
+    go_listing_available: bool,
     fallback: Option<Value>,
     pub(super) policy: RequestPolicy,
     binding: [u8; 32],
     selection: [u8; 32],
+}
+
+// Discovery results are intentionally process-local. Keep only a hint about
+// the key pool in this generation, so opening the picker needs no remote read.
+// A listing still requires a fresh review of its destination, guard and revision.
+fn go_listing_available(settings: &Value) -> bool {
+    let id = "opencode-go";
+    if !ModelAccess::permits_shared_key(&settings["cloud"], id)
+        || settings["cloud"]["provider_options"][id]["discover_models"] == false
+    {
+        return false;
+    }
+    let Ok((base, view)) = crate::native::credentials::account(settings, id) else {
+        return false;
+    };
+    ChatProfile::builtin_base(id) == Some(base.as_str())
+        && view["items"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|row| row["base_url"] == base && row["status"] != "invalid")
+                && items
+                    .iter()
+                    .any(|row| row["enabled"] == true && row["status"] == "ready")
+        })
 }
 
 impl Generation {
@@ -189,6 +214,7 @@ impl Generation {
         };
         Ok(Self {
             xai_per_chat: settings["cloud"]["xai_credential_policy"] == subscription::XAI_PER_CHAT,
+            go_listing_available: key.is_some() && go_listing_available(settings),
             configured,
             fallback: fallback(settings, &models),
             policy: RequestPolicy::from_settings(settings),
@@ -564,6 +590,15 @@ impl Catalog {
 }
 
 impl super::Snapshot<'_> {
+    pub(in crate::native) fn go_listing_needed(&self) -> bool {
+        self.state.go_listing_available
+            && !self.provider_profile("opencode-go").is_some_and(|group| {
+                group["models"]
+                    .as_array()
+                    .is_some_and(|models| models.iter().any(|row| row["selectable"] == true))
+            })
+    }
+
     pub(in crate::native) fn connection(&self, provider: &str) -> Option<&Value> {
         if provider == DesktopProvider::LmStudio.id()
             && self

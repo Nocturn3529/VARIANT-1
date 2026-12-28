@@ -1,6 +1,81 @@
 use super::*;
 use crate::accounts::{fixture, parse};
+use serde_json::json;
 use std::collections::HashMap;
+
+#[test]
+fn go_review_only_lists_on_confirmation_and_refreshes_the_local_picker_even_if_closed() {
+    let now = Instant::now();
+    let tmp = tempfile::tempdir().unwrap();
+    for (width, close, epoch, success) in [
+        (270., false, 1, true),
+        (402., true, 1, true),
+        (720., true, 2, true),
+        (270., true, 1, false),
+    ] {
+        let ctx = Context::default();
+        let mut app = Desktop::surface(
+            Config::fixture(tmp.path()),
+            Link::disconnected(),
+            logo(&ctx),
+            false,
+        );
+        app.deck.online(1);
+        app.deck.active = "a".into();
+        app.deck
+            .ingest(json!({"type":"chat:session","session":{"id":"a","messages":[]}}));
+        let (panel, read) = Accounts::open_go(now);
+        assert_eq!(read["type"], "config:get");
+        let mut frame = fixture::config(read["request_id"].as_str().unwrap(), false, false);
+        fixture::key(
+            &mut frame,
+            "opencode-go",
+            "https://opencode.ai/inference/go",
+        );
+        let mut screen = Screen::new(panel, width);
+        assert!(screen.receive(frame).is_none());
+        assert!(matches!(screen.panel.stage, Stage::ReviewGo { .. }));
+        let cmd = screen.click("List Go models").unwrap();
+        assert_eq!(cmd["type"], "cloud:provider:check");
+        assert_eq!(cmd.as_object().unwrap().len(), 5);
+        app.accounts = Some(screen.panel);
+        if close {
+            app.sync_accounts(&ctx, false);
+            assert!(app.accounts.is_none());
+            app.deck.epoch = epoch;
+        }
+        let reply = |id: &Value| {
+            parse(json!({"type":"cloud:provider:checked","provider":"opencode-go",
+            "request_id":id,"connection":{"state":if success {"ready"} else {"unavailable"},"checked_at":1.0}}), now).unwrap()
+        };
+        let unrelated = json!(format!("native-accounts-{}", uuid::Uuid::new_v4()));
+        assert_eq!(app.account_commands(reply(&unrelated), now), [None, None]);
+        let result = app.account_commands(reply(&cmd["request_id"]), now);
+        if success && epoch == 1 {
+            let [Some(options), None] = result else {
+                panic!("one local refresh")
+            };
+            assert_eq!(
+                options,
+                json!({"type":"model:options","id":"a","request_id":options["request_id"]})
+            );
+            app.deck.ingest(
+                json!({"type":"model:options","request_id":options["request_id"],
+                "session_id":"a","current":null,"providers":[{"id":"opencode-go","mode":"cloud",
+                "name":"OpenCode Go","models":[{"id":"example"}]}]}),
+            );
+            assert_eq!(app.deck.catalog.len(), 1);
+            assert_eq!(app.deck.catalog[0].key.provider, "opencode-go");
+            assert!(app.deck.setting.is_none());
+        } else {
+            assert_eq!(result, [None, None]);
+        }
+        assert_eq!(
+            app.account_commands(reply(&cmd["request_id"]), now),
+            [None, None]
+        );
+    }
+}
 
 fn panel(saved: bool, stored: bool, extra: impl FnOnce(&mut Value)) -> Accounts {
     let now = Instant::now();

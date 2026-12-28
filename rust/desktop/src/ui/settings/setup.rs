@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::local_models::rows as model_rows;
+mod example;
 
 pub(super) enum Action {
     Page(Page),
@@ -161,6 +162,7 @@ fn guidance(ui: &mut Ui, deck: &Deck, detached: bool) {
             if let Some(chat) = deck.current() {
                 ui.weak("Selected for this chat");
                 ui.strong(chat.model_label());
+                ui.add(Label::new(example::destination(deck)).wrap());
             }
         }
     }
@@ -285,12 +287,16 @@ impl Desktop {
     }
 
     pub(super) fn setup_page(&mut self, ui: &mut Ui) -> Option<Action> {
-        guide(
+        let action = guide(
             ui,
             &self.deck,
             self.pinned || self.windows.contains(&self.deck.active),
             &mut self.manager,
-        )
+        );
+        if action.is_none() {
+            self.example_guide(ui);
+        }
+        action
     }
 }
 
@@ -298,7 +304,7 @@ impl Desktop {
 mod tests {
     use super::*;
 
-    fn current() -> Deck {
+    pub(super) fn current() -> Deck {
         let mut deck = Deck::default();
         deck.online(1);
         deck.active = "orchard".into();
@@ -308,7 +314,7 @@ mod tests {
         deck
     }
 
-    fn options(deck: &mut Deck, enabled: bool) -> Value {
+    pub(super) fn options(deck: &mut Deck, enabled: bool) -> Value {
         let req = deck.refresh_models();
         json!({"type":"model:options","request_id":req["request_id"],"session_id":"orchard",
             "current":{"provider":"garden","model":"apple","mode":"cloud"},

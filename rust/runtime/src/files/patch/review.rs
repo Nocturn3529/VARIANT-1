@@ -11,6 +11,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod output;
+pub(crate) use output::{output_identity, verify_output};
+
 const MAX_PREVIEW: usize = 512 * 1024;
 pub(super) const MAX_TEXT: usize = 16 * 1024 * 1024;
 
@@ -211,7 +214,7 @@ impl Files {
             "patch review scope mismatch"
         );
         let project = identity(&Directory::open(&self.cwd, false)?)?;
-        let (targets, reply) = {
+        let (targets, mut reply) = {
             let mut journal = Journal::open(&auth.root, cancelled)?;
             journal.recover()?;
             if let Some(prior) = journal.previous(&auth.operation, &self.cwd)? {
@@ -258,6 +261,16 @@ impl Files {
         preview["cwd_identity"] =
             json!({"device":project.0.to_string(),"inode":project.1.to_string()});
         preview["files"] = Value::Array(files);
+        let metadata = &mut reply["receipt_metadata"];
+        metadata["project_identity"] = preview["cwd_identity"].clone();
+        for (i, file) in metadata["files"]
+            .as_array_mut()
+            .context("missing patch targets")?
+            .iter_mut()
+            .enumerate()
+        {
+            file["parent"] = preview["files"][i]["parent"].clone();
+        }
         preview["complete"] = Value::Bool(true);
         let digest = hash(&canonical(preview.clone())?);
         preview["preview_digest"] = json!(digest);

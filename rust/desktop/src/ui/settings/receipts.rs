@@ -36,20 +36,23 @@ impl Receipts {
     }
 
     pub(in crate::ui) fn hold_account(&mut self, panel: Accounts, epoch: u64) {
-        if panel.saving() {
+        if panel.awaiting_receipt() {
             self.account = Some((epoch, Box::new(panel)));
         }
     }
 
+    // A Go listing can finish just after Settings closes. Report only a
+    // verified list receipt so the caller can reload the local model options.
     pub(in crate::ui) fn account_reply(
         &mut self,
         deck: &mut Deck,
         reply: Option<Reply>,
         now: Instant,
-    ) {
+    ) -> bool {
         let Some((epoch, panel)) = self.account.as_mut() else {
-            return;
+            return false;
         };
+        let mut listed = false;
         let notice = if deck.epoch == 0 || deck.epoch != *epoch {
             UNKNOWN
         } else {
@@ -57,12 +60,14 @@ impl Receipts {
             // Do not issue it or retry a write from a closed page.
             let _ = panel.tick(now);
             if let Some(reply) = reply
-                && panel.saving()
+                && panel.awaiting_receipt()
             {
+                let listing = matches!(panel.stage, Stage::ListingGo { .. });
                 let _ = panel.receive(reply, now);
+                listed = listing && panel.take_model_refresh();
             }
-            if panel.saving() {
-                return;
+            if panel.awaiting_receipt() {
+                return false;
             }
             match &panel.stage {
                 Stage::Endpoints(p) => p.notice.unwrap_or(CHECK),
@@ -73,6 +78,7 @@ impl Receipts {
         self.account = None;
         self.latest = format!("Accounts · {notice}");
         deck.notice.clone_from(&self.latest);
+        listed
     }
 
     pub(super) fn leave(&mut self, settings: &mut Settings, deck: &mut Deck, now: Instant) {
@@ -126,6 +132,10 @@ impl Receipts {
 }
 
 impl Accounts {
+    fn awaiting_receipt(&self) -> bool {
+        self.saving() || matches!(self.stage, Stage::ListingGo { .. })
+    }
+
     pub(in crate::ui) fn saving(&self) -> bool {
         match &self.stage {
             Stage::SavingAccess { .. }
