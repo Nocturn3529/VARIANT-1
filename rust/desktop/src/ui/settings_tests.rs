@@ -422,7 +422,13 @@ fn peers_requires_a_separate_click_to_save_the_reviewed_preference() {
         let (deck, mut panel) = crate::peers::tests::connected(Instant::now());
         let mut draw = |hit| {
             render(&ctx, hit, width, |ui| {
-                peers::draw(ui, &mut panel, &deck, &mut sidebar::Manager::default())
+                peers::draw(
+                    ui,
+                    &mut panel,
+                    &deck,
+                    &mut sidebar::Manager::default(),
+                    &mut None,
+                )
             })
         };
         for cancel in [true, false] {
@@ -461,7 +467,13 @@ fn grok_tool_request_needs_a_choice_and_a_distinct_confirmation() {
                 let (deck, mut panel) = offer(Instant::now());
                 let draw = |hit, panel: &mut crate::peers::Panel| {
                     render(&ctx, hit, width, |ui| {
-                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                        peers::draw(
+                            ui,
+                            panel,
+                            &deck,
+                            &mut sidebar::Manager::default(),
+                            &mut None,
+                        )
                     })
                 };
                 let (labels, cmd) = draw(None, &mut panel);
@@ -522,7 +534,13 @@ fn grok_access_is_separate_from_bridge_delivery_and_requires_a_fresh_decision() 
                 let (deck, mut panel) = offer(Instant::now(), attached);
                 let draw = |hit, panel: &mut crate::peers::Panel| {
                     render(&ctx, hit, width, |ui| {
-                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                        peers::draw(
+                            ui,
+                            panel,
+                            &deck,
+                            &mut sidebar::Manager::default(),
+                            &mut None,
+                        )
                     })
                 };
                 let (labels, cmd) = draw(None, &mut panel);
@@ -599,7 +617,13 @@ fn grok_new_and_resume_show_bound_metadata_before_the_terminal_starts() {
                 let (deck, mut panel) = offer(Instant::now(), resume);
                 let draw = |hit, panel: &mut crate::peers::Panel| {
                     render(&ctx, hit, width, |ui| {
-                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                        peers::draw(
+                            ui,
+                            panel,
+                            &deck,
+                            &mut sidebar::Manager::default(),
+                            &mut None,
+                        )
                     })
                 };
                 let (labels, cmd) = draw(None, &mut panel);
@@ -673,7 +697,13 @@ fn grok_session_pages_need_separate_clicks_and_never_display_private_handles() {
             let (deck, mut panel) = offer(Instant::now());
             let draw = |hit, panel: &mut crate::peers::Panel| {
                 render(&ctx, hit, width, |ui| {
-                    peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                    peers::draw(
+                        ui,
+                        panel,
+                        &deck,
+                        &mut sidebar::Manager::default(),
+                        &mut None,
+                    )
                 })
             };
             let (labels, cmd) = draw(None, &mut panel);
@@ -746,7 +776,13 @@ fn grok_setup_shows_the_exact_change_before_a_separate_decision() {
                 let (deck, mut panel) = offer(now);
                 let draw = |hit, panel: &mut crate::peers::Panel| {
                     render(&ctx, hit, width, |ui| {
-                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                        peers::draw(
+                            ui,
+                            panel,
+                            &deck,
+                            &mut sidebar::Manager::default(),
+                            &mut None,
+                        )
                     })
                 };
                 let (labels, cmd) = draw(None, &mut panel);
@@ -966,5 +1002,64 @@ fn menu_shortcuts_open_once_and_leave_an_existing_review_intact() {
         assert!(panel.open && !panel.live_logs);
         assert_eq!(panel.page(), Page::Control);
         assert!(panel.control.as_ref().unwrap().confirm);
+    }
+}
+
+#[test]
+fn peer_directory_only_opens_a_live_known_local_chat_and_never_sends_a_message() {
+    for id in [
+        "b",
+        "a",
+        "childchat_x",
+        "worker:x",
+        "archived",
+        "absent",
+        "external",
+        "stale",
+    ] {
+        let ctx = Context::default();
+        let now = Instant::now();
+        let (mut deck, mut panel) = crate::peers::tests::connected(now);
+        if id != "absent" {
+            deck.sessions.push(crate::deck::Summary {
+                id: id.into(),
+                archived: id == "archived",
+                ..Default::default()
+            });
+        }
+        let cmd = panel
+            .act(
+                &deck,
+                crate::peers::Action::Show(crate::peers::Query::directory("")),
+                now,
+            )
+            .unwrap();
+        let external = id == "external";
+        let row = json!({"peer_id":if external {"grok:external".to_owned()}else{format!("chat:{id}")},
+             "kind":if external {"external_harness"}else{"variant_chat"},"display_name":"Local project","status":"active","chat_id":id,"archived":false});
+        assert!(panel.receive(&deck,&json!({"type":"peers:result","operation":"list","chat_id":"a","request_id":cmd["request_id"],
+            "ok":true,"result":{"has_more":false,"items":[row]}}),now).is_none());
+        panel.changed = id == "stale";
+        let mut jump = None;
+        let mut draw = |hit| {
+            render(&ctx, hit, 344., |ui| {
+                peers::draw(
+                    ui,
+                    &mut panel,
+                    &deck,
+                    &mut sidebar::Manager::default(),
+                    &mut jump,
+                )
+            })
+        };
+        let (labels, command) = draw(None);
+        assert!(command.is_none() && labels.contains_key("Local project"));
+        if id == "b" {
+            assert!(draw(Some(labels["Open chat"])).1.is_none());
+            assert_eq!(jump.as_deref(), Some("b"));
+        } else {
+            assert!(!labels.contains_key("Open chat"), "{id}");
+            assert!(jump.is_none());
+        }
     }
 }

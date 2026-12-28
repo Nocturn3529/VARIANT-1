@@ -431,6 +431,48 @@ fn go_keys(now: Instant, edit: impl FnOnce(&mut Value)) -> Accounts {
 }
 
 #[test]
+fn saving_a_go_key_offers_a_separate_listing_only_after_a_matching_ready_readback() {
+    let now = Instant::now();
+    for (accepted, revision, ready, expected) in [
+        (true, 24, true, true),
+        (true, 25, true, false),
+        (true, 24, false, false),
+        (false, 23, true, false),
+    ] {
+        let mut panel = go_keys(now, |_| {});
+        panel.review_key(Operation::Set, None, now);
+        let Stage::ReviewKey(edit) = &mut panel.stage else {
+            panic!("key review")
+        };
+        edit.key.push_str("synthetic-go-key");
+        let save = panel.confirm_key(now).unwrap();
+        let mut receipt = json!({"type":"cloud:credential:rejected","request_id":save["request_id"],
+            "provider":keys::GO,"operation":"set"});
+        if accepted {
+            receipt["type"] = "cloud:credential:accepted".into();
+            receipt["revision"] = 24.into();
+        }
+        let read = panel.receive(parse(receipt, now).unwrap(), now).unwrap();
+        assert_eq!(read["type"], "config:get");
+        assert_eq!(panel.take_model_refresh(), accepted);
+        assert!(panel.list_go(now).is_none());
+        let mut frame = fixture::config(read["request_id"].as_str().unwrap(), false, false);
+        fixture::key(&mut frame, keys::GO, GO_BASE);
+        frame["providers"][1]["api_key_review"]["revision"] = revision.into();
+        frame["credential_revision_by_provider"][keys::GO] = revision.into();
+        frame["credentials_by_provider"][keys::GO][0]["enabled"] = ready.into();
+        assert!(panel.receive(parse(frame, now).unwrap(), now).is_none());
+        assert_eq!(matches!(panel.stage, Stage::ReviewGo { .. }), expected);
+        if expected {
+            assert!(panel.notice.unwrap().contains("Go key saved"));
+            assert!(panel.cancel(now).is_none());
+        }
+        assert!(matches!(panel.stage, Stage::ManageKeys(keys::GO)));
+        assert!(panel.list_go(now).is_none());
+    }
+}
+
+#[test]
 fn go_listing_requires_an_exact_reviewed_destination_and_ready_key() {
     let now = Instant::now();
     for (path, v) in [

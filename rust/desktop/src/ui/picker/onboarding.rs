@@ -18,6 +18,7 @@ enum Action {
     Library,
     Server,
     Accounts,
+    GoModels,
 }
 
 pub(super) fn placement(screen: Rect, composer: Rect, model: Rect) -> (Pos2, f32, f32) {
@@ -190,6 +191,18 @@ fn panel(ui: &mut Ui, step: Step, deck: &Deck, manager: &mut sidebar::Manager) -
             }
             ui.add(Label::new(RichText::new(subtitle).size(13.).color(SECONDARY)).wrap());
             ui.add_space(11.);
+            if needs_go_list(deck)
+                && row(
+                    ui,
+                    manager,
+                    "List Go models…",
+                    "Review the request in Accounts.",
+                    Icon::Refresh,
+                    deck.ready(),
+                )
+            {
+                next = Some(Action::GoModels);
+            }
             match step {
                 Step::Welcome => {
                     if row(
@@ -366,6 +379,7 @@ impl Desktop {
             Action::Local => self.models.onboarding = Some(Step::Local),
             Action::Cloud => self.models.onboarding = Some(Step::Cloud),
             Action::Models => self.models.open(),
+            Action::GoModels => self.open_go_listing(ui.ctx()),
             Action::Accounts | Action::Server | Action::Library => {
                 let page = match action {
                     Action::Accounts => Destination::Accounts,
@@ -426,7 +440,10 @@ mod tests {
             (Step::Welcome, "With a cloud provider", Action::Cloud),
             (Step::Cloud, "Open Accounts", Action::Accounts),
             (Step::Local, "Browse local models", Action::Library),
+            (Step::Welcome, "List Go models…", Action::GoModels),
+            (Step::Cloud, "List Go models…", Action::GoModels),
         ] {
+            deck.go_listing_needed = action == Action::GoModels;
             let mut click = None;
             for _ in 0..2 {
                 let mut input = RawInput {

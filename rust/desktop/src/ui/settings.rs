@@ -35,6 +35,7 @@ pub(crate) struct Settings {
     #[cfg(target_os = "macos")]
     folders: folders::Folders,
     pub(super) credential_access: bool,
+    pub(super) go_models: bool,
     #[cfg(target_os = "macos")]
     login: crate::login::Preferences,
     live_logs: bool,
@@ -309,6 +310,7 @@ impl Settings {
         self.search = None;
         self.service_keys = None;
         self.accounts = false;
+        self.go_models = false;
         self.diagnostics = None;
         self.voice = None;
         self.local = None;
@@ -1008,6 +1010,7 @@ impl Desktop {
         let mut close = false;
         let mut next = None;
         let mut pick = false;
+        let mut peer_chat = None;
         let mut credential_access = false;
         #[cfg(target_os = "macos")]
         let reveal = !self.pinned
@@ -1238,7 +1241,13 @@ impl Desktop {
                             command =
                                 messaging::draw(ui, panel, self.deck.epoch, &mut self.manager);
                         } else if let Some(panel) = &mut self.settings.peers {
-                            command = peers::draw(ui, panel, &self.deck, &mut self.manager);
+                            command = peers::draw(
+                                ui,
+                                panel,
+                                &self.deck,
+                                &mut self.manager,
+                                &mut peer_chat,
+                            );
                         } else if let Some(mcp) = &mut self.settings.mcp {
                             command = mcp.draw(ui, &self.deck, &mut self.manager);
                         } else if let Some(panel) = self.settings.local.as_mut() {
@@ -1400,6 +1409,22 @@ impl Desktop {
         if close || modal.should_close() {
             self.leave_settings();
             self.settings.toggle();
+        } else if let Some(id) = peer_chat
+            && command.is_none()
+            && !self.settings.saving()
+            && !self.settings.editing()
+            && !self.pinned
+            && self
+                .settings
+                .peers
+                .as_ref()
+                .is_some_and(|p| p.active(&self.deck) && !p.waiting())
+        {
+            self.leave_settings();
+            self.settings.toggle();
+            self.list_only = false;
+            self.change(Some(&id));
+            ctx.request_repaint();
         } else if let Some(page) = next {
             let query = self.settings_page(page);
             if run_health

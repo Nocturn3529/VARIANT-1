@@ -23,6 +23,8 @@ Open **Settings → Accounts → API keys** and search for a built-in provider. 
 
 Select **Add API key…** and check the full destination. Chats using that provider can send requests and the saved key there, which may incur charges. Saving keeps your current model selection and makes no test request.
 
+On macOS, use **⌘V** in the masked field or select **Paste** beside it. VARIANT-1 trims spaces and line breaks around a pasted key. Check the provider and destination before saving.
+
 With one saved key, **Replace key…** changes that key and **Add another key…** keeps both. With multiple keys, use the displayed key ID to choose which one to remove. Removal applies to this profile. To revoke a key at the provider, use the provider’s own controls. If the confirmation is missing, refresh Accounts and check the current IDs before making any further change.
 
 Use **Get API key** where available to see the provider’s signup link. When adding or replacing a key, enter an optional public label, up to 80 characters. Keep credentials out of the label. Older hosts may offer presets only. Choose **Refresh keys** to reread the saved list. Use its ID to distinguish keys with the same label. You can disable a key without deleting it, enable it again or set its priority. Review each change separately.
@@ -60,6 +62,10 @@ Use the **Plan keys** shortcuts in Accounts. Review the exact destination before
 | --- | --- | --- |
 | OpenCode Go | Save a workspace key for `https://opencode.ai/inference/go`. Choose **List Go models…**, review and confirm. Pick a listed chat model. Replace or remove older keys that need review. | [Go allowance and balance](https://opencode.ai/docs/console/go/). To avoid spending workspace funds past quota, turn **Use balance** off in Console. Go Teams enables it by default. |
 | MiniMax Global or China | Save an M Plan key for the corresponding region. Select a supported text model. The picker offers documented models without a live account check. | [M Plan quota and credits](https://platform.minimax.io/docs/m-plan/faq). A standard MiniMax key uses pay-as-you-go billing. VARIANT-1 cannot identify the plan by inspecting the key. |
+
+After you save a ready Go key, Accounts offers **List Go models** as a separate confirmation. Confirming sends a saved key to OpenCode to fetch the list. It sends no chat text and keeps the selected model unchanged. Open the model picker and search for **OpenCode Go** to choose a model. A successful listing does not verify your remaining quota or confirm that a particular model will answer.
+
+The host keeps the list in memory. If Go is missing after you restart, choose **List Go models…** in **Continue setup** or **List OpenCode Go models…** in the model picker. Both shortcuts open the review in Accounts. You can also go to **Settings → Accounts → OpenCode Go** to review the key or list again.
 
 ### Older sign-ins and other plans
 

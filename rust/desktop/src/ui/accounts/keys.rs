@@ -1,5 +1,6 @@
 use super::*;
 use crate::accounts::keys::{KEY_LIMIT, LABELS, Operation, Profile, Review};
+mod entry;
 
 fn header(ui: &mut Ui, profile: &Profile) {
     model_rows::inset(ui, |ui| {
@@ -272,23 +273,7 @@ fn review_key(ui: &mut Ui, m: &mut sidebar::Manager, review: &mut Review) -> &'s
                 ui.weak("Optional label for this profile.");
             }
         }
-        let mut field = TextEdit::singleline(&mut *review.key)
-            .id_salt(("provider_key", profile.id))
-            .password(true)
-            .hint_text("API key")
-            .desired_width(f32::INFINITY)
-            .char_limit(KEY_LIMIT + 1)
-            .show(ui);
-        field.state.clear_undoer();
-        m.watch("Provider key entry", &field.response.response);
-        if !review.key.is_empty() && !review.ready() {
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                "Use up to 16,384 printable ASCII characters without spaces or commas.",
-            );
-        } else {
-            ui.weak("Saving won’t contact the provider or change your model selection.");
-        }
+        entry::show(ui, m, review);
     } else {
         ui.label("This removes the key from this profile. It remains valid at the provider.");
         if review.operation == Operation::Clear {
@@ -363,9 +348,12 @@ pub(super) fn actions(
             }
             ui.add_space(8.);
             let row = panel.keys.iter().find(|p| p.id == *id)?;
-            if row.list_go && button(ui, m, "List Go models…", true) {
-                panel.review_go(now);
-                return None;
+            if row.list_go {
+                if button(ui, m, "List Go models…", true) {
+                    panel.review_go(now);
+                    return None;
+                }
+                ui.weak("If Go is missing from the picker after a restart, list its models again.");
             }
             if let Some((operation, selected)) = choices(ui, m, row) {
                 panel.review_key(operation, selected, now);
@@ -375,7 +363,7 @@ pub(super) fn actions(
             ui.strong("List Go models?");
             header(ui, original);
             ui.label("Send a saved Go key to OpenCode to request the model list. No prompt is sent and no model runs.");
-            ui.weak("This list cannot confirm that the key works for inference or that you have quota remaining.");
+            ui.weak("This does not check quota, billing or inference. You may need to list again after restarting VARIANT-1.");
             return ui
                 .horizontal_wrapped(|ui| {
                     if button(ui, m, "Cancel", true) {

@@ -154,7 +154,7 @@ fn reference(raw: &Value) -> Option<String> {
 }
 
 impl SearchMatch {
-    fn read(hit: &Value, request: &str) -> Option<Self> {
+    pub(crate) fn read(hit: &Value, request: &str) -> Option<Self> {
         if hit["kind"] != "message" {
             return None;
         }

@@ -247,3 +247,26 @@ def test_custom_key_nickname_is_separate_from_legacy_labels(tmp_path, selected):
         assert offer(updated)["single_key_strategy"] is True
         changed = apply(ws, "preset", draft(offer(updated), "strategy", strategy="round_robin", single_key=True))
         assert changed["credential_strategy_by_provider"]["openai"] == "round_robin"
+
+
+def test_go_key_invites_review_in_an_empty_picker_without_selecting_a_model(tmp_path, selected):
+    name = "opencode-go"
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        original = options(ws, sid)
+        assert "go_listing_needed" not in original
+        reviewed = offer(config(ws), name)
+        assert reviewed["base_url"] == "https://opencode.ai/inference/go"
+        apply(ws, "save-go", draft(reviewed, provider=name, key=FIRST))
+        after = options(ws, sid)
+        assert after["go_listing_needed"] is True and after["current"] == original["current"]
+        assert name not in [row["id"] for row in after["providers"]]
+        assert reviewed["guard"] not in json.dumps(after)
+        host.shutdown()
+    selected.pop(PROVISION, None)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        assert options(ws, sid)["go_listing_needed"] is True
+        apply(ws, "clear-go", draft(offer(config(ws), name), "clear", provider=name))
+        assert "go_listing_needed" not in options(ws, sid)
+        host.shutdown()

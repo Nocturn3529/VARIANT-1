@@ -134,6 +134,8 @@ impl Link {
                                     kernel_release_review: false,
                                     kernel_recent: false,
                                     kernel_cell_review: false,
+                                    project_notebook: false,
+                                    turn_changes: offers_turn_changes(&frame, "detached_chat"),
                                     session_delete_review: false,
                                     provider_recovery_edit: false,
                                     automation_revision: false,

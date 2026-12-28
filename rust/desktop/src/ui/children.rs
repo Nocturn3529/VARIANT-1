@@ -258,37 +258,6 @@ impl Desktop {
             None => (),
         }
     }
-    pub(super) fn pinned_agents(&mut self, ui: &mut Ui, toggle: Rect, body: Rect) -> bool {
-        if !self.pinned {
-            return false;
-        }
-        if ui
-            .put(
-                toggle,
-                Button::new(if self.pinned_roster { "Chat" } else { "Agents" }),
-            )
-            .clicked()
-        {
-            self.pinned_roster = !self.pinned_roster;
-            if self.pinned_roster {
-                self.request_agents(None);
-            } else {
-                self.deck.agents.clear();
-            }
-        }
-        if !self.pinned_roster {
-            return false;
-        }
-        let mut content = sub(ui, body.shrink(14.), "chat-agents");
-        ScrollArea::vertical()
-            .id_salt((
-                "agents",
-                self.deck.agents.state().is_some_and(|s| s.detail.is_some()),
-            ))
-            .auto_shrink([false, false])
-            .show(&mut content, |ui| self.agents_panel(ui));
-        true
-    }
 }
 #[cfg(test)]
 #[test]

@@ -10,8 +10,10 @@ use uuid::Uuid;
 pub mod attachments;
 pub(crate) mod budget;
 pub(crate) mod children;
+pub(crate) mod evidence;
 pub(crate) mod history;
 pub(crate) mod mentions;
+pub(crate) mod notebook;
 pub(crate) mod provider_recovery;
 pub mod recovery;
 mod summaries;
@@ -36,7 +38,6 @@ fn nonce() -> String {
 pub struct Summary {
     pub(crate) binding: Binding,
     pub(crate) updated_seconds: Option<u64>,
-    #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) project_revision: Option<i64>,
     pub id: String,
     pub title: String,
@@ -494,6 +495,9 @@ impl Chat {
 
 #[derive(Default)]
 pub struct Deck {
+    pub(crate) notebook: notebook::Notebook,
+    pub(crate) evidence: evidence::Evidence,
+    pub(crate) turn_changes: bool,
     pub(crate) agents: children::Inspection,
     pub(crate) suggestions: provider_recovery::Suggestions,
     pub(crate) history: history::History,
@@ -506,6 +510,7 @@ pub struct Deck {
     pub catalog: Vec<Choice>,
     pub catalog_revision: u64,
     pub(crate) catalog_loaded: bool,
+    pub(crate) go_listing_needed: bool,
     pub notice: String,
     pub epoch: u64,
     pub(crate) web_search_choices: bool,
@@ -600,6 +605,9 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        self.notebook.disconnect();
+        self.turn_changes = false;
+        self.evidence.clear();
         if epoch != self.epoch {
             self.deletion.interrupt();
             self.context_export = false;
@@ -634,6 +642,7 @@ impl Deck {
         self.catalog_request = None;
         self.catalog.clear();
         self.catalog_loaded = false;
+        self.go_listing_needed = false;
         self.local_model.clear();
     }
     fn clear_catalog(&mut self) {
@@ -643,6 +652,8 @@ impl Deck {
         self.automatic_default = false;
     }
     pub(crate) fn retire_deleted(&mut self, ids: &[String]) {
+        self.notebook.deleted(ids);
+        self.evidence.clear();
         self.sessions.retain(|s| !ids.contains(&s.id));
         for id in ids {
             self.workers.remove(id);
@@ -671,6 +682,9 @@ impl Deck {
         self.clear_catalog();
     }
     pub fn offline(&mut self) {
+        self.notebook.disconnect();
+        self.turn_changes = false;
+        self.evidence.clear();
         #[cfg(any(target_os = "windows", target_os = "linux", test))]
         self.managed_browser.reset();
         self.suggestions.clear();
@@ -889,6 +903,12 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        if self.notebook.failed(cmd) {
+            return;
+        }
+        if self.evidence.failed(cmd) {
+            return;
+        }
         if self.deletion.failed(cmd) {
             return;
         }
@@ -956,6 +976,7 @@ impl Deck {
         let now = Instant::now();
         self.deletion.expire(now);
         self.agents.expire(now);
+        self.evidence.expire(now);
         if let Some(chat) = self.chats.get_mut(&self.active) {
             chat.budget.expire(now);
         }
@@ -1032,6 +1053,23 @@ impl Deck {
             return vec![];
         }
         let id = string(&msg["session_id"]);
+        if matches!(
+            kind,
+            "chat:project:notebook" | "chat:search:project:results"
+        ) {
+            self.receive_notebook(&msg, Instant::now());
+            return vec![];
+        }
+        if kind == "error" && self.notebook.failed(&msg) {
+            return vec![];
+        }
+        if kind == "chat:changes" {
+            self.receive_evidence(&msg, Instant::now());
+            return vec![];
+        }
+        if kind == "error" && self.evidence.failed(&msg) {
+            return vec![];
+        }
         if kind == "error"
             && (id.is_empty() || id == self.active)
             && let Some(chat) = self.chats.get_mut(&self.active)
@@ -1162,6 +1200,7 @@ impl Deck {
                     .map(Summary::from_list)
                     .collect();
                 self.library.reconcile(&self.sessions);
+                self.notebook.reconcile(&self.sessions);
                 if self.switching.is_none()
                     && (!self.sessions.iter().any(|s| s.id == self.active)
                         || !self.current().is_some_and(|c| c.loaded))
@@ -1191,6 +1230,7 @@ impl Deck {
                         self.recovery.reset();
                         self.history.clear();
                         self.active = target;
+                        self.evidence.clear();
                         if self.deletion.opening() {
                             return vec![];
                         }
@@ -1253,6 +1293,9 @@ impl Deck {
                     }
                     if self.active == session_id {
                         self.history.clear();
+                        self.notebook.bind(s, self.epoch, hydrated);
+                        self.evidence
+                            .bind(s, self.epoch, self.turn_changes && hydrated);
                         if !hydrated || chat.pending.is_some() && self.suggestions.visible.is_some()
                         {
                             self.suggestions.clear();
@@ -1312,6 +1355,10 @@ impl Deck {
                         .is_some_and(|route| route.is_object() || route.is_null())
                 {
                     self.catalog = catalog(&msg);
+                    self.go_listing_needed = msg["go_listing_needed"] == true
+                        && !self.catalog.iter().any(|m| {
+                            m.key.provider == "opencode-go" && m.disabled_reason.is_none()
+                        });
                     self.catalog_loaded = true;
                     self.catalog_revision = self.catalog_revision.wrapping_add(1);
                     self.default_model = msg["default"].clone();

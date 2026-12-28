@@ -37,6 +37,8 @@ pub enum Event {
         kernel_release_review: bool,
         kernel_recent: bool,
         kernel_cell_review: bool,
+        project_notebook: bool,
+        turn_changes: bool,
         session_delete_review: bool,
         provider_recovery_edit: bool,
         automation_revision: bool,
@@ -218,6 +220,27 @@ fn regular_offer(hello: &Value, capability: &str) -> bool {
         && hello["host_runtime"] == "rust"
         && hello["service_runtime"] == "native"
         && hello["trial_profile"] == false
+}
+
+fn offers_project_notebook(hello: &Value) -> bool {
+    hello["type"] == "hello"
+        && hello["ready"] == true
+        && hello["view_role"] == "main"
+        && hello["host_runtime"] == "rust"
+        && hello["service_runtime"] == "native"
+        && hello["trial_profile"] == false
+        && hello["project_search_version"].as_u64() == Some(1)
+        && hello["project_notes_version"].as_u64() == Some(1)
+}
+
+fn offers_turn_changes(hello: &Value, role: &str) -> bool {
+    hello["type"] == "hello"
+        && hello["ready"] == true
+        && hello["view_role"] == role
+        && hello["host_runtime"] == "rust"
+        && hello["service_runtime"] == "native"
+        && hello["trial_profile"] == false
+        && hello["turn_changes_version"].as_u64() == Some(1)
 }
 
 fn incoming(frame: Value) -> Option<Event> {
@@ -660,6 +683,8 @@ impl Link {
                                     ),
                                     kernel_recent: regular_offer(&frame, "kernel_recent"),
                                     kernel_cell_review: regular_offer(&frame, "kernel_cell_review"),
+                                    project_notebook: offers_project_notebook(&frame),
+                                    turn_changes: offers_turn_changes(&frame, "main"),
                                     session_delete_review: regular_offer(
                                         &frame,
                                         "session_delete_review",
@@ -1077,6 +1102,32 @@ mod tests {
             changed[key] = value;
             assert!(!offered(&changed));
         }
+    }
+
+    #[test]
+    fn turn_changes_only_use_the_exact_regular_native_window_offer() {
+        for role in ["main", "detached_chat"] {
+            let hello = json!({"type":"hello","ready":true,"view_role":role,"host_runtime":"rust",
+                "service_runtime":"native","trial_profile":false,"turn_changes_version":1});
+            assert!(offers_turn_changes(&hello, role));
+            for (key, value) in [
+                ("type", json!("chat:session")),
+                ("ready", json!(false)),
+                ("view_role", json!("other")),
+                ("host_runtime", json!("other")),
+                ("service_runtime", json!("other")),
+                ("trial_profile", json!(true)),
+                ("turn_changes_version", json!(true)),
+                ("turn_changes_version", json!(2)),
+            ] {
+                let mut invalid = hello.clone();
+                invalid[key] = value;
+                assert!(!offers_turn_changes(&invalid, role));
+            }
+        }
+        let msg = json!({"type":"chat:changes","ok":false,"request_id":"a",
+            "run_id":"r","session_id":"s","error":"changes_unavailable"});
+        assert!(matches!(incoming(msg.clone()),Some(Event::Frame(frame)) if frame == msg));
     }
 
     #[test]

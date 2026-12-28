@@ -283,3 +283,43 @@ async fn a_cleared_custom_key_cannot_become_an_unauthenticated_loopback_route() 
     assert!(fixture.profile.open().default_route().is_null());
     Ok(())
 }
+
+#[test]
+fn go_listing_hint_is_bound_to_a_ready_pool_and_the_live_catalog() -> Result<()> {
+    let fixture = Protected::new();
+    let base = "https://opencode.ai/inference/go";
+    let mut settings = json!({"mode":"local","cloud":{"credential_pools":{}}});
+    assert!(!fixture.open(&settings).snapshot().go_listing_needed());
+    settings["cloud"]["credential_pools"][PROVIDER] = grant(&fixture, base, FIRST);
+    let catalog = fixture.open(&settings);
+    assert!(catalog.snapshot().go_listing_needed());
+    let probe = catalog.begin_probe(PROVIDER)?;
+    catalog.finish_probe(
+        probe,
+        vec![json!({"id":MODEL})],
+        &json!({"state":"ready"}),
+        || true,
+        None,
+    )?;
+    let active = catalog.snapshot();
+    assert!(active.provider_profile(PROVIDER).is_some());
+    assert!(!active.go_listing_needed());
+    // Listing is local to a process. A fresh host can offer to list again,
+    // but this hint neither selects a model nor authorizes another check.
+    let next = fixture.open(&settings);
+    assert!(next.snapshot().go_listing_needed());
+    assert!(next.new_chat_route().is_null());
+    for override_row in [
+        json!({"base_url":"https://opencode.ai/zen/go/v1"}),
+        json!({"enabled":false}),
+        json!({"status":"invalid"}),
+    ] {
+        let mut invalid = settings.clone();
+        invalid["cloud"]["credential_pools"][PROVIDER][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(override_row.as_object().unwrap().clone());
+        assert!(!fixture.open(&invalid).snapshot().go_listing_needed());
+    }
+    Ok(())
+}

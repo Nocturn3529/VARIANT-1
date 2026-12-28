@@ -1,5 +1,6 @@
 mod blocks;
 mod code;
+pub(super) mod evidence;
 mod inline;
 mod links;
 pub(super) mod run;

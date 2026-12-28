@@ -532,6 +532,25 @@ fn actions(
 }
 
 impl Desktop {
+    pub(super) fn account_commands(
+        &mut self,
+        reply: crate::accounts::Reply,
+        now: Instant,
+    ) -> [Option<Value>; 2] {
+        let (command, refresh) = if let Some(panel) = &mut self.accounts {
+            let command = panel.receive(reply, now);
+            (command, panel.take_model_refresh())
+        } else {
+            (
+                None,
+                self.settings_receipts
+                    .account_reply(&mut self.deck, Some(reply), now),
+            )
+        };
+        let options = (refresh && self.deck.ready()).then(|| self.deck.refresh_models());
+        [options, command]
+    }
+
     pub(super) fn account_settings(&mut self, ui: &mut Ui) -> Option<Value> {
         let Some(panel) = &mut self.accounts else {
             return None;
@@ -554,6 +573,7 @@ impl Desktop {
         let now = Instant::now();
         if !visible || !self.settings.open || !self.settings.accounts || self.deck.epoch == 0 {
             self.settings.accounts = false;
+            self.settings.go_models = false;
             if let Some(mut panel) = self.accounts.take() {
                 let cancel = panel.cancel(now);
                 self.settings_receipts.hold_account(panel, self.deck.epoch);
@@ -567,7 +587,11 @@ impl Desktop {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         } else {
-            let (panel, command) = Accounts::open(now);
+            let (panel, command) = if std::mem::take(&mut self.settings.go_models) {
+                Accounts::open_go(now)
+            } else {
+                Accounts::open(now)
+            };
             self.accounts = Some(panel);
             self.post(Some(command));
             ctx.request_repaint_after(Duration::from_millis(250));

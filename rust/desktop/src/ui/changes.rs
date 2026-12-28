@@ -7,6 +7,7 @@ mod navigation;
 mod tests;
 
 use super::{sidebar::Manager, *};
+use crate::deck::evidence::ReviewTarget;
 use crate::workbench::{
     Owner,
     changes::{Change, Changes, List, Patch, Side},
@@ -29,6 +30,7 @@ fn side(side: Side) -> &'static str {
 struct Review {
     scope: Option<Side>,
     search: Option<String>,
+    exact: Option<ReviewTarget>,
     collapsed: [bool; 2],
     order: navigation::Order,
     folders: std::collections::HashSet<Id>,
@@ -37,6 +39,16 @@ struct Review {
 }
 
 impl Review {
+    fn expire_target(&mut self) {
+        if self
+            .exact
+            .as_ref()
+            .is_some_and(|t| t.lifetime.upgrade().is_none())
+        {
+            self.exact = None;
+        }
+    }
+
     fn paths(&self, files: &[Change], side: Side) -> Vec<usize> {
         if self.scope.is_some_and(|scope| scope != side) {
             return Vec::new();
@@ -46,7 +58,11 @@ impl Review {
             .iter()
             .enumerate()
             .filter(|(_, file)| {
-                file.side == side && (query.is_empty() || file.path.to_lowercase().contains(&query))
+                file.side == side
+                    && match &self.exact {
+                        Some(target) => file.path == target.path,
+                        None => query.is_empty() || file.path.to_lowercase().contains(&query),
+                    }
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
@@ -72,6 +88,19 @@ impl Review {
     }
 }
 
+fn review_key() -> Id {
+    Id::unique("project Git review state")
+}
+
+pub(super) fn focus_list(ctx: &Context, owner: &Owner, epoch: u64, exact: Option<ReviewTarget>) {
+    let binding = Id::unique((owner, epoch)).value();
+    let review = Review {
+        exact,
+        ..Default::default()
+    };
+    ctx.data_mut(|d| d.insert_temp(review_key(), (binding, review)));
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     manager: &mut Manager,
@@ -89,13 +118,14 @@ pub(super) fn show(
     }
     // Only one project owns Review. Keep its filter and navigation when
     // detaching or docking, without retaining old projects' row maps.
-    let key = Id::unique("project Git review state");
+    let key = review_key();
     let binding = Id::unique((owner, epoch)).value();
     let mut review = ui
         .data_mut(|d| d.remove_temp::<(u64, Review)>(key))
         .filter(|(id, _)| *id == binding)
         .map(|(_, state)| state)
         .unwrap_or_default();
+    review.expire_target();
     body(
         ui,
         manager,
@@ -200,6 +230,7 @@ fn body(
         }
     } else {
         if list_requested {
+            review.exact = None;
             review.search = if review.search.is_some() {
                 None
             } else {
@@ -479,6 +510,20 @@ fn paths(
     review: &mut Review,
     focus: bool,
 ) -> Option<usize> {
+    if let Some(target) = &review.exact {
+        let clear = ui
+            .horizontal_wrapped(|ui| {
+                ui.add(Label::new(RichText::new("Current Git changes · Exact path").weak()).wrap());
+                ui.small_button("Clear filter").clicked()
+            })
+            .inner;
+        ui.add(Label::new(RichText::new(&target.path).monospace()).truncate())
+            .on_hover_text(&target.path);
+        ui.add_space(6.);
+        if clear {
+            review.exact = None;
+        }
+    }
     if let Some(query) = &mut review.search {
         let field = ui.add(
             TextEdit::singleline(query)
@@ -493,7 +538,13 @@ fn paths(
     }
     let mut choice = None;
     ScrollArea::vertical()
-        .id_salt(("changed paths", review.scope, &review.search, review.order))
+        .id_salt((
+            "changed paths",
+            review.scope,
+            &review.search,
+            review.exact.as_ref().map(|t| &t.path),
+            review.order,
+        ))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let mut found = false;
@@ -555,7 +606,9 @@ fn paths(
             }
             if !found {
                 ui.add_space(14.);
-                ui.weak(if list.rows.is_empty() {
+                ui.weak(if review.exact.is_some() {
+                    "No current change at this exact path in this scope."
+                } else if list.rows.is_empty() {
                     "No local file changes"
                 } else if review
                     .search

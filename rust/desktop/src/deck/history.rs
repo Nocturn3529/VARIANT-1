@@ -303,6 +303,7 @@ impl Deck {
 
     pub(crate) fn history_action(&mut self, action: Action, now: Instant) -> Option<Value> {
         if action == Action::CloseMatch {
+            self.notebook.clear_match();
             self.history.inspection = None;
             return None;
         }

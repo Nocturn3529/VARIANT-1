@@ -76,6 +76,27 @@ fn transaction_id(operation: &Value) -> Result<String> {
     ))
 }
 
+pub(crate) fn committed_receipt(root: &Path, cwd: &Path, metadata: &Value) -> Result<bool> {
+    use std::io::Read;
+    let operation = &metadata["broker_operation"];
+    let transaction = transaction_id(operation)?;
+    let id = operation_id(operation)?;
+    let receipts = Directory::open(root, false)?.child("receipts", false)?;
+    let file = receipts.read(format!("{id}.receipt"))?;
+    const LIMIT: u64 = 512 * 1024;
+    ensure!(file.metadata()?.len() <= LIMIT, "oversized receipt");
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= LIMIT, "oversized receipt");
+    let record: Value = serde_json::from_slice(&bytes)?;
+    Ok(record["schema"] == "variant1.file-patch-receipt.v1"
+        && record["state"] == "committed"
+        && record["cwd"].as_str().map(Path::new) == Some(cwd)
+        && record["broker_operation"] == *operation
+        && metadata["transaction_id"] == transaction
+        && record["reply"]["receipt_metadata"] == *metadata)
+}
+
 fn save(dir: &Directory, filename: &str, value: &impl Serialize) -> Result<()> {
     let mut temp = Stage::new(dir)?;
     serde_json::to_writer(temp.writer(), value)?;

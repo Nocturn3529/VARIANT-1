@@ -19,6 +19,7 @@ pub(crate) struct Metadata {
     pub(crate) save: Save,
     // A prompt's ticket, or the run for an answer. Never rendered.
     identity: String,
+    run_owner: Option<String>,
 }
 
 fn delivery(value: &Value) -> Option<&'static str> {
@@ -34,6 +35,14 @@ fn goal(row: &Value) -> Option<&'static str> {
 }
 
 impl Metadata {
+    pub(crate) fn run<'a>(&'a self, owner: &str) -> Option<&'a str> {
+        self.run_owner
+            .as_deref()
+            .is_none_or(|s| s == owner)
+            .then_some(self.identity.as_str())
+            .filter(|s| super::evidence::valid_run(s))
+    }
+
     pub(super) fn prompt(ticket: &str) -> Self {
         Self {
             identity: ticket.to_owned(),
@@ -66,6 +75,12 @@ impl Metadata {
             meta.delivery = delivery(&row["delivery"]);
         } else {
             meta.origin = goal(row);
+            meta.run_owner = row.get("run_chat_id").map(|v| {
+                v.as_str()
+                    .filter(|s| s.len() <= 512)
+                    .unwrap_or_default()
+                    .to_owned()
+            });
             if row["node_id"].as_str().is_some_and(|id| !id.is_empty()) {
                 meta.save = Save::Saved;
             }

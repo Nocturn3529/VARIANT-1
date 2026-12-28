@@ -152,7 +152,7 @@ pub struct Desktop {
     pub(super) files: crate::workbench::Files,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     file_preview: Option<files::Preview>,
-    pinned_roster: bool,
+    pinned_panel: Option<turns::Control>,
     #[cfg(target_os = "macos")]
     pub browser: crate::browser::Browser,
     #[cfg(windows)]
@@ -293,7 +293,7 @@ impl Desktop {
             files: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             file_preview: None,
-            pinned_roster: false,
+            pinned_panel: None,
             menu: false,
             settings: settings::Settings::default(),
             server: None,
@@ -334,7 +334,10 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
-        if self.pinned && !windows::allowed(&self.deck.active, &value) {
+        if self.pinned
+            && (!windows::allowed(&self.deck.active, &value)
+                || !self.deck.permits_window_turn(&value))
+        {
             return;
         }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -849,6 +852,8 @@ impl Desktop {
                     kernel_release_review,
                     kernel_recent,
                     kernel_cell_review,
+                    project_notebook,
+                    turn_changes,
                     session_delete_review,
                     provider_recovery_edit,
                     automation_revision,
@@ -888,6 +893,8 @@ impl Desktop {
                     self.deck.kernel_release_review = kernel_release_review;
                     self.deck.kernel_recent = kernel_recent && !self.pinned && !trial_profile;
                     self.deck.kernel_cell_review = self.deck.kernel_recent && kernel_cell_review;
+                    self.deck.notebook.enabled = project_notebook && !self.pinned && !trial_profile;
+                    self.deck.turn_changes = turn_changes && !trial_profile;
                     self.deck.session_delete_review =
                         session_delete_review && !self.pinned && !trial_profile;
                     self.deck.provider_recovery_edit =
@@ -930,19 +937,8 @@ impl Desktop {
                     }
                 }
                 Wire::Account(reply) => {
-                    if let Some(a) = &mut self.accounts {
-                        let command = a.receive(reply, std::time::Instant::now());
-                        if a.take_model_refresh() && self.deck.ready() {
-                            let options = self.deck.refresh_models();
-                            self.post(Some(options));
-                        }
+                    for command in self.account_commands(reply, std::time::Instant::now()) {
                         self.post(command);
-                    } else {
-                        self.settings_receipts.account_reply(
-                            &mut self.deck,
-                            Some(reply),
-                            std::time::Instant::now(),
-                        );
                     }
                 }
                 Wire::Frame(mut value) => {
@@ -1457,7 +1453,9 @@ impl Desktop {
         if self.windows.contains(&self.deck.active) {
             self.deck.suggestions.clear();
         }
-        if !self.pinned_roster && !self.showing_control(turns::Control::Agents) {
+        if self.pinned_panel != Some(turns::Control::Agents)
+            && !self.showing_control(turns::Control::Agents)
+        {
             self.deck.agents.clear();
         }
         if self.reviews.waiting() {
@@ -1470,6 +1468,13 @@ impl Desktop {
         if self.tasks.busy() || self.tasks.review.is_some() {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
+        if self.deck.notebook.waiting() {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        let notebook = self
+            .deck
+            .tick_notebook(self.project_owner(), std::time::Instant::now());
+        self.post(notebook);
         let cmd = self.deck.library.tick(self.deck.epoch > 0);
         self.post(cmd);
         if self.deck.library.searching()
@@ -1481,6 +1486,7 @@ impl Desktop {
             || self.deck.setting.is_some()
             || self.deck.models_loading()
             || self.deck.agents.waiting()
+            || self.deck.evidence.waiting()
             || self.deck.recovery.waiting()
             || self.deck.questions.waiting()
             || self
@@ -1879,9 +1885,8 @@ impl Desktop {
                 }
             }
         }
-        if !self.pinned {
-            top = self.turn_strip(ui, box_rect, top);
-        }
+        top = self.turn_strip(ui, box_rect, top);
+        let (top, draft_example) = self.example_strip(ui, box_rect, top, rect.top());
         let ask_bounds = Rect::from_min_max(
             pos2(box_rect.left(), rect.top() + 5.),
             pos2(box_rect.right(), top),
@@ -1900,6 +1905,9 @@ impl Desktop {
         let can_play = self.manual_reply.is_none() && self.can_play_reply();
         #[cfg(target_os = "macos")]
         let mut requested_reply = None;
+        let can_review = self.evidence_review_available();
+        let mut evidence =
+            replies::evidence::Rail::new(&self.deck, can_review, self.evidence_recent_available());
         let older = self.deck.earlier_lines();
         let waiting = if self.reviews.pending.is_some() || self.computer.pending.is_some() {
             Some("Waiting for approval")
@@ -1975,6 +1983,7 @@ impl Desktop {
                                     replies::prompt(ui, &line.text, width);
                                 } else {
                                     replies::show(ui, (&active, page, index), &line.text, false);
+                                    evidence.answer(ui, line, index);
                                     #[cfg(target_os = "macos")]
                                     if can_play
                                         && line.speech_node.is_some()
@@ -2018,6 +2027,7 @@ impl Desktop {
                                 );
                                 replies::run::status(ui, turn, chat.controls.pause, waiting);
                             }
+                            evidence.footer(ui);
                             ui.add_space(10.);
                             nav.end(ui);
                         });
@@ -2033,11 +2043,18 @@ impl Desktop {
                 &self.deck.active,
             );
         }
+        if let Some(intent) = evidence.intent {
+            self.evidence_intent(ui.ctx(), intent);
+            ui.ctx().request_repaint();
+        }
         #[cfg(target_os = "macos")]
         if let Some(index) = requested_reply {
             self.begin_reply(index);
         }
         self.render_composer(ui, box_rect, files_height);
+        if draft_example {
+            self.insert_example(ui.ctx());
+        }
     }
 }
 

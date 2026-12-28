@@ -6,6 +6,12 @@ use zeroize::Zeroizing;
 
 pub const KEY_LIMIT: usize = 16 * 1024;
 pub(super) const GO: &str = "opencode-go";
+pub(super) enum Destination {
+    Manage(&'static str),
+    // A successful save must be read back at its exact new revision. A
+    // shortcut from the picker always starts with a fresh settings read.
+    OfferGo { saved: Option<u64> },
+}
 pub(crate) const LABELS: [&str; 7] = [
     "Personal",
     "Work",
@@ -306,6 +312,8 @@ pub(crate) struct Review {
     pub operation: Operation,
     pub selected: Option<String>,
     pub key: Zeroizing<String>,
+    pub focus_key: bool,
+    pub paste_error: Option<&'static str>,
     pub label: Option<&'static str>,
     pub nickname: String,
     pub priority: i64,
@@ -326,7 +334,8 @@ impl Review {
             return false;
         }
         if self.operation.needs_key() {
-            valid_key(&self.key)
+            self.paste_error.is_none()
+                && valid_key(&self.key)
                 && (self.nickname.is_empty()
                     || (self.original.custom_nickname
                         && self.original.strategy.is_some()
@@ -403,6 +412,42 @@ impl Receipt {
 }
 
 impl Accounts {
+    pub fn open_go(now: Instant) -> (Self, Value) {
+        let (mut panel, read) = Self::open(now);
+        panel.key_return = Some(Destination::OfferGo { saved: None });
+        (panel, read)
+    }
+
+    pub(super) fn resume_keys(&mut self, now: Instant) {
+        self.stage = Stage::Ready;
+        match self.key_return.take() {
+            Some(Destination::Manage(id)) if self.keys.iter().any(|p| p.id == id) => {
+                self.stage = Stage::ManageKeys(id);
+            }
+            Some(Destination::OfferGo { saved }) => {
+                let Some(row) = self.keys.iter().find(|p| p.id == GO) else {
+                    self.notice = Some(
+                        "OpenCode Go is unavailable. Check Model providers under Credential access.",
+                    );
+                    return;
+                };
+                self.stage = Stage::ManageKeys(GO);
+                if saved.is_some_and(|revision| revision != row.revision) {
+                    self.notice =
+                        Some("Go keys changed. Check the current keys before listing models.");
+                } else if row.list_go {
+                    self.review_go(now);
+                    if saved.is_some() {
+                        self.notice = Some("Go key saved. List models to see them in the picker.");
+                    }
+                } else if !row.repair_go {
+                    self.notice = Some("Listing models requires an enabled, ready Go key.");
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn review_go(&mut self, now: Instant) {
         if matches!(self.stage, Stage::ManageKeys(GO))
             && let Some(profile) = self.keys.iter().find(|p| p.id == GO && p.list_go)
@@ -462,6 +507,8 @@ impl Accounts {
                 .map_or(0, |item| item.priority),
             selected,
             key: Zeroizing::new(String::new()),
+            focus_key: true,
+            paste_error: None,
             expires: now + Duration::from_secs(120),
         }));
     }
@@ -471,7 +518,7 @@ impl Accounts {
             return None;
         };
         let read = self.refresh(now, None);
-        self.key_return = Some(id);
+        self.key_return = Some(Destination::Manage(id));
         Some(read)
     }
 
@@ -561,9 +608,20 @@ impl Accounts {
             }
             None => "The change was declined. Review the current keys before trying again.",
         };
+        let offer_go = provider == GO
+            && receipt.revision.is_some()
+            && (operation.needs_key()
+                || (operation == Operation::Enable
+                    && expected.as_ref().is_some_and(|fields| fields[1] == true)));
         let read = self.refresh(now, Some(message));
         self.refresh_models = receipt.revision.is_some();
-        self.key_return = Some(provider);
+        self.key_return = Some(if offer_go {
+            Destination::OfferGo {
+                saved: receipt.revision,
+            }
+        } else {
+            Destination::Manage(provider)
+        });
         Some(read)
     }
 }

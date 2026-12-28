@@ -187,7 +187,7 @@ fn output(ui: &mut Ui, tool: &ToolStep) {
     }
 }
 
-fn tool_row(ui: &mut Ui, tool: &ToolStep) {
+pub(super) fn tool_row(ui: &mut Ui, tool: &ToolStep) {
     let color = match tool.outcome {
         Outcome::Completed => SECONDARY,
         _ => tone(&tool.outcome),

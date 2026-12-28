@@ -1,4 +1,5 @@
 pub mod capsules;
+pub(crate) mod changes;
 mod continuity;
 pub use continuity::KernelTarget;
 #[cfg(target_os = "macos")]

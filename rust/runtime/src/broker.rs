@@ -1,3 +1,4 @@
+pub mod changes;
 mod descriptors;
 mod fanout;
 mod headless;
@@ -1020,11 +1021,17 @@ impl Grant {
                     } else {
                         service
                     };
-                    if call.alias == "artifacts" {
+                    let result = if call.alias == "artifacts" {
                         service.invoke(&call.args, &cancelled)?
                     } else {
                         service.dispatch(&call.args, &cancelled)?
+                    };
+                    if result["schema"] == "variant1.artifact-save-result.v1"
+                        && result["verified"] == true
+                    {
+                        meta = changes::saved_artifact(&call, &result);
                     }
+                    result
                 }
                 "run_command" | "remote_handle_dispatch"
                     if call.alias == "run_command"
@@ -1033,7 +1040,12 @@ impl Grant {
                     let commands = Self::commands(host.execution.clone(), &call)?
                         .with_project_environment(&environment)?;
                     if call.alias == "run_command" {
-                        commands.run_command(&call.args, &cancelled)?
+                        let mut observed = Value::Null;
+                        let result = commands.run_observed(&call.args, &cancelled, &mut observed);
+                        if observed.is_object() {
+                            call.set_receipt_metadata(observed)?;
+                        }
+                        result?
                     } else {
                         commands.dispatch(&call.args, &cancelled)?
                     }

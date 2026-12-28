@@ -1,6 +1,13 @@
 use super::*;
 use crate::goals;
 
+#[path = "turns/pinned.rs"]
+mod pinned;
+
+const CHECKING: &str = "The change wasn’t confirmed. Checking the current turn.";
+const UNAVAILABLE: &str = "Turn status unavailable. Open the message queue and refresh status.";
+const INTERRUPTED: &str = "Connection interrupted. Checking the queue before accepting more input.";
+
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Pause {
     #[default]
@@ -63,6 +70,8 @@ pub enum Action {
 
 struct Write {
     key: String,
+    epoch: u64,
+    revision: Option<u64>,
     action: Action,
     expires: Instant,
 }
@@ -93,6 +102,20 @@ struct Read {
     expires: Instant,
 }
 
+impl Read {
+    fn command(&self, owner: &str) -> Value {
+        let mut cmd = json!({"type":"chat:execution:get","session_id":owner,"request_id":self.key});
+        if !self.ticket.is_empty() {
+            cmd["ticket_id"] = self.ticket.clone().into()
+        }
+        if !self.run.is_empty() {
+            cmd["run_id"] = self.run.clone().into();
+            cmd["admission_id"] = self.admission.clone().into();
+        }
+        cmd
+    }
+}
+
 #[derive(Default)]
 pub struct Controls {
     pub items: Vec<Item>,
@@ -101,6 +124,8 @@ pub struct Controls {
     write: Option<Write>,
     read: Option<Read>,
     input: Option<Unconfirmed>,
+    // Continue reuses a parked ticket, so never restore it as a new draft.
+    resuming: Option<String>,
     check_at: Option<Instant>,
     pub pause: Pause,
     run: String,
@@ -116,7 +141,7 @@ impl Controls {
     }
 
     pub fn held(&self) -> bool {
-        self.write.is_some() || self.input.is_some()
+        self.write.is_some() || self.input.is_some() || self.resuming.is_some()
     }
 
     pub fn ready(&self) -> bool {
@@ -129,6 +154,18 @@ impl Controls {
 
     pub fn uncertain(&self) -> bool {
         self.input.is_some() && self.write.is_none() && self.read.is_none()
+    }
+
+    pub fn checking(&self) -> bool {
+        self.read.is_some() || self.write.is_some()
+    }
+
+    pub fn pending_text(&self) -> Option<&str> {
+        self.input.as_ref().map(|pending| pending.text.as_str())
+    }
+
+    pub fn resuming(&self) -> bool {
+        self.resuming.is_some()
     }
 
     pub fn restore_uncertain(&mut self, draft: &mut String) {
@@ -144,12 +181,22 @@ impl Controls {
 
     pub fn disconnect(&mut self) {
         if self.held() {
-            self.error = "Connection interrupted. Checking the queue before accepting more input."
+            self.error = INTERRUPTED
         }
-        self.write = None;
+        self.lose_ack();
         self.read = None;
         self.check_at = None;
         self.synced = false;
+    }
+
+    fn lose_ack(&mut self) {
+        if let Some(Write {
+            action: Action::Continue(ticket),
+            ..
+        }) = self.write.take()
+        {
+            self.resuming = Some(ticket);
+        }
     }
 
     pub fn bind(&mut self, turn: Option<&PendingTurn>) {
@@ -164,7 +211,7 @@ impl Controls {
         self.pause_revision = 0;
         self.delivered.clear();
         self.read = None;
-        self.check_at = self.input.as_ref().map(|_| Instant::now());
+        self.check_at = (self.input.is_some() || self.resuming.is_some()).then(Instant::now);
         if self
             .write
             .as_ref()
@@ -275,24 +322,18 @@ impl Controls {
             .input
             .as_ref()
             .map(|p| p.ticket.clone())
+            .or_else(|| self.resuming.clone())
             .or_else(|| turn.map(|p| p.ticket.clone()))
             .unwrap_or_default();
-        let key = nonce();
-        let mut cmd = json!({"type":"chat:execution:get","session_id":owner,"request_id":key});
-        if !ticket.is_empty() {
-            cmd["ticket_id"] = ticket.clone().into()
-        }
-        if !self.run.is_empty() {
-            cmd["run_id"] = self.run.clone().into();
-            cmd["admission_id"] = self.admission.clone().into();
-        }
-        self.read = Some(Read {
-            key,
+        let read = Read {
+            key: nonce(),
             ticket,
             run: self.run.clone(),
             admission: self.admission.clone(),
             expires: now + Duration::from_secs(8),
-        });
+        };
+        let cmd = read.command(owner);
+        self.read = Some(read);
         self.check_at = None;
         cmd
     }
@@ -312,15 +353,15 @@ impl Controls {
 
     pub fn tick(&mut self, owner: &str, turn: Option<&PendingTurn>, now: Instant) -> Option<Value> {
         if self.write.as_ref().is_some_and(|w| now >= w.expires) {
-            self.write = None;
+            self.lose_ack();
             self.synced = false;
-            self.error = "The change wasn’t confirmed. Checking the current turn.";
+            self.error = CHECKING;
             return Some(self.query(owner, turn, now));
         }
         if self.read.as_ref().is_some_and(|r| now >= r.expires) {
             self.read = None;
             self.synced = false;
-            self.error = "Turn status unavailable. Use Refresh chat in Chats and windows.";
+            self.error = UNAVAILABLE;
         }
         if self.check_at.is_some_and(|t| t <= now) {
             return self.refresh(owner, turn, now);
@@ -349,7 +390,7 @@ impl Controls {
         {
             self.read = None;
             self.synced = false;
-            self.error = "Couldn’t check this turn. Use Refresh chat in Chats and windows.";
+            self.error = UNAVAILABLE;
             return true;
         }
         false
@@ -508,6 +549,8 @@ impl Deck {
         state.error = "";
         state.write = Some(Write {
             key,
+            epoch: self.epoch,
+            revision: state.revision,
             action,
             expires: Instant::now() + Duration::from_secs(8),
         });
@@ -590,16 +633,19 @@ impl Chat {
         }
         let read = state.read.take()?;
         if !msg["error"].is_null() || !state.snapshot(owner, &msg["queue"]) {
-            if self.pending.is_some() || state.input.is_some() {
+            if self.pending.is_some() || state.held() {
                 state.watch();
             }
-            if !state.synced && !state.held() {
-                state.error = "Turn status is unavailable. Use Refresh chat in Chats and windows."
+            if !state.synced {
+                state.error = UNAVAILABLE
             }
             return None;
         }
         if msg["pause"]["session_id"] == owner && state.active(&msg["pause"]) {
             state.set_pause(&msg["pause"]["state"], &msg["pause"]["pause_revision"]);
+        }
+        if matches!(state.error, CHECKING | UNAVAILABLE | INTERRUPTED) {
+            state.error = "";
         }
         let submission = &msg["submission"];
         let status = if !read.ticket.is_empty()
@@ -624,6 +670,20 @@ impl Chat {
                     state.error =
                         "Delivery is uncertain. Refresh the turn before sending more instructions."
                 }
+            }
+        }
+        if state.resuming.as_deref() == Some(read.ticket.as_str()) {
+            let still_held = state
+                .items
+                .iter()
+                .any(|item| item.ticket == read.ticket && item.state == "parked");
+            state.resuming = None;
+            if still_held {
+                state.error = "The message is still on hold. Choose Continue when ready.";
+            } else {
+                // A start or finish can overtake a lost Continue receipt.
+                // Hydrate the real transcript without resubmitting the ticket.
+                return Some(json!({"type":"chat:session:get","id":owner}));
             }
         }
         let same_ticket = self
@@ -679,6 +739,7 @@ impl Chat {
                     return None;
                 }
                 if matched
+                    && msg["accepted"].is_boolean()
                     && state
                         .write
                         .as_ref()
@@ -868,9 +929,9 @@ impl Deck {
                     .as_ref()
                     .is_some_and(|w| msg["request_id"] == w.key)
                 {
-                    chat.controls.write = None;
+                    chat.controls.lose_ack();
                     chat.controls.synced = false;
-                    chat.controls.error = "The change wasn’t confirmed. Checking the current turn.";
+                    chat.controls.error = CHECKING;
                     commands.extend(chat.controls.refresh(
                         owner,
                         chat.pending.as_ref(),

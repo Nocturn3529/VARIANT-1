@@ -53,7 +53,6 @@ impl Summary {
             archived: row["archived"] == true,
             project: project["name"].as_str().unwrap_or_default().into(),
             root: project["root"].as_str().unwrap_or_default().into(),
-            #[cfg(any(target_os = "linux", windows, test))]
             project_revision: row["project_revision"].as_i64(),
             binding,
         }

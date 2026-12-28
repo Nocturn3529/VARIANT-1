@@ -177,6 +177,15 @@ impl Commands {
     }
 
     pub fn run_command(&self, args: &Value, cancelled: &dyn Fn() -> bool) -> Result<Value> {
+        self.run_observed(args, cancelled, &mut Value::Null)
+    }
+
+    pub(crate) fn run_observed(
+        &self,
+        args: &Value,
+        cancelled: &dyn Fn() -> bool,
+        observed: &mut Value,
+    ) -> Result<Value> {
         check_cancelled(cancelled)?;
         let mut args = validate(args)?;
         for key in ["profile", "environment_profile_id"] {
@@ -282,6 +291,15 @@ impl Commands {
             .service
             .run_bounded_process(&self.owner, &launch, cancelled)
             .map_err(|e| service_error(e, cancelled))?;
+        let process = &result["process"];
+        if process["state"] == "exited"
+            && process["exit_code"].is_i64()
+            && result["timed_out"] != true
+            && result["cancelled"] != true
+        {
+            *observed = json!({"schema":"variant1.command-exit.v1","check":check,
+                "exit_code":process["exit_code"]});
+        }
         let output = self.once_result(&result, &display, shell_name, timeout, check, &project_root);
         if result::never_started(&result["process"]) {
             output

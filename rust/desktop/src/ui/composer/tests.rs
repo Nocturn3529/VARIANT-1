@@ -574,3 +574,65 @@ fn composer_shortcut_opens_the_same_palette_without_posting_the_draft() {
     let chat = app.deck.current().unwrap();
     assert!(chat.pending.is_none() && chat.draft == "Work in progress");
 }
+
+#[cfg(feature = "smoke")]
+#[test]
+fn detached_and_split_delivery_controls_remain_separate_and_clickable_when_narrow() {
+    let tmp = tempfile::tempdir().unwrap();
+    for w in [309., 348., 420., 540., 713.] {
+        let ctx = Context::default();
+        desktop_style(&ctx);
+        let mut app = fixture(&ctx, tmp.path());
+        app.pinned = true;
+        start_turn(&mut app);
+        app.deck.chats.get_mut("a").unwrap().draft = "Keep the draft".into();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(w + 32., 375.));
+        let draw = |app: &mut Desktop, events| {
+            app.manager.targets.clear();
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let bounds = app.composer_bounds(ui, screen, w, 0.);
+                    app.turn_strip(ui, bounds, bounds.top() - 8.);
+                    app.render_composer(ui, bounds, 0.);
+                },
+            );
+            frame.textures_delta.clear();
+            for clip in frame.shapes {
+                if let Shape::Text(t) = clip.shape
+                    && matches!(
+                        t.galley.text(),
+                        "Next step" | "After reply" | "Queue" | "Steer" | "Pending 0"
+                    )
+                {
+                    assert!(
+                        clip.clip_rect
+                            .expand(1.)
+                            .contains_rect(t.visual_bounding_rect()),
+                        "{} at {w}",
+                        t.galley.text()
+                    );
+                }
+            }
+        };
+        draw(&mut app, vec![]);
+        draw(&mut app, vec![]);
+        let targets = &app.manager.targets;
+        let points = ["Pause", "Steer", "Queue", "Queue · 0"].map(|s| targets[s]);
+        assert!(points.windows(2).all(|p| p[0].x + 24. < p[1].x));
+        assert!(points.iter().all(|p| screen.contains(*p)));
+        assert!(targets["Send steering message"].x + 32. < targets["Stop"].x);
+        draw(&mut app, click_at(points[2]));
+        assert!(app.compose.delivery.queued);
+        draw(&mut app, vec![]);
+        assert!(app.manager.targets.contains_key("Queue follow-up"));
+        draw(&mut app, click_at(points[3]));
+        assert_eq!(app.pinned_panel, Some(turns::Control::Queue));
+        assert_eq!(app.deck.current().unwrap().draft, "Keep the draft");
+        assert!(app.deck.current().unwrap().controls.ready());
+    }
+}

@@ -121,7 +121,9 @@ impl Deck {
         {
             return None;
         }
-        self.library.message_match(&self.active)
+        self.notebook
+            .message_match(&self.active)
+            .or_else(|| self.library.message_match(&self.active))
     }
 
     pub(super) fn can_inspect(&self) -> bool {

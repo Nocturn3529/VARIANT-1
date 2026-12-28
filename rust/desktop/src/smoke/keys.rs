@@ -127,7 +127,11 @@ impl Smoke {
                 ""
             }
             9 if review.is_some_and(|r| r.ready()) => "Cancel",
-            12 | 17 | 21 => {
+            12 => {
+                self.input.push(Event::Paste(format!("{MARKER}\r\n")));
+                ""
+            }
+            17 | 21 => {
                 input = Some(MARKER);
                 ""
             }

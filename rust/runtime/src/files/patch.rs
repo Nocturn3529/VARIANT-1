@@ -1,4 +1,4 @@
-mod review;
+pub(super) mod review;
 
 use super::disk::inspect;
 use super::journal::Journal;
